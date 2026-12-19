@@ -16324,7 +16324,7 @@ fn flow_baseline(checker: Checker&, source: const u8[:],
     let local .= checker.locals[slot];
     let state .= checker.local_states[slot];
     if local.mutable && local.type_start < local.type_end &&
-       (state.deferred_write || state.last_immediate_write >= 0) &&
+       (local.function_scoped || state.deferred_write || state.last_immediate_write >= 0) &&
        !runs_in_current_flow(checker, state.function_expression) { return state.annotation; }
     return infer_local(checker, source, declarations, expressions, owner, slot);
 }
@@ -41090,7 +41090,14 @@ recursive fn expression_nullish_type(checker: Checker&, source: const u8[:], dec
         if slot >= 0 && checker.arrow_scopes.len > 0 && !is_module_flow_slot(checker, slot) {
             let scope .= checker.arrow_scopes[checker.arrow_scopes.len - 1];
             if slot < checker.locals.len {
-                if checker.local_states[slot].function_expression != scope.expression { return 0; }
+                if checker.local_states[slot].function_expression != scope.expression {
+                    // A deferred closure reads a var at its declared type.
+                    // Immediate calls and guards inside the closure still
+                    // contribute their own saved facts below.
+                    let types = checker.local_states[slot].annotation;
+                    if !checker.locals[slot].function_scoped || checker.local_states[slot].file_variable ||
+                       (types & (TYPE_STRING | TYPE_NUMBER | TYPE_BOOLEAN | TYPE_BIGINT)) == 0 { return 0; }
+                }
             } else if slot < checker.locals.len + checker.parameters.len {
                 // Structural guards can depend on contextual property types
                 // that the captured primitive flow mask cannot represent.
@@ -70648,7 +70655,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     var pending_properties: ObjectCallback[>..<] = [];
     let predicate_shapes_start = program.predicate_shapes.len;
     var has_default_flow = false;
-    var nullable_parameter_flow = false;
+    var nullable_capture_flow = false;
     for index in declarations.len {
         let declaration .= declarations[index];
         checker.type_owner = index;
@@ -70694,7 +70701,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             // Even a straight-line body can capture a narrowed parameter in
             // a callback passed to an optional call.
             if bind_parameters && declaration.body >= 0 && (types & TYPE_NULLISH) != 0 {
-                nullable_parameter_flow = true;
+                nullable_capture_flow = true;
             }
             if checker.strict_null_checks && parameter.default_value >= 0 && (types & TYPE_UNDEFINED) != 0 {
                 has_default_flow = true;
@@ -70886,6 +70893,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                                local.type_start, local.type_end);
                 }
                 checker.local_states[local_index].annotation = types;
+                if checker.strict_null_checks && local.function_scoped && (types & TYPE_NULLISH) != 0 {
+                    nullable_capture_flow = true;
+                }
                 // Top-level var bindings inside blocks outlive the lexical
                 // scope used during binding and can appear in export lists.
                 if checker.is_module && checker.local_states[local_index].file_variable &&
@@ -70956,7 +70966,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     // Even straight-line code needs flow slots to check nullable module
     // bindings. Resolve aliases after the file's type declarations are bound.
     var prepare_slots = parsed.has_flow || has_default_flow || checker.has_assertion_signatures || checker.has_literal_predicates ||
-                        nullable_parameter_flow || variable_groups.count > 0;
+                        nullable_capture_flow || variable_groups.count > 0;
     if !prepare_slots && checker.no_implicit_any {
         for &binding in checker.locals {
             if binding.type_start == binding.type_end && empty_array_initializer(expressions, binding.initializer) {

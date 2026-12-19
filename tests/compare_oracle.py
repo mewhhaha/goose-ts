@@ -12799,6 +12799,30 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"captured_var_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "function f(){" + body + "}\n",
+            },
+        )
+        for name, body in {
+            "assigned": 'var x:string|undefined; x=""; return ()=>{x.length;};',
+            "initialized": 'var x:string|undefined=""; return ()=>x.length;',
+            "outer_guard": 'var x:string|undefined; if(x) return ()=>x.length;',
+            "null": 'var x:string|null="a"; return ()=>x.trim();',
+            "function": 'var x:string|undefined=""; return function(){x.trim();};',
+            "immediate": 'var x:string|undefined=""; (()=>x.length)();',
+            "unassigned": 'var x:string|undefined; (()=>x.length)();',
+            "inner_guard": 'var x:string|undefined; return ()=>{if(x)x.length;};',
+            "inner_write": 'var x:string|undefined; return ()=>{x="";return x.length;};',
+            "optional": 'var x:string|undefined; return ()=>x?.length;',
+            "shadowed": 'var x:string|undefined; return ()=>{const x="";return x.length;};',
+            "let": 'let x:string|undefined; x=""; return ()=>x.length;',
+        }.items()
+    },
+    **{
         f"captured_parameter_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
