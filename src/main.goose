@@ -67560,6 +67560,23 @@ fn bind_local_namespace_aliases(checker: Checker&, source: const u8[:]) {
         }
         if !changed { break; }
     }
+    // A missing export still introduces an alias in its declaring namespace.
+    // Wait for forward references to settle before binding the error symbol.
+    for &declaration, index in checker.declarations {
+        let parent = declaration.namespace_owner;
+        if parent < 0 || !declaration.qualified_import || checker.values[index].namespace_target >= 0 ||
+           declaration.type_start + 1 >= declaration.type_end { continue; }
+        checker.type_owner = index;
+        let root = checker.type_members[declaration.type_start].token;
+        if lexical_namespace_member(checker, source, source[root.start..root.end], false, true) < 0 { continue; }
+        let name = source[declaration.name.start..declaration.name.end];
+        let key = ScopedMemberName { owner: parent, name: name };
+        let slot: ScopedMembers& = get_or_insert(checker.scoped_members, key, ScopedMembers {});
+        if slot.type_index < 0 && slot.value_index < 0 && slot.namespace_index < 0 {
+            slot.value_index = index;
+            slot.type_index = index;
+        }
+    }
     checker.type_owner = previous;
 }
 

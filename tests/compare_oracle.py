@@ -12799,6 +12799,29 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"missing_namespace_alias_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["index.ts"]}',
+                "index.ts": source + " namespace X { export function pong(x:number){} }",
+            },
+        )
+        for name, source in [
+            ("dotted", "namespace A.B.C { import Q = X.Y.Z; export function f(x:number){ if(x>0) Q.pong(x-1); } }"),
+            ("direct", "namespace M { import Q = X.Y; Q(); }"),
+            ("type", "namespace M { import Q = X.Y; let v: Q; }"),
+            ("nested", "namespace M { import Q = X.Y; namespace N { Q.pong(); } }"),
+            ("shadow", "namespace M { import Q = X.Y; function f(Q:string){ Q.toFixed(); } }"),
+            ("other", "namespace M { import Q = X.Y; Q.pong(missing); }"),
+            ("outside", "namespace M { import Q = X.Y; Q.pong(); } Q.pong();"),
+            ("reopened", "namespace M { import Q = X.Y; Q.pong(); } namespace M { Q; }"),
+            ("exported", "namespace M { export import Q = X.Y; Q; } namespace M { Q; }"),
+            ("forward", "namespace M { import Q = X; Q.pong(1); }"),
+            ("indexed", "namespace M { " + " ".join(f"const x{i}={i};" for i in range(17)) + " import Q = X.Y; Q.pong(); }"),
+        ]
+    },
+    **{
         f"shift_assertion_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
