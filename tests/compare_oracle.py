@@ -12813,6 +12813,39 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"block_assignment_recovery_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strict": True,
+                }, "files": ["index.ts"]}),
+                "index.ts": code + "\n",
+            },
+        )
+        for name, code in [
+            ("object", "{a, b} = fn();"),
+            ("newline", "{a, b}\n= fn();"),
+            ("twice", "{a, b} = fn();\n{c, d} = fn();"),
+            ("nested", "function f() { { a, b } = fn(); }"),
+            ("label", "{ a: b } = fn();"),
+            ("comment", "{ a,b }/* comment */ = fn();"),
+            ("empty", "{} = fn();"),
+            ("branch", "if (p) {} else {} = fn();"),
+            ("function", "function f() {} = fn();"),
+            ("eof", "{a} ="),
+            ("end_block", "function f() { {a, b} = }"),
+            ("semicolon", "{a,b}; = fn();"),
+            ("class", "class C {} = fn();"),
+            ("stray", "= 1;"),
+            ("compound", "{a,b} += 1;"),
+            ("parentheses", "let a, b; declare const v: any; ({a, b} = v);"),
+            ("binding", "const {a,b} = {a:1, b:2};"),
+            ("parameter", "function f({a, b} = {a:1, b:2}) {}"),
+            ("object_result", "const f = () => ({});"),
+        ]
+    },
+    **{
         f"tuple_rest_declaration_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

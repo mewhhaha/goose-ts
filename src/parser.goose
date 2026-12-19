@@ -5570,6 +5570,12 @@ recursive fn parse_block_contents(parser: Parser&, source: const u8[:], token: T
         parser.local_type_aliases[index].scope_end = close.end;
     }
     let multiline = parser.consumed_line_breaks != opening_line;
+    // At statement start the braces formed a block. Consume the stray
+    // assignment token so the next statement can still be parsed.
+    if !namespace_block && spells(source, close, "}") && spells(source, parser.current, "=") {
+        recover_syntax(parser, "TS2809: Declaration or statement expected. This '=' follows a block of statements, so if you intended to write a destructuring assignment, you might need to wrap the whole assignment in parentheses.");
+        advance(parser, source);
+    }
     return add_statement(parser, Statement {
         kind: StatementKind.Block, token: token, child: head, multiline: multiline, scope_end: close.end,
     });
@@ -5630,7 +5636,7 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         let assignment = assignment_operator(source, operator);
         // A slash here can start a regexp, and a right shift is scanned
         // differently outside an expression. Leave both to expression recovery.
-        if assignment != 0 && assignment != '=' && assignment != '/' &&
+        if assignment != 0 && assignment != '/' &&
            assignment != ASSIGNMENT_SHIFT_RIGHT && assignment != ASSIGNMENT_SHIFT_UNSIGNED {
             recover_syntax(parser, "TS1128: Declaration or statement expected.");
             parser.current = operator;
