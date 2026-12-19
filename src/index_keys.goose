@@ -387,9 +387,9 @@ fn check_binding_key(checker: Checker&, source: const u8[:], path: const u8[:], 
                !contains(checker.imports, name) && !global_binding(checker, name).has_value &&
                find_parameter(checker, source, checker.declarations[owner], name) < 0 &&
                arrow_parameter(checker, source, nodes, owner, name) < 0 && !standard_value(checker.libraries, name)) {
-        invalid_index_key(checker, source, path, key.token.start, "any");
-        if circular && checker.no_implicit_any && !annotated && inferred_object {
-            check_implicit_binding_elements(checker, source, path, nodes, item.left);
-        }
+        // A self-referencing key in an object binding is checked with the
+        // empty object type. An unresolved external key still has type any.
+        let key_type = if circular && (inferred_object || annotated) { "{}" } else { "any" };
+        invalid_index_key(checker, source, path, key.token.start, key_type);
     }
 }

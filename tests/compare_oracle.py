@@ -12799,6 +12799,29 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"self_referencing_binding_key_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": strict},
+                                             "files": ["index.ts"]}),
+                "index.ts": body + "\n",
+            },
+        )
+        for name, strict, body in [
+            ("let", False, "let {[x]:x}={};"),
+            ("const", True, "const {[x]:x}={p:1};"),
+            ("var", True, "var {[x]:x}={};"),
+            ("record", True, "let {[x]:x}:Record<string,number>={};"),
+            ("parameter", True, "function f({[x]:x}:{}){}"),
+            ("iteration", True, "for(let {[x]:x} of [{}]) continue;"),
+            ("initializer", False, "for(let {[x]:x}={};false;)continue;"),
+            ("default", True, "let {[x]:x=1}={};"),
+            ("dynamic", True, "let {[x]:x}:any={};"),
+            ("unresolved", True, "let {[x]:y}={};"),
+        ]
+    },
+    **{
         f"tuple_target_diagnostic_order_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
