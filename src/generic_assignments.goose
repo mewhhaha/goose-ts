@@ -11633,8 +11633,8 @@ fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: cons
     if actual == TYPE_UNKNOWN && value >= 0 {
         if check_unknown_assignment(checker, source, path, owner, first, last, value, offset) { return true; }
         let expression .= checker.expressions[ungroup(checker.expressions, value)];
-        if owner >= 0 && expression.kind == ExpressionKind.Object && checker.has_class_binding {
-            check_index_class_values(checker, source, path, owner, Span { start: first, end: last }, expression);
+        if owner >= 0 && expression.kind == ExpressionKind.Object {
+            check_index_literal_values(checker, source, path, owner, Span { start: first, end: last }, expression);
         }
         if first + 1 == last && checker.type_members[first].kind == TypeSyntaxKind.Name {
             if expression.kind == ExpressionKind.Call &&

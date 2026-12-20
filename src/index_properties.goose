@@ -409,16 +409,72 @@ fn assignment_index_value(checker: Checker&, source: const u8[:], annotation: Sp
     return arguments.start, key;
 }
 
-// A class used as a value supplies its static members, even when the
-// index requires an instance of that same class. Check each entry separately.
-fn check_index_class_values(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                            wanted: Span, object: const Expression&) {
+fn indexed_callable_return(checker: Checker&, source: const u8[:], value: const Expression&) -> u8 {
+    var body = value.body;
+    var returned = value.left;
+    var result = Span { start: value.type_start, end: value.type_end };
+    if value.kind == ExpressionKind.ObjectMethod && value.alternate >= 0 {
+        let method .= checker.local_classes[value.alternate];
+        if method.body < 0 || method.parameter_start != method.parameter_end || method.accessor != 0 ||
+           method.generic_count != 0 || method.async_function || method.generator { return TYPE_UNKNOWN; }
+        body = method.body;
+        result = Span { start: method.type_start, end: method.type_end };
+    } else if value.kind != ExpressionKind.Arrow || value.right >= 0 || value.generic_start != value.generic_end ||
+              value.async_function || value.generator { return TYPE_UNKNOWN; }
+    if result.start < result.end {
+        if !signature_atom(checker, result) { return TYPE_UNKNOWN; }
+        return primitive_type(source, checker.type_members[result.start].token);
+    }
+    if body >= 0 {
+        let first = checker.statements[body].child;
+        if first < 0 { return TYPE_VOID; }
+        let statement .= checker.statements[first];
+        if statement.next >= 0 { return TYPE_UNKNOWN; }
+        if statement.kind == StatementKind.Throw { return TYPE_NEVER; }
+        if statement.kind != StatementKind.Return { return TYPE_UNKNOWN; }
+        returned = statement.expression;
+        if returned < 0 { return TYPE_VOID; }
+    }
+    if returned < 0 { return TYPE_UNKNOWN; }
+    let node .= checker.expressions[ungroup(checker.expressions, returned)];
+    if node.kind != ExpressionKind.Leaf { return TYPE_UNKNOWN; }
+    let types = literal_type(source, node.token);
+    if !checker.strict_null_checks && (types & TYPE_NULLISH) != 0 { return TYPE_UNKNOWN; }
+    return types;
+}
+
+// Function values and asserted interfaces have no primitive mask. Keep
+// their source types when checking each property against a scalar index.
+fn check_scalar_index_entry(checker: Checker&, source: const u8[:], path: const u8[:], entry: const Expression&,
+                            value: const Expression&, expected: u8) {
+    var display = Diagnostics {};
+    var offset = entry.token.start;
+    if value.kind == ExpressionKind.TypeAssertion {
+        let origin, _ = class_annotation_origin(checker, source, value.type_start, value.type_end);
+        if value.type_start + 1 != value.type_end || origin < checker.declaration_base ||
+           origin >= checker.declaration_base + checker.declarations.len ||
+           !checker.all_declarations[origin].interface_type || checker.all_declarations[origin].generic_count != 0 { return; }
+        append_token(source, checker.type_members[value.type_start].token, display.text);
+    } else {
+        let result = indexed_callable_return(checker, source, value);
+        if result == TYPE_UNKNOWN { return; }
+        display.text.append("() => ");
+        append_type(display, result);
+        if result == expected { offset = value.token.start; }
+    }
+    report_assignment_difference(checker, source, path, offset, display.text, primitive_name(expected), false);
+}
+
+fn check_index_literal_values(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                              wanted: Span, object: const Expression&) {
     let at, key = assignment_index_value(checker, source, wanted);
     if at < 0 || (key != TYPE_NUMBER && key != TYPE_STRING) { return; }
+    let expected = primitive_type(source, checker.type_members[at].token);
+    let scalar = expected == TYPE_STRING || expected == TYPE_NUMBER || expected == TYPE_BOOLEAN;
     let target, array, _ = assignment_class(checker, source, Span { start: at, end: at + 1 });
     let base = checker.declaration_base;
-    if array || target < base || target >= base + checker.declarations.len ||
-       !checker.all_declarations[target].class_declaration || checker.all_declarations[target].generic_count != 0 { return; }
+    if !scalar && (array || target < base || target >= base + checker.declarations.len ||
+       !checker.all_declarations[target].class_declaration || checker.all_declarations[target].generic_count != 0) { return; }
     let expressions = checker.expressions;
     var next = object.left;
     while next >= 0 {
@@ -428,6 +484,12 @@ fn check_index_class_values(checker: Checker&, source: const u8[:], path: const 
            (key == TYPE_NUMBER && !numeric_index_property(source, entry.token)) { continue; }
         let index = ungroup(expressions, entry.left);
         let value .= expressions[index];
+        if scalar {
+            check_scalar_index_entry(checker, source, path, entry, value, expected);
+            continue;
+        }
+        // A constructor supplies static members even when the index
+        // requires an instance of that same class.
         if value.kind != ExpressionKind.Leaf && !value.construct { continue; }
         let actual = class_value_origin(checker, source, expressions, owner, if value.construct { value.left } else { index });
         if actual < base || actual >= base + checker.declarations.len || checker.all_declarations[actual].generic_count != 0 {

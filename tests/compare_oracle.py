@@ -12894,6 +12894,33 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"index_scalar_value_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":false},"files":["main.ts"]}',
+                "main.ts": "interface Label extends String { extra:number }\n"
+                           "interface Dict { [s:string]:string }\n"
+                           f"const map: {target} = {{ {entries} }};\n",
+            },
+        )
+        for name, target, entries in [
+            ("empty_arrow", "{[k:string]:string}", "v:()=>{}"),
+            ("number", "Dict", "v:()=>1"),
+            ("callable", "Dict", "v:()=>''"),
+            ("method", "{[k:string]:string}", "v(){return '';}"),
+            ("empty_method", "Dict", "v(){}"),
+            ("boolean", "{[k:string]:boolean}", "v(){return false;}"),
+            ("throw", "Dict", "v:()=>{throw 0;}"),
+            ("never", "Dict", "v(){throw 0;}"),
+            ("assert", "Dict", "v:<Label>null"),
+            ("as", "Dict", "v:null as Label"),
+            ("accessor", "Dict", "get v(){return '';},set v(x){}"),
+            ("number_key", "{[k:number]:number}", "1:()=>2"),
+            ("other_key", "{[k:number]:number}", "v:()=>2"),
+            ("unknown", "{[k:string]:unknown}", "v:()=>2"),
+            ("mixed", "Dict", "a:'', b:1, c:()=>{}, d:<Label>null, f(){return '';}"),
+        ]
+    },
+    **{
         f"index_class_constructor_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":false},"files":["main.ts"]}',
