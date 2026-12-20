@@ -10658,6 +10658,31 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"repeated_inference_{name}_{strict}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True,
+                                            "strictFunctionTypes": strict}, "files": ["main.ts"]}),
+                "main.ts": (
+                    "interface Base{prop:string} interface Derived extends Base{toBase():Base}\n"
+                    "declare var x:Derived,base:Base;\n"
+                    "declare function single<T>(x:T,fn:(v:T)=>T):T;\n"
+                    "declare function twice<T>(x:T,fn:(v:T)=>T):T;\n"
+                    "declare function twice<T>(x:T,fn:(v:T)=>T):T;\n" + body + "\n"
+                ),
+            },
+        )
+        for strict in (True, False)
+        for name, body in [
+            ("method", "var y=single(x,d=>d.toBase());var y=twice(x,d=>d.toBase());"),
+            ("base", "var y:Derived;var y=twice(x,d=>base);"),
+            ("single", "var y:Base;var y=single(x,d=>base);"),
+            ("identity", "var y:Base;var y=twice(x,d=>d);"),
+            ("primitive", "var y:number;var y=single(x,d=>x);"),
+            ("valid", "var y:Derived;var y=twice(x,d=>x);"),
+            ("subtype", "var y=single(x,d=>d);var y=twice(x,d=>x);"),
+        ]
+    },
+    **{
         f"augmentation_import_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"module":"commonjs","target":"es2015"},"files":["main.ts"]}',

@@ -29138,6 +29138,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                Span { start: checker.parameters[parameter_start].type_start, end: checker.parameters[parameter_start].type_end }) == 0 {
             rejected_argument = check_template_key_constraint(checker, source, path, owner, arrow_generic, argument.left, argument.token.start);
         }
+        if report && !rejected_argument && index == 1 && call.alternate == 2 &&
+           (local_generic || local_overload) && checker.diagnostics.text.len == before_arguments &&
+           expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Arrow {
+            let _, failed = fixed_identity_call(checker, source, path, owner, call, true);
+            rejected_argument = failed;
+        }
         if report && !rejected_argument && local_signature && !local_overload && !call.construct && !call.spread_arguments &&
            call.type_arguments == 0 && call.alternate >= minimum_arguments && call.alternate <= parameter_count &&
            context.start < context.end && checker.diagnostics.text.len == before_arguments {
@@ -75561,6 +75567,36 @@ fn check_redeclared_variable_type(checker: Checker&, source: const u8[:], path: 
     let after, label_after = declared_variable_primitive(checker, source, index);
     let initial = if checker.declarations[first].binding_leaf { -1 } else { checker.declarations[first].initializer };
     let current = if checker.declarations[index].binding_leaf { -1 } else { checker.declarations[index].initializer };
+    if current >= 0 && checker.declarations[index].type_start == checker.declarations[index].type_end &&
+       checker.expressions[ungroup(checker.expressions, current)].kind == ExpressionKind.Call {
+        let result, _ = fixed_identity_call(checker, source, path, index,
+                                            checker.expressions[ungroup(checker.expressions, current)], false);
+        if result >= 0 {
+            let prior = redeclared_type_view(checker, first).syntax;
+            var previous = -1;
+            if signature_atom(checker, prior) && annotated_record(checker, source, first, prior.start, prior.end).interface_index >= 0 {
+                previous = prior.start;
+            } else if prior.start == prior.end && initial >= 0 {
+                let inferred, _ = fixed_identity_call(checker, source, path, first,
+                                                      checker.expressions[ungroup(checker.expressions, initial)], false);
+                previous = inferred;
+            }
+            let right = checker.type_members[result].token;
+            if previous >= 0 {
+                let left = checker.type_members[previous].token;
+                if !spells(source, left, source[right.start..right.end]) {
+                    report_redeclared_variable_type(checker, source, path, token, name, before, after,
+                                                    source[left.start..left.end], source[right.start..right.end]);
+                }
+                return;
+            }
+            if before != TYPE_UNKNOWN {
+                report_redeclared_variable_type(checker, source, path, token, name, before, after,
+                                                label_before, source[right.start..right.end]);
+                return;
+            }
+        }
+    }
     if current >= 0 && checker.declarations[index].type_start == checker.declarations[index].type_end &&
        checker.declarations[first].type_start < checker.declarations[first].type_end &&
        (before != TYPE_UNKNOWN || label_before == "unknown") {

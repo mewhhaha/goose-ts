@@ -4043,6 +4043,81 @@ fn check_conditional_signature(checker: Checker&, source: const u8[:], path: con
     return true;
 }
 
+// A context-sensitive (p: T) => T argument fixes T from the preceding
+// input. Retrying overloads can widen it to the returned base interface
+// only when the callback parameter is bivariant.
+fn fixed_identity_call(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                       call: const Expression&, report: bool) -> i64, bool {
+    if owner < 0 || call.kind != ExpressionKind.Call || call.construct || call.optional ||
+       call.type_arguments != 0 || call.spread_arguments || call.alternate != 2 { return -1, false; }
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    let arrow .= expressions[pipeline_argument(expressions, call, 1)];
+    if arrow.kind != ExpressionKind.Arrow || arrow.body >= 0 ||
+       expressions[call.left].kind != ExpressionKind.Leaf { return -1, false; }
+    let target = module_value_reference(checker, source, expressions, owner, call.left);
+    if target < 0 { return -1, false; }
+    let first = checker.values[target].first_overload;
+    let overloaded = first >= 0;
+    let start = if overloaded { first } else { target };
+    let name = checker.declarations[target].name;
+    for index in start..target + 1 {
+        let fn_decl .= checker.declarations[index];
+        if !fn_decl.function_declaration || !fn_decl.ambient || fn_decl.generic_count != 1 ||
+           fn_decl.generic_start + 1 != fn_decl.generic_end || !spells(source, fn_decl.name, source[name.start..name.end]) ||
+           fn_decl.parameter_start + 2 != fn_decl.parameter_end { return -1, false; }
+        let generics = Span { start: fn_decl.generic_start, end: fn_decl.generic_end };
+        let input .= checker.parameters[fn_decl.parameter_start];
+        let callback .= checker.parameters[fn_decl.parameter_start + 1];
+        let signature = callable_annotation(checker, source, callback.type_start, callback.type_end);
+        if input.optional || input.rest || callback.optional || callback.rest ||
+           type_parameter_index(source, nodes, generics, Span { start: input.type_start, end: input.type_end }) != 0 ||
+           type_parameter_index(source, nodes, generics, Span { start: fn_decl.type_start, end: fn_decl.type_end }) != 0 ||
+           contextual_arrow_input(checker, source, generics, signature, arrow) != 0 ||
+           type_parameter_index(source, nodes, generics, signature.returns) != 0 { return -1, false; }
+    }
+    let actual = pipeline_argument(expressions, call, 0);
+    let a, b, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, actual);
+    if !signature_atom(checker, Span { start: a, end: b }) { return -1, false; }
+    var wanted = annotated_record(checker, source, owner, a, b);
+    if wanted.interface_index < 0 || wanted.parameters.start < wanted.parameters.end { return -1, false; }
+    let body = inferred_arrow_return(checker, arrow);
+    if body < 0 { return -1, false; }
+    let value = ungroup(expressions, body);
+    let result .= expressions[value];
+    let p = expressions[arrow.right].token;
+    var returned = Span { start: 0, end: 0 };
+    if result.kind == ExpressionKind.Leaf && result.token.kind == TokenKind.Identifier {
+        if spells(source, result.token, source[p.start..p.end]) { return a, false; }
+        let x, y, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, value);
+        returned = Span { start: x, end: y };
+    } else if result.kind == ExpressionKind.Call && !result.optional && !result.construct &&
+              result.alternate == 0 && result.type_arguments == 0 {
+        let method .= expressions[result.left];
+        if method.kind != ExpressionKind.Property || method.optional || expressions[method.left].kind != ExpressionKind.Leaf ||
+           !spells(source, expressions[method.left].token, source[p.start..p.end]) { return -1, false; }
+        let field = single_interface_method(checker, source, wanted.fields, source[method.token.start..method.token.end]);
+        let signature = callable_annotation(checker, source, field.start, field.end);
+        if signature.generic_count != 0 || signature.parameters.start != signature.parameters.end { return -1, false; }
+        returned = signature.returns;
+    }
+    if !signature_atom(checker, returned) { return -1, false; }
+    let supplied = annotated_record(checker, source, owner, returned.start, returned.end);
+    if supplied.interface_index < 0 || supplied.parameters.start < supplied.parameters.end { return -1, false; }
+    if supplied.interface_index == wanted.interface_index { return a, false; }
+    let parent = wanted.fields.start;
+    let fields = interface_heritage_end(nodes, parent, wanted.fields.end);
+    if fields != parent + 1 || nodes[parent].kind != TypeSyntaxKind.Name ||
+       local_record_declaration(checker, source, Span { start: parent, end: fields }, wanted.interface_index) !=
+       supplied.interface_index { return -1, false; }
+    wanted.fields.start = fields;
+    let widen = overloaded && !checker.strict_function_types;
+    if !check_missing_record_fields(checker, source, path, supplied, wanted, expression_start(expressions, value),
+                                    Span { start: 0, end: 0 }, false, overloaded, report && !widen) { return -1, false; }
+    if widen { return returned.start, false; }
+    return a, report;
+}
+
 struct ContextualPair {
     callback: i64 = -1,
     parameters: i64 = -1,
