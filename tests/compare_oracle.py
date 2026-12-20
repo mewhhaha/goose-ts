@@ -10658,6 +10658,35 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"index_comparison_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "class A {x!:string} class B extends A {y!:number} class C {z!:string}\n"
+                           f"declare const a:{{{left}}}; declare const b:{{{right}}};\n{code}\n",
+            },
+        )
+        for name, left, right, code in [
+            ("strings", "[k:string]:string", "[i:string]:number", "a < b; b >= a;"),
+            ("numbers", "[n:number]:number", "[x:number]:boolean", "a == b; b !== a;"),
+            ("mixed", "[k:string]:number", "[i:number]:string", "b > a; a != b;"),
+            ("classes", "[n:number]:A", "[i:number]:C", "a <= b; b === a;"),
+            ("inherited", "[k:string]:B", "[i:string]:C", "b < a; a !== b;"),
+            ("readonly", "readonly [k:string]:string", "[i:string]:boolean", "a >= b; b == a;"),
+            ("nullable", "[k:string]:string", "[i:string]:undefined", "b < a; b !== a;"),
+            ("same", "[k:string]:number", "[i:number]:number", "a < b; b === a;"),
+            ("subtype", "[k:number]:B", "[i:string]:A", "a > b; b != a;"),
+            ("overlap", "[k:string]:string|number", "[i:string]:number|boolean", "b < a; a === b;"),
+            ("unknown", "[k:string]:unknown", "[i:string]:number", "a > b; b == a;"),
+            ("any", "[k:string]:any", "[i:number]:C", "a < b; a !== b;"),
+            ("parameters", "[k:string]:number", "[i:string]:string",
+             "function f(x:{[n:string]:number},y:{[s:string]:string}){return x === y;}"),
+            ("aliases", "[k:string]:number", "[i:string]:boolean",
+             "type X={[k:string]:number};type Y={[s:string]:boolean};function f(x:X,y:Y){return x < y;}"),
+            ("interfaces", "[k:string]:number", "[i:string]:string",
+             "interface X{[n:number]:A} interface Y{[n:number]:C} function f(x:X,y:Y){return x != y;}"),
+        ]
+    },
+    **{
         f"instance_comparison_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

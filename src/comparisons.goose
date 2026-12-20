@@ -767,6 +767,10 @@ fn comparison_instance(checker: Checker&, source: const u8[:], owner: i64, index
     if !uses_declared_operand_type(checker, slot, index) { return -1; }
     var annotation = Span { start: 0, end: 0 };
     let origin, _ = class_instance_origin(checker, source, expressions, owner, index, annotation);
+    return comparison_class(checker, source, origin, annotation);
+}
+
+fn comparison_class(checker: Checker&, source: const u8[:], origin: i64, annotation: Span) -> i64 {
     if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len { return -1; }
     let instance .= checker.all_declarations[origin];
     if !instance.class_declaration || instance.generic_count != 0 || instance.namespace_owner >= 0 ||
@@ -794,6 +798,11 @@ fn compare_class_instances(checker: Checker&, source: const u8[:], path: const u
        !incompatible_instance(checker, source, b, a) { return false; }
     let left = object_member_name(source, checker.all_declarations[a].name);
     let right = object_member_name(source, checker.all_declarations[b].name);
+    return report_object_comparison(checker, source, path, expression, equality, left, right);
+}
+
+fn report_object_comparison(checker: Checker&, source: const u8[:], path: const u8[:], expression: const Expression&,
+                            equality: bool, left: const u8[:], right: const u8[:]) -> bool {
     seek_diagnostic(checker, source, expression_start(checker.expressions, expression.left));
     if equality {
         report_disjoint_comparison(checker.diagnostics, path, checker.position, left, right);
@@ -803,6 +812,59 @@ fn compare_class_instances(checker: Checker&, source: const u8[:], path: const u
     }
     checker.failed = true;
     return true;
+}
+
+// Numeric properties are covered by a string index as well. Compare the
+// values on those shared keys, preserving the operand's declared spelling.
+fn comparison_index_value(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> i64, u8, Span {
+    let empty = Span { start: 0, end: 0 };
+    let index = ungroup(checker.expressions, input);
+    let operand .= checker.expressions[index];
+    if operand.kind != ExpressionKind.Leaf || operand.token.kind != TokenKind.Identifier { return -1, TYPE_UNKNOWN, empty; }
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, index);
+    if !uses_declared_operand_type(checker, slot, index) { return -1, TYPE_UNKNOWN, empty; }
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, index);
+    if start < 0 || start >= end { return -1, TYPE_UNKNOWN, empty; }
+    let span = contextual_type_span(checker, source, start, end);
+    if span.start < 0 || span.start >= span.end { return -1, TYPE_UNKNOWN, empty; }
+    let value, key = assignment_index_value(checker, source, span);
+    if key != TYPE_STRING && key != TYPE_NUMBER { return -1, TYPE_UNKNOWN, empty; }
+    return value, key, Span { start: start, end: end };
+}
+
+fn append_index_operand(checker: Checker&, source: const u8[:], span: Span, key: u8, display: Diagnostics&) -> bool {
+    if checker.type_members[span.start].kind == TypeSyntaxKind.Object {
+        return append_index_target(checker, source, checker.type_members[span.start + 1], key, display);
+    }
+    return append_signature_atom(checker, source, span, display);
+}
+
+fn compare_indexed_objects(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           expression: const Expression&, equality: bool) -> bool {
+    if owner < 0 { return false; }
+    let a, a_key, lhs = comparison_index_value(checker, source, owner, expression.left);
+    if a < 0 { return false; }
+    let b, b_key, rhs = comparison_index_value(checker, source, owner, expression.right);
+    if b < 0 || a == b { return false; }
+    let x = primitive_type(source, checker.type_members[a].token);
+    let y = primitive_type(source, checker.type_members[b].token);
+    if x == TYPE_UNKNOWN && y == TYPE_UNKNOWN {
+        let first, _ = class_annotation_origin(checker, source, a, a + 1);
+        let second, _ = class_annotation_origin(checker, source, b, b + 1);
+        if first == second || comparison_class(checker, source, first, Span { start: a, end: a + 1 }) < 0 ||
+           comparison_class(checker, source, second, Span { start: b, end: b + 1 }) < 0 ||
+           !incompatible_instance(checker, source, first, second) ||
+           !incompatible_instance(checker, source, second, first) { return false; }
+    } else {
+        let allowed = TYPE_NUMBER | TYPE_BOOLEAN | TYPE_STRING | TYPE_BIGINT |
+                      (if checker.strict_null_checks { TYPE_NULLISH } else { TYPE_UNKNOWN });
+        if x == TYPE_UNKNOWN || y == TYPE_UNKNOWN || x == y || ((x | y) & ~allowed) != 0 { return false; }
+    }
+    var left = Diagnostics {};
+    var right = Diagnostics {};
+    if !append_index_operand(checker, source, lhs, a_key, left) ||
+       !append_index_operand(checker, source, rhs, b_key, right) { return false; }
+    return report_object_comparison(checker, source, path, expression, equality, left.text, right.text);
 }
 
 fn compare_relational_values(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -818,7 +880,8 @@ fn compare_relational_values(checker: Checker&, source: const u8[:], path: const
     let b = if right == TYPE_UNKNOWN { class_value_origin(checker, source, expressions, owner, rhs) } else { -1 };
     let limit = checker.declaration_base + checker.declarations.len;
     if a < 0 && b < 0 && left == TYPE_UNKNOWN && right == TYPE_UNKNOWN {
-        return compare_class_instances(checker, source, path, owner, expression, false);
+        return compare_class_instances(checker, source, path, owner, expression, false) ||
+               compare_indexed_objects(checker, source, path, owner, expression, false);
     }
     if (a >= 0 && (a < checker.declaration_base || a >= limit)) ||
        (b >= 0 && (b < checker.declaration_base || b >= limit)) { return false; }
@@ -910,6 +973,7 @@ fn check_equality_overlap(checker: Checker&, source: const u8[:], path: const u8
         return;
     }
     if left == TYPE_UNKNOWN && right == TYPE_UNKNOWN {
+        if compare_indexed_objects(checker, source, path, owner, expression, true) { return; }
         if checker.has_class_binding && !compare_class_instances(checker, source, path, owner, expression, true) {
             compare_class_values(checker, source, path, owner, expression);
         }
