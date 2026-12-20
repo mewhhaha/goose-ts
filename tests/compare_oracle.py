@@ -10658,6 +10658,25 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"super_method_argument_{scope}_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
+                "main.ts": (
+                    "class Base{" + prefix + "foo(x:{a:number}){}}\n"
+                    "class D extends Base{" + prefix + "foo(x:{a:number;b:number}){} "
+                    + prefix + "bar(){" + call + ";}}"
+                ),
+            },
+        )
+        for scope, prefix in [("instance", ""), ("static", "static ")]
+        for name, call in [
+            ("base", "super.foo({a:1})"), ("extra", "super.foo({a:1,b:2})"),
+            ("derived", "this.foo({a:1,b:2})"), ("missing", "super.foo({})"),
+            ("wrong", 'super.foo({a:"x"})'), ("arity", "super.foo()"),
+            ("element", 'super["foo"]({a:1,b:2})'), ("nested", "(()=>super.foo({a:1,b:2}))()"),
+        ]
+    },
+    **{
         f"constructor_override_{kind}_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"esnext","noImplicitOverride":true},"files":["main.ts"]}',

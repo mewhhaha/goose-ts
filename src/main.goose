@@ -25702,10 +25702,14 @@ fn local_method_target(checker: Checker&, source: const u8[:], expressions: cons
     if (symbol && name.len == 0) || name == "constructor" { return -1; }
     var origin = -1;
     var static = false;
-    if value.kind == ExpressionKind.Leaf && spells(source, value.token, "this") {
+    let base_call = value.kind == ExpressionKind.Leaf && spells(source, value.token, "super");
+    if base_call || (value.kind == ExpressionKind.Leaf && spells(source, value.token, "this")) {
         let parent, constructor = method_this_receiver(checker, source, expressions, owner);
         if parent < 0 { return -1; }
         origin = checker.declaration_base + parent;
+        // A derived override may accept a different shape. Start super lookup
+        // at the base while preserving the static or instance receiver.
+        if base_call { origin = direct_class_base(checker, origin, false); }
         static = constructor;
     } else {
         origin = class_value_origin(checker, source, expressions, owner, receiver);
