@@ -10658,6 +10658,30 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"shared_tag_intersection_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True,
+                                                "exactOptionalPropertyTypes": exact}, "files": ["main.ts"]}),
+                "main.ts": f"type Common={tags};type A=Common&{{{left}}};type B=Common&{{{right}}};\n"
+                           f"declare const a:A;declare let b:B;\n{code}\n",
+            },
+        )
+        for name, tags, left, right, code, exact in [
+            ("boolean", "{t:true}|{t:false}", "foo:1", "bar:1", "b=a;", False),
+            ("order", "{t:false}|{t:true}", "f:string", "g:number", "b=a;", False),
+            ("reverse", "{t:1}|{t:2}", "a:string", "b:number", "const out:A=b;", False),
+            ("argument", "{t:1}|{t:2}", "f:number", "g:number", "declare function f(v:B):void;f(a);", False),
+            ("strings", '{t:"a"}|{t:"b"}', "x:boolean", 'y:"yes"', "const out:B=a;", False),
+            ("three", "{t:0}|{t:1}|{t:2}", "f:string", "g:string", "b=a;", False),
+            ("optional", "{t:1}|{t:2}", "f?:boolean", "g:number", "b=a;", False),
+            ("exact", "{t:1}|{t:2}", "f?:boolean", "g:number", "b=a;", True),
+            ("same", "{t:true}|{t:false}", "f:string", "f:string", "b=a;", False),
+            ("widen", "{t:0}|{t:1}", "f:1", "f:number", "b=a;", False),
+            ("extra", "{t:1}|{t:2}", "f:1;g:2", "g:2", "b=a;", False),
+            ("optional_target", "{t:1}|{t:2}", "x:number", "y?:number", "b=a;", False),
+        ]
+    },
+    **{
         f"conditional_arrow_union_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),

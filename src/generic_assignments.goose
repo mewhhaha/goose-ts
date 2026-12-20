@@ -1941,6 +1941,71 @@ fn check_intersection_tag(checker: Checker&, source: const u8[:], path: const u8
     return true;
 }
 
+// For TagUnion & Extra, a missing field of Extra fails in every branch.
+// The first source tag selects the matching target branch for the detail.
+fn tagged_intersection_part(checker: Checker&, source: const u8[:], syntax: Span) -> Span, Span {
+    let empty = Span { start: 0, end: 0 };
+    let nodes = checker.type_members;
+    let at = syntax.start + 1;
+    if at >= syntax.end || !signature_atom(checker, Span { start: syntax.start, end: at }) ||
+       !nodes[at].intersection || nodes[at].kind != TypeSyntaxKind.Object ||
+       nodes[at].base_end != syntax.end || nodes[at].end != syntax.end { return empty, empty; }
+    let fields = Span { start: at + 1, end: syntax.end };
+    if !single_record_field(checker, AssignmentRecord { fields: fields }) ||
+       !signature_atom(checker, Span { start: fields.start + 1, end: fields.end }) ||
+       annotation_member_type(source, nodes[fields.start + 1].token) == TYPE_UNKNOWN { return empty, empty; }
+    let tags = contextual_type_span(checker, source, syntax.start, at);
+    if tags.start >= tags.end || nodes[tags.start].end >= tags.end { return empty, empty; }
+    return tags, fields;
+}
+
+fn check_shared_tag_union(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                          annotation: Span, target: Span, value: i64, offset: i64, argument: bool) -> bool {
+    if owner < 0 || !signature_atom(checker, annotation) { return false; }
+    let nodes = checker.type_members;
+    let tags, required = tagged_intersection_part(checker, source, target);
+    if tags.start >= tags.end || nodes[required.start].optional { return false; }
+    let input = declared_comparison_operand(checker, source, owner, value);
+    if !signature_atom(checker, input) { return false; }
+    let origin = contextual_type_span(checker, source, input.start, input.end);
+    let variants, supplied = tagged_intersection_part(checker, source, origin);
+    if variants.start != tags.start || variants.end != tags.end { return false; }
+    let missing = nodes[required.start].token;
+    let name = object_member_name(source, missing);
+    if spells(source, nodes[supplied.start].token, name) || object_prototype_property(name) { return false; }
+    var i = tags.start;
+    while i < tags.end {
+        let part .= nodes[i];
+        if part.kind != TypeSyntaxKind.Object || part.intersection || part.end > tags.end || part.base_end != part.end ||
+           !single_record_field(checker, AssignmentRecord { fields: Span { start: i + 1, end: part.end } }) ||
+           nodes[i + 1].optional || !signature_atom(checker, Span { start: i + 2, end: part.end }) ||
+           !plain_discriminant_literal(source, nodes[i + 2].token) { return false; }
+        let tag = object_member_name(source, nodes[i + 1].token);
+        if !spells(source, nodes[tags.start + 1].token, tag) || tag == name ||
+           spells(source, nodes[supplied.start].token, tag) { return false; }
+        i = part.end;
+    }
+    let first = Span { start: tags.start + 1, end: nodes[tags.start].end };
+    var actual = Diagnostics {};
+    var expected = Diagnostics {};
+    if !append_jsx_object_annotation(checker, source, checker.declarations, first, actual, 8) { return false; }
+    actual.text.append(" & ");
+    expected.text.append(actual.text);
+    let prefix = expected.text.len;
+    if !append_jsx_object_annotation(checker, source, checker.declarations, supplied, actual, 8) ||
+       !append_jsx_object_annotation(checker, source, checker.declarations, required, expected, 8) { return false; }
+    let alias = object_member_name(source, nodes[annotation.start].token);
+    report_assignment_difference(checker, source, path, offset, object_member_name(source, nodes[input.start].token), alias, argument);
+    append_assignment_detail(checker.diagnostics, actual.text, alias);
+    checker.diagnostics.text.append("  ");
+    append_assignment_detail(checker.diagnostics, actual.text, expected.text);
+    checker.diagnostics.text.append("    ");
+    let key = [Span { start: missing.start, end: missing.end }];
+    report_missing_required_properties(checker.diagnostics, path, checker.position, actual.text, expected.text[prefix..],
+                                       source, key[..], 0, true);
+    return true;
+}
+
 // An intersection requires every constituent. Report the first failing
 // record under the complete target, keeping an alias in the outer message.
 fn check_intersection_fields(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -1948,6 +2013,7 @@ fn check_intersection_fields(checker: Checker&, source: const u8[:], path: const
     let members = checker.type_members;
     let span = contextual_type_span(checker, source, annotation.start, annotation.end);
     if span.start >= span.end || members[span.start].end >= span.end { return false; }
+    if check_shared_tag_union(checker, source, path, owner, annotation, span, value, offset, argument) { return true; }
     if span.start == annotation.start && span.end == annotation.end &&
        check_intersection_tag(checker, source, path, owner, span, value, offset, argument) { return true; }
     var conflict = -1;
