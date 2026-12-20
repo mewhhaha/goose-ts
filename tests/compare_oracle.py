@@ -10658,6 +10658,27 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"nested_record_assignment_{kind}_{depth}_{result}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
+                "main.ts": (
+                    'class A{g="text"} class B{g=' + value + '}\n'
+                    'let x=' + '{a:' * depth + left + '}' * depth + ';'
+                    'let y=' + '{a:' * depth + right + '}' * depth + ';\nx=y;'
+                ),
+            },
+        )
+        for result, value in [("valid", '"abc"'), ("invalid", "123")]
+        for depth in (0, 5)
+        for kind, left, right in [
+            ("method", '{f(){return {g:"text"};}}', '{f(){return {g:' + value + '};}}'),
+            ("constructor", '{f:A}', '{f:B}'),
+            ("object", '{f:{g:"text"}}', '{f:{g:' + value + '}}'),
+            ("arrow", '{f:()=>({g:"text"})}', '{f:()=>({g:' + value + '})}'),
+            ("primitive", '{f(){return "text";}}', '{f(){return ' + value + ';}}'),
+        ]
+    },
+    **{
         f"generator_iterable_result_{kind}_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":' + strict + '},"files":["main.ts"]}',

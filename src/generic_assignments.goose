@@ -1780,6 +1780,112 @@ fn nested_assignment_fields(checker: Checker&, source: const u8[:], parent: i64,
     return inner.fields;
 }
 
+// Follow one unambiguous property path on an inferred object. Keep the
+// displayed type and the path together, including calls and constructions.
+fn literal_assignment_path(checker: Checker&, source: const u8[:], owner: i64, first: i64,
+                           display: Diagnostics&, path: Diagnostics&) -> u8, bool {
+    let expressions = checker.expressions;
+    var field = first;
+    var depth = 0;
+    var returned = false;
+    var types = TYPE_UNKNOWN;
+    while field >= 0 {
+        let property .= expressions[field];
+        if property.right >= 0 || property.alternate >= 0 || property.left < 0 ||
+           property.token.kind != TokenKind.Identifier { return TYPE_UNKNOWN, false; }
+        display.text.append("{ ");
+        append_token(source, property.token, display.text);
+        if depth > 0 { path.text.push('.'); }
+        append_token(source, property.token, path.text);
+        depth += 1;
+        var index = ungroup(expressions, property.left);
+        let value .= expressions[index];
+        if value.kind == ExpressionKind.ObjectMethod || value.kind == ExpressionKind.Arrow {
+            if depth == 1 { returned = true; }
+            if value.kind == ExpressionKind.ObjectMethod {
+                let method .= checker.local_classes[value.alternate];
+                if method.method_body < 0 || method.async_function || method.generator || method.accessor != 0 ||
+                   method.parameter_start != method.parameter_end || method.generic_count != 0 ||
+                   method.type_start != method.type_end { return TYPE_UNKNOWN, false; }
+                index = sole_return_expression(checker, expressions[method.method_body]);
+                display.text.append("(): ");
+            } else {
+                if value.right >= 0 || value.async_function || value.generator || value.generic_start != value.generic_end ||
+                   value.type_start != value.type_end { return TYPE_UNKNOWN, false; }
+                index = sole_return_expression(checker, value);
+                display.text.append(": () => ");
+            }
+            if index < 0 { return TYPE_UNKNOWN, false; }
+            index = ungroup(expressions, index);
+            path.text.append("()");
+        } else { display.text.append(": "); }
+        let child .= expressions[index];
+        if child.kind == ExpressionKind.Object {
+            field = child.left;
+            continue;
+        }
+        if child.kind != ExpressionKind.Leaf { return TYPE_UNKNOWN, false; }
+        types = literal_type(source, child.token);
+        if types != TYPE_UNKNOWN {
+            if depth == 1 && !returned { return TYPE_UNKNOWN, false; }
+            append_type(display, types);
+        } else {
+            let binding = module_value_reference(checker, source, expressions, owner, index);
+            if binding < 0 { return TYPE_UNKNOWN, false; }
+            let class .= checker.declarations[binding];
+            if !class.class_declaration || class.class_member_count != 1 || class.initializer >= 0 ||
+               class.generic_count != 0 { return TYPE_UNKNOWN, false; }
+            let member .= checker.declarations[binding + 1];
+            if member.static_member || member.function_declaration || member.computed_key >= 0 ||
+               member.type_start != member.type_end || member.initializer < 0 ||
+               member.name.kind != TokenKind.Identifier { return TYPE_UNKNOWN, false; }
+            let access, readonly = member_modifiers(source, member.statement_start, member.name.start);
+            if access != 0 || readonly { return TYPE_UNKNOWN, false; }
+            let initial .= expressions[ungroup(expressions, member.initializer)];
+            if initial.kind != ExpressionKind.Leaf { return TYPE_UNKNOWN, false; }
+            types = literal_type(source, initial.token);
+            display.text.append("typeof ");
+            append_token(source, class.name, display.text);
+            var constructed = Diagnostics {};
+            constructed.text.append("(new ");
+            constructed.text.append(path.text);
+            constructed.text.append("()).");
+            append_token(source, member.name, constructed.text);
+            path.text.clear();
+            path.text.append(constructed.text);
+            if depth == 1 { returned = true; }
+        }
+        break;
+    }
+    if types != TYPE_STRING && types != TYPE_NUMBER && types != TYPE_BOOLEAN && types != TYPE_BIGINT {
+        return TYPE_UNKNOWN, false;
+    }
+    for level in depth { display.text.append("; }"); }
+    return types, returned;
+}
+
+fn check_literal_assignment_path(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                 supplied: i64, wanted: i64, offset: i64) -> bool {
+    var actual = Diagnostics {};
+    var expected = Diagnostics {};
+    var from = Diagnostics {};
+    var to = Diagnostics {};
+    let a, returned = literal_assignment_path(checker, source, owner, supplied, actual, from);
+    if a == TYPE_UNKNOWN { return false; }
+    let b, target_return = literal_assignment_path(checker, source, owner, wanted, expected, to);
+    if b == TYPE_UNKNOWN || a == b || from.text != to.text || returned != target_return { return false; }
+    report_assignment_difference(checker, source, path, offset, actual.text, expected.text, false);
+    let message = checker.diagnostics;
+    message.text.append(if returned { "  The types returned by '" } else { "  The types of '" });
+    message.text.append(from.text);
+    message.text.append("' are incompatible between these types.\n    Type '");
+    append_type(message, a);
+    message.text.append("' is not assignable to type '");
+    append_type(message, b);
+    message.text.append("'.\n");
+    return true;
+}
+
 fn nested_assignment_difference(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
                                 supplied: AssignmentRecord, wanted: AssignmentRecord, key: const u8[:], field: i64) -> bool {
     if supplied.interface_index < 0 || wanted.interface_index < 0 || supplied.interface_index == wanted.interface_index ||
@@ -2392,6 +2498,8 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
             }
         }
     }
+    if !argument && owner >= 0 && wanted.literal >= 0 && supplied.literal >= 0 && !supplied.contextual_literal &&
+       check_literal_assignment_path(checker, source, path, owner, supplied.literal, wanted.literal, offset) { return true; }
     // A local augmentation describes only the additional library members.
     let indexed = !argument && (supplied.interface_index < 0 ||
         !standard_type(checker.libraries, object_member_name(source, checker.declarations[supplied.interface_index].name)));
