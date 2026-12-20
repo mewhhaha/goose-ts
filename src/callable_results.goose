@@ -386,6 +386,108 @@ fn append_input_constraint(checker: Checker&, source: const u8[:], parameter: i6
     return true;
 }
 
+// The callback consumes its input and is itself consumed by the outer
+// function. Compare the input covariantly, even for an optional callback.
+fn append_callback_input(checker: Checker&, source: const u8[:], item: const Expression&,
+                         generic: Token, display: Diagnostics&) -> i64, u8 {
+    if item.rest || item.binding >= 0 || item.default_value >= 0 || item.left >= item.alternate ||
+       spells(source, item.token, "this") { return -1, TYPE_UNKNOWN; }
+    let cb = callable_annotation(checker, source, item.left, item.alternate);
+    let nodes = checker.type_members;
+    let index = cb.parameters.start;
+    if cb.generic_count != 0 || index + 1 >= cb.parameters.end || nodes[index].end != cb.parameters.end ||
+       nodes[index].rest || nodes[index].optional || spells(source, nodes[index].token, "this") ||
+       !signature_atom(checker, cb.returns) ||
+       !spells(source, nodes[cb.returns.start].token, source[generic.start..generic.end]) { return -1, TYPE_UNKNOWN; }
+    append_token(source, item.token, display.text);
+    display.text.append(if item.optional { "?: (" } else { ": (" });
+    append_token(source, nodes[index].token, display.text);
+    display.text.append(": ");
+    var types = TYPE_UNKNOWN;
+    for at in index + 1..cb.parameters.end {
+        let part .= nodes[at];
+        if part.intersection || !signature_atom(checker, Span { start: at, end: at + 1 }) { return -1, TYPE_UNKNOWN; }
+        let primitive = primitive_type(source, part.token);
+        if primitive == TYPE_UNKNOWN {
+            if cb.parameters.end != index + 2 || (!spells(source, part.token, "any") &&
+               !spells(source, part.token, "unknown")) { return -1, TYPE_UNKNOWN; }
+            append_token(source, part.token, display.text);
+        } else if (primitive & (TYPE_VOID | TYPE_NULLISH | TYPE_NEVER)) != 0 { return -1, TYPE_UNKNOWN; }
+        types |= primitive;
+    }
+    if types != TYPE_UNKNOWN { append_type(display, types); }
+    display.text.append(") => ");
+    append_token(source, generic, display.text);
+    return index, types;
+}
+
+fn append_callback_result(checker: Checker&, source: const u8[:], arrow: const Expression&,
+                          generic: Token, display: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    let at = arrow.type_start;
+    if at >= arrow.type_end { return false; }
+    display.text.append(") => ");
+    if at + 2 == arrow.type_end && nodes[at].kind == TypeSyntaxKind.Generic &&
+       nodes[at].base_end == arrow.type_end && !nodes[at].keyof &&
+       spells(source, nodes[at + 1].token, source[generic.start..generic.end]) {
+        append_token(source, nodes[at].token, display.text);
+        display.text.push('<');
+        append_token(source, generic, display.text);
+        display.text.push('>');
+        return true;
+    }
+    return append_signature_atom(checker, source, Span { start: at, end: arrow.type_end }, display);
+}
+
+fn check_callback_inputs(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                         target: const Expression&, supplied: const Expression&) -> bool {
+    let nodes = checker.type_members;
+    if target.generic_start + 1 != target.generic_end || supplied.generic_start + 1 != supplied.generic_end ||
+       target.right < 0 || supplied.right < 0 { return false; }
+    let generic = nodes[target.generic_start].token;
+    let name = source[generic.start..generic.end];
+    if !spells(source, nodes[supplied.generic_start].token, name) { return false; }
+    var expected = Diagnostics {};
+    var actual = Diagnostics {};
+    if !append_signature_generics(checker, source, Span { start: target.generic_start, end: target.generic_end }, expected) ||
+       !append_signature_generics(checker, source, Span { start: supplied.generic_start, end: supplied.generic_end }, actual) {
+        return false;
+    }
+    var x = target.right;
+    var y = supplied.right;
+    var detail = Diagnostics {};
+    while x >= 0 && y >= 0 {
+        let a .= checker.expressions[x];
+        let b .= checker.expressions[y];
+        if a.optional != b.optional { return false; }
+        expected.text.append(if x == target.right { "(" } else { ", " });
+        actual.text.append(if y == supplied.right { "(" } else { ", " });
+        let i, to = append_callback_input(checker, source, a, generic, expected);
+        let j, from = append_callback_input(checker, source, b, generic, actual);
+        if i < 0 || j < 0 { return false; }
+        if detail.text.len == 0 && to != TYPE_UNKNOWN &&
+           (if from == TYPE_UNKNOWN { spells(source, nodes[j + 1].token, "unknown") } else { !assignable(from, to) }) {
+            append_parameter_conflict(source, b.token, a.token, detail);
+            detail.text.append("  ");
+            append_parameter_conflict(source, nodes[i].token, nodes[j].token, detail);
+            detail.text.append("      Type '");
+            if from == TYPE_UNKNOWN { detail.text.append("unknown"); } else { append_type(detail, from); }
+            detail.text.append("' is not assignable to type '");
+            append_type(detail, to);
+            detail.text.append("'.\n");
+            if from != TYPE_UNKNOWN { append_union_mismatch(detail, from, to, false, "", "      "); }
+        }
+        x = a.right;
+        y = b.right;
+    }
+    if x >= 0 || y >= 0 || detail.text.len == 0 { return false; }
+    if !append_callback_result(checker, source, target, generic, expected) ||
+       !append_callback_result(checker, source, supplied, generic, actual) { return false; }
+    report_assignment_difference(checker, source, path, offset, actual.text, expected.text, false);
+    checker.diagnostics.text.append(detail.text);
+    return true;
+}
+
 fn check_generic_function_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                 target: i64, value: i64) -> bool {
     let expressions = checker.expressions;
@@ -394,7 +496,9 @@ fn check_generic_function_write(checker: Checker&, source: const u8[:], path: co
     let rhs = generic_function_initializer(checker, source, owner, value);
     if rhs < 0 || lhs == rhs { return false; }
     let left, right, x, y = constrained_input(checker, source, expressions[lhs], expressions[rhs]);
-    if left < 0 { return false; }
+    if left < 0 {
+        return check_callback_inputs(checker, source, path, expressions[target].token.start, expressions[lhs], expressions[rhs]);
+    }
     let nodes = checker.type_members;
     var from = Diagnostics {};
     var to = Diagnostics {};

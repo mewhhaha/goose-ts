@@ -10658,6 +10658,22 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"optional_callback_assignment_{kind}_{input_name}_{mode}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":' + strict + '},"files":["main.ts"]}',
+                "main.ts": (
+                    "var a=function f<U>(cb" + marker + ":(x:string)=>U,err?:(s:any)=>U):Promise<U>{throw 0;};\n"
+                    "var b=function f<U>(notify" + marker + ":(y:" + value + ")=>U,err?:(s:any)=>U):Promise<U>{throw 0;};\n"
+                    "a=b;"
+                ),
+            },
+        )
+        for kind, marker in [("optional", "?"), ("required", "")]
+        for input_name, value in [("same", "string"), ("number", "number"), ("union", "string|number"),
+                                  ("unknown", "unknown"), ("any", "any")]
+        for mode, strict in [("strict", "true"), ("loose", "false")]
+    },
+    **{
         f"nested_record_assignment_{kind}_{depth}_{result}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
