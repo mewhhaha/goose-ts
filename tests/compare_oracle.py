@@ -10657,6 +10657,40 @@ batch(new Sized(), new Sized());
             ("unguarded", 'type A={[k:string]:typeof x};const y:A={k:1};'),
         ]
     },
+    "qualified_record_declaration_order": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
+            "main.ts": 'namespace Z{export type K={tag:"z"}} namespace A{export type K={tag:"a"}}\n'
+                       'let x={tag:"a"}; const y:A.K|Z.K=x;\n',
+        },
+    ),
+    **{
+        f"qualified_record_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": f"namespace A{{export type K={{tag:{left}}}}} namespace B{{export type {alias}={{tag:{right}}}}}\n"
+                           f"const x={source}; const y:{target}=x;\n",
+            },
+        )
+        for name, left, right, alias, source, target in [
+            ("union", '"a"', '"b"', "K", '{tag:"a"}', "A.K|B.K"),
+            ("reverse", '"a"', '"b"', "K", '{tag:"other"}', "B.K|A.K"),
+            ("tuple", '"a"', '"b"', "K", '[{tag:"a"},{tag:"b"}]', "[A.K,B.K]"),
+            ("tuple_reverse", '"a"', '"b"', "K", '[{tag:"a"}]', "[B.K,A.K]"),
+            ("unique", '"a"', '"b"', "D", '{tag:"a"}', "A.K|B.D"),
+            ("unique_tuple", '"a"', '"b"', "D", '[{tag:"a"}]', "[A.K,B.D]"),
+            ("single", '"a"', '"b"', "K", '{tag:"a"}', "A.K"),
+            ("missing", '"a"', '"b"', "K", '[{tag:"a"}]', "A.K"),
+            ("duplicate", '"a"', '"b"', "K", '[{tag:"a"}]', "A.K|A.K"),
+            ("number", "1", "2", "K", "{tag:1}", "A.K|B.K"),
+            ("boolean", "true", "false", "K", "{tag:true}", "A.K|B.K"),
+            ("broad", "string", '"b"', "K", '{tag:"other"}', "A.K|B.K"),
+            ("frozen", '"a"', '"b"', "K", '{tag:"b"} as const', "A.K|B.K"),
+            ("frozen_miss", '"a"', '"b"', "K", '{tag:"c"} as const', "A.K|B.K"),
+            ("frozen_array", '"a"', '"b"', "K", '[{tag:"a"}] as const', "[B.K,A.K]"),
+            ("mixed", "string", "number", "K", "{tag:true}", "A.K|B.K"),
+        ]
+    },
     **{
         f"conditional_record_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {

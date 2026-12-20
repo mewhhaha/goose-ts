@@ -8049,6 +8049,11 @@ fn check_tuple_assignment(checker: Checker&, source: const u8[:], path: const u8
     var supplied = Diagnostics {};
     var target = Diagnostics {};
     if !append_assignment_tuple(checker, source, from, supplied) || !append_assignment_tuple(checker, source, to, target) { return false; }
+    return report_tuple_difference(checker, source, path, offset, supplied, target, detail, immutable, argument);
+}
+
+fn report_tuple_difference(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                           supplied: Diagnostics&, target: Diagnostics&, detail: Diagnostics&, immutable: bool, argument: bool) -> bool {
     seek_diagnostic(checker, source, offset);
     let message = checker.diagnostics;
     append_diagnostic_position(message, path, checker.position);
@@ -12155,9 +12160,173 @@ fn check_class_key_literal(checker: Checker&, source: const u8[:], path: const u
     return true;
 }
 
+// Recover the widened property of an inferred object or homogeneous array.
+// Const assertions instead preserve each readonly field and tuple position.
+fn inferred_record_source(checker: Checker&, source: const u8[:], initial: i64, display: Diagnostics&) -> Token, Token, bool, bool {
+    let expressions = checker.expressions;
+    let assertion .= expressions[ungroup(expressions, initial)];
+    let frozen = assertion.kind == ExpressionKind.ConstAssertion;
+    let index = ungroup(expressions, if frozen { assertion.left } else { initial });
+    let array = expressions[index].kind == ExpressionKind.Array;
+    var entry = if array { expressions[index].left } else { index };
+    let empty = Token { kind: TokenKind.End, start: 0, end: 0, line_break: false };
+    var key = empty;
+    var value = empty;
+    var count = 0;
+    if array && frozen { display.text.append("readonly ["); }
+    while entry >= 0 {
+        if array && (expressions[entry].left < 0 || spells(source, expressions[entry].token, "...")) { break; }
+        let object .= expressions[if array { ungroup(expressions, expressions[entry].left) } else { entry }];
+        if object.kind != ExpressionKind.Object || object.left < 0 { break; }
+        let field .= expressions[object.left];
+        if field.left < 0 || field.right >= 0 || field.alternate >= 0 || field.token.kind != TokenKind.Identifier { break; }
+        let item .= expressions[ungroup(expressions, field.left)];
+        let kind = literal_type(source, item.token);
+        if item.kind != ExpressionKind.Leaf || !plain_discriminant_literal(source, item.token) ||
+           (kind != TYPE_STRING && kind != TYPE_NUMBER && kind != TYPE_BOOLEAN) { break; }
+        let name = object_member_name(source, field.token);
+        if count > 0 && (!spells(source, key, name) || kind != literal_type(source, value)) { break; }
+        key = field.token;
+        value = item.token;
+        if frozen {
+            if count > 0 { display.text.append(", "); }
+            display.text.append("{ readonly ");
+            display.text.append(name);
+            display.text.append(": ");
+            if !assignment_literal_text(source, value, display) { break; }
+            display.text.append("; }");
+        } else if count == 0 { append_literal_record(display, name, primitive_name(kind)); }
+        count += 1;
+        entry = if array { expressions[entry].right } else { -1 };
+    }
+    if entry >= 0 || count == 0 { return empty, empty, false, false; }
+    if array { display.text.append(if frozen { "]" } else { "[]" }); }
+    return key, value, frozen, array;
+}
+
+fn check_qualified_record(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                          span: Span, value: i64, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let head .= nodes[span.start];
+    let tuple = head.kind == TypeSyntaxKind.Tuple;
+    if !tuple && head.kind != TypeSyntaxKind.Qualified { return false; }
+    if head.keyof || head.readonly_start >= 0 || (tuple && (head.base_end != span.end || head.end != span.end ||
+       spells(source, head.token, "readonly"))) { return false; }
+    if checker.expressions[ungroup(checker.expressions, value)].kind != ExpressionKind.Leaf { return false; }
+    var at = if tuple { span.start + 1 } else { span.start };
+    var parts = [-1, -1];
+    var count = 0;
+    while at < span.end {
+        if count == 2 { return false; }
+        let part .= nodes[at];
+        let start = if tuple { at + 1 } else { at };
+        if start + 2 != part.end || part.optional || part.rest || part.intersection ||
+           nodes[start].kind != TypeSyntaxKind.Qualified || nodes[start].end != part.end ||
+           nodes[start].base_end != part.end || nodes[start].arguments != 0 || nodes[start].keyof { return false; }
+        parts[count] = start;
+        count += 1;
+        at = part.end;
+    }
+    if count == 0 { return false; }
+    let input = ungroup(checker.expressions, value);
+    let initial = prior_variable_initializer(checker, source, checker.expressions, owner, input,
+                                             checker.expressions[input].token.start, true, false, false, true);
+    if initial < 0 { return false; }
+    var supplied = Diagnostics {};
+    let key, literal, frozen, array = inferred_record_source(checker, source, initial, supplied);
+    if key.end <= key.start || literal.end <= literal.start { return false; }
+    let name = object_member_name(source, key);
+    let kind = literal_type(source, literal);
+    // Disambiguate only the outer display. A nested property error describes
+    // one alias in isolation. Equal alias names retain declaration order
+    // in a union. Tuples always retain the written element order.
+    var collision = count == 2 && spells(source, nodes[parts[0]+1].token, object_member_name(source, nodes[parts[1]+1].token));
+    if count == 2 && !tuple {
+        var reverse = false;
+        if collision {
+            let left = local_record_declaration(checker, source, Span { start: parts[0], end: parts[0]+2 }, owner);
+            let right = local_record_declaration(checker, source, Span { start: parts[1], end: parts[1]+2 }, owner);
+            if left < 0 || right < 0 { return false; }
+            if left == right { count = 1; collision = false; }
+            reverse = left > right;
+        } else {
+            reverse = compare(object_member_name(source, nodes[parts[0]+1].token),
+                              object_member_name(source, nodes[parts[1]+1].token)) > 0;
+        }
+        if reverse {
+            let temp = parts[0];
+            parts[0] = parts[1];
+            parts[1] = temp;
+        }
+    }
+    var target = Diagnostics {};
+    var expected = Diagnostics {};
+    var booleans: u8 = 0;
+    var exact = false;
+    if tuple { target.text.append("["); }
+    for i in count {
+        let start = parts[i];
+        let record = annotated_record(checker, source, owner, start, start + 2);
+        let field = record.fields.start;
+        if field + 2 != record.fields.end || record.parameters.start < record.parameters.end ||
+           record.interface_index >= 0 || nodes[field].kind != TypeSyntaxKind.ObjectProperty ||
+           nodes[field].optional || nodes[field].object_accessor != 0 || !spells(source, nodes[field].token, name) ||
+           !signature_atom(checker, Span { start: field + 1, end: field + 2 }) { return false; }
+        if i > 0 { target.text.append(if tuple { ", " } else { " | " }); }
+        if collision {
+            append_token(source, nodes[start].token, target.text);
+            target.text.append(".");
+        }
+        append_token(source, nodes[start+1].token, target.text);
+        if array || tuple { continue; }
+        let token = nodes[field+1].token;
+        exact = plain_discriminant_literal(source, token);
+        if exact {
+            if frozen && literal_target_accepts(checker, source, Span { start: field+1, end: field+2 }, literal) { return false; }
+            if spells(source, token, "true") { booleans |= BOOLEAN_TRUE; }
+            if spells(source, token, "false") { booleans |= BOOLEAN_FALSE; }
+            if i + 1 == count && !assignment_literal_text(source, token, expected) { return false; }
+        } else {
+            let primitive = primitive_type(source, token);
+            if primitive == kind || (primitive != TYPE_STRING && primitive != TYPE_NUMBER && primitive != TYPE_BOOLEAN) { return false; }
+            if i + 1 == count { append_type(expected, primitive); }
+        }
+    }
+    if tuple {
+        target.text.append("]");
+        var detail = Diagnostics {};
+        if array && !frozen && !tuple_assignment_difference(checker, source, AssignmentTuple { unbounded: true },
+            tuple_shape(checker, source, span, -1, false), detail) { return false; }
+        return report_tuple_difference(checker, source, path, offset, supplied, target, detail, array && frozen, false);
+    }
+    if array {
+        if contains_sorted_name(ARRAY_MEMBERS, name) || object_prototype_property(name) ||
+           contains(checker.aliases, "Array") || contains(checker.aliases, "ReadonlyArray") { return false; }
+        if count == 1 {
+            seek_diagnostic(checker, source, offset);
+            let missing = [Span { start: key.start, end: key.end }];
+            report_missing_required_properties(checker.diagnostics, path, checker.position, supplied.text, target.text,
+                                               source, missing[..]);
+            checker.failed = true;
+        } else { report_assignment_difference(checker, source, path, offset, supplied.text, target.text, false); }
+        return true;
+    }
+    if kind == TYPE_BOOLEAN && booleans == BOOLEAN_BOTH { return false; }
+    var actual = Diagnostics {};
+    if exact && frozen {
+        if !assignment_literal_text(source, literal, actual) { return false; }
+    } else { append_type(actual, kind); }
+    report_assignment_difference(checker, source, path, offset, supplied.text, target.text, false);
+    if count > 1 { append_assignment_detail(checker.diagnostics, supplied.text, object_member_name(source, nodes[parts[count-1]+1].token)); }
+    append_assignment_property_detail(checker, name, actual.text, expected.text, if count > 1 { "  " } else { "" });
+    return true;
+}
+
 fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               first: i64, last: i64, value: i64, actual: u8, offset: i64, constant: bool = false) -> bool {
     if first < 0 || last <= first { return false; }
+    if checker.namespace_declarations.count > 0 && owner >= 0 && value >= 0 &&
+       check_qualified_record(checker, source, path, owner, Span { start: first, end: last }, value, offset) { return true; }
     if checker.has_class_binding && value >= 0 && first + 1 == last && checker.type_members[first].keyof &&
        checker.type_members[first].kind == TypeSyntaxKind.Name &&
        check_class_key_literal(checker, source, path, checker.type_members[first], value, offset) { return true; }
