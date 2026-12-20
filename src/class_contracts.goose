@@ -1809,6 +1809,107 @@ fn own_mixin_accessor_mask(source: const u8[:], members: const Declaration[:], k
     return mask;
 }
 
+// Resolve a single construct signature with a known set of instance members.
+// Inherited, merged and overloaded signatures need full overload resolution.
+fn constructor_instance_fields(checker: Checker&, source: const u8[:], at: i64) -> Span, Token, bool {
+    let nodes = checker.type_members;
+    let empty = Span { start: 0, end: 0 };
+    let item .= nodes[at];
+    if item.kind != TypeSyntaxKind.Name || item.end != at + 1 ||
+       multiple_named_interfaces(checker, object_member_name(source, item.token)) { return empty, item.token, false; }
+    let first, last = object_member_span(checker, source, checker.declarations, at, item.end);
+    if first >= last || nodes[first].end != last { return empty, item.token, false; }
+    let signature = construct_signature_at(checker, source, first);
+    let result = signature.returned;
+    if signature.marker < 0 || signature.generic_count != 0 || result.start + 1 != result.end ||
+       nodes[result.start].kind != TypeSyntaxKind.Name { return empty, item.token, false; }
+    let name = nodes[result.start].token;
+    if multiple_named_interfaces(checker, object_member_name(source, name)) { return empty, name, false; }
+    let start, end = object_member_span(checker, source, checker.declarations, result.start, result.end);
+    var index = start;
+    while index < end {
+        let field .= nodes[index];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.token.kind != TokenKind.Identifier ||
+           field.end <= index || field.end > end { return empty, name, false; }
+        index = field.end;
+    }
+    var mixin = false;
+    if signature.maximum < 0 && signature.parameters.start < signature.parameters.end {
+        let parameter .= nodes[signature.parameters.start];
+        if parameter.rest && parameter.end == signature.parameters.end {
+            let array = inference_projection(checker, source, nodes, signature.parameters.start + 1, parameter.end);
+            mixin = array.kind == InferenceShapeKind.Array && array.start + 1 == array.end &&
+                    spells(source, nodes[array.start].token, "any");
+        }
+    }
+    return Span { start: start, end: end }, name, mixin;
+}
+
+fn has_distinct_instance_key(checker: Checker&, source: const u8[:], left: Span, right: Span) -> bool {
+    var at = left.start;
+    while at < left.end {
+        let field .= checker.type_members[at];
+        let first, last = own_property_annotation(checker, source, object_member_name(source, field.token),
+                                                  right.start, right.end);
+        if first >= last { return true; }
+        at = field.end;
+    }
+    return false;
+}
+
+fn check_constructor_overrides(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64) {
+    let derived .= checker.declarations[owner];
+    if checker.javascript || derived.base_call_type_arguments > 0 { return; }
+    let binding = module_const_reference(checker, source, checker.expressions, owner, derived.initializer);
+    if binding < 0 { return; }
+    let value .= checker.declarations[binding];
+    let span = contextual_type_span(checker, source, value.type_start, value.type_end);
+    if span.start >= span.end { return; }
+    let next = checker.type_members[span.start].end;
+    if next < span.end && (!checker.type_members[next].intersection || checker.type_members[next].end != span.end) { return; }
+    let fields, name, mixin = constructor_instance_fields(checker, source, span.start);
+    if fields.start >= fields.end { return; }
+    var other = Span { start: 0, end: 0 };
+    var display = Diagnostics {};
+    append_token(source, name, display.text);
+    if next < span.end {
+        let second, target, variadic = constructor_instance_fields(checker, source, next);
+        if second.start >= second.end { return; }
+        // Mixin constructors add their instance members. Ordinary overloads
+        // must agree on one instance type, and recovery uses the first.
+        if mixin || variadic {
+            if fields.start != second.start {
+                other = second;
+                display.text.append(" & ");
+                append_token(source, target, display.text);
+            }
+        } else if has_distinct_instance_key(checker, source, fields, second) ||
+                  has_distinct_instance_key(checker, source, second, fields) {
+            report_base_signature_error(checker, source, path, expression_start(checker.expressions, derived.initializer), false);
+        }
+    }
+    for index in owner + 1..owner + 1 + derived.class_member_count {
+        let member .= checker.declarations[index];
+        if member.static_member || member.static_block || member.computed_key >= 0 ||
+           member.name.kind != TokenKind.Identifier || is_constructor(source, member) ||
+           (!member.override_member && (!checker.no_implicit_override || derived.ambient || member.ambient)) { continue; }
+        let key = object_member_name(source, member.name);
+        if object_prototype_property(key) { continue; }
+        let a, b = own_property_annotation(checker, source, key, fields.start, fields.end);
+        let c, d = own_property_annotation(checker, source, key, other.start, other.end);
+        if member.override_member == (a < b || c < d) { continue; }
+        var closest = -1;
+        if member.override_member {
+            closest = field_suggestion(checker, source, fields, key);
+            if closest < 0 { closest = field_suggestion(checker, source, other, key); }
+        }
+        seek_diagnostic(checker, source, member.name.start);
+        report_base_override(checker.diagnostics, path, checker.position, display.text, member.override_member,
+                             false, false, if closest < 0 { "" } else { object_member_name(source, checker.type_members[closest].token) });
+        checker.failed = true;
+    }
+}
+
 // In a mixin intersection, incompatible read/write accessor forms combine
 // as a property. A later accessor cannot override that property.
 fn check_mixin_accessor_overrides(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,

@@ -10658,6 +10658,32 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"constructor_override_{kind}_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"esnext","noImplicitOverride":true},"files":["main.ts"]}',
+                "main.ts": (
+                    "interface I1 {m1():void;} interface I2 {m2():void;}\n"
+                    "interface C1 {new(" + first + "):I1;} interface C2 {new(" + second + "):I2;}\n"
+                    "const Foo:" + base + "=class{m1(){}m2(){}};\n"
+                    "export class Bar extends Foo {" + body + "}"
+                ),
+            },
+        )
+        for kind, first, second, base in [
+            ("mixin", "...args:any[]", "...args:any[]", "C1 & C2"),
+            ("reverse", "...args:any[]", "", "C2 & C1"),
+            ("ordinary", "", "", "C1 & C2"),
+            ("typed_rest", "...args:string[]", "...args:string[]", "C1 & C2"),
+            ("single", "", "", "C1"),
+            ("repeated", "", "", "C1 & C1"),
+        ]
+        for name, body in [
+            ("missing", "m1(){} m2(){} m3(){}"),
+            ("explicit", "override m1(){} override m2(){} override m3(){}"),
+            ("static", "static m1(){} static m2(){}"),
+        ]
+    },
+    **{
         f"partial_predicate_{kind}_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

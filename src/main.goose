@@ -78345,6 +78345,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 if (types == TYPE_UNKNOWN || types == TYPE_NEVER) &&
                    !unresolved_class_heritage(checker, source, expressions, heritage) {
                     class_without_base = false;
+                    if class_base < 0 && base.kind == ExpressionKind.Leaf {
+                        check_constructor_overrides(checker, source, input_path, index);
+                    }
                 }
             }
             check_type_names(checker, source, input_path, declaration.type_start, declaration.type_end);
