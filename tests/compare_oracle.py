@@ -12894,6 +12894,32 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"index_class_constructor_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":false},"files":["main.ts"]}',
+                "main.ts": f"class A {{ {body} }}\nclass B extends A {{}}\nclass C {{}}\n"
+                           "interface Dict { [s:string]: A }\n"
+                           f"const map: {target} = {{ {entries} }};\n",
+            },
+        )
+        for name, body, target, entries in [
+            ("method", "read():string{return '';}", "{[k:string]:A}", "a:A, b:B"),
+            ("property", "p:number;", "{[k:string]:A}", "v:A"),
+            ("interface", "p:number;", "Dict", "v:B"),
+            ("unrelated", "p:number;", "Dict", "v:C"),
+            ("shorthand", "p:number;", "Dict", "A"),
+            ("multiple", "p:number;q:number;", "Dict", "a:A,b:B"),
+            ("many", "a:number;b:number;c:number;d:number;e:number;f:number;", "Dict", "key:B"),
+            ("static", "static p:number;p:number;", "Dict", "v:A,other:B"),
+            ("instances", "p:number;", "Dict", "a:new A(), b:new B()"),
+            ("mixed", "p:number;", "{[k:string]:A}", "a:new A(), b:B, c:new C()"),
+            ("number", "p:number;", "{[k:number]:A}", "0:B"),
+            ("other_key", "p:number;", "{[k:number]:A}", "other:A"),
+            ("empty", "", "Dict", "v:A"),
+            ("static_target", "p:number;", "{[k:string]:typeof A}", "v:A"),
+        ]
+    },
+    **{
         f"predicate_method_contract_{relation}_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

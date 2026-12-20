@@ -409,6 +409,56 @@ fn assignment_index_value(checker: Checker&, source: const u8[:], annotation: Sp
     return arguments.start, key;
 }
 
+// A class used as a value supplies its static members, even when the
+// index requires an instance of that same class. Check each entry separately.
+fn check_index_class_values(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            wanted: Span, object: const Expression&) {
+    let at, key = assignment_index_value(checker, source, wanted);
+    if at < 0 || (key != TYPE_NUMBER && key != TYPE_STRING) { return; }
+    let target, array, _ = assignment_class(checker, source, Span { start: at, end: at + 1 });
+    let base = checker.declaration_base;
+    if array || target < base || target >= base + checker.declarations.len ||
+       !checker.all_declarations[target].class_declaration || checker.all_declarations[target].generic_count != 0 { return; }
+    let expressions = checker.expressions;
+    var next = object.left;
+    while next >= 0 {
+        let entry .= expressions[next];
+        next = entry.right;
+        if entry.left < 0 || entry.alternate >= 0 || spells(source, entry.token, "...") ||
+           (key == TYPE_NUMBER && !numeric_index_property(source, entry.token)) { continue; }
+        let index = ungroup(expressions, entry.left);
+        let value .= expressions[index];
+        if value.kind != ExpressionKind.Leaf && !value.construct { continue; }
+        let actual = class_value_origin(checker, source, expressions, owner, if value.construct { value.left } else { index });
+        if actual < base || actual >= base + checker.declarations.len || checker.all_declarations[actual].generic_count != 0 {
+            continue;
+        }
+        if value.construct {
+            check_instance_assignment(checker, source, path, actual, target, entry.token.start, false);
+            continue;
+        }
+        collect_class_members(checker, actual);
+        if !checker.class_members_complete { continue; }
+        let comparison = compare_instance_members(checker, source, actual, target, checker.class_members_range,
+                                                  false, ContractOverrides {}, TYPE_UNKNOWN, TYPE_UNKNOWN, true);
+        if comparison.count == 0 { continue; }
+        var display = Diagnostics {};
+        display.text.append("typeof ");
+        append_token(source, checker.all_declarations[actual].name, display.text);
+        let shown = if comparison.count > 5 { 4 } else { comparison.count };
+        // Highlight the constructor itself only if constructing it would
+        // supply a compatible value. Otherwise the property is in error.
+        let instance = compare_class_fields(checker, source, actual, target);
+        let constructible = instance.count == 0 && instance.incompatible < 0 && instance.optional_source < 0 &&
+                            instance.restriction.supplied < 0;
+        seek_diagnostic(checker, source, if constructible { value.token.start } else { entry.token.start });
+        report_missing_required_properties(checker.diagnostics, path, checker.position, display.text,
+                                           object_member_name(source, checker.all_declarations[target].name),
+                                           source, comparison.missing[..shown], comparison.count - shown);
+        checker.failed = true;
+    }
+}
+
 fn append_index_assignment_type(checker: Checker&, source: const u8[:], at: i64, value: i64,
                                 key: u8, message: Diagnostics&) -> bool {
     let nodes = checker.type_members;

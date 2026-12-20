@@ -30209,24 +30209,26 @@ fn class_key_redeclared(checker: Checker&, source: const u8[:], target: i64, bas
 
 fn compare_instance_members(checker: Checker&, source: const u8[:], actual: i64, target: i64, members: Span,
                             static_side: bool, overrides: ContractOverrides,
-                            input: u8 = TYPE_UNKNOWN, output: u8 = TYPE_UNKNOWN) -> ClassFieldComparison {
+                            input: u8 = TYPE_UNKNOWN, output: u8 = TYPE_UNKNOWN,
+                            constructor_source: bool = false) -> ClassFieldComparison {
     var result = ClassFieldComparison {};
+    let supplied_static = static_side || constructor_source;
     var current = target;
     var remaining = checker.declarations.len;
     while current >= checker.declaration_base && current < checker.declaration_base + checker.declarations.len && remaining > 0 {
         let declaration .= checker.all_declarations[current];
-        if !declaration.class_declaration || current == actual { break; }
+        if !declaration.class_declaration || (current == actual && !constructor_source) { break; }
         for index in current + 1..current + 1 + declaration.class_member_count {
             let field .= checker.all_declarations[index];
             if field.static_member != static_side || field.computed_key >= 0 || field.static_block ||
                scan_spells(source, field.name.end, "?") { continue; }
             let name = object_member_name(source, field.name);
-            if name == "constructor" || object_prototype_property(name) || (static_side && function_object_property(name)) { continue; }
+            if name == "constructor" || object_prototype_property(name) || (supplied_static && function_object_property(name)) { continue; }
             if contract_redeclares(checker, source, overrides, name) { continue; }
             var found = false;
             let required = ClassPropertyName { name: name, declaration: index };
             for &member in checker.class_members[members.start..members.end] {
-                if member.static_member != static_side || !same_class_key(checker, member, required) { continue; }
+                if member.static_member != supplied_static || !same_class_key(checker, member, required) { continue; }
                 found = true;
                 let expected = instantiated_field_type(checker, source, index, target, output);
                 let supplied = instantiated_field_type(checker, source, member.declaration, actual, input);
@@ -30259,7 +30261,7 @@ fn compare_instance_members(checker: Checker&, source: const u8[:], actual: i64,
         current = heritage.base;
         remaining -= 1;
     }
-    if result.count == 0 && actual >= 0 {
+    if result.count == 0 && actual >= 0 && !constructor_source {
         result.restriction = class_restriction(checker, actual, target, static_side, source, overrides);
     }
     return result;
