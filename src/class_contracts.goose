@@ -2129,6 +2129,136 @@ fn callback_field_difference(checker: Checker&, source: const u8[:], from: Span,
     return true;
 }
 
+fn method_input_shape(checker: Checker&, source: const u8[:], input: Span, display: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    if input.start < 0 || input.start >= input.end { return false; }
+    if input.start + 1 == input.end {
+        let value = assignment_field_type(checker, source, input);
+        if value.types != TYPE_NUMBER && value.types != TYPE_STRING && value.types != TYPE_BOOLEAN { return false; }
+        append_type(display, value.types);
+        return true;
+    }
+    if !plain_object_fields(checker, source, input) { return false; }
+    var i = input.start + 1;
+    while i < input.end {
+        let item .= nodes[i];
+        let key = object_member_name(source, item.token);
+        if item.optional || object_prototype_property(key) || key == "length" ||
+           nodes[i + 1].kind != TypeSyntaxKind.Name { return false; }
+        i = item.end;
+    }
+    return append_jsx_object_annotation(checker, source, checker.declarations,
+                                         Span { start: input.start + 1, end: input.end }, display, 4);
+}
+
+fn method_input_difference(checker: Checker&, source: const u8[:], from: Span, to: Span,
+                           actual: const u8[:], required: const u8[:], detail: Diagnostics&) -> bool {
+    if from.start + 1 < from.end && to.start + 1 < to.end {
+        return callback_field_difference(checker, source, Span { start: from.start + 1, end: from.end },
+            Span { start: to.start + 1, end: to.end }, actual, required, detail);
+    }
+    if actual == required { return false; }
+    detail.text.append("Type '");
+    detail.text.append(actual);
+    detail.text.append("' is not assignable to type '");
+    detail.text.append(required);
+    detail.text.append("'.\n");
+    return true;
+}
+
+// Check the open class against its constraint, then use the concrete input
+// instead when an instance is assigned to the interface.
+fn check_generic_method_input(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                              base: i64, argument: Span, offset: i64) -> bool {
+    let class .= checker.declarations[owner];
+    let parent .= checker.declarations[base];
+    if !class.class_declaration || class.generic_count != 1 || !parent.interface_type || parent.generic_count != 0 ||
+       contains(checker.augmentation_heads, checker.declaration_base + base) { return false; }
+    let nodes = checker.type_members;
+    let shape = declaration_type_shape(nodes, parent);
+    if !single_record_field(checker, AssignmentRecord { fields: shape }) || nodes[shape.start].optional { return false; }
+    let property = nodes[shape.start].token;
+    let key = object_member_name(source, property);
+    let found = single_instance_method(checker, source, checker.declaration_base + owner, key);
+    if found < 0 { return false; }
+    let method .= checker.all_declarations[found];
+    let visibility, _ = member_modifiers(source, method.statement_start, method.name.start);
+    if visibility != 0 || method.parameter_start + 1 != method.parameter_end || method.minimum_arguments != 1 ||
+       method.generic_count != 0 || method.rest_parameter || method.accessor != 0 || method.body < 0 ||
+       method.async_function || method.generator || is_constructor(source, method) { return false; }
+    if method.type_start < method.type_end {
+        if method.type_start + 1 != method.type_end || !spells(source, nodes[method.type_start].token, "void") { return false; }
+    } else if checker.statements[method.body].child >= 0 { return false; }
+    let input .= checker.parameters[method.parameter_start];
+    let generic = Span { start: class.generic_start, end: class.generic_end };
+    if input.binding >= 0 || type_parameter_index(source, nodes, generic,
+       Span { start: input.type_start, end: input.type_end }) != 0 { return false; }
+    let expected = callable_annotation(checker, source, shape.start + 1, shape.end);
+    let index = expected.parameters.start;
+    if expected.generic_count != 0 || index >= expected.parameters.end || nodes[index].end != expected.parameters.end ||
+       nodes[index].optional || nodes[index].rest || nodes[index].token.kind != TokenKind.Identifier ||
+       spells(source, nodes[index].token, "this") || expected.returns.start + 1 != expected.returns.end ||
+       !spells(source, nodes[expected.returns.start].token, "void") { return false; }
+    let open = offset < 0;
+    let wanted = Span { start: index + 1, end: expected.parameters.end };
+    let supplied = if open { parameter_constraint(checker, class.generic_start) } else { argument };
+    var left = Diagnostics {};
+    var right = Diagnostics {};
+    if !method_input_shape(checker, source, supplied, left) || !method_input_shape(checker, source, wanted, right) { return false; }
+    let bivariant = !checker.strict_function_types || scan_spells(source, property.end, "(");
+    if bivariant {
+        var reverse = Diagnostics {};
+        if !method_input_difference(checker, source, supplied, wanted, left.text, right.text, reverse) { return false; }
+    }
+    var detail = Diagnostics {};
+    let difference = method_input_difference(checker, source, wanted, supplied, right.text, left.text, detail);
+    if !open && !difference { return false; }
+    let name = object_member_name(source, nodes[class.generic_start].token);
+    let actual = if open { name } else { left.text[..] };
+    let message = checker.diagnostics;
+    if open {
+        begin_contract_error(checker, source, path, method.name, class.name, parent.name, owner);
+    } else {
+        var label = Diagnostics {};
+        append_token(source, class.name, label.text);
+        label.text.push('<');
+        label.text.append(left.text);
+        label.text.push('>');
+        report_assignment_difference(checker, source, path, offset, label.text, object_member_name(source, parent.name), false);
+        message.text.append("  Types of property '");
+        message.text.append(key);
+        message.text.append("' are incompatible.\n    Type '");
+    }
+    message.text.push('(');
+    append_token(source, input.name, message.text);
+    message.text.append(": ");
+    message.text.append(actual);
+    message.text.append(") => void' is not assignable to type '(");
+    append_token(source, nodes[index].token, message.text);
+    message.text.append(": ");
+    message.text.append(right.text);
+    message.text.append(") => void'.\n");
+    message.text.append(if open { "  " } else { "    " });
+    append_parameter_conflict(source, input.name, nodes[index].token, message);
+    if open {
+        message.text.append("      Type '");
+        message.text.append(right.text);
+        message.text.append("' is not assignable to type '");
+        message.text.append(name);
+        message.text.append("'.\n      ");
+        append_parameter_mismatch(message, right.text, name, if difference { "" } else { left.text[..] });
+    } else {
+        message.text.append("      ");
+        var newline = true;
+        for byte in detail.text {
+            if newline { message.text.append("  "); }
+            message.text.push(byte);
+            newline = byte == 10;
+        }
+    }
+    return true;
+}
+
 fn check_callback_field_override(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                  base: i64, field: const Declaration&, original: const Declaration&) -> bool {
     var left = Diagnostics {};
@@ -3264,7 +3394,13 @@ fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[
                                                checker.declaration_base + target, declaration.name, arguments, true);
             }
         }
-        if declaration.generic_count > 0 { entry = next; continue; }
+        if declaration.generic_count > 0 {
+            if target >= 0 && entry + 1 == next {
+                check_generic_method_input(checker, source, path, owner, target, Span { start: 0, end: 0 }, -1);
+            }
+            entry = next;
+            continue;
+        }
         if target >= 0 && checker.declarations[target].interface_type && checker.declarations[target].generic_count == 0 {
             check_implemented_interface(checker, source, path, owner, target);
         } else if target >= 0 && checker.declarations[target].class_declaration && checker.declarations[target].generic_count == 0 {

@@ -10658,6 +10658,25 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"generic_implements_method_{case}_{strict}_{form}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strictFunctionTypes":' + strict + '},"files":["main.ts"]}',
+                "main.ts": (
+                    "interface Sink { send" + signature.replace("Input", expected) + " }\n"
+                    "class Writer<V extends " + bound + "> implements Sink { send(x:V):void{} }\n"
+                    "const writer = new Writer<" + bound + ">(); const sink:Sink=writer;"
+                ),
+            },
+        )
+        for case, expected, bound in [
+            ("field", "{a:number}", "{a:string}"), ("absent", "{b:boolean}", "{a:number}"),
+            ("equal", "{a:string}", "{a:string}"), ("mixed", "string", "{a:string}"),
+            ("primitive", "number", "string"), ("same", "number", "number"),
+        ]
+        for strict in ["true", "false"]
+        for form, signature in [("property", ":(arg:Input)=>void"), ("method", "(arg:Input):void")]
+    },
+    **{
         f"intrinsic_transform_{mapping}_{case}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

@@ -13492,9 +13492,34 @@ fn check_deferred_record(checker: Checker&, source: const u8[:], path: const u8[
     return true;
 }
 
+fn check_method_input_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                 first: i64, value: i64, offset: i64) -> bool {
+    let node .= checker.type_members[first];
+    if node.kind != TypeSyntaxKind.Name || node.keyof || node.token.kind != TokenKind.Identifier { return false; }
+    let target = local_record_declaration(checker, source, Span { start: first, end: first + 1 }, owner);
+    if target < 0 || !checker.declarations[target].interface_type { return false; }
+    let expressions = checker.expressions;
+    var index = ungroup(expressions, value);
+    if expressions[index].kind == ExpressionKind.Leaf && expressions[index].token.kind == TokenKind.Identifier {
+        let annotation = literal_reference_annotation(checker, source, owner, index);
+        if annotation.start < annotation.end { return false; }
+        let initial = prior_variable_initializer(checker, source, expressions, owner, index, expressions[index].token.start, false);
+        if initial < 0 { return false; }
+        index = ungroup(expressions, initial);
+    }
+    let call .= expressions[index];
+    if !call.construct || call.type_arguments != 1 { return false; }
+    let local = class_value_origin(checker, source, expressions, owner, call.left) - checker.declaration_base;
+    if local < 0 || local >= checker.declarations.len { return false; }
+    return check_generic_method_input(checker, source, path, local, target,
+                                      Span { start: call.type_start, end: call.type_end }, offset);
+}
+
 fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               first: i64, last: i64, value: i64, actual: u8, offset: i64, constant: bool = false) -> bool {
     if first < 0 || last <= first { return false; }
+    if checker.has_class_binding && owner >= 0 && value >= 0 && first + 1 == last &&
+       check_method_input_assignment(checker, source, path, owner, first, value, offset) { return true; }
     if owner >= 0 && value >= 0 && checker.type_members[first].kind == TypeSyntaxKind.Generic &&
        check_indexed_pair(checker, source, path, owner, Span { start: first, end: last }, value, offset) { return true; }
     if owner >= 0 && value >= 0 && first + 2 == last && checker.type_members[first].kind == TypeSyntaxKind.Generic &&
