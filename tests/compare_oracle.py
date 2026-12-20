@@ -12894,6 +12894,31 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"open_method_argument_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "class Box<X> { set(x:X):X { return x; } map<V>(v:V):V { return v; } }\n" + code + "\n",
+            },
+        )
+        for name, code in [
+            ("arrow", "var f=<T>(x:Box<T>)=>{ return x.set(1); }"),
+            ("renamed", "var f=<U>(x:Box<U>)=>{ return x.set('a'); }"),
+            ("constrained", "var f=<T extends number>(x:Box<T>)=>{ return x.set(1); }"),
+            ("unrelated", "function f<T extends string>(x:Box<T>){ return x.set(1); }"),
+            ("same", "function f<T>(x:Box<T>,v:T){ return x.set(v); }"),
+            ("any", "function f<T>(x:Box<T>,v:any){ x.set(v); }"),
+            ("null", "function f<T>(x:Box<T>){ x.set(null); }"),
+            ("type_arg", "var f=<T>(x:Box<T>)=>{ return x.set<T>(1); }"),
+            ("type_number", "var f=<T>(x:Box<T>)=>{ return x.set<number>(1); }"),
+            ("closed", "declare let b:Box<number>; b.set<number>(1);"),
+            ("closed_valid", "declare let b:Box<number>; b.set(1);"),
+            ("generic", "function f<T>(x:Box<T>,v:T){ x.map<T>(v); }"),
+            ("generic_arity", "function f<T>(x:Box<T>){ x.map<string,number>(1); }"),
+            ("missing", "function f<T>(x:Box<T>){ x.set(); }"),
+            ("extra", "function f<T>(x:Box<T>){ x.set(1,2); }"),
+        ]
+    },
+    **{
         f"common_class_argument_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

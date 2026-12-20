@@ -27982,10 +27982,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         if !signature_known && !generic_signature && !handled_callee && !call.construct && !checker.javascript &&
            checker.has_class_binding && (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Element) {
             let receiver .= expressions[ungroup(expressions, callee.left)];
-            if receiver.kind == ExpressionKind.Call && receiver.construct {
-                var ignored_receiver = DeclaredType {};
-                let method = local_method_target(checker, source, expressions, owner, callee, ignored_receiver, true);
-                if method >= 0 {
+            let constructed = receiver.kind == ExpressionKind.Call && receiver.construct;
+            if constructed || receiver.kind == ExpressionKind.Leaf {
+                var instance = DeclaredType {};
+                let method = local_method_target(checker, source, expressions, owner, callee, instance, true);
+                // Type arguments on an instance specialize its class, not its methods.
+                if method >= 0 && (constructed || instance.file == checker.file_id) {
                     let declaration .= declarations[method];
                     let count = declaration.generic_count;
                     if count == 0 {
@@ -28805,9 +28807,16 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                         let bound, parameter = declared_generic_argument(checker, method_receiver, source[name.start..name.end]);
                         if parameter && bound.file == checker.file_id && bound.syntax.start < bound.syntax.end {
                             let formal .= checker.parameters[parameter_start + index];
-                            rejected_argument = check_primitive_structure(checker, source, path, owner, bound.syntax,
-                                                                          argument.left, actual, offset, true, false,
-                                                                          formal.optional || formal.default_value >= 0);
+                            let optional = formal.optional || formal.default_value >= 0;
+                            // An instance can be parameterized by the caller's own T.
+                            // Its constraint alone is insufficient to accept a value.
+                            if !optional && assignment_type_parameter(checker, source, bound.syntax.start, bound.syntax.end) >= 0 {
+                                rejected_argument = check_parameter_assignment(checker, source, path, owner, bound.syntax.start,
+                                    bound.syntax.end, argument.left, actual, offset, false, true);
+                            } else {
+                                rejected_argument = check_primitive_structure(checker, source, path, owner, bound.syntax,
+                                                                              argument.left, actual, offset, true, false, optional);
+                            }
                         }
                     } else if local_signature && local_generic && generic_count > 0 && index < parameter_count &&
                               !invalid_arrow_types && !invalid_arrow_constraint {
