@@ -475,12 +475,76 @@ fn check_literal_names(checker: Checker&, source: const u8[:], path: const u8[:]
     }
 }
 
+enum SpreadRequirement { Required, OtherObject, MayOmit, Never, Untyped, Nullish }
+
+// An overwrite requires a key on every possible object, independently
+// of the key's value type. Combine intersections before union alternatives.
+recursive fn spread_requirement(checker: Checker&, source: const u8[:], input: Span,
+                                name: const u8[:], depth: i64) -> SpreadRequirement {
+    if depth <= 0 || input.start >= input.end { return SpreadRequirement.Untyped; }
+    let span = contextual_type_span(checker, source, input.start, input.end);
+    if span.start >= span.end { return SpreadRequirement.Untyped; }
+    let nodes = checker.type_members;
+    let head .= nodes[span.start];
+    if head.end == span.end {
+        if head.kind == TypeSyntaxKind.Name && head.base_end == span.end && !head.keyof {
+            if spells(source, head.token, "any") { return SpreadRequirement.Untyped; }
+            if spells(source, head.token, "never") { return SpreadRequirement.Never; }
+            if spells(source, head.token, "null") || spells(source, head.token, "undefined") {
+                return SpreadRequirement.Nullish;
+            }
+        }
+        if untyped_annotation(checker, source, span.start, span.end, false) { return SpreadRequirement.Untyped; }
+        let start, end = object_member_span(checker, source, checker.declarations, span.start, span.end);
+        let field, stop = object_member_annotation(checker, source, checker.declarations, name, start, end);
+        if field < stop && !nodes[field - 1].optional { return SpreadRequirement.Required; }
+        return if start < end { SpreadRequirement.OtherObject } else { SpreadRequirement.MayOmit };
+    }
+    var possible = false;
+    var omitted = false;
+    var at = span.start;
+    while at < span.end {
+        var term = SpreadRequirement.MayOmit;
+        while at < span.end {
+            let part .= nodes[at];
+            if part.end <= at || part.end > span.end || part.kind == TypeSyntaxKind.Conditional {
+                return SpreadRequirement.Untyped;
+            }
+            let next = spread_requirement(checker, source, Span { start: at, end: part.end }, name, depth - 1);
+            if next == SpreadRequirement.Untyped { return next; }
+            let object = term == SpreadRequirement.Required || term == SpreadRequirement.OtherObject;
+            let next_object = next == SpreadRequirement.Required || next == SpreadRequirement.OtherObject;
+            if next == SpreadRequirement.Never || (object && next == SpreadRequirement.Nullish) ||
+               (next_object && term == SpreadRequirement.Nullish) { term = SpreadRequirement.Never; }
+            else if term != SpreadRequirement.Never {
+                if next == SpreadRequirement.Nullish || term == SpreadRequirement.Nullish { term = SpreadRequirement.Nullish; }
+                else if next == SpreadRequirement.Required { term = next; }
+                else if !object { term = next; }
+            }
+            at = part.end;
+            if at == span.end || !nodes[at].intersection { break; }
+        }
+        // A later 'any' also absorbs a union nested in an intersection.
+        omitted = omitted || (term != SpreadRequirement.Never && term != SpreadRequirement.Required);
+        possible = possible || term == SpreadRequirement.Required;
+    }
+    if omitted { return SpreadRequirement.MayOmit; }
+    return if possible { SpreadRequirement.Required } else { SpreadRequirement.Never };
+}
+
 recursive fn spread_field_presence(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
-                                   expressions: const Expression[:], owner: i64, operand: i64, name: const u8[:]) -> SpreadField {
+                                   expressions: const Expression[:], owner: i64, operand: i64, name: const u8[:],
+                                   check_overwrite: bool = false) -> SpreadField {
     let first, last, initializer = expression_annotation(checker, source, declarations, expressions, owner, operand);
     if first < last {
         let span = contextual_type_span(checker, source, first, last);
-        if span.start >= span.end || checker.type_members[span.start].end != span.end { return SpreadField.Unknown; }
+        if span.start >= span.end { return SpreadField.Unknown; }
+        if checker.type_members[span.start].end != span.end {
+            if check_overwrite && spread_requirement(checker, source, span, name, 12) == SpreadRequirement.Required {
+                return SpreadField.Required;
+            }
+            return SpreadField.Unknown;
+        }
         if untyped_annotation(checker, source, span.start, span.end, false) { return SpreadField.Untyped; }
         let start, end = object_member_span(checker, source, declarations, span.start, span.end);
         let field, stop = object_member_annotation(checker, source, declarations, name, start, end);
@@ -736,7 +800,7 @@ recursive fn check_spread_overwrites(checker: Checker&, source: const u8[:], pat
             while later >= 0 {
                 let entry .= expressions[later];
                 if spells(source, entry.token, "...") &&
-                   spread_field_presence(checker, source, declarations, expressions, owner, entry.left, name) == SpreadField.Required {
+                   spread_field_presence(checker, source, declarations, expressions, owner, entry.left, name, true) == SpreadField.Required {
                     seek_diagnostic(checker, source, member.token.start);
                     report_spread_overwrite(checker.diagnostics, path, checker.position, name);
                     checker.failed = true;

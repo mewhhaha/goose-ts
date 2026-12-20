@@ -12984,6 +12984,43 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"spread_required_union_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict},
+                                              "files": ["index.ts"]}),
+                "index.ts": "interface A {x:number} interface B {x:string} interface Y {y:string} type U = A | B;\n"
+                            "function h(obj: " + annotation + ") { return {x: 1, ...obj}; }\n",
+            },
+        )
+        for name, annotation, strict in [
+            ("literal", "{x:number} | {x:string}", True),
+            ("interfaces", "A | B", True),
+            ("alias", "U", True),
+            ("readonly", "A | {readonly x:string}", True),
+            ("undefined_field", "A | {x:undefined}", True),
+            ("any_field", "A | {x:any}", True),
+            ("optional", "A | {x?:string}", True),
+            ("absent", "A | Y", True),
+            ("undefined_object", "A | undefined", True),
+            ("untyped", "A | any", True),
+            ("loose", "A | B", False),
+            ("three", "A | B | {x:boolean}", True),
+            ("intersection", "A & Y", True),
+            ("precedence", "A | Y & B", True),
+            ("grouped", "(A | B) & Y", True),
+            ("never", "A | never", True),
+            ("any_intersection", "A & any", True),
+            ("nested_any", "A | (B & any)", True),
+            ("right_any", "A & (Y | any)", True),
+            ("nested_intersection_any", "A & (Y & any)", True),
+            ("left_any", "(A & any) | B", True),
+            ("impossible", "A | (Y & null)", True),
+            ("nullable_intersection", "A & null", True),
+        ]
+    },
+    **{
         f"early_module_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
