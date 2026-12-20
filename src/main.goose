@@ -29359,6 +29359,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         }
         while checker.inference_arguments.len > inference_start { checker.inference_arguments.pop(); }
     }
+    if result == TYPE_UNKNOWN && owner >= 0 && signature_owner >= 0 && local_generic && local_signature &&
+       generic_count == 2 && parameter_count == 2 && call.alternate == 2 && !rest_parameter && !local_overload &&
+       !call.construct && !call.optional && !call.spread_arguments && call.type_arguments == 0 &&
+       callee.kind == ExpressionKind.Leaf && checker.diagnostics.text.len == before_arguments {
+        result = extracted_key_result(checker, source, path, owner, call, signature_owner, report);
+    }
     if report && owner >= 0 && !call.construct && !call.optional && !call.spread_arguments &&
        call.type_arguments == 0 && call.alternate > 0 && callee.kind == ExpressionKind.Leaf &&
        !local_overload && checker.diagnostics.text.len == before_arguments {

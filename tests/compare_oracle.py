@@ -10658,6 +10658,31 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"extract_key_{name}_{mode}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": f"function pick<T,K extends {bound}>(obj:T,key:{parameter}):T[K]{{return obj[key]}}\n"
+                           f"const sym=Symbol();const other=Symbol();interface A{{z:number;a:string;{fields}}}\n"
+                           f"const obj:A={{}} as any;let dest:string;\n{context}pick(obj,{key});\n",
+            },
+        )
+        for mode, bound, parameter in [
+            ("parameter", "keyof T", "Extract<K,string>"),
+            ("constraint", "Extract<keyof T,string>", "K"),
+        ]
+        for name, fields, context, key in [
+            ("symbol", "[sym]:string", "dest=", "sym"),
+            ("numeric", "1:string", "dest=", "1"),
+            ("different", "[sym]:number", "dest=", "other"),
+            ("unfiltered", "", "dest=", "sym"),
+            ("ignored", "[sym]:string", "", "sym"),
+            ("initializer", "[sym]:number", "const value:string=", "sym"),
+            ("valid", "[sym]:boolean", "dest=", '"a"'),
+            ("result", "[sym]:boolean", "dest=", '"z"'),
+            ("absent", "[sym]:boolean", "dest=", '"b"'),
+        ]
+    },
+    **{
         f"array_exclude_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"' + target + '","strict":' + strict + '},"files":["main.ts"]}',

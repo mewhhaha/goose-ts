@@ -58,6 +58,100 @@ fn indexed_key_pair(checker: Checker&, source: const u8[:], generic: Span) -> bo
            spells(source, nodes[constraint.start].token, source[name.start..name.end]);
 }
 
+// Extract<K, string> filters a key after inference, whereas a constraint
+// of Extract<keyof T, string> filters the candidates before inference.
+// In either case the return type is T[K], including on a rejected call.
+fn extracted_key_result(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                        call: const Expression&, declaration: i64, report: bool) -> u8 {
+    let nodes = checker.type_members;
+    let method .= checker.declarations[declaration];
+    let start = method.generic_start;
+    let generic = Span { start: start, end: method.generic_end };
+    let result = method.type_start;
+    if start + 3 > generic.end || nodes[start].end != start + 1 || result + 3 != method.type_end ||
+       nodes[result].kind != TypeSyntaxKind.Name || nodes[result].keyof || nodes[result].end != result + 3 ||
+       nodes[result+1].kind != TypeSyntaxKind.IndexSuffix || nodes[result+2].kind != TypeSyntaxKind.Name ||
+       nodes[result+2].keyof || method.parameter_start + 2 != method.parameter_end { return TYPE_UNKNOWN; }
+    let record = object_member_name(source, nodes[start].token);
+    let key = object_member_name(source, nodes[start+1].token);
+    if !spells(source, nodes[result].token, record) || !spells(source, nodes[result+2].token, key) { return TYPE_UNKNOWN; }
+    let first .= checker.parameters[method.parameter_start];
+    let second .= checker.parameters[method.parameter_start+1];
+    if second.optional || first.optional || type_parameter_index(source, nodes, generic,
+       Span { start: first.type_start, end: first.type_end }) != 0 { return TYPE_UNKNOWN; }
+    let parameter = Span { start: second.type_start, end: second.type_end };
+    let bound = parameter_constraint(checker, start + 1);
+    let constrained = type_parameter_index(source, nodes, generic, parameter) == 1;
+    let filter = if constrained { bound } else { parameter };
+    let at = filter.start;
+    if at + 3 != filter.end || nodes[at].kind != TypeSyntaxKind.Generic || nodes[at].arguments != 2 ||
+       nodes[at].keyof || nodes[at].base_end != filter.end || !spells(source, nodes[at].token, "Extract") ||
+       !unshadowed_standard_type(checker, source, nodes[at].token) ||
+       nodes[at+1].kind != TypeSyntaxKind.Name || nodes[at+1].keyof != constrained ||
+       !spells(source, nodes[at+1].token, if constrained { record } else { key }) ||
+       nodes[at+2].kind != TypeSyntaxKind.Name || nodes[at+2].keyof || !spells(source, nodes[at+2].token, "string") ||
+       (!constrained && !indexed_key_pair(checker, source, generic)) { return TYPE_UNKNOWN; }
+    let expressions = checker.expressions;
+    let input = expressions[call.right].left;
+    let argument .= expressions[expressions[call.right].right];
+    let index = ungroup(expressions, argument.left);
+    let actual .= expressions[index];
+    if actual.kind != ExpressionKind.Leaf { return TYPE_UNKNOWN; }
+    let symbol = actual.token.kind == TokenKind.Identifier && symbol_source(checker, source, owner, index) == SymbolSource.Unique;
+    let numeric = actual.token.kind == TokenKind.Number;
+    if !symbol && !numeric && actual.token.kind != TokenKind.String { return TYPE_UNKNOWN; }
+    let a, b, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input);
+    if !signature_atom(checker, Span { start: a, end: b }) { return TYPE_UNKNOWN; }
+    let shape = annotated_record(checker, source, owner, a, b);
+    if shape.parameters.start < shape.parameters.end { return TYPE_UNKNOWN; }
+    let name = object_member_name(source, actual.token);
+    var strings: Token[>..<] = [];
+    var selected = TYPE_UNKNOWN;
+    var all = TYPE_UNKNOWN;
+    var filtered = TYPE_UNKNOWN;
+    var nonstring = false;
+    var i = shape.fields.start;
+    while i < shape.fields.end {
+        let field .= nodes[i];
+        if field.end != i + 2 || field.optional || field.object_accessor != 0 ||
+           !signature_atom(checker, Span { start: i + 1, end: field.end }) { return TYPE_UNKNOWN; }
+        let types = primitive_type(source, nodes[i+1].token);
+        if types != TYPE_BOOLEAN && types != TYPE_STRING && types != TYPE_NUMBER { return TYPE_UNKNOWN; }
+        all |= types;
+        if field.kind == TypeSyntaxKind.ComputedProperty {
+            let _, kind = interface_symbol_key(checker, source, field);
+            if kind != SymbolSource.Unique { return TYPE_UNKNOWN; }
+            if symbol && spells(source, field.token, name) && local_reference(checker, index) < 0 { selected = types; }
+            nonstring = true;
+        } else if field.kind != TypeSyntaxKind.ObjectProperty { return TYPE_UNKNOWN; }
+        else if field.token.kind == TokenKind.Number {
+            if numeric && spells(source, field.token, name) { selected = types; }
+            nonstring = true;
+        } else if field.token.kind == TokenKind.Identifier {
+            if !symbol && !numeric && spells(source, field.token, name) { selected = types; }
+            strings.push(field.token);
+            filtered |= types;
+        } else { return TYPE_UNKNOWN; }
+        i = field.end;
+    }
+    if strings.len < 2 { return TYPE_UNKNOWN; }
+    if !symbol && !numeric && selected != TYPE_UNKNOWN { return selected; }
+    if report {
+        var supplied = Diagnostics {};
+        if symbol { supplied.text.append("unique symbol"); }
+        else if !assignment_literal_text(source, actual.token, supplied) { return TYPE_UNKNOWN; }
+        var expected = Diagnostics {};
+        if !constrained && selected != TYPE_UNKNOWN { expected.text.append("never"); }
+        else if !nonstring {
+            expected.text.append("keyof ");
+            append_token(source, nodes[a].token, expected.text);
+        } else if !append_sorted_string_literals(source, strings, expected) { return TYPE_UNKNOWN; }
+        report_assignment_difference(checker, source, path, argument.token.start, supplied.text, expected.text, true);
+    }
+    if constrained { return filtered; }
+    return if selected == TYPE_UNKNOWN { all } else { selected };
+}
+
 // Infer a homogeneous element type even if another property of the
 // argument is absent. Contextual boolean literals survive on the source
 // side, while the inferred element type widens them.
