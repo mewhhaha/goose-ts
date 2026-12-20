@@ -29630,6 +29630,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
        optional_chain_receiver(expressions, call.left) < 0 {
         return factory_result_call_type(checker, source, owner, callee_index);
     }
+    if result == TYPE_UNKNOWN && callee.kind == ExpressionKind.Leaf && checker.local_classes.len > 0 {
+        let inferred, _ = default_class_result(checker, source, path, owner, call, report);
+        return inferred;
+    }
     return result;
 }
 
@@ -41945,6 +41949,20 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                     seek_diagnostic(checker, source, subject.start);
                     report_unknown_binding(checker.diagnostics, path, checker.position, source[subject.start..subject.end]);
                     checker.failed = true;
+                } else if left == TYPE_UNKNOWN && root_kind == ExpressionKind.Call && checker.local_classes.len > 0 &&
+                          expression.kind == ExpressionKind.Property {
+                    let _, unknown = default_class_result(checker, source, path, owner, expressions[root], false);
+                    if unknown {
+                        if checker.strict_null_checks {
+                            seek_diagnostic(checker, source, expression_start(expressions, expression.left));
+                            report_unknown_receiver(checker.diagnostics, path, checker.position);
+                        } else {
+                            seek_diagnostic(checker, source, token.start);
+                            report_missing_property(checker.diagnostics, path, checker.position,
+                                                    object_member_name(source, token), "unknown");
+                        }
+                        checker.failed = true;
+                    } else { check_unknown_receiver(checker, source, path, declarations, expressions, owner, expression.left, false); }
                 } else {
                     check_unknown_receiver(checker, source, path, declarations, expressions, owner, expression.left, false);
                 }

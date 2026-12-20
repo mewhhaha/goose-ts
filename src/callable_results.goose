@@ -3864,6 +3864,78 @@ fn check_overloaded_callback_count(checker: Checker&, source: const u8[:], path:
     return true;
 }
 
+// A class-valued default infers from the constructor's instance type.
+// A static member with the same name cannot supply the type argument.
+fn default_class_result(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                        call: const Expression&, report: bool) -> u8, bool {
+    let expressions = checker.expressions;
+    if owner < 0 || call.construct || call.optional || call.type_arguments != 0 || call.spread_arguments ||
+       call.alternate > 1 || checker.local_classes.len == 0 { return TYPE_UNKNOWN, false; }
+    let target = result_function_target(checker, source, expressions, owner, call.left);
+    if target < 0 || checker.values[target].first_overload >= 0 { return TYPE_UNKNOWN, false; }
+    let fn_decl .= checker.declarations[target];
+    if fn_decl.generic_start + 1 != fn_decl.generic_end || fn_decl.parameter_start + 1 != fn_decl.parameter_end ||
+       fn_decl.async_function || fn_decl.generator || fn_decl.type_start + 1 != fn_decl.type_end {
+        return TYPE_UNKNOWN, false;
+    }
+    let param .= checker.parameters[fn_decl.parameter_start];
+    if param.default_value < 0 || param.type_start != param.type_end || param.rest || param.binding >= 0 {
+        return TYPE_UNKNOWN, false;
+    }
+    let initial .= expressions[ungroup(expressions, param.default_value)];
+    if initial.kind != ExpressionKind.Class { return TYPE_UNKNOWN, false; }
+    let expected .= checker.local_classes[initial.alternate];
+    if expected.initializer >= 0 || expected.generic_count != 0 || expected.class_member_count != 1 { return TYPE_UNKNOWN, false; }
+    let field .= checker.local_classes[initial.alternate + 1];
+    let nodes = checker.type_members;
+    let generic = object_member_name(source, nodes[fn_decl.generic_start].token);
+    if field.static_member || field.computed_key >= 0 || field.function_declaration ||
+       field.name.kind != TokenKind.Identifier || scan_spells(source, field.name.end, "?") ||
+       field.type_start + 1 != field.type_end || !spells(source, nodes[field.type_start].token, generic) ||
+       !spells(source, nodes[fn_decl.type_start].token, generic) { return TYPE_UNKNOWN, false; }
+    if call.right < 0 { return TYPE_UNKNOWN, true; }
+    let index = ungroup(expressions, expressions[call.right].left);
+    let arg .= expressions[index];
+    if undefined_guard(checker, source, checker.declarations[owner], expressions, index) {
+        return TYPE_UNKNOWN, true;
+    }
+    if arg.kind != ExpressionKind.Class { return TYPE_UNKNOWN, false; }
+    let supplied .= checker.local_classes[arg.alternate];
+    if supplied.initializer >= 0 || supplied.generic_count != 0 { return TYPE_UNKNOWN, false; }
+    let key = object_member_name(source, field.name);
+    for &member in local_class_members(checker, arg.alternate) {
+        if member.computed_key >= 0 || is_constructor(source, member) { return TYPE_UNKNOWN, false; }
+        if member.static_member || object_member_name(source, member.name) != key { continue; }
+        if member.function_declaration || scan_spells(source, member.name.end, "?") { return TYPE_UNKNOWN, false; }
+        if member.type_start < member.type_end {
+            return ambient_primitive_type(source, nodes, member.type_start, member.type_end), false;
+        }
+        if member.initializer < 0 { return TYPE_UNKNOWN, false; }
+        let literal = literal_assignment_field(checker, source, member.initializer);
+        return if literal.array { TYPE_UNKNOWN } else { literal.types }, false;
+    }
+    if report {
+        let from = if supplied.anonymous { "(Anonymous class)" } else { object_member_name(source, supplied.name) };
+        let to = if expected.anonymous { "(Anonymous class)" } else { object_member_name(source, expected.name) };
+        var actual = Diagnostics {};
+        actual.text.append("typeof ");
+        actual.text.append(from);
+        var wanted = Diagnostics {};
+        wanted.text.append("typeof ");
+        wanted.text.append(to);
+        let offset = if supplied.anonymous { arg.token.start } else { supplied.name.start };
+        report_assignment_difference(checker, source, path, offset, actual.text, wanted.text, true);
+        var qualified = Diagnostics {};
+        append_token(source, fn_decl.name, qualified.text);
+        qualified.text.push('.');
+        qualified.text.append(to);
+        let missing: Span[1] = [Span { start: field.name.start, end: field.name.end }];
+        report_missing_required_properties(checker.diagnostics, path, checker.position, from, qualified.text,
+                                           source, missing[..], 0, true);
+    }
+    return TYPE_UNKNOWN, true;
+}
+
 // A class expression lives in local_classes, even when assigned to a
 // top-level variable. Compare its instance members to the construct result.
 fn check_class_expression_result(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,

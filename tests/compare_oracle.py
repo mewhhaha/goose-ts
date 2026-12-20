@@ -10658,6 +10658,23 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"default_class_inference_{kind}_{case}_{mode}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":' + strict + '},"files":["main.ts"]}',
+                "main.ts": "function select<T>(arg=class " + name + "{prop!: T}):T{throw 0;}\n"
+                           "select(" + value + ").length;",
+            },
+        )
+        for kind, name in [("anonymous", ""), ("named", "D")]
+        for case, value in [
+            ("static", 'class {static prop="hi"}'), ("instance", 'class {prop="hi"}'),
+            ("other", "class {other=1}"), ("empty", "class {}"),
+            ("named", 'class B{static prop="hi"}'), ("number", "class {prop=1}"),
+            ("omitted", ""), ("undefined", "undefined"),
+        ]
+        for mode, strict in [("strict", "true"), ("loose", "false")]
+    },
+    **{
         f"guard_and_result_control_{case}_{site}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
