@@ -230,6 +230,120 @@ fn circular_return_annotation(checker: Checker&, source: const u8[:], path: cons
     checker.failed = true;
 }
 
+// Indexing through an outer array or tuple only demands the selected
+// element. A further access into the tuple being built demands its arguments.
+fn reaches_tuple_arguments(source: const u8[:], nodes: const TypeSyntax[:], first: i64,
+                           tuple: i64, reference: i64) -> bool {
+    var container = first;
+    var key = nodes[reference].base_end;
+    let end = nodes[reference].end;
+    while container <= tuple {
+        let head .= nodes[container];
+        var suffix = head.base_end;
+        while suffix < head.end {
+            if nodes[suffix].kind != TypeSyntaxKind.ArraySuffix || key >= end ||
+               nodes[key].kind != TypeSyntaxKind.IndexSuffix || nodes[key].end != key + 2 { return false; }
+            let token = nodes[key + 1].token;
+            if !spells(source, token, "number") && tuple_index_position(source, token) < 0 { return false; }
+            key = nodes[key].end;
+            suffix = nodes[suffix].end;
+        }
+        if key >= end || nodes[key].kind != TypeSyntaxKind.IndexSuffix { return false; }
+        if container == tuple { return true; }
+        if head.kind != TypeSyntaxKind.Tuple || nodes[key].end != key + 2 { return false; }
+        var element = container + 1;
+        var position = 0;
+        while element < head.base_end && nodes[element].end <= tuple {
+            if nodes[element].rest { return false; }
+            element = nodes[element].end;
+            position += 1;
+        }
+        if element >= head.base_end || nodes[element].rest || element + 1 > tuple { return false; }
+        let token = nodes[key + 1].token;
+        if !spells(source, token, "number") && tuple_index_position(source, token) != position { return false; }
+        container = element + 1;
+        key = nodes[key].end;
+    }
+    return false;
+}
+
+fn check_alias_argument_cycle(checker: Checker&, source: const u8[:], path: const u8[:], name: Token, first: i64, last: i64) {
+    if first >= last || checker.javascript { return; }
+    let nodes = checker.type_members;
+    let head .= nodes[first];
+    if head.end != last || head.keyof { return; }
+    let alias = source[name.start..name.end];
+    if head.kind == TypeSyntaxKind.Tuple {
+        for tuple in first..head.base_end {
+            if nodes[tuple].kind != TypeSyntaxKind.Tuple { continue; }
+            var element = tuple + 1;
+            while element < nodes[tuple].base_end {
+                let argument = element + 1;
+                if argument < nodes[element].end && nodes[argument].kind == TypeSyntaxKind.Name &&
+                   nodes[argument].end == nodes[element].end && nodes[argument].base_end < nodes[argument].end &&
+                   !nodes[argument].keyof && spells(source, nodes[argument].token, alias) &&
+                   reaches_tuple_arguments(source, nodes, first, tuple, argument) {
+                    seek_diagnostic(checker, source, nodes[tuple].token.start);
+                    append_diagnostic_position(checker.diagnostics, path, checker.position);
+                    checker.diagnostics.text.append("TS4110: Tuple type arguments circularly reference themselves.\n");
+                    checker.failed = true;
+                    break;
+                }
+                element = nodes[element].end;
+            }
+        }
+        return;
+    }
+    if head.kind != TypeSyntaxKind.Generic || head.base_end != last { return; }
+    let target = source[head.token.start..head.token.end];
+    let local = local_type_alias(checker, target, head.token.start);
+    var parameter = -1;
+    var limit = -1;
+    if local >= 0 {
+        let declaration = checker.local_type_aliases[local];
+        if declaration.type_start >= declaration.type_end ||
+           !spells(source, nodes[declaration.type_start].token, "interface") { return; }
+        parameter = declaration.generic_start;
+        limit = declaration.type_start;
+    } else {
+        let index = type_view_target(checker, source, annotation_scope(checker, head.token), target);
+        if index < 0 { return; }
+        let declaration .= checker.declarations[index];
+        if !declaration.interface_type && !declaration.class_declaration { return; }
+        parameter = declaration.generic_start;
+        limit = declaration.generic_end;
+    }
+    var argument = first + 1;
+    while argument < last && parameter >= 0 && parameter < limit {
+        let part .= nodes[argument];
+        if part.argument_end <= argument || part.argument_end > last { return; }
+        let alias_reference = part.kind == TypeSyntaxKind.Name && !part.keyof && spells(source, part.token, alias);
+        var circular = alias_reference && part.base_end < part.end && nodes[part.base_end].kind == TypeSyntaxKind.IndexSuffix;
+        // A bound forces the conditional argument to be resolved. Structural
+        // comparisons need the instance members even with identical branches.
+        if nodes[parameter].base_end > parameter + 1 && part.end == part.base_end && part.end + 1 < part.argument_end &&
+           nodes[part.end].kind == TypeSyntaxKind.Conditional {
+            let other .= nodes[part.end + 1];
+            if other.end == nodes[part.end].base_end && !other.keyof && other.end == other.base_end {
+                circular = (alias_reference && other.kind == TypeSyntaxKind.Object) ||
+                    (other.kind == TypeSyntaxKind.Name && spells(source, other.token, alias) &&
+                     (part.kind == TypeSyntaxKind.Object || primitive_type(source, part.token) == TYPE_NUMBER));
+            }
+        }
+        if circular {
+            seek_diagnostic(checker, source, head.token.start);
+            append_diagnostic_position(checker.diagnostics, path, checker.position);
+            checker.diagnostics.text.append("TS4109: Type arguments for '");
+            checker.diagnostics.text.append(target);
+            checker.diagnostics.text.append("' circularly reference themselves.\n");
+            checker.failed = true;
+            return;
+        }
+        parameter = nodes[parameter].end;
+        argument = part.argument_end;
+    }
+}
+
 // Applying a callable default to a conditional with inferred parameters
 // requires its signature's return annotation. A recursive application that
 // omits the same default asks for that annotation again.

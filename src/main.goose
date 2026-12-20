@@ -51082,6 +51082,9 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
                 check_type_names(checker, source, path, alias.generic_start, alias.type_start);
             }
             let unary = generics && checker.type_members[alias.generic_start].end == alias.type_start;
+            if !generics && !state.duplicate && !state.resolution.circular {
+                check_alias_argument_cycle(checker, source, path, name, alias.type_start, alias.type_end);
+            }
             check_intrinsic_alias(checker, source, path, name, alias.type_start, alias.type_end, unary, false);
             check_type_names(checker, source, path, alias.type_start, alias.type_end);
             checker.local_alias_generics = previous;
@@ -79143,6 +79146,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             check_intrinsic_alias(checker, source, input_path, declaration.name, declaration.type_start, declaration.type_end,
                                   declaration.generic_count == 1, !is_module && declaration.namespace_owner < 0);
             if declaration.generic_count > 0 { check_conditional_return_cycle(checker, source, input_path, declaration); }
+            else if !declaration.interface_type && !checker.alias_states[index].circular {
+                check_alias_argument_cycle(checker, source, input_path, declaration.name, declaration.type_start, declaration.type_end);
+            }
         }
         let query_cycle = declaration.alias && check_alias_query_cycle(checker, source, input_path, declaration);
         if (query_cycle || checker.alias_states[index].circular) && !keyword_type(source, declaration.name) {

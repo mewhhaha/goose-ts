@@ -10658,6 +10658,30 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"alias_argument_cycle_{case}_{scope}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
+                "main.ts": code if scope == "module" else "function f<A,B>() {\n" + code + "\n}",
+            },
+        )
+        for scope in ("module", "local")
+        for case, code in [
+            ("index", "interface Pair<T,U> { left:T; right:U } type X=Pair<string,X['left']>;"),
+            ("direct", "interface Pair<T,U> { left:T; right:U } type X=Pair<string,X>;"),
+            ("bound", "interface Box<T extends number> extends Array<T> {} type X=Box<X extends {} ? number : number>;"),
+            ("unbound", "interface Box<T> { value:T } type X=Box<X extends {} ? number : number>;"),
+            ("default", "interface Box<T=number> { value:T } type X=Box<X extends {} ? number : number>;"),
+            ("primitive", "interface Box<T extends number> { value:T } type X=Box<X extends string ? string : number>;"),
+            ("tuple", "type X=[string,X[0]];"),
+            ("nested", "type X=[[string,X[0][0]]];"),
+            ("nested_shallow", "type X=[[string,X[0]]];"),
+            ("sibling", "type X=[0,[1,X[1][0]]];"),
+            ("array", "type X=[string,X[number][0]][];"),
+            ("array_shallow", "type X=[string,X[number]][];"),
+            ("unindexed", "type X=[number,X];"),
+        ]
+    },
+    **{
         f"untyped_variable_call_{case}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "module": "esnext", "strict": strict}, "files": ["main.ts"]}),
