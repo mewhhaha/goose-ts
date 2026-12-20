@@ -10658,6 +10658,31 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"base_subclass_assertion_{case}_{cast}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015"}, "files": ["main.ts"]}),
+                "main.ts": "interface A{} interface B{z:string} interface C{q:number} "
+                           "class Base<T>{" + field + "} class Derived extends Base<" + inherited + ">{" + extra +
+                           "} declare let v:Base<" + original + ">;" + expression + ";",
+            },
+        )
+        for cast, expression in [("angle", "<Derived>v"), ("as", "v as Derived")]
+        for case, field, inherited, original, extra in [
+            ("private", "private x!:T;", "A", "B", "y!:number;"),
+            ("protected", "protected x!:T;", "A", "B", "y!:number;"),
+            ("public", "x!:T;", "B", "C", "y!:number;"),
+            ("primitive", "x!:T;", "string", "number", "y!:number;"),
+            ("method", "private x!:T;", "A", "B", "y(){}"),
+            ("pair", "private x!:T;", "A", "B", "y!:number;z!:boolean;"),
+            ("compatible", "private x!:T;", "B", "A", "y!:number;"),
+            ("same", "x!:T;", "B", "B", "y!:number;"),
+            ("unused", "private x!:any;", "A", "B", "y!:number;"),
+            ("optional", "x!:T;", "A", "B", "y?:number;"),
+            ("static", "x!:T;", "A", "B", "static y:number;"),
+            ("inherited", "x!:T;", "A", "B", "declare x:B;y!:number;"),
+        ]
+    },
+    **{
         f"mapped_intersection_assertion_{case}_{grouped}_{operand}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "declaration": True}, "files": ["main.ts"]}),

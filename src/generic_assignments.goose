@@ -3644,6 +3644,85 @@ fn check_dictionary_assertion(checker: Checker&, source: const u8[:], path: cons
     return true;
 }
 
+// The subclass must also fail the reverse comparison. An unused parameter
+// or one specialized to a subtype still permits a downcast.
+fn incompatible_base_argument(checker: Checker&, source: const u8[:], owner: i64, specialized: Span, original: Span) -> bool {
+    if !signature_atom(checker, specialized) || !signature_atom(checker, original) { return false; }
+    let a = instance_primitive_argument(checker, source, specialized);
+    let b = instance_primitive_argument(checker, source, original);
+    let primitives = TYPE_NUMBER | TYPE_STRING | TYPE_BOOLEAN | TYPE_BIGINT;
+    if (a & primitives) != 0 && (b & primitives) != 0 { return a != b; }
+    let wanted = assertion_interface(checker, source, owner, original.start);
+    if wanted.interface_index < 0 { return false; }
+    let nodes = checker.type_members;
+    var at = interface_heritage_end(nodes, wanted.fields.start, wanted.fields.end);
+    while at < wanted.fields.end {
+        let field .= nodes[at];
+        if field.end <= at || field.kind != TypeSyntaxKind.ObjectProperty { return false; }
+        at = field.end;
+        if field.optional || field.token.kind != TokenKind.Identifier { continue; }
+        let name = object_member_name(source, field.token);
+        if object_prototype_property(name) { continue; }
+        let presence, _ = object_property_presence(checker, source, checker.declarations, specialized, name, 12);
+        if presence == PropertyPresence.Missing { return true; }
+    }
+    return false;
+}
+
+fn check_subclass_assertion(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            index: i64, target: Span, offset: i64) -> bool {
+    if !signature_atom(checker, target) { return false; }
+    let annotation = literal_reference_annotation(checker, source, owner, index);
+    if annotation.start >= annotation.end || checker.type_members[annotation.start].kind != TypeSyntaxKind.Generic {
+        return false;
+    }
+    let base, args = class_annotation_origin(checker, source, annotation.start, annotation.end);
+    let derived, _ = class_annotation_origin(checker, source, target.start, target.end);
+    let first = checker.declaration_base;
+    let end = first + checker.declarations.len;
+    if base < first || base >= end || derived < first || derived >= end { return false; }
+    let parent .= checker.all_declarations[base];
+    let child .= checker.all_declarations[derived];
+    if !parent.class_declaration || !child.class_declaration || parent.generic_count != 1 || parent.initializer >= 0 ||
+       child.generic_count != 0 || child.initializer < 0 || direct_class_base(checker, derived, false) != base ||
+       contains(checker.augmentation_heads, base) || contains(checker.augmentation_heads, derived) { return false; }
+    let reference .= checker.expressions[ungroup(checker.expressions, child.initializer)];
+    let specialized = Span { start: reference.type_start, end: reference.type_end };
+    if reference.kind != ExpressionKind.Leaf || !incompatible_base_argument(checker, source, owner, specialized, args) {
+        return false;
+    }
+    let generic = Span { start: parent.generic_start, end: parent.generic_end };
+    var exposed = false;
+    for &member in checker.all_declarations[base + 1..base + 1 + parent.class_member_count] {
+        if member.static_member || member.static_block || member.function_declaration { continue; }
+        if type_parameter_index(source, checker.type_members, generic,
+                                Span { start: member.type_start, end: member.type_end }) == 0 { exposed = true; break; }
+    }
+    if !exposed { return false; }
+    var missing: Span[5] = default<Span[5]>();
+    var count = 0;
+    for &member in checker.all_declarations[derived + 1..derived + 1 + child.class_member_count] {
+        if member.static_member || member.static_block { continue; }
+        if member.computed_key >= 0 || member.name.kind != TokenKind.Identifier || is_constructor(source, member) { return false; }
+        let name = object_member_name(source, member.name);
+        if lookup_class_member_key(checker, source, base, false, name, SymbolSource.None) >= 0 { return false; }
+        if scan_spells(source, member.name.end, "?") || object_prototype_property(name) { continue; }
+        if count < missing.len { missing[count] = Span { start: member.name.start, end: member.name.end }; }
+        count += 1;
+    }
+    if count == 0 { return false; }
+    var from = Diagnostics {};
+    if !assignment_class_label(checker, source, base, args, from) { return false; }
+    let to = object_member_name(source, child.name);
+    let shown = if count > 5 { 4 } else { count };
+    seek_diagnostic(checker, source, offset);
+    report_unrelated_assertion(checker.diagnostics, path, checker.position, TYPE_UNKNOWN, TYPE_UNKNOWN, from.text, to);
+    report_missing_required_properties(checker.diagnostics, path, checker.position, from.text, to,
+                                       source, missing[..shown], count - shown, true);
+    checker.failed = true;
+    return true;
+}
+
 fn check_value_assertion(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                          operand: i64, left: u8, target: Span, offset: i64) {
     if target.start >= target.end || left == TYPE_NEVER { return; }
@@ -3662,6 +3741,7 @@ fn check_value_assertion(checker: Checker&, source: const u8[:], path: const u8[
     let object = target.start + 1 == target.end && spells(source, head.token, "object");
     let expected = scalar_assertion_type(source, members, target);
     if left == TYPE_UNKNOWN && node.kind == ExpressionKind.Leaf && node.token.kind == TokenKind.Identifier {
+        if checker.has_class_binding && check_subclass_assertion(checker, source, path, owner, index, target, offset) { return; }
         if head.kind == TypeSyntaxKind.Generic { check_instantiation_assertion(checker, source, path, owner, index, target, offset); }
         check_interface_assertion(checker, source, path, owner, index, target, expected, offset);
     }
