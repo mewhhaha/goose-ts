@@ -308,7 +308,8 @@ fn check_inferred_record_key(checker: Checker&, source: const u8[:], path: const
 
 fn check_index_key(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, key: i64, types: u8) {
     let nodes = checker.expressions;
-    let input = ungroup(nodes, key);
+    // The last operand supplies the index type, but the diagnostic covers the whole key.
+    let input = sequence_result(source, nodes, key);
     let node .= nodes[input];
     let offset = expression_start(nodes, key);
     if types != TYPE_UNKNOWN {

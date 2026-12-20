@@ -10658,6 +10658,31 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"sequence_index_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": (
+                    "class C{x=1}class D{y=1}class Base{}\n"
+                    "declare let obj:{[key:string]:number};declare function run():void;\n"
+                    f"const result={expr};\n"
+                ),
+            },
+        )
+        for name, expr in [
+            ("constructor", "new Base[new D(),C(),new C()]"),
+            ("instance", "new Base()[new D(),new C()]"),
+            ("class", "Base[run(),C]"),
+            ("last", "obj[run(),new C()]"),
+            ("nested", "obj[(run(),new C())]"),
+            ("grouped", "obj[run(),(new C())]"),
+            ("boolean", "obj[run(),true]"),
+            ("object", "obj[new D(),{}]"),
+            ("valid", 'obj[new C(),"x"]'),
+            ("number", "obj[(new C(),1)]"),
+            ("plain", "obj[new C()]"),
+        ]
+    },
+    **{
         f"indexed_constructor_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
