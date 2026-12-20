@@ -2120,6 +2120,83 @@ fn check_binding_callback_input(checker: Checker&, source: const u8[:], path: co
     return true;
 }
 
+// For a map from K to Selector<S, T[K]>, reverse inference takes the
+// callback result for T[K]. The independent input S defaults to unknown.
+fn check_mapped_selector(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                         generic: Span, context: Span, field: Token, index: i64) -> bool {
+    let nodes = checker.type_members;
+    let start = context.start;
+    let ref = start + 3;
+    if owner < 0 || start + 8 != context.end || nodes[start].keyof || nodes[start+1].optional ||
+       nodes[start+2].kind != TypeSyntaxKind.Name || !nodes[start+2].keyof || nodes[start+2].end != ref ||
+       nodes[ref].kind != TypeSyntaxKind.Generic || nodes[ref].arguments != 2 || nodes[ref].end != context.end ||
+       nodes[ref].keyof || nodes[ref+1].keyof { return false; }
+    let output = object_member_name(source, nodes[generic.start+1].token);
+    let key = object_member_name(source, nodes[start+1].token);
+    let result = TypeView { syntax: Span { start: ref+2, end: context.end }, owner: owner };
+    if !spells(source, nodes[start+2].token, output) ||
+       !spells(source, nodes[ref+1].token, object_member_name(source, nodes[generic.start].token)) ||
+       !mapped_source_property(checker, source, result, output, key) { return false; }
+    let site = type_view_declaration(checker, source, type_view_slice(result, ref, context.end));
+    if site < 0 { return false; }
+    let alias .= checker.declarations[site];
+    if !alias.alias || alias.generic_count != 2 || alias.generic_start + 2 != alias.generic_end { return false; }
+    let target = callable_annotation(checker, source, alias.type_start, alias.type_end);
+    let at = target.parameters.start;
+    let params = Span { start: alias.generic_start, end: alias.generic_end };
+    if target.generic_count != 0 || at + 2 != target.parameters.end || nodes[at].optional || nodes[at].rest ||
+       type_parameter_index(source, nodes, params, Span { start: at+1, end: at+2 }) != 0 ||
+       type_parameter_index(source, nodes, params, target.returns) != 1 { return false; }
+    let expressions = checker.expressions;
+    let arrow .= expressions[index];
+    let first .= expressions[arrow.right];
+    if arrow.generic_start != arrow.generic_end || first.left + 1 != first.alternate || first.optional { return false; }
+    let signature = arrow_call_signature(checker, source, checker.declarations, expressions, arrow);
+    let input = primitive_type(source, nodes[first.left].token);
+    if !signature.known || (signature.minimum <= 1 && (!checker.strict_function_types ||
+       (input != TYPE_STRING && input != TYPE_NUMBER && input != TYPE_BOOLEAN))) { return false; }
+    var supplied = Diagnostics {};
+    var returned = FunctionResultDisplay {};
+    if !append_function_value(checker, source, owner, index, supplied, returned, true, true, "", true) {
+        // A call to an earlier zero-argument arrow can provide a structural
+        // result without recursively checking the selector being inferred.
+        if returned.start < 0 || supplied.text.len != returned.start || arrow.left < 0 ||
+           arrow.body >= 0 || arrow.type_start != arrow.type_end { return false; }
+        let call .= expressions[ungroup(expressions, arrow.left)];
+        if call.kind != ExpressionKind.Call || call.alternate != 0 || call.construct || call.optional ||
+           call.type_arguments != 0 { return false; }
+        let binding = module_value_reference(checker, source, expressions, owner, call.left);
+        if binding < 0 { return false; }
+        let variable .= checker.declarations[binding];
+        if variable.initializer < 0 || variable.binding_leaf || variable.name.start >= field.start ||
+           variable.type_start != variable.type_end || !spells(source, variable.keyword, "const") { return false; }
+        let init = ungroup(expressions, variable.initializer);
+        let function .= expressions[init];
+        if function.kind != ExpressionKind.Arrow || function.right >= 0 || function.generic_start != function.generic_end {
+            return false;
+        }
+        var callee = Diagnostics {};
+        var value = FunctionResultDisplay {};
+        if !append_function_value(checker, source, binding, init, callee, value, true, true) ||
+           value.start < 0 || value.literal_union { return false; }
+        supplied.text.append(callee.text[value.start..]);
+    }
+    if returned.start < 0 || returned.literal_union { return false; }
+    var wanted = Diagnostics {};
+    append_token(source, nodes[ref].token, wanted.text);
+    wanted.text.append("<unknown, ");
+    wanted.text.append(supplied.text[returned.start..]);
+    wanted.text.push('>');
+    report_assignment_difference(checker, source, path, field.start, supplied.text, wanted.text, false);
+    if signature.minimum > 1 { append_callback_count_difference(checker, signature.minimum, 1); }
+    else {
+        append_parameter_conflict(source, first.token, nodes[at].token, checker.diagnostics);
+        checker.diagnostics.text.append("  ");
+        append_assignment_detail(checker.diagnostics, "unknown", primitive_name(input));
+    }
+    return true;
+}
+
 // Infer the input and result independently for a single callback property.
 // A generic arrow's own type parameters cannot escape into the target.
 fn check_inferred_callback_arity(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -2129,13 +2206,17 @@ fn check_inferred_callback_arity(checker: Checker&, source: const u8[:], path: c
     let object .= expressions[ungroup(expressions, value)];
     if object.kind != ExpressionKind.Object || object.left < 0 || object.object_spread ||
        generic.start + 2 != generic.end || nodes[generic.start].end != generic.start + 1 ||
-       context.start + 2 >= context.end || nodes[context.start].kind != TypeSyntaxKind.Object ||
+       context.start + 2 >= context.end || (nodes[context.start].kind != TypeSyntaxKind.Object &&
+       nodes[context.start].kind != TypeSyntaxKind.Mapped) ||
        nodes[context.start].base_end != context.end || nodes[context.start + 1].end != context.end { return false; }
     let field .= expressions[object.left];
     if field.right >= 0 || field.left < 0 || field.alternate >= 0 || field.token.kind != TokenKind.Identifier { return false; }
     let index = ungroup(expressions, field.left);
     let arrow .= expressions[index];
     if arrow.kind != ExpressionKind.Arrow || arrow.generator || arrow.async_function || arrow.right < 0 { return false; }
+    if nodes[context.start].kind == TypeSyntaxKind.Mapped {
+        return check_mapped_selector(checker, source, path, owner, generic, context, field.token, index);
+    }
     let start, end = property_annotation_named(checker, source, checker.declarations, object_member_name(source, field.token),
                                                 context.start, context.end);
     if start >= end || nodes[start].kind != TypeSyntaxKind.Function || nodes[start].end != end ||
@@ -2591,7 +2672,7 @@ fn append_function_parameters(checker: Checker&, source: const u8[:], fn_decl: c
 
 fn append_function_value(checker: Checker&, source: const u8[:], owner: i64, value: i64, display: Diagnostics&,
                          returned_type: FunctionResultDisplay? = null, inferred_target: bool = false,
-                         record_result: bool = false, last_constraint: const u8[:] = "") -> bool {
+                         record_result: bool = false, last_constraint: const u8[:] = "", allow_optional: bool = false) -> bool {
     let expressions = checker.expressions;
     let index = ungroup(expressions, value);
     let arrow .= expressions[index];
@@ -2608,10 +2689,10 @@ fn append_function_value(checker: Checker&, source: const u8[:], owner: i64, val
         var next = arrow.right;
         while next >= 0 {
             let item .= expressions[next];
-            if item.rest || item.binding >= 0 || item.default_value >= 0 || item.optional { return false; }
+            if item.rest || item.binding >= 0 || item.default_value >= 0 || (item.optional && !allow_optional) { return false; }
             if next != arrow.right { display.text.append(", "); }
             append_token(source, item.token, display.text);
-            display.text.append(": ");
+            display.text.append(if item.optional { "?: " } else { ": " });
             if item.left == item.alternate { display.text.append("any"); }
             else if !append_signature_atom(checker, source, Span { start: item.left, end: item.alternate }, display) { return false; }
             next = item.right;

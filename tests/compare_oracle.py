@@ -10658,6 +10658,22 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"mapped_selector_arity_{kind}_{result}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "type Selector<S,R>=(input:S)=>R;\n"
+                           "declare function create<S,T>(obj:{[K in keyof T]:Selector<S,T[K]>}):Selector<S,T>;\n"
+                           "const editable=()=>({});\nconst selected=create({read:(" + params + ")=>" + body + "});",
+            },
+        )
+        for kind, params in [
+            ("valid", "state:any"), ("extra", "state:any,props:any"),
+            ("third", "state:unknown,props:any,extra:number"), ("narrow", "state:string"),
+            ("optional", "state:any,props?:string"), ("optional_narrow", "state:number,props?:string"),
+        ]
+        for result, body in [("call", "editable()"), ("object", "({x:1})"), ("literal", "1"), ("input", "state")]
+    },
+    **{
         f"mapped_tuple_readonly_{shape}_{mapping}_{target}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
