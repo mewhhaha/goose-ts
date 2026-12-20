@@ -454,6 +454,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         2435 => { message.text.append("TS2435: Ambient modules cannot be nested in other modules or namespaces.\n"); },
         2436 => { message.text.append("TS2436: Ambient module declaration cannot specify relative module name.\n"); },
         2439 => { message.text.append("TS2439: Import or export declaration in an ambient module declaration cannot reference module through relative module name.\n"); },
+        2667 => { message.text.append("TS2667: Imports are not permitted in module augmentations. Consider moving them to the enclosing external module.\n"); },
         2668 => { message.text.append("TS2668: 'export' modifier cannot be applied to ambient modules and module augmentations since they are always visible.\n"); },
         2670 => { message.text.append("TS2670: Augmentations for the global scope should have 'declare' modifier unless they appear in already ambient context.\n"); },
         1079 => { message.text.append("TS1079: A 'declare' modifier cannot be used with an import declaration.\n"); },

@@ -803,6 +803,7 @@ struct GlobalNamespace {
 struct ImportBinding {
     member: const ModuleExport& = EMPTY_MODULE_EXPORT,
     type_only: bool,
+    local_interface: bool = false,
     duplicate: bool = false,
     unresolved: bool = false,
     parameter_start: i64 = -1,
@@ -8095,6 +8096,19 @@ enum PropertyPresence { Unknown, Present, Missing }
 fn closed_imported_property(checker: Checker&, source: const u8[:], span: Span,
                             name: const u8[:]) -> PropertyPresence {
     let alias .= imported_type_reference(checker, source, span, false, true);
+    // Local namespace aliases retain the declaration origin but don't pass
+    // through the module exporter's property table.
+    let local = alias.origin - checker.declaration_base;
+    if alias.origin >= 0 && local >= 0 && local < checker.declarations.len &&
+       checker.type_members[span.start].kind == TypeSyntaxKind.Name {
+        let token = checker.type_members[span.start].token;
+        let binding = get(checker.imports, source[token.start..token.end]);
+        if binding != null && binding.local_interface {
+            let shape = declaration_type_shape(checker.type_members, checker.declarations[local]);
+            let first, last = own_property_annotation(checker, source, name, shape.start, shape.end);
+            if first < last { return PropertyPresence.Present; }
+        }
+    }
     return closed_exported_property(checker, alias, name);
 }
 
@@ -58144,7 +58158,7 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
             declaration.global_augmentation = true;
             if namespace_index < 0 { declaration.exported = false; }
         }
-        if namespace_index < 0 {
+        if namespace_index < 0 && !parser.global_augmentation {
             syntax.is_module = syntax.is_module || (declaration.module_import && !declaration.qualified_import) || declaration.exported;
         }
         declarations.push(declaration);
@@ -73021,6 +73035,10 @@ fn bind_qualified_imports(program: Program&, checker: Checker&, source: const u8
             if contains(checker.imports, name) { continue; }
             let member, found = qualified_import_member(checker, source, declaration);
             if !found { continue; }
+            let local = member.alias.origin - checker.declaration_base;
+            let local_interface = member.has_type && local >= 0 && local < checker.declarations.len &&
+                checker.declarations[local].interface_type &&
+                (!declaration.global_augmentation || scan_spells(source, declaration.statement_start, "export"));
             record_imported_member(checker, member);
             var range = Span { start: -1, end: -1 };
             if namespace_range_key(member.namespace_file, member.namespace_exports) != -1 {
@@ -73028,7 +73046,8 @@ fn bind_qualified_imports(program: Program&, checker: Checker&, source: const u8
                 checker.has_namespace_import = true;
             }
             insert(checker.imports, name, ImportBinding {
-                member: store_resolved_export(checker, member), type_only: declaration.type_only_reference, parameter_start: import_parameter_start(checker, member),
+                member: store_resolved_export(checker, member), type_only: declaration.type_only_reference,
+                local_interface: local_interface, parameter_start: import_parameter_start(checker, member),
                 namespace_start: range.start, namespace_end: range.end,
             });
             progress = true;
@@ -76457,7 +76476,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 qualified_imports.push(index);
                 continue;
             }
-            is_module = true;
+            if !declaration.global_augmentation { is_module = true; }
             has_module_assignment = has_module_assignment || declaration.import_equals;
             if declaration.named_import {
                 bind_imports(program, checker, source, declaration,
@@ -77822,6 +77841,10 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             continue;
         }
         if declaration.module_import || declaration.reexport {
+            if parsed.check_diagnostics && declaration.global_augmentation && declaration.namespace_owner < 0 &&
+               declaration.module_import && !declaration.reexport && is_module {
+                grammar_error_at(checker, source, input_path, declaration.statement_start, 2667);
+            }
             if parsed.check_diagnostics && declaration.named_import && declaration.namespace_owner < 0 {
                 for specifier in export_specifiers[declaration.export_start..declaration.export_end] {
                     let local = specifier.public_name;

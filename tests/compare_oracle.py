@@ -10658,6 +10658,31 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"augmentation_import_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"module":"commonjs","target":"es2015"},"files":["main.ts"]}',
+                "main.ts": (
+                    "namespace A{export const y=34;export interface y{s:string}}\n"
+                    + scope + "{" + body + "}\n" + use + "\n"
+                ),
+            },
+        )
+        for name, scope, body, use in [
+            ("require", "export {};declare global", 'import f=require("fs");', ""),
+            ("export_require", "export {};declare global", 'export import f=require("fs");', ""),
+            ("type", "export {};declare global", 'import type f=require("fs");', ""),
+            ("named", "export {};declare global", 'import {x} from "lib";', ""),
+            ("side_effect", "export {};declare global", 'import "lib";', ""),
+            ("script", "declare global", 'import f=require("fs");', ""),
+            ("namespace", "declare namespace N", 'import f=require("fs");', ""),
+            ("module", 'declare module "lib"', 'import f=require("fs");', ""),
+            ("alias", "export {};declare global", "export import x=A.y;", 'const m:number=x;let t:x={s:""};void t.s;'),
+            ("typo", "export {};declare global", "export import x=A.y;", 'let t:x={s:""};void t.bad;'),
+            ("wrong_value", "export {};declare global", "export import x=A.y;", "let t:x={s:1};"),
+            ("ordinary", "export ", "", 'import x=A.y;let t:x={s:""};void t.s;'),
+        ]
+    },
+    **{
         f"tagged_object_callback_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
