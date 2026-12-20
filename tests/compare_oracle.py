@@ -10658,6 +10658,36 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"tagged_object_callback_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": (
+                    "interface Key{id:string}interface A{a:true;b:true}interface B{a?:false}\n"
+                    "interface C{b?:true}interface D{b:false}declare let flag:boolean;\n"
+                    "interface On<T>{on:true;set:(x:T|null)=>void}interface Off<T>{on:false;set:(x:T)=>void}\n"
+                    + f"type P<T>={shape};\n{call}\nf({{{props}}});\n"
+                ),
+            },
+        )
+        for name, shape, call, props in [
+            ("arrow", "(A|B)&(C|D)&(Off<T>|On<T>)", "const f=<T extends Key>(p:P<T>)=>{};", "on:true,set:x=>{}"),
+            ("function", "(A|B)&(Off<T>|On<T>)", "declare function f<T extends Key>(p:P<T>):void;", "on:false,set:x=>x.id"),
+            ("concrete", "Off<T>|On<T>", "declare function f(p:P<Key>):void;", "on:true,set:x=>{}"),
+            ("unknown", "Off<T>|On<T>", "declare function f(p:P<Key>):void;", "on:flag,set:x=>{}"),
+            ("typo", "Off<T>|On<T>", "declare function f(p:P<Key>):void;", "on:false,set:x=>x.bad"),
+            ("nullable", "Off<T>|On<T>", "declare function f(p:P<Key>):void;", "on:true,set:x=>x.id"),
+            ("arrow_nullable", "(A|B)&(C|D)&(Off<T>|On<T>)", "const f=<T extends Key>(p:P<T>)=>{};", "on:true,set:x=>x.bad"),
+            ("optional", "Off<T>|On<T>", "declare function f(p:P<Key>):void;", "on:true,set:x=>x?.id"),
+            ("guard", "Off<T>|On<T>", "declare function f(p:P<Key>):void;", "on:true,set:x=>{if(x)x.id;}"),
+            ("guard_typo", "Off<T>|On<T>", "declare function f(p:P<Key>):void;", "on:true,set:x=>{if(x)x.unknown;}"),
+            ("guard_in", "Off<T>|On<T>", "declare function f(p:P<Key>):void;", 'on:true,set:x=>{if(x&&"bad" in x)x.bad;}'),
+            ("predicate", "Off<T>|On<T>",
+             'class Other{id="";bad=1}declare function isOther(x:Key):x is Other;declare function f(p:P<Key>):void;',
+             "on:true,set:x=>{if(x!==null&&isOther(x))x.bad;}"),
+            ("ambiguous", "(Off<T>|On<T>)&{set:(x:number)=>void}", "const f=<T extends Key>(p:P<T>)=>{};", "on:flag,set:x=>{}"),
+        ]
+    },
+    **{
         f"constructor_recovery_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',

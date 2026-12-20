@@ -28704,6 +28704,13 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     } else if bound.start < bound.end {
                         input_context = bound;
                         if call.type_arguments == 0 { input_types.constraint = bound; }
+                    } else if kind == ExpressionKind.Object && arrow_signature_known && arrow_parameter_index >= 0 &&
+                              call.type_arguments == 0 && call.alternate == 1 && input_types.declared_object < 0 {
+                        let wrapper = arrow_union_argument(checker, source, arrow_generic, parameter);
+                        if wrapper.file >= 0 {
+                            input_context = parameter;
+                            input_types.declared_object = remember_declared_type(checker, wrapper);
+                        }
                     } else if kind == ExpressionKind.Array && local_signature && local_generic && !local_overload &&
                               !call.construct && !rest_parameter && input_types.callback_argument >= 0 {
                         if call.type_arguments > 0 && !invalid_arrow_constraint &&
@@ -35290,7 +35297,7 @@ fn jsx_tag_matches(checker: Checker&, source: const u8[:], owner: i64, first: i6
 // Resolve the complete object before checking its callbacks. A discriminant
 // may appear after the callback, or be absent on the optional branch.
 fn contextual_object_branch(checker: Checker&, source: const u8[:], owner: i64, first: i64, union: Span,
-                            jsx_end: i64 = -1) -> Span {
+                            jsx_end: i64 = -1, generic: bool = false) -> Span {
     let empty = Span { start: 0, end: 0 };
     if union.start >= union.end || checker.type_members[union.start].end >= union.end { return empty; }
     var child = first;
@@ -35309,7 +35316,7 @@ fn contextual_object_branch(checker: Checker&, source: const u8[:], owner: i64, 
     while start < union.end {
         let branch .= checker.type_members[start];
         if branch.intersection || branch.end <= start || branch.end > union.end { return empty; }
-        var i, end = object_member_span(checker, source, checker.declarations, start, branch.end);
+        var i, end = object_member_span(checker, source, checker.declarations, start, branch.end, generic);
         if i >= end { return empty; }
         var matched = presence == start;
         var possible = presence < 0 || matched;
@@ -35604,6 +35611,86 @@ fn enum_indexed_input(checker: Checker&, source: const u8[:], view: DeclaredType
         part = item.end;
     }
     return selected;
+}
+
+// For a generic arrow accepting P<T>, instantiate the union alias with
+// the upper bound of T until the argument supplies an inference candidate.
+fn arrow_union_argument(checker: Checker&, source: const u8[:], generic: Span, parameter: Span) -> DeclaredType {
+    let nodes = checker.type_members;
+    if parameter.start + 2 != parameter.end || nodes[parameter.start].kind != TypeSyntaxKind.Generic ||
+       nodes[parameter.start].base_end != parameter.end || nodes[generic.start].end != generic.end ||
+       type_parameter_index(source, nodes, generic, Span { start: parameter.start + 1, end: parameter.end }) != 0 {
+        return DeclaredType {};
+    }
+    let constraint = parameter_constraint(checker, generic.start);
+    if constraint.start >= constraint.end { return DeclaredType {}; }
+    let origin, _ = class_annotation_origin(checker, source, parameter.start, parameter.end);
+    if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len {
+        return DeclaredType {};
+    }
+    let alias .= checker.all_declarations[origin];
+    if !alias.alias || alias.generic_count != 1 || alias.type_start >= alias.type_end ||
+       nodes[alias.type_start].end >= alias.type_end { return DeclaredType {}; }
+    // A standalone intersection member can contribute its own overload.
+    // Only project intersections whose factors are themselves unions.
+    if nodes[nodes[alias.type_start].end].intersection {
+        var at = alias.type_start;
+        while at < alias.type_end {
+            let part .= nodes[at];
+            if part.kind != TypeSyntaxKind.Group || at + 1 >= part.end ||
+               nodes[at + 1].end >= part.end || nodes[nodes[at + 1].end].intersection { return DeclaredType {}; }
+            at = part.end;
+        }
+    }
+    checker.declared_type_bindings.push(DeclaredTypeBinding {
+        owner: origin, name: nodes[alias.generic_start].token,
+        argument: DeclaredType { file: checker.file_id, syntax: constraint }, previous: -1,
+    });
+    return DeclaredType { file: checker.file_id, syntax: Span { start: alias.type_start, end: alias.type_end },
+                          owner: origin, bindings: checker.declared_type_bindings.len - 1 };
+}
+
+// Select a callback in a discriminated generic union before comparing
+// signatures. An intersection can contribute several independent unions,
+// but two members supplying the same callback need a combined signature.
+fn tagged_object_callback(checker: Checker&, source: const u8[:], owner: i64, first: i64,
+                          input: DeclaredType, name: const u8[:]) -> Span {
+    let empty = Span { start: -1, end: -1 };
+    let nodes = checker.type_members;
+    let view = resolve_declared_type(checker, input);
+    if view.file != checker.file_id || view.nominal || view.syntax.start >= view.syntax.end ||
+       nodes[view.syntax.start].end >= view.syntax.end { return empty; }
+    let intersection = nodes[nodes[view.syntax.start].end].intersection;
+    var selected = DeclaredType {};
+    var at = view.syntax.start;
+    while at < view.syntax.end {
+        let next = if intersection { nodes[at].end } else { view.syntax.end };
+        if next <= at || next > view.syntax.end ||
+           (at != view.syntax.start && !nodes[at].intersection) { return empty; }
+        let part = resolve_declared_type(checker, declared_type_slice(view, at, next));
+        if part.file != checker.file_id || part.nominal || part.syntax.start >= part.syntax.end ||
+           nodes[part.syntax.start].end >= part.syntax.end { return empty; }
+        at = next;
+        let branch = contextual_object_branch(checker, source, owner, first, part.syntax, -1, true);
+        var i = part.syntax.start;
+        while i < part.syntax.end {
+            let end = nodes[i].end;
+            if end <= i || end > part.syntax.end || nodes[i].intersection { return empty; }
+            let fields, limit = object_member_span(checker, source, checker.declarations, i, end, true);
+            if fields >= limit { return empty; }
+            let start, last = own_property_annotation(checker, source, name, fields, limit);
+            if start < last {
+                if branch.start >= branch.end { return empty; }
+                if branch.start == i {
+                    if selected.file >= 0 { return empty; }
+                    let row = declared_type_slice(part, i, end);
+                    selected = declared_member(checker, row, name, -1, 12).annotation;
+                }
+            }
+            i = end;
+        }
+    }
+    return if selected.file >= 0 { contextual_declared_callback(checker, selected) } else { empty };
 }
 
 // [K in U["tag"]]: (item: U & { tag: K }) => R
@@ -36297,6 +36384,10 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                object_annotation.start < object_annotation.end {
                 let view = contextual_object_argument(checker, source, owner, object_annotation, contextual_types);
                 callback_context = mapped_tag_callback(checker, source, view, name);
+                if callback_context.start < 0 && checker.type_members[object_annotation.start].kind == TypeSyntaxKind.Generic {
+                    let bound = contextual_object_argument(checker, source, owner, object_annotation, contextual_types, true);
+                    callback_context = tagged_object_callback(checker, source, owner, expression.left, bound, name);
+                }
             }
             if report && checker.has_enum_bindings && expression.kind == ExpressionKind.Object &&
                value.kind == ExpressionKind.Arrow && member.alternate >= 0 && callback_context.start < 0 &&
@@ -45306,6 +45397,20 @@ fn check_nullish_access(checker: Checker&, source: const u8[:], path: const u8[:
     let literal = root.kind == ExpressionKind.Leaf &&
                   (spells(source, root.token, "null") || spells(source, root.token, "undefined") ||
                    (known != TYPE_UNKNOWN && spells(source, root.token, "this")));
+    if known == TYPE_UNKNOWN && root.kind == ExpressionKind.Leaf && checker.declared_context_scopes > 0 {
+        let formal = arrow_parameter(checker, source, expressions, owner, source[root.token.start..root.token.end]);
+        let input = declared_callback_type(checker, formal);
+        if input.file == checker.file_id && input.bindings >= 0 && !input.nominal &&
+           nonnull_declared_type(checker, input).syntax != input.syntax {
+            let mask = annotation_nullish_type(checker, source, input.syntax.start, input.syntax.end);
+            let slot = saved_flow_slot(checker, source, declarations[owner], expressions, index);
+            let remaining = if slot < 0 { mask } else {
+                narrow_nullish_type(checker, source, owner, flow_at(checker, slot, index).value, mask)
+            };
+            if remaining != 0 { check_nullish_operand(checker, source, path, expressions, receiver, remaining); }
+            return;
+        }
+    }
     let types = if root.kind == ExpressionKind.Leaf && checker.no_unchecked_indexed_access &&
                    (known & TYPE_UNDEFINED) != 0 && array_binding_read(checker, source, owner, index) {
         // The element type accounts for defaults. Apply guards and writes

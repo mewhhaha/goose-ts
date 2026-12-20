@@ -2502,7 +2502,9 @@ fn check_callback_interface_property(checker: Checker&, source: const u8[:], pat
     if base.kind != ExpressionKind.Leaf || base.token.kind != TokenKind.Identifier || local_reference(checker, index) >= 0 { return; }
     let formal = arrow_parameter(checker, source, expressions, owner, source[base.token.start..base.token.end]);
     if formal < 0 || expressions[formal].binding >= 0 || expressions[formal].rest { return; }
-    let view = resolve_declared_type(checker, declared_callback_type(checker, formal));
+    let input = declared_callback_type(checker, formal);
+    let present = if input.bindings >= 0 { nonnull_declared_type(checker, input) } else { input };
+    let view = resolve_declared_type(checker, present);
     if view.file < 0 || view.syntax.start >= view.syntax.end { return; }
     if !view.nominal {
         if view.file != checker.file_id { return; }
@@ -2553,7 +2555,19 @@ fn check_callback_interface_property(checker: Checker&, source: const u8[:], pat
     let declaration .= checker.all_declarations[view.owner];
     if !declaration.interface_type || declaration.generic_count != 0 { return; }
     let name = object_member_name(source, token);
-    if object_prototype_property(name) || !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, index) { return; }
+    if object_prototype_property(name) { return; }
+    if !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, index) {
+        // Removing null alone retains the interface. An in, instanceof or
+        // predicate guard can also introduce properties that it lacks.
+        if input.syntax == present.syntax { return; }
+        let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, index);
+        if slot < 0 { return; }
+        let fact = flow_at(checker, slot, index);
+        if fact.value < 0 || fact.discriminant >= 0 || fact.guarded_members || fact.class_origin >= 0 { return; }
+        let flow .= checker.flow_values[fact.value];
+        if flow.kind != FlowValueKind.Narrow || flow.instance_constructor != -1 || flow.guarded_key >= 0 ||
+           flow.interface_guard != -1 || flow.right >= 0 { return; }
+    }
     let text = declared_type_source(checker, view.file);
     let nodes = declared_type_members(checker, view.file);
     var at = view.syntax.start;
