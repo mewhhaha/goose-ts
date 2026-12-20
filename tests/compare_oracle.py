@@ -10658,6 +10658,38 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"qualified_return_end_{ns}_{case}_{extension}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True, "jsx": "preserve"},
+                                             "files": ["main." + extension]}),
+                "main." + extension: f"declare const obj:any;declare namespace {ns}{{{member}}}"
+                                     f"export function f(b:boolean):{ns}.{result}{{{body}}}",
+            },
+        )
+        for ns in ("JSX", "UI")
+        for extension in ("ts", "tsx")
+        for case, member, result, body in [
+            ("partial", "interface Element {}", "Element", "if(b)return obj;"),
+            ("complete", "interface Element {}", "Element", "return obj;"),
+            ("empty", "interface View {x:number}", "View", ""),
+            ("generic", "interface Element<T> {x:T}", "Element<string>", "if(b)return obj;"),
+            ("optional", "type Element = {x:number}|undefined", "Element", "if(b)return obj;"),
+            ("any", "type Element = any", "Element", ""),
+            ("missing", "", "Element", "return obj;"),
+        ]
+    },
+    **{
+        f"qualified_return_end_jsx_method_{strict}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict, "jsx": "react"},
+                                             "files": ["main.tsx"]}),
+                "main.tsx": "declare var React:any;declare namespace JSX {interface Element {x:number}}"
+                            "class C{render(b:boolean):JSX.Element{if(b)return <div/>;}}",
+            },
+        )
+        for strict in (True, False)
+    },
+    **{
         f"generator_record_return_{kind}_{case}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "esnext", "strict": True}, "files": ["main.ts"]}),

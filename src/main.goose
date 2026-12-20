@@ -54131,8 +54131,20 @@ recursive fn return_end_member(checker: Checker&, source: const u8[:], index: i6
         let imported .= imported_named_type(checker, source, Span { start: index, end: member.end }, true);
         return imported.return_end;
     }
+    if member.kind == TypeSyntaxKind.Qualified {
+        var end = index + 1;
+        while end < member.base_end && checker.type_members[end].kind == TypeSyntaxKind.QueryProperty { end += 1; }
+        let target = local_qualified_member(checker, source, checker.type_members, token, index + 1, end, true);
+        if target < 0 { return ReturnEndType.Unresolved; }
+        let declaration .= checker.declarations[target];
+        if declaration.interface_type || declaration.class_declaration { return ReturnEndType.Required; }
+        if declaration.alias && declaration.generic_count == 0 {
+            return return_end_annotation(checker, source, declaration.type_start, declaration.type_end, depth);
+        }
+        return ReturnEndType.Unresolved;
+    }
     let binding = get(checker.aliases, name);
-    if binding != null && member.kind != TypeSyntaxKind.Qualified {
+    if binding != null {
         let alias .= checker.declarations[binding];
         if alias.interface_type || alias.class_declaration { return ReturnEndType.Required; }
         if alias.generic_count == 0 {
@@ -58645,6 +58657,9 @@ fn has_ts_directive_marker(source: const u8[:]) -> bool {
 }
 
 fn parse_ambient_jsx_namespace(parser: Parser&, source: const u8[:], syntax: FileSyntax&) -> bool {
+    // Source annotations can refer to JSX members even without any
+    // intrinsic tags. Keep these declarations in ordinary namespace lookup.
+    if !parser.declaration_file && !parser.global_augmentation { return false; }
     var keyword = parser.current;
     let exported = spells(source, keyword, "export");
     // Exported JSX namespaces participate in ordinary module resolution.
@@ -58676,8 +58691,6 @@ fn parse_ambient_jsx_namespace(parser: Parser&, source: const u8[:], syntax: Fil
         token = scan(source, token.end);
     }
     if depth != 0 { return false; }
-    // JSX source files need the actual declarations for local tag lookup.
-    if intrinsics && parser.jsx_allowed && !parser.global_augmentation { return false; }
     if parser.global_augmentation {
         syntax.global_jsx_intrinsics = syntax.global_jsx_intrinsics || intrinsics;
         syntax.global_jsx_attributes = syntax.global_jsx_attributes || attributes;
