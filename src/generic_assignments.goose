@@ -617,10 +617,14 @@ fn check_shared_union_field(checker: Checker&, source: const u8[:], path: const 
     return true;
 }
 
-fn append_assignment_property_detail(checker: Checker&, name: const u8[:], value: const u8[:], wanted: const u8[:]) {
+fn append_assignment_property_detail(checker: Checker&, name: const u8[:], value: const u8[:], wanted: const u8[:],
+                                     indent: const u8[:] = "") {
+    checker.diagnostics.text.append(indent);
     checker.diagnostics.text.append("  Types of property '");
     checker.diagnostics.text.append(name);
-    checker.diagnostics.text.append("' are incompatible.\n    Type '");
+    checker.diagnostics.text.append("' are incompatible.\n");
+    checker.diagnostics.text.append(indent);
+    checker.diagnostics.text.append("    Type '");
     checker.diagnostics.text.append(value);
     checker.diagnostics.text.append("' is not assignable to type '");
     checker.diagnostics.text.append(wanted);

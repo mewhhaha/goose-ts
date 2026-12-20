@@ -17334,6 +17334,46 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"union_method_receiver_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": f"interface {a} {{ {left} }}\ninterface {b} {{ {right} }}\n"
+                           f"function test(obj:{union}){{{body}}}\n",
+            },
+        )
+        for name, a, b, left, right, union, body in [
+            ("method", "Real", "Fake", "go(this:this,x:number):void; p:string",
+             "go(this:this,x:number):void; p:number", "Real|Fake", "obj.go(0);"),
+            ("reverse", "A", "B", "go(this:this,x:number):void; p:string",
+             "go(this:this,y:number):void; p:number", "B|A", "obj.go(2);"),
+            ("field", "Z", "B", "p:string; go(this:this):void",
+             "go(this:this):void; p:number", "B|Z", "obj.go();"),
+            ("missing", "A", "B", "go(this:this):void; p:string",
+             "go(this:this):void; q:number", "A|B", "obj.go();"),
+            ("subset", "A", "B", "go(this:this):void; p:string",
+             "go(this:this):void", "A|B", "obj.go();"),
+            ("never", "A", "B", "go(this:this):void; p:boolean",
+             "go(this:this):void; p:number", "A|B", "obj.go();"),
+            ("return", "A", "B", "go(this:this):string; p:number",
+             "go(this:this):string; p:string", "A|B", "obj.go();"),
+            ("property", "Z", "B", "go:(this:this,x:number)=>void; p:string",
+             "go:(this:this,x:number)=>void; p:number", "Z|B", "obj.go(1);"),
+            ("named", "Z", "B", "go(this:Z,x:number):void; p:string",
+             "go(this:B,x:number):void; p:number", "Z|B", "obj.go(1);"),
+            ("arity", "Z", "B", "go(this:this,x:number):void; p:string",
+             "go(this:this,x:number):void; p:number", "Z|B", "obj.go();"),
+            ("extra", "Z", "B", "go(this:this,x:number):void; p:string",
+             "go(this:this,x:number):void; p:number", "Z|B", "obj.go(1,2);"),
+            ("plain", "A", "B", "go():void; p:number", "go():void; p:string", "A|B", "obj.go();"),
+            ("same", "A", "B", "go(this:this):void; p:string",
+             "go(this:this):void; p:string", "A|B", "obj.go();"),
+            ("narrowed", "A", "B", "go(this:this):void; p:string",
+             "go(this:this):void; q:number", "A|B", "if ('p' in obj) obj.go();"),
+            ("intersection", "A", "B", "go(this:this):void; p:string",
+             "go(this:this):void; p:number", "A&B", "obj.go();"),
+        ]
+    },
+    **{
         f"union_property_call_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

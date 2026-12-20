@@ -209,6 +209,178 @@ fn primitive_callback_parameter(checker: Checker&, source: const u8[:], part: Sp
     } else { TYPE_UNKNOWN };
 }
 
+// Each side supplies the same ordinary parameters, but its explicit
+// receiver is the interface itself. Keep the two signatures for TS2684.
+struct UnionMethod {
+    fields: Span = Span { start: 0, end: 0 },
+    method: i64 = -1,
+    arity: i64 = 0,
+    name: Token = Token { kind: TokenKind.End, start: 0, end: 0, line_break: false },
+}
+
+fn union_method(checker: Checker&, source: const u8[:], owner: i64, at: i64, key: const u8[:]) -> UnionMethod {
+    let nodes = checker.type_members;
+    let part = Span { start: at, end: at + 1 };
+    if !signature_atom(checker, part) { return UnionMethod {}; }
+    let target = local_record_declaration(checker, source, part, owner);
+    if target < 0 || !checker.declarations[target].interface_type ||
+       contains(checker.augmentation_heads, checker.declaration_base + target) { return UnionMethod {}; }
+    let first, last = object_member_span(checker, source, checker.declarations, at, at + 1);
+    let start, end = own_property_annotation(checker, source, key, first, last);
+    if start >= end || nodes[start - 1].optional { return UnionMethod {}; }
+    let sig = callable_annotation(checker, source, start, end);
+    let p = sig.parameters.start;
+    if sig.generic_count != 0 || p >= sig.parameters.end || nodes[p].end != p + 2 ||
+       !spells(source, nodes[p].token, "this") || !signature_atom(checker, sig.returns) ||
+       !signature_atom(checker, Span { start: p + 1, end: p + 2 }) ||
+       (!spells(source, nodes[p + 1].token, "this") &&
+        !spells(source, nodes[p + 1].token, object_member_name(source, nodes[at].token))) { return UnionMethod {}; }
+    var arity = 0;
+    var next = p + 2;
+    while next < sig.parameters.end {
+        if nodes[next].rest || nodes[next].optional || nodes[next].token.kind != TokenKind.Identifier ||
+           !signature_atom(checker, Span { start: next + 1, end: nodes[next].end }) { return UnionMethod {}; }
+        arity += 1;
+        next = nodes[next].end;
+    }
+    return UnionMethod { fields: Span { start: first, end: last }, method: start - 1, arity: arity, name: nodes[at].token };
+}
+
+fn display_union_method(checker: Checker&, source: const u8[:], side: UnionMethod, out: Diagnostics&) {
+    let nodes = checker.type_members;
+    out.text.append("(this: ");
+    append_token(source, side.name, out.text);
+    var next = side.method + 4;
+    for i in side.arity {
+        out.text.append(", ");
+        append_token(source, nodes[next].token, out.text);
+        out.text.append(": ");
+        append_token(source, nodes[next + 1].token, out.text);
+        next += 2;
+    }
+    out.text.append(") => ");
+    append_token(source, nodes[next].token, out.text);
+}
+
+// Compare the required fields in target order. Defer shapes with
+// overloads, inheritance, or multiple independent conflicts.
+fn union_receiver_conflict(checker: Checker&, source: const u8[:], from: UnionMethod, to: UnionMethod) -> i64, i64 {
+    let nodes = checker.type_members;
+    var actual = -1;
+    var required = -1;
+    var at = to.fields.start;
+    while at < to.fields.end {
+        let field .= nodes[at];
+        let pos = at;
+        at = field.end;
+        if pos == to.method { continue; }
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.optional || field.token.kind != TokenKind.Identifier ||
+           !signature_atom(checker, Span { start: pos + 1, end: at }) { return -2, -2; }
+        let name = object_member_name(source, field.token);
+        let start, end = own_property_annotation(checker, source, name, from.fields.start, from.fields.end);
+        if start >= end {
+            if required >= 0 { return -2, -2; }
+            required = pos;
+            continue;
+        }
+        if !signature_atom(checker, Span { start: start, end: end }) { return -2, -2; }
+        let a = primitive_type(source, nodes[start].token);
+        let b = primitive_type(source, nodes[pos + 1].token);
+        let allowed = TYPE_NUMBER | TYPE_STRING | TYPE_BIGINT | TYPE_BOOLEAN;
+        if (a & allowed) == 0 || (b & allowed) == 0 { return -2, -2; }
+        if a == b { continue; }
+        if required >= 0 { return -2, -2; }
+        actual = start - 1;
+        required = pos;
+    }
+    return actual, required;
+}
+
+fn check_union_method_receiver(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, call: const Expression&,
+                               callee: i64, receiver: i64, input: Span, key: const u8[:]) {
+    let nodes = checker.type_members;
+    let a = union_method(checker, source, owner, input.start, key);
+    if a.method < 0 { return; }
+    let b = union_method(checker, source, owner, input.start + 1, key);
+    if b.method < 0 || a.arity != b.arity || a.method == b.method { return; }
+    for i in a.arity {
+        if !spells(source, nodes[a.method + 5 + i * 2].token,
+                   object_member_name(source, nodes[b.method + 5 + i * 2].token)) { return; }
+    }
+    let ordered = compare(object_member_name(source, a.name), object_member_name(source, b.name)) < 0;
+    let left = if ordered { a } else { b };
+    let right = if ordered { b } else { a };
+    let x, y = union_receiver_conflict(checker, source, left, right);
+    let u, v = union_receiver_conflict(checker, source, right, left);
+    if y == -2 || v == -2 { return; }
+    if call.alternate != a.arity {
+        var offset = checker.expressions[callee].token.start;
+        if call.alternate > a.arity {
+            var arg = call.right;
+            for i in a.arity { arg = checker.expressions[arg].right; }
+            offset = checker.expressions[arg].token.start;
+        }
+        seek_diagnostic(checker, source, offset);
+        report_argument_count(checker.diagnostics, path, checker.position, a.arity, a.arity, call.alternate);
+        checker.failed = true;
+        return;
+    }
+    if y < 0 && v < 0 { return; }
+    let first = object_member_name(source, left.name);
+    let second = object_member_name(source, right.name);
+    let supplied = if y >= 0 { first } else { second };
+    let expected = if y >= 0 { second } else { first };
+    let field = if y >= 0 { y } else { v };
+    let name = object_member_name(source, nodes[field].token);
+    let missing = if y >= 0 { x < 0 } else { u < 0 };
+    let reduced = !missing && (spells(source, nodes[x + 1].token, "boolean") || spells(source, nodes[y + 1].token, "boolean"));
+    var intersection = Diagnostics {};
+    append_token(source, if a.method < b.method { a.name } else { b.name }, intersection.text);
+    intersection.text.append(" & ");
+    append_token(source, if a.method < b.method { b.name } else { a.name }, intersection.text);
+    seek_diagnostic(checker, source, checker.expressions[receiver].token.start);
+    checker.failed = true;
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append("TS2684: The 'this' context of type '");
+    checker.diagnostics.text.append(first);
+    checker.diagnostics.text.append(" | ");
+    checker.diagnostics.text.append(second);
+    checker.diagnostics.text.append("' is not assignable to method's 'this' of type '");
+    if reduced {
+        checker.diagnostics.text.append("never'.\n  The intersection '");
+        checker.diagnostics.text.append(intersection.text);
+        checker.diagnostics.text.append("' was reduced to 'never' because property '");
+        checker.diagnostics.text.append(name);
+        checker.diagnostics.text.append("' has conflicting types in some constituents.\n  ");
+        append_assignment_detail(checker.diagnostics, first, "never");
+        return;
+    }
+    checker.diagnostics.text.append(intersection.text);
+    checker.diagnostics.text.append("'.\n");
+    append_assignment_detail(checker.diagnostics, supplied, intersection.text);
+    checker.diagnostics.text.append("  ");
+    if missing {
+        let fields: Span[1] = [Span { start: 0, end: name.len }];
+        report_missing_required_properties(checker.diagnostics, path, checker.position, supplied, expected, name, fields, 0, true);
+        return;
+    }
+    append_assignment_detail(checker.diagnostics, first, second);
+    let actual = object_member_name(source, nodes[x + 1].token);
+    let required = object_member_name(source, nodes[y + 1].token);
+    if y < right.method {
+        append_assignment_property_detail(checker, name, actual, required, "    ");
+        return;
+    }
+    var l = Diagnostics {};
+    var r = Diagnostics {};
+    display_union_method(checker, source, left, l);
+    display_union_method(checker, source, right, r);
+    append_assignment_property_detail(checker, key, l.text, r.text, "    ");
+    checker.diagnostics.text.append("          The 'this' types of each signature are incompatible.\n          ");
+    append_assignment_detail(checker.diagnostics, second, first);
+    append_assignment_property_detail(checker, name, required, actual, "            ");
+}
+
 fn check_union_property_call(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                              call: const Expression&, callee: i64) {
     if owner < 0 || call.construct || call.spread_arguments || call.optional || call.type_arguments > 0 ||
@@ -256,10 +428,6 @@ fn check_union_property_call(checker: Checker&, source: const u8[:], path: const
     if input.start >= input.end { return; }
     let split = members[input.start].end;
     if split <= input.start || split >= input.end || members[split].intersection || members[split].end != input.end { return; }
-    let left = primitive_callback_parameter(checker, source, Span { start: input.start, end: split }, key);
-    if left == TYPE_UNKNOWN { return; }
-    let right = primitive_callback_parameter(checker, source, Span { start: split, end: input.end }, key);
-    if right == TYPE_UNKNOWN || left == right { return; }
     // Restrict the declared union to straight-line calls. Branches or writes
     // can narrow the receiver or change a captured property.
     var step = if function.function_declaration { checker.statements[function.body].child } else { function.body };
@@ -272,6 +440,15 @@ fn check_union_property_call(checker: Checker&, source: const u8[:], path: const
         step = statement.next;
     }
     if step < 0 { return; }
+    let left = primitive_callback_parameter(checker, source, Span { start: input.start, end: split }, key);
+    if left == TYPE_UNKNOWN {
+        if method == callee && function.generic_count == 0 && input.start + 1 == split && split + 1 == input.end {
+            check_union_method_receiver(checker, source, path, owner, call, callee, receiver, input, key);
+        }
+        return;
+    }
+    let right = primitive_callback_parameter(checker, source, Span { start: split, end: input.end }, key);
+    if right == TYPE_UNKNOWN || left == right { return; }
     if call.alternate != 1 {
         let offset = if call.alternate == 0 { nodes[callee].token.start } else { nodes[nodes[call.right].right].token.start };
         seek_diagnostic(checker, source, offset);
