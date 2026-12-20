@@ -20976,10 +20976,56 @@ fn constructor_array_mismatch(checker: Checker&, source: const u8[:], owner: i64
     return OverloadMismatch { offset: offset, class_origin: origin, array_literal: true, expected: expected };
 }
 
+struct ConstructorBinding {
+    base: i64 = -1,
+    reference: i64 = -1,
+}
+
+// An implicit constructor can pass through several non-generic classes.
+// The extends clause immediately below its declaration supplies the types.
+fn inherited_constructor_binding(checker: Checker&, derived: i64, signature: i64) -> ConstructorBinding {
+    let declarations = checker.declarations;
+    var current = derived;
+    for _ in declarations.len {
+        let declaration .= declarations[current];
+        if declaration.initializer < 0 || declaration.generic_count > 0 ||
+           (signature > current && signature <= current + declaration.class_member_count) { break; }
+        let heritage = get(checker.class_heritage, checker.declaration_base + current);
+        if heritage == null || heritage.base < checker.declaration_base { break; }
+        current = heritage.base - checker.declaration_base;
+        if current >= declarations.len || !declarations[current].class_declaration { break; }
+        let base .= declarations[current];
+        if signature > current && signature <= current + base.class_member_count {
+            let index = ungroup(checker.expressions, declaration.initializer);
+            let reference .= checker.expressions[index];
+            if base.generic_count > 0 && reference.kind == ExpressionKind.Leaf && reference.type_start < reference.type_end {
+                return ConstructorBinding { base: current, reference: index };
+            }
+            break;
+        }
+    }
+    return ConstructorBinding {};
+}
+
+fn inherited_parameter_type(checker: Checker&, source: const u8[:], binding: ConstructorBinding, slot: i64) -> u8 {
+    let parameter .= checker.parameters[slot];
+    let input = if parameter.rest { array_element_annotation(checker, source, parameter.type_start, parameter.type_end) }
+                else { Span { start: parameter.type_start, end: parameter.type_end } };
+    let bound = class_parameter_annotation(checker, source, binding.base, checker.expressions[binding.reference], input);
+    if bound.start + 1 != bound.end { return TYPE_UNKNOWN; }
+    let node .= checker.type_members[bound.start];
+    if node.kind != TypeSyntaxKind.Name || node.keyof { return TYPE_UNKNOWN; }
+    let types = primitive_type(source, node.token);
+    return if types == TYPE_STRING || types == TYPE_NUMBER || types == TYPE_BOOLEAN || types == TYPE_BIGINT {
+        types
+    } else { TYPE_UNKNOWN };
+}
+
 recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                     expressions: const Expression[:], owner: i64, call: const Expression&,
                                     implementation: i64, constructors: Span = Span { start: -1, end: -1 },
-                                    class_parameters: Span = Span { start: 0, end: 0 }) -> i64, OverloadMismatch {
+                                    class_parameters: Span = Span { start: 0, end: 0 },
+                                    binding: ConstructorBinding = ConstructorBinding {}) -> i64, OverloadMismatch {
     let construct = constructors.start >= 0;
     let first = if construct { constructors.start } else { checker.values[implementation].first_overload };
     if first < 0 { return implementation, OverloadMismatch {}; }
@@ -21048,6 +21094,9 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
         while argument >= 0 {
             let rest = signature.rest_parameter && parameter >= signature.parameter_end - 1;
             var expected = if rest { checker.values[index].rest_element } else { checker.parameter_types[parameter] };
+            if binding.base >= 0 && expected == TYPE_UNKNOWN && count > 0 {
+                expected = inherited_parameter_type(checker, source, binding, min(parameter, signature.parameter_end - 1));
+            }
             let actual = check_expression(checker, source, "", declarations, expressions, owner,
                                           expressions[argument].left, false);
             let input = expressions[argument].left;
@@ -26959,11 +27008,16 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         }
     }
     var constructor_type_limit = -1;
+    var inherited_binding = ConstructorBinding {};
     if constructed_class >= 0 {
         if report && call.construct && callee.kind == ExpressionKind.Leaf {
             check_early_class_or_enum(checker, source, path, owner, constructed_class, callee.token);
         }
         var constructor, inherited, signatures = local_constructor(checker, source, declarations, expressions, constructed_class);
+        let signature_index = if signatures.start >= 0 { signatures.start } else { constructor };
+        if call.construct && call.type_arguments == 0 && !call.spread_arguments && signature_index >= 0 {
+            inherited_binding = inherited_constructor_binding(checker, constructed_class, signature_index);
+        }
         var class_parameters = Span { start: 0, end: 0 };
         if call.construct && call.type_arguments > 0 && generic_count > 0 && signatures.start > constructed_class &&
            signatures.end <= constructed_class + 1 + declarations[constructed_class].class_member_count {
@@ -26983,7 +27037,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             constructor = -2;
         } else if signatures.start >= 0 && !call.spread_arguments && constructor_type_limit < 0 {
             let selected, mismatch = resolve_local_overload(checker, source, declarations, expressions, owner,
-                                                            call, signatures.start, signatures, class_parameters);
+                                                            call, signatures.start, signatures, class_parameters, inherited_binding);
             constructor = selected;
             if mismatch.offset >= 0 {
                 // With no selected signature, check the class constraints
@@ -28986,6 +29040,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                         expected = imported_constructor_type(checker, source, declarations, call, parameter, selected, false);
                     }
                 }
+            }
+            if inherited_binding.base >= 0 && expected == TYPE_UNKNOWN && local_signature && parameter_count > 0 {
+                expected = inherited_parameter_type(checker, source, inherited_binding, min(slot, parameter_start + parameter_count - 1));
             }
             var structural_bound = Span { start: 0, end: 0 };
             if interface_element.start < interface_element.end && context.start == interface_argument.start &&

@@ -12894,6 +12894,33 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"inherited_constructor_arguments_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "declare class Base<T, U> { constructor(x: T, ...r: U[]); "
+                           "constructor(x: T, y: T, ...r: U[]); constructor(x: T, y: U, z: T); }\n"
+                           f"class B extends Base<{types}> {{}} class D extends B {{}}\nnew {call};\n",
+            },
+        )
+        for name, types, call in [
+            ("direct", "string, number", "B(3)"),
+            ("indirect", "string, number", "D(3)"),
+            ("wrong_rest", "string, number", "D('', 3, '', 3)"),
+            ("wrong_tail", "string, number", "D('', 3, '', '')"),
+            ("wrong_second", "string, number", "B('', true)"),
+            ("boolean", "boolean, number", "B('')"),
+            ("reverse", "number, string", "D('')"),
+            ("one", "string, number", "D('')"),
+            ("two", "string, number", "D('', '')"),
+            ("rest", "string, number", "D('', 2, 3)"),
+            ("second_rest", "string, number", "D('', '', 3, 4)"),
+            ("fixed", "string, number", "D('', 3, '')"),
+            ("any", "any, any", "B(3, '', false)"),
+            ("reverse_valid", "number, string", "D(3, '', '')"),
+            ("arity", "string, number", "D()"),
+        ]
+    },
+    **{
         f"constructor_overload_recovery_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
