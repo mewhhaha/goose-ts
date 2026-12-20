@@ -11448,6 +11448,24 @@ fn check_class_primitive_target(checker: Checker&, source: const u8[:], path: co
         if value < 0 || owner < 0 || (primitive != TYPE_STRING && primitive != TYPE_NUMBER &&
            primitive != TYPE_BOOLEAN && primitive != TYPE_BIGINT) { return false; }
         let input = ungroup(checker.expressions, value);
+        if checker.has_class_binding && checker.expressions[input].kind == ExpressionKind.Property {
+            let inherited = class_function_method(checker, source, checker.expressions, owner, checker.expressions[input]);
+            if inherited.start < inherited.end {
+                let signature = callable_annotation(checker, source, inherited.start, inherited.end);
+                var supplied = Diagnostics {};
+                let _, count = append_simple_signature(checker, source, signature, supplied, false, true);
+                if count < 0 { return false; }
+                var target = Diagnostics {};
+                append_type(target, primitive);
+                // A compatible return type makes the uncalled method the error site.
+                let result = signature.returns;
+                let compatible = result.start + 1 == result.end &&
+                                 primitive_type(source, checker.type_members[result.start].token) == primitive;
+                let site = if compatible && !argument { expression_start(checker.expressions, input) } else { offset };
+                report_assignment_difference(checker, source, path, site, supplied.text, target.text, argument);
+                return true;
+            }
+        }
         if !standard_object_input(checker, source, owner, input) {
             member = generic_member_class(checker, source, owner, input);
             if member.origin < 0 { return false; }

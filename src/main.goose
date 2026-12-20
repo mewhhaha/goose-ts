@@ -5119,6 +5119,10 @@ recursive fn expression_annotation(checker: Checker&, source: const u8[:], decla
         if left >= right {
             let field = delegated_property_annotation(checker, source, expressions, owner, expression.left, member_key(expressions, index));
             if field.start < field.end { return field.start, field.end, -1; }
+            if checker.has_class_binding && expression.kind == ExpressionKind.Property {
+                let inherited = class_function_method(checker, source, expressions, owner, expression);
+                if inherited.start < inherited.end { return inherited.start, inherited.end, -1; }
+            }
             if !declarations[owner].class_member && checker.static_local_class < 0 && checker.generator_class < 0 { return 0, 0, -1; }
             let target .= expressions[ungroup(expressions, expression.left)];
             if target.kind != ExpressionKind.Leaf || !spells(source, target.token, "this") { return 0, 0, -1; }
@@ -33778,6 +33782,41 @@ fn local_this_alias(checker: Checker&, source: const u8[:], expressions: const E
     return IteratorClass { origin: nested };
 }
 
+// A class constructor inherits methods from the global Function interface.
+// Resolve the actual signature so calls still check parameters and results.
+fn class_function_method(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                         owner: i64, access: const Expression&) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let binding = get(checker.global_bindings, "Function");
+    if binding == null || !binding.has_type || binding.type_file != checker.file_id || binding.type_index < 0 { return empty; }
+    let declaration .= checker.all_declarations[binding.type_index];
+    if !declaration.interface_type || declaration.generic_count != 0 ||
+       declaration.global_augmentation != checker.is_module { return empty; }
+    let fields = declaration_type_shape(checker.type_members, declaration);
+    let name = object_member_name(source, access.token);
+    let first, last = own_property_annotation(checker, source, name, fields.start, fields.end);
+    if first >= last || checker.type_members[first - 1].optional ||
+       checker.type_members[first].kind != TypeSyntaxKind.Function || checker.type_members[first].end != last { return empty; }
+    let other, stop = own_property_annotation(checker, source, name, last, fields.end);
+    if other < stop { return empty; }
+    let index = ungroup(expressions, access.left);
+    let receiver .= expressions[index];
+    if receiver.kind != ExpressionKind.Leaf { return empty; }
+    var origin = class_value_origin(checker, source, expressions, owner, index);
+    if origin < 0 {
+        let prior = prior_const_initializer(checker, source, expressions, owner, index, receiver.token.start);
+        if prior < 0 || expressions[prior].kind != ExpressionKind.Leaf { return empty; }
+        origin = class_value_origin(checker, source, expressions, owner, prior);
+    }
+    if origin < 0 { return empty; }
+    collect_class_members(checker, origin, true);
+    for i in checker.class_members_range.start..checker.class_members_range.end {
+        let member = checker.class_members[i];
+        if member.static_member && (member.name == name || escaped_member_match(member.name, name)) { return empty; }
+    }
+    return Span { start: first, end: last };
+}
+
 fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:],
                         expressions: const Expression[:], owner: i64, access: const Expression&, annotation: Span&) {
     let receiver_index = ungroup(expressions, access.left);
@@ -33962,6 +34001,10 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
             }
             return;
         }
+    }
+    if static && !shadowed {
+        let inherited = class_function_method(checker, source, expressions, owner, access);
+        if inherited.start < inherited.end { return; }
     }
     var parameters = Span { start: 0, end: 0 };
     if construction >= 0 && expressions[construction].alternate > 0 {

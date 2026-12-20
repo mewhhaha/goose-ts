@@ -12894,6 +12894,38 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"function_augmentation_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"module":"commonjs","target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": f"declare global {{interface Function {{{method}}}}} export {{}};\nclass Y {{}}\n{body}\n",
+            },
+        )
+        for name, method, body in [
+            ("call", "now():string;", "Y.now();"),
+            ("read", "now():string;", "Y.now;"),
+            ("method_value", "now():string;", "const v:number=Y.now;"),
+            ("typed_method_value", "now(x:number):string;", "const v:number=Y.now;"),
+            ("optional_parameter_value", "now(x?:number):number;", "const v:number=Y.now;"),
+            ("property_value", "now:()=>number;", "const v:number=Y.now;"),
+            ("method_assignment", "now(x:number):number;", "let v:number; v=Y.now;"),
+            ("method_argument", "now():number;", "declare function f(n:number):void; f(Y.now);"),
+            ("alias_value", "now():number;", "const q=Y; const v:number=q.now;"),
+            ("optional_call", "now():string;", "Y.now?.();"),
+            ("derived", "now():string;", "class Z extends Y{} Z.now();"),
+            ("alias", "now():string;", "const q=Y; q.now();"),
+            ("instance", "now():string;", "new Y().now();"),
+            ("unknown", "now():string;", "Y.other();"),
+            ("argument", "now(n:number):string;", "Y.now(1);"),
+            ("missing", "now(n:number):string;", "Y.now();"),
+            ("wrong", "now(n:number):string;", 'Y.now("s");'),
+            ("extra", "now():string;", "Y.now(1);"),
+            ("optional", "now(n?:number):number;", "Y.now();"),
+            ("return", "now():string;", "const v:number=Y.now();"),
+            ("shadow", "now():string;", "class Z{static now(){return 1;}} Z.now();"),
+            ("instance_member", "now():string;", "class Z{now(){return 1;}} Z.now();"),
+        ]
+    },
+    **{
         f"mapped_index_bound_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
