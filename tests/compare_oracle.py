@@ -12894,6 +12894,33 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"mapped_index_bound_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": f"declare function f<T extends {constraint}, U extends {keys}>(arg:{{[K in U]:T}}[U]):T;\n{body}\n",
+            },
+        )
+        for name, constraint, keys, body in [
+            ("scalar", "string", "string", "f(42);"),
+            ("number", "number", "number", "f(false);"),
+            ("boolean", "boolean", '"a"|"b"', 'f("no");'),
+            ("variable", "string", "number", "declare const n:number; f(n);"),
+            ("mixed", "string[]", "string", 'f(["yes",1]);'),
+            ("multiple", "number[]", "number", 'f(["a",2,false]);'),
+            ("array", "boolean[]", '"a"|"b"', "f([42]);"),
+            ("array_required", "number[]", "string", "f(42);"),
+            ("scalar_required", "string", "string", 'f(["a",1]);'),
+            ("null", "string", "string", "f(null);"),
+            ("undefined", "string[]", "string", "f(undefined);"),
+            ("valid", "string", "number", 'f("ok");'),
+            ("valid_array", "boolean[]", "string", "f([true,false]);"),
+            ("evolving", "string", "string", "let z; z=f(42);"),
+            ("push", "string", "string", "let z=[]; z.push(f(42));"),
+            ("evolving_array", "string[]", "string", "let z=[]; z=f([42]);"),
+            ("implementation", "string", "string", "function g<A extends string,B extends string>(x:{[P in B]:A}[B]):A{return x;} g(1);"),
+        ]
+    },
+    **{
         f"partial_library_globals_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "lib": libs, **options}, "files": ["main.ts"]}),

@@ -88,6 +88,83 @@ fn indexed_object_array(checker: Checker&, source: const u8[:], array: const Exp
     return true;
 }
 
+// Indexing { [K in U]: T } by the same U exposes T. When inference falls
+// back to its constraint, contextually check array elements at their own sites.
+fn check_mapped_value_bound(checker: Checker&, source: const u8[:], path: const u8[:], call: const Expression&,
+                           generic: Span, input: Span, value: i64, offset: i64, actual: u8) -> bool {
+    let at = input.start;
+    if at + 6 != input.end || generic.start >= generic.end || call.type_arguments != 0 { return false; }
+    let nodes = checker.type_members;
+    let head .= nodes[at];
+    let key .= nodes[at + 1];
+    if head.kind != TypeSyntaxKind.Mapped || head.keyof || head.base_end != at + 4 || head.end != input.end ||
+       key.kind != TypeSyntaxKind.MappedKey || key.optional || key.end != head.base_end ||
+       nodes[at + 4].kind != TypeSyntaxKind.IndexSuffix ||
+       spells(source, nodes[at + 3].token, source[key.token.start..key.token.end]) { return false; }
+    let domain = type_parameter_index(source, nodes, generic, Span { start: at + 2, end: at + 3 });
+    let template = Span { start: at + 3, end: at + 4 };
+    let result = type_parameter_index(source, nodes, generic, template);
+    if domain < 0 || result < 0 || domain == result ||
+       type_parameter_index(source, nodes, generic, Span { start: at + 5, end: input.end }) != domain { return false; }
+    var next = generic.start;
+    while next < generic.end {
+        if nodes[next].base_end < nodes[next].end { return false; }
+        next = nodes[next].end;
+    }
+    let bound = call_parameter_bound(checker, source, generic, call, template);
+    let target = assignment_field_type(checker, source, bound);
+    if target.types != TYPE_STRING && target.types != TYPE_NUMBER && target.types != TYPE_BOOLEAN { return false; }
+    let expressions = checker.expressions;
+    let input_value .= expressions[ungroup(expressions, value)];
+    var supplied = Diagnostics {};
+    if input_value.kind == ExpressionKind.Array {
+        var item = input_value.left;
+        var types = TYPE_UNKNOWN;
+        while item >= 0 {
+            let entry .= expressions[item];
+            if entry.left < 0 || spells(source, entry.token, "...") { return false; }
+            let element .= expressions[ungroup(expressions, entry.left)];
+            if element.kind != ExpressionKind.Leaf { return false; }
+            let kind = literal_type(source, element.token);
+            if kind == TYPE_UNKNOWN { return false; }
+            types |= kind;
+            item = entry.right;
+        }
+        if types == TYPE_UNKNOWN { return false; }
+        if target.array {
+            if assignable(types, target.types, checker.strict_null_checks) { return false; }
+            item = input_value.left;
+            while item >= 0 {
+                let entry .= expressions[item];
+                let element .= expressions[ungroup(expressions, entry.left)];
+                let kind = literal_type(source, element.token);
+                if !assignable(kind, target.types, checker.strict_null_checks) {
+                    seek_diagnostic(checker, source, element.token.start);
+                    report_type_mismatch(checker.diagnostics, path, checker.position, kind, target.types);
+                    checker.failed = true;
+                }
+                item = entry.right;
+            }
+            return true;
+        }
+        let union = (types & (types - 1)) != 0;
+        if union { supplied.text.push('('); }
+        append_type(supplied, types);
+        if union { supplied.text.push(')'); }
+        supplied.text.append("[]");
+    } else {
+        if actual == TYPE_UNKNOWN || actual == TYPE_NEVER || (actual & (actual - 1)) != 0 ||
+           assignable(actual, if target.array { TYPE_UNKNOWN } else { target.types }, checker.strict_null_checks) {
+            return false;
+        }
+        append_type(supplied, actual);
+    }
+    var wanted = Diagnostics {};
+    append_assignment_field(wanted, target);
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, true);
+    return true;
+}
+
 // A single object argument can supply both T (from T[]) and K (from
 // K extends keyof T). Check the inferred key before reporting missing
 // fields on the instantiated interface.

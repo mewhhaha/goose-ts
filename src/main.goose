@@ -29040,6 +29040,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
            !rest_parameter && !local_overload && !invalid_arrow_constraint && checker.diagnostics.text.len == before_arguments {
             rejected_argument = check_indexed_object_argument(checker, source, path, owner, arrow_generic, context,
                                                                argument.left, argument.token.start);
+            if !rejected_argument && local_signature && !checker.parameters[parameter_start].optional {
+                rejected_argument = check_mapped_value_bound(checker, source, path, call, arrow_generic, context,
+                                                              argument.left, argument.token.start, actual);
+            }
             if !rejected_argument && local_signature {
                 rejected_argument = check_inferred_callback_arity(checker, source, path, owner, arrow_generic, context, argument.left);
             }
