@@ -12813,6 +12813,38 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"nullish_binding_widening_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "es2015", "strict": strict,
+                }, "files": ["index.ts"]}),
+                "index.ts": code + "\n",
+            },
+        )
+        for name, strict, code in [
+            ("var", False, "var x = null; var y = 3 + x; var z = 3 + null;"),
+            ("let", False, "let x = undefined; x + 3; undefined + 3;"),
+            ("const", False, "const x = null; x + 3;"),
+            ("void", False, "let x = void 0; x + 3;"),
+            ("grouped", False, "let x = (null); x + 3;"),
+            ("alias", False, "const a = null; var x = a; 3 + x;"),
+            ("conditional", False, "declare let b: boolean; let x = b ? null : undefined; 3 + x;"),
+            ("declared", False, "var x: number = null; 3 + x; x.invalid;"),
+            ("declared_undefined", False, "const x: number = undefined; x + 3;"),
+            ("declared_null", False, "var x: null = null; x + 3;"),
+            ("asserted", False, "const x = null as null; 3 + x;"),
+            ("local", False, "function f() { let x = null; return 3 + x; }"),
+            ("local_var", False, "function f() { var x = null; return 3 + x; }"),
+            ("local_write", False, "function f() { var x = null; x = true; return 3 + x; }"),
+            ("local_const", False, "function f() { const x = undefined; return x + 3; }"),
+            ("shadow", False, "function f(undefined: string) { let x = undefined; return 3 + x; }"),
+            ("strict", True, "const x = null; 3 + x;"),
+            ("strict_local", True, "function f() { let x = undefined; return 3 + x; }"),
+        ]
+    },
+    **{
         f"overload_excess_literal_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

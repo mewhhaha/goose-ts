@@ -17367,8 +17367,14 @@ recursive fn flow_type(checker: Checker&, source: const u8[:], declarations: con
                                     spells(source, checker.type_members[first].token, "unknown")) { return TYPE_UNKNOWN; }
         }
         if slot < checker.locals.len {
+            let local .= checker.locals[slot];
             if checker.local_states[slot].annotation_unknown ||
-               (checker.locals[slot].bare_variable && !checker.no_implicit_any) { return TYPE_UNKNOWN; }
+               (local.bare_variable && !checker.no_implicit_any) { return TYPE_UNKNOWN; }
+            // A binding widened to any stays any across later writes.
+            if !checker.strict_null_checks && !checker.no_implicit_any && local.binding_root < 0 &&
+               local.type_start == local.type_end && widening_any_depth(checker, source, owner, local.initializer, 8) == 0 {
+                return TYPE_UNKNOWN;
+            }
         } else if !mutable_module_slot(checker, slot) {
             let parameter = slot - checker.locals.len;
             let unknown = if parameter < checker.parameters.len { checker.parameter_unknown[parameter] }
@@ -49818,6 +49824,18 @@ fn inferred_binding_type(checker: Checker&, source: const u8[:], expressions: co
     return types;
 }
 
+// In loose null checking a nullish initializer cannot narrow a declared
+// primitive. An unannotated widening literal instead gives the binding any.
+// Keep the raw initializer type for diagnostics and leave evolving variables
+// to the noImplicitAny flow checks.
+fn widen_nullish_binding(checker: Checker&, source: const u8[:], owner: i64, initializer: i64,
+                        inferred: u8, annotation: u8, annotated: bool) -> bool {
+    if checker.strict_null_checks || initializer < 0 || inferred == TYPE_UNKNOWN ||
+       (inferred & ~TYPE_NULLISH) != 0 { return false; }
+    if annotated { return annotation != TYPE_UNKNOWN; }
+    return !checker.no_implicit_any && widening_any_depth(checker, source, owner, initializer, 8) == 0;
+}
+
 recursive fn infer_local(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                          expressions: const Expression[:], owner: i64, index: i64) -> u8 {
     let state .= checker.local_states[index];
@@ -49866,7 +49884,9 @@ recursive fn infer_local(checker: Checker&, source: const u8[:], declarations: c
        (annotation == TYPE_UNKNOWN && hides_primitive_initializer(checker, source, declaration.type_start, declaration.type_end)) {
         types = TYPE_UNKNOWN;
     }
-    else if annotation != TYPE_UNKNOWN && (actual == TYPE_UNKNOWN || !assignable(actual, annotation, checker.strict_null_checks)) {
+    else if (declaration.binding_root < 0 && widen_nullish_binding(checker, source, owner, declaration.initializer,
+             actual, annotation, declaration.type_start < declaration.type_end)) ||
+            (annotation != TYPE_UNKNOWN && (actual == TYPE_UNKNOWN || !assignable(actual, annotation, checker.strict_null_checks))) {
         types = annotation;
     }
     checker.local_states[index].types = types;
@@ -50441,6 +50461,11 @@ recursive fn infer_value(checker: Checker&, source: const u8[:],
     if checker.values[owner].circular || annotation_unknown ||
        (annotation == TYPE_UNKNOWN && hides_primitive_initializer(checker, source, declaration.type_start, declaration.type_end)) {
         types = TYPE_UNKNOWN;
+    }
+    else if !declaration.binding_leaf && module_variable_declaration(source, declaration) &&
+            widen_nullish_binding(checker, source, owner, declaration.initializer, inferred, annotation,
+                                  declaration.type_start < declaration.type_end) {
+        types = annotation;
     }
     else if annotation == TYPE_UNKNOWN && inferred != TYPE_UNKNOWN && inferred != TYPE_NEVER {
         let part = object_union_primitive(source, checker.type_members, declaration.type_start, declaration.type_end);
