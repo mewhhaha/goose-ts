@@ -12894,6 +12894,32 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"inherited_method_result_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": f"class A<T> {{ {member} }}\nclass B extends A<string> {contract} {{ {extra} }}\n"
+                           "let b:B=new B(); " + use + "\n",
+            },
+        )
+        for name, member, contract, extra, use in [
+            ("method", "get():T{throw 0;}", "implements A<number>", "x(){}", "let n:number=b.get();"),
+            ("inferred", "get():T{throw 0;}", "", "", "let n:number=new B().get();"),
+            ("direct", "get():T{throw 0;}", "implements A<number>", "", "let s:string=b.get();"),
+            ("static", "get():T{throw 0;}", "implements A<boolean>", "static x(){}", "b.get();"),
+            ("same", "get():T{throw 0;}", "implements A<string>", "x(){}", "let s:string=b.get();"),
+            ("field", "v!:T;get():T{throw 0;}", "implements A<number>", "x(){}", "b.get();"),
+            ("order", "get():T{throw 0;} v!:T;", "implements A<number>", "x(){}", "b.get();"),
+            ("unused", "get():number{return 1;}", "implements A<number>", "x(){}", "let n:number=b.get();"),
+            ("fixed", "get():number{return 1;}", "", "", "let s:string=b.get();"),
+            ("argument", "get(x:T):T{return x;}", "", "", "b.get(1);"),
+            ("valid", "get(x:T):T{return x;}", "", "", "let s:string=b.get('a');"),
+            ("parameter", "get(x:T):T{return x;}", "implements A<number>", "x(){}", "b.get('s');"),
+            ("missing", "get(x:T):T{return x;}", "", "", "b.get();"),
+            ("extra", "get():T{throw 0;}", "", "", "b.get(1);"),
+            ("override", "get():T{throw 0;}", "", "get():any{throw 0;}", "let n:number=b.get();"),
+        ]
+    },
+    **{
         f"record_field_override_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015",' + options + '},"files":["main.ts"]}',

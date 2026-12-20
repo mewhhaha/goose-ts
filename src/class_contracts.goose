@@ -884,6 +884,20 @@ fn check_merged_class_contract(checker: Checker&, source: const u8[:], path: con
     return incompatible;
 }
 
+fn begin_class_implementation_error(checker: Checker&, source: const u8[:], path: const u8[:], name: Token, target: const u8[:]) {
+    seek_diagnostic(checker, source, name.start);
+    let message = checker.diagnostics;
+    append_diagnostic_position(message, path, checker.position);
+    message.text.append("TS2720: Class '");
+    append_token(source, name, message.text);
+    message.text.append("' incorrectly implements class '");
+    message.text.append(target);
+    message.text.append("'. Did you mean to extend '");
+    message.text.append(target);
+    message.text.append("' and inherit its members as a subclass?\n");
+    checker.failed = true;
+}
+
 fn check_implemented_class(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64) {
     let origin = checker.declaration_base + owner;
     let parent = checker.declaration_base + base;
@@ -894,16 +908,8 @@ fn check_implemented_class(checker: Checker&, source: const u8[:], path: const u
     let incompatible = comparison.incompatible >= 0 && check_implemented_field(checker, source, path, owner, target, comparison);
     if check_merged_class_contract(checker, source, path, owner, base, comparison) || incompatible { return; }
     if comparison.count == 0 && comparison.restriction.supplied < 0 { return; }
-    seek_diagnostic(checker, source, name.start);
+    begin_class_implementation_error(checker, source, path, name, source[target.start..target.end]);
     let message = checker.diagnostics;
-    append_diagnostic_position(message, path, checker.position);
-    message.text.append("TS2720: Class '");
-    append_token(source, name, message.text);
-    message.text.append("' incorrectly implements class '");
-    append_token(source, target, message.text);
-    message.text.append("'. Did you mean to extend '");
-    append_token(source, target, message.text);
-    message.text.append("' and inherit its members as a subclass?\n");
     if comparison.count > 0 {
         let shown = if comparison.count > 5 { 4 } else { comparison.count };
         report_missing_required_properties(message, path, checker.position, source[name.start..name.end], source[target.start..target.end],
@@ -911,7 +917,6 @@ fn check_implemented_class(checker: Checker&, source: const u8[:], path: const u
     } else {
         append_class_restriction(checker, comparison.restriction, origin, parent);
     }
-    checker.failed = true;
 }
 
 fn append_contract_difference(message: Diagnostics&, source: const u8[:], difference: ContractDifference, name: Token) {
@@ -2478,6 +2483,80 @@ fn append_contract_method(checker: Checker&, source: const u8[:], generic: Span,
 
 // Compare single-parameter signatures with primitive or unconstrained type
 // arguments. A generic implementation can specialize to the required input.
+// The instance inherits the specialization in the extends clause. An
+// implements clause can independently request a different specialization.
+fn primitive_base_argument(checker: Checker&, source: const u8[:], origin: i64, base: i64) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let start = checker.declaration_base;
+    let end = start + checker.declarations.len;
+    if origin < start || origin >= end || base < start || base >= end || origin == base { return empty; }
+    let child .= checker.all_declarations[origin];
+    let parent .= checker.all_declarations[base];
+    if !child.class_declaration || child.generic_count != 0 || child.initializer < 0 ||
+       !parent.class_declaration || parent.generic_count != 1 || direct_class_base(checker, origin, false) != base { return empty; }
+    let reference .= checker.expressions[ungroup(checker.expressions, child.initializer)];
+    if reference.kind != ExpressionKind.Leaf { return empty; }
+    let argument = Span { start: reference.type_start, end: reference.type_end };
+    let kind = instance_primitive_argument(checker, source, argument);
+    return if kind == TYPE_STRING || kind == TYPE_NUMBER || kind == TYPE_BOOLEAN || kind == TYPE_BIGINT {
+        argument
+    } else { empty };
+}
+
+fn check_inherited_implementation(checker: Checker&, source: const u8[:], path: const u8[:],
+                                   origin: i64, base: i64, arguments: Span) -> bool {
+    let inputs = primitive_base_argument(checker, source, origin, base);
+    if inputs.start >= inputs.end { return false; }
+    let actual = instance_primitive_argument(checker, source, inputs);
+    let expected = instance_primitive_argument(checker, source, arguments);
+    if actual == expected { return false; }
+    let child .= checker.all_declarations[origin];
+    let parent .= checker.all_declarations[base];
+    let generic = Span { start: parent.generic_start, end: parent.generic_end };
+    var direct = true;
+    for &member in checker.all_declarations[origin + 1..origin + 1 + child.class_member_count] {
+        if !member.static_member && !member.static_block { direct = false; break; }
+    }
+    for index in base + 1..base + 1 + parent.class_member_count {
+        let member .= checker.all_declarations[index];
+        if member.static_member || member.static_block || member.computed_key >= 0 || member.accessor != 0 ||
+           member.generic_count != 0 || is_constructor(source, member) { continue; }
+        let result = Span { start: member.type_start, end: member.type_end };
+        if type_parameter_index(source, checker.type_members, generic, result) != 0 { continue; }
+        let key = object_member_name(source, member.name);
+        let property = ClassPropertyName { name: key, declaration: index };
+        if class_key_redeclared(checker, source, origin, base, false, property) ||
+           scan_spells(source, member.name.end, "?") { return false; }
+        let method = member.function_declaration;
+        if method && single_instance_method(checker, source, base, key) != index { return false; }
+        var target = Diagnostics {};
+        if !assignment_class_label(checker, source, base, arguments, target) { return false; }
+        var detail = Diagnostics {};
+        if !direct && method && member.parameter_start < member.parameter_end &&
+           !method_parameter_difference(checker, source, base, base, index, index, inputs, arguments, "    ", detail) { return false; }
+        begin_class_implementation_error(checker, source, path, child.name, target.text);
+        let message = checker.diagnostics;
+        if direct {
+            message.text.append("  Type '");
+            append_type(message, actual);
+            message.text.append("' is not assignable to type '");
+            append_type(message, expected);
+            message.text.append("'.\n");
+        } else if detail.text.len > 0 {
+            message.text.append("  Types of property '");
+            message.text.append(key);
+            message.text.append("' are incompatible.\n    Type '");
+            message.text.append(detail.text);
+        } else {
+            append_contract_difference(message, source, ContractDifference {
+                actual: actual, expected: expected, callable: method, method: method
+            }, member.name);
+        }
+        return true;
+    }
+    return false;
+}
+
 fn check_generic_methods(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                          target: i64, arguments: Span) {
     let parent .= checker.declarations[target];
@@ -2491,6 +2570,8 @@ fn check_generic_methods(checker: Checker&, source: const u8[:], path: const u8[
     if parameter < 0 {
         let kind = primitive_type(source, arg);
         if kind != TYPE_STRING && kind != TYPE_NUMBER && kind != TYPE_BOOLEAN && kind != TYPE_BIGINT { return; }
+        if parent.class_declaration && check_inherited_implementation(checker, source, path,
+            checker.declaration_base + owner, checker.declaration_base + target, arguments) { return; }
     } else if generics.end - generics.start != class.generic_count { return; }
     let empty = Span { start: 0, end: 0 };
     let shape = if parent.interface_type { declaration_type_shape(nodes, parent) } else { empty };

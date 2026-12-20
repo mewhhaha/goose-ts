@@ -25566,6 +25566,18 @@ fn local_method_target(checker: Checker&, source: const u8[:], expressions: cons
                arguments.start < arguments.end && checker.all_declarations[origin].class_declaration {
                 let caller = DeclaredType { file: checker.file_id, owner: checker.declaration_base + owner };
                 receiver_type = bind_declared_type(checker, caller, origin, arguments);
+            } else if !direct_arity_only && !symbol && origin >= checker.declaration_base &&
+                      origin - checker.declaration_base < checker.declarations.len && checker.all_declarations[origin].initializer >= 0 {
+                let base = direct_class_base(checker, origin, false);
+                let inherited = primitive_base_argument(checker, source, origin, base);
+                if inherited.start < inherited.end {
+                    let method = single_instance_method(checker, source, base, name);
+                    let property = ClassPropertyName { name: name, declaration: method };
+                    if method >= 0 && !class_key_redeclared(checker, source, origin, base, false, property) {
+                        let caller = DeclaredType { file: checker.file_id, owner: origin };
+                        receiver_type = bind_declared_type(checker, caller, base, inherited);
+                    }
+                }
             }
         }
     }
