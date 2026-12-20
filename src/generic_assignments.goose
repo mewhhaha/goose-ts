@@ -12325,6 +12325,8 @@ fn check_qualified_record(checker: Checker&, source: const u8[:], path: const u8
 fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               first: i64, last: i64, value: i64, actual: u8, offset: i64, constant: bool = false) -> bool {
     if first < 0 || last <= first { return false; }
+    if owner >= 0 && value >= 0 && checker.type_members[first].kind == TypeSyntaxKind.Generic &&
+       check_indexed_pair(checker, source, path, owner, Span { start: first, end: last }, value, offset) { return true; }
     if checker.namespace_declarations.count > 0 && owner >= 0 && value >= 0 &&
        check_qualified_record(checker, source, path, owner, Span { start: first, end: last }, value, offset) { return true; }
     if checker.has_class_binding && value >= 0 && first + 1 == last && checker.type_members[first].keyof &&

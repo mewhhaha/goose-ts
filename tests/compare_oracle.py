@@ -10657,6 +10657,31 @@ batch(new Sized(), new Sized());
             ("unguarded", 'type A={[k:string]:typeof x};const y:A={k:1};'),
         ]
     },
+    **{
+        f"mapped_indexed_pair_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "type All<T>={[K in keyof T]:{key:K;value:T[K]}};type Pair<U>=All<U>[keyof U];\n"
+                           f"{fields}\nconst pair:{target}={{{values}}};\n",
+            },
+        )
+        for name, fields, target, values in [
+            ("valid", "type A={foo:string;bar:number}", "Pair<A>", 'key:"bar",value:1'),
+            ("alias", "type A={foo:string;bar:number}", "Pair<A>", 'key:"foo",value:1'),
+            ("index", "type A={foo:string;bar:number}", "All<A>[keyof A]", 'key:"foo",value:1'),
+            ("reverse", "type A={foo:string;bar:number}", "Pair<A>", 'key:"bar",value:"s"'),
+            ("key", "type A={foo:string;bar:number}", "Pair<A>", 'key:"x",value:1'),
+            ("value", "type A={foo:string;bar:number}", "Pair<A>", 'key:"foo",value:true'),
+            ("both", "type A={foo:string;bar:number}", "Pair<A>", 'key:"z",value:false'),
+            ("boolean", "interface A{a:string;b:boolean}", "Pair<A>", 'key:"a",value:true'),
+            ("value_first", "interface A{a:string;b:boolean}", "All<A>[keyof A]", 'value:true,key:"a"'),
+            ("boolean_valid", "interface A{a:string;b:boolean}", "Pair<A>", 'key:"b",value:false'),
+            ("null", "interface A{a:string;b:boolean}", "Pair<A>", 'key:"a",value:null'),
+            ("three", "type A={z:boolean;b:number;a:string}", "All<A>[keyof A]", 'key:"z",value:1'),
+            ("three_valid", "type A={z:boolean;b:number;a:string}", "All<A>[keyof A]", 'key:"z",value:true'),
+            ("unrelated", "type A={x:string;y:number}", "All<A>['x'|'y']", 'key:"x",value:"s"'),
+        ]
+    },
     "qualified_record_declaration_order": (
         ["-p", "tsconfig.json", "--noEmit"], "dist", {
             "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',

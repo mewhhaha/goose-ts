@@ -88,6 +88,170 @@ fn indexed_object_array(checker: Checker&, source: const u8[:], array: const Exp
     return true;
 }
 
+// Recognize M<T>[keyof T], including a named alias around the access.
+// The mapped record must pair the same key K with its projection T[K].
+fn indexed_pair_fields(checker: Checker&, source: const u8[:], owner: i64, target: Span) -> i64, i64 {
+    let nodes = checker.type_members;
+    var site = target.start;
+    let direct = site + 4 == target.end;
+    if (!direct && site + 2 != target.end) || nodes[site].arguments != 1 || nodes[site].keyof ||
+       nodes[site].base_end != site + 2 || nodes[site].end != target.end ||
+       !signature_atom(checker, Span { start: site + 1, end: site + 2 }) { return -1, -1; }
+    var scope = owner;
+    if !direct {
+        scope = local_record_declaration(checker, source, target, owner);
+        if scope < 0 { return -1, -1; }
+        let alias .= checker.declarations[scope];
+        site = alias.type_start;
+        if !alias.alias || alias.generic_count != 1 || site + 4 != alias.type_end ||
+           !spells(source, nodes[site+1].token, object_member_name(source, nodes[alias.generic_start].token)) { return -1, -1; }
+    }
+    if nodes[site].kind != TypeSyntaxKind.Generic || nodes[site].arguments != 1 || nodes[site].keyof ||
+       nodes[site].base_end != site + 2 || nodes[site].end != site + 4 ||
+       nodes[site+1].kind != TypeSyntaxKind.Name || nodes[site+1].keyof ||
+       nodes[site+2].kind != TypeSyntaxKind.IndexSuffix || nodes[site+3].kind != TypeSyntaxKind.Name ||
+       !nodes[site+3].keyof || !spells(source, nodes[site+3].token, object_member_name(source, nodes[site+1].token)) {
+        return -1, -1;
+    }
+    let mapped = local_record_declaration(checker, source, Span { start: site, end: site + 2 }, scope);
+    if mapped < 0 { return -1, -1; }
+    let alias .= checker.declarations[mapped];
+    let at = alias.type_start;
+    if !alias.alias || alias.generic_count != 1 || at + 10 != alias.type_end ||
+       nodes[at].kind != TypeSyntaxKind.Mapped || nodes[at].base_end != alias.type_end ||
+       nodes[at+1].kind != TypeSyntaxKind.MappedKey || nodes[at+1].optional ||
+       nodes[at+2].kind != TypeSyntaxKind.Name || !nodes[at+2].keyof ||
+       nodes[at+3].kind != TypeSyntaxKind.Object || nodes[at+3].base_end != alias.type_end { return -1, -1; }
+    let argument = object_member_name(source, nodes[alias.generic_start].token);
+    let key = object_member_name(source, nodes[at+1].token);
+    let first = at + 4;
+    let second = nodes[first].end;
+    if (second != first + 2 && second != first + 4) || nodes[second].end != alias.type_end { return -1, -1; }
+    for field in [first, second] {
+        if nodes[field].kind != TypeSyntaxKind.ObjectProperty || nodes[field].optional ||
+           nodes[field].token.kind != TokenKind.Identifier || nodes[field].readonly_property ||
+           nodes[field+1].kind != TypeSyntaxKind.Name || nodes[field+1].keyof { return -1, -1; }
+    }
+    let tag = if second == first + 2 { first } else { second };
+    let data = if tag == first { second } else { first };
+    if !spells(source, nodes[at+2].token, argument) || !spells(source, nodes[tag+1].token, key) ||
+       !spells(source, nodes[data+1].token, argument) || nodes[data+2].kind != TypeSyntaxKind.IndexSuffix ||
+       nodes[data+3].kind != TypeSyntaxKind.Name || nodes[data+3].keyof || !spells(source, nodes[data+3].token, key) {
+        return -1, -1;
+    }
+    return tag, data;
+}
+
+fn append_indexed_pair(display: Diagnostics&, tag: const u8[:], key: const u8[:], data: const u8[:], value: const u8[:],
+                       data_first: bool) {
+    display.text.append("{ ");
+    for first in [true, false] {
+        display.text.append(if first == data_first { data } else { tag });
+        display.text.append(": ");
+        display.text.append(if first == data_first { value } else { key });
+        display.text.append("; ");
+    }
+    display.text.push('}');
+}
+
+fn check_indexed_pair(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                      target: Span, value: i64, offset: i64) -> bool {
+    let expressions = checker.expressions;
+    let object .= expressions[ungroup(expressions, value)];
+    if object.kind != ExpressionKind.Object || object.left < 0 { return false; }
+    let tag, data = indexed_pair_fields(checker, source, owner, target);
+    if tag < 0 { return false; }
+    let nodes = checker.type_members;
+    let name = object_member_name(source, nodes[tag].token);
+    let property = object_member_name(source, nodes[data].token);
+    let first = object.left;
+    let second = expressions[first].right;
+    if second < 0 || expressions[second].right >= 0 { return false; }
+    for field in [first, second] {
+        if expressions[field].left < 0 || expressions[field].alternate >= 0 ||
+           expressions[field].token.kind != TokenKind.Identifier { return false; }
+    }
+    let reversed = spells(source, expressions[first].token, property);
+    let a = if reversed { second } else { first };
+    let b = if reversed { first } else { second };
+    if !spells(source, expressions[a].token, name) || !spells(source, expressions[b].token, property) { return false; }
+    let key .= expressions[ungroup(expressions, expressions[a].left)];
+    let item .= expressions[ungroup(expressions, expressions[b].left)];
+    if key.kind != ExpressionKind.Leaf || key.token.kind != TokenKind.String || item.kind != ExpressionKind.Leaf { return false; }
+    let actual = literal_type(source, item.token);
+    if actual == TYPE_UNKNOWN || (actual == TYPE_NULL && !checker.strict_null_checks) { return false; }
+    let shape = annotated_record(checker, source, owner, target.start + 1, target.start + 2);
+    if shape.parameters.start < shape.parameters.end { return false; }
+    var fields: i64[>..<] = [];
+    var choices: Token[>..<] = [];
+    var at = shape.fields.start;
+    var types = TYPE_UNKNOWN;
+    var expected = TYPE_UNKNOWN;
+    var matching = -1;
+    while at < shape.fields.end {
+        let field .= nodes[at];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.end != at + 2 || field.optional ||
+           field.token.kind != TokenKind.Identifier || !signature_atom(checker, Span { start: at + 1, end: field.end }) {
+            return false;
+        }
+        let kind = primitive_type(source, nodes[at+1].token);
+        if kind != TYPE_BOOLEAN && kind != TYPE_NUMBER && kind != TYPE_STRING { return false; }
+        if spells(source, field.token, object_member_name(source, key.token)) { expected = kind; }
+        if kind == actual { matching = if matching == -1 { at } else { -2 }; }
+        types |= kind;
+        fields.push(at);
+        choices.push(field.token);
+        at = field.end;
+    }
+    if fields.len < 2 || expected == actual { return false; }
+    var selected = Diagnostics {};
+    if !append_jsx_string_literal(source, key.token, selected) { return false; }
+    // Report independent property errors before considering the relation
+    // between keys and values. The latter is a failure of the whole object.
+    if expected == TYPE_UNKNOWN || (types & actual) == 0 {
+        var allowed = Diagnostics {};
+        if !append_sorted_string_literals(source, choices, allowed) { return false; }
+        var values = Diagnostics {};
+        append_type(values, types);
+        for field in [first, second] {
+            if field == a && expected == TYPE_UNKNOWN {
+                report_assignment_difference(checker, source, path, expressions[a].token.start, selected.text, allowed.text, false);
+            } else if field == b && (types & actual) == 0 {
+                report_assignment_difference(checker, source, path, expressions[b].token.start, primitive_name(actual), values.text, false);
+            }
+        }
+        return true;
+    }
+    var wanted = Diagnostics {};
+    if target.start + 2 == target.end {
+        append_token(source, nodes[target.start].token, wanted.text);
+        wanted.text.push('<');
+        append_token(source, nodes[target.start+1].token, wanted.text);
+        wanted.text.push('>');
+    } else {
+        sort(fields) { x, y => compare(object_member_name(source, nodes[x].token), object_member_name(source, nodes[y].token)) < 0 }
+        for field in fields {
+            var label = Diagnostics {};
+            if !append_jsx_string_literal(source, nodes[field].token, label) { return false; }
+            if wanted.text.len > 0 { wanted.text.append(" | "); }
+            append_indexed_pair(wanted, name, label.text, property, primitive_name(primitive_type(source, nodes[field+1].token)), data < tag);
+        }
+    }
+    var supplied = Diagnostics {};
+    if reversed && actual == TYPE_BOOLEAN && matching >= 0 {
+        var other = Diagnostics {};
+        if !append_jsx_string_literal(source, nodes[matching].token, other) { return false; }
+        append_indexed_pair(supplied, name, selected.text, property, object_member_name(source, item.token), true);
+        report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, false);
+        append_assignment_property_detail(checker, name, selected.text, other.text);
+    } else {
+        append_indexed_pair(supplied, name, selected.text, property, primitive_name(actual), reversed);
+        report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, false);
+        append_assignment_property_detail(checker, property, primitive_name(actual), primitive_name(expected));
+    }
+    return true;
+}
+
 // Indexing { [K in U]: T } by the same U exposes T. When inference falls
 // back to its constraint, contextually check array elements at their own sites.
 fn check_mapped_value_bound(checker: Checker&, source: const u8[:], path: const u8[:], call: const Expression&,
