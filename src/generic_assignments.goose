@@ -12558,11 +12558,127 @@ fn check_qualified_record(checker: Checker&, source: const u8[:], path: const u8
     return true;
 }
 
+// An open type parameter leaves the conditional part of the intersection
+// deferred, even when the constraint satisfies the test. Compare the fixed
+// property first, then explain the unresolved branch with the substituted name.
+fn check_deferred_record(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                         first: i64, value: i64, offset: i64) -> bool {
+    let expressions = checker.expressions;
+    let literal .= expressions[ungroup(expressions, value)];
+    let nodes = checker.type_members;
+    let target .= nodes[first];
+    if literal.kind != ExpressionKind.Object || literal.left < 0 || target.keyof || target.arguments != 1 ||
+       target.base_end != first + 2 || target.end != target.base_end { return false; }
+    let parameter = assignment_type_parameter(checker, source, first+1, first+2);
+    if parameter < 0 { return false; }
+    let site = type_view_declaration(checker, source, TypeView { syntax: Span { start: first, end: first+2 }, owner: owner });
+    if site < 0 { return false; }
+    let alias .= checker.declarations[site];
+    let base = alias.type_start;
+    let group = base + 3;
+    let yes = group + 4;
+    let no = yes + 3;
+    if !alias.alias || alias.generic_count != 1 || no + 3 != alias.type_end ||
+       nodes[base].kind != TypeSyntaxKind.Object || nodes[base].end != group ||
+       nodes[group].kind != TypeSyntaxKind.Group || !nodes[group].intersection || nodes[group].end != alias.type_end ||
+       nodes[group+2].kind != TypeSyntaxKind.Conditional || nodes[group+2].base_end != yes ||
+       nodes[group+2].arguments != no || nodes[group+2].end != alias.type_end { return false; }
+    for i in [base, yes, no] {
+        if nodes[i].kind != TypeSyntaxKind.Object || nodes[i].base_end != i+3 ||
+           nodes[i+1].kind != TypeSyntaxKind.ObjectProperty || nodes[i+1].token.kind != TokenKind.Identifier ||
+           nodes[i+1].readonly_property || nodes[i+1].optional != (i == no) ||
+           !signature_atom(checker, Span { start: i+2, end: i+3 }) { return false; }
+    }
+    let variable = object_member_name(source, nodes[alias.generic_start].token);
+    let key = object_member_name(source, nodes[base+1].token);
+    let field = object_member_name(source, nodes[yes+1].token);
+    let fallback = object_member_name(source, nodes[no+2].token);
+    let test = object_member_name(source, nodes[group+3].token);
+    let required = primitive_type(source, nodes[base+2].token);
+    if key == field || !spells(source, nodes[no+1].token, field) ||
+       !spells(source, nodes[group+1].token, variable) || !spells(source, nodes[yes+2].token, variable) ||
+       (fallback != variable && fallback != "undefined" && fallback != "null" && fallback != "never") ||
+       (test != "object" && test != "string" && test != "number" && test != "boolean") ||
+       (required != TYPE_STRING && required != TYPE_NUMBER && required != TYPE_BOOLEAN) { return false; }
+    let name = object_member_name(source, nodes[first+1].token);
+    var actual = Diagnostics {};
+    actual.text.push('{');
+    var fixed = TYPE_UNKNOWN;
+    var at = literal.left;
+    while at >= 0 {
+        let part .= expressions[at];
+        if part.left < 0 || part.alternate >= 0 || part.token.kind != TokenKind.Identifier || actual.text.len > 140 {
+            return false;
+        }
+        let property = object_member_name(source, part.token);
+        if object_literal_property(source, expressions, literal.left, property) != part.left { return false; }
+        actual.text.push(' ');
+        append_token(source, part.token, actual.text);
+        actual.text.append(": ");
+        let index = ungroup(expressions, part.left);
+        let child .= expressions[index];
+        if child.kind == ExpressionKind.Leaf {
+            let types = literal_type(source, child.token);
+            if property == key { fixed = types; }
+            if types == TYPE_BOOLEAN && property == key && required == TYPE_BOOLEAN {
+                append_token(source, child.token, actual.text);
+            } else if types != TYPE_UNKNOWN { append_type(actual, types); }
+            else if undefined_guard(checker, source, checker.declarations[owner], expressions, index) {
+                actual.text.append("undefined");
+            } else {
+                let id = object_member_name(source, child.token);
+                if child.token.kind != TokenKind.Identifier || local_reference(checker, index) >= 0 ||
+                   arrow_parameter(checker, source, expressions, owner, id) >= 0 { return false; }
+                let slot = find_parameter(checker, source, checker.declarations[owner], id);
+                if slot < 0 { return false; }
+                let input .= checker.parameters[slot];
+                if input.optional || input.rest || assignment_type_parameter(checker, source, input.type_start, input.type_end) != parameter ||
+                   !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, index) { return false; }
+                actual.text.append(name);
+            }
+        } else if child.kind == ExpressionKind.Object && child.left < 0 { actual.text.append("{}"); }
+        else { return false; }
+        actual.text.push(';');
+        at = part.right;
+    }
+    if fixed == TYPE_UNKNOWN || (fixed & TYPE_NULLISH) != 0 { return false; }
+    actual.text.append(" }");
+    var wanted = Diagnostics {};
+    append_token(source, target.token, wanted.text);
+    wanted.text.push('<'); wanted.text.append(name); wanted.text.push('>');
+    report_assignment_difference(checker, source, path, offset, actual.text, wanted.text, false);
+    var part = Diagnostics {};
+    if fixed != required {
+        let expected = object_member_name(source, nodes[base+2].token);
+        append_literal_record(part, key, expected);
+        append_assignment_detail(checker.diagnostics, actual.text, part.text);
+        var found = Diagnostics {};
+        append_type(found, fixed);
+        append_assignment_property_detail(checker, key, found.text, expected, "  ");
+        return true;
+    }
+    part.text.append(name);
+    part.text.append(" extends "); part.text.append(test); part.text.append(" ? ");
+    append_literal_record(part, field, name);
+    part.text.append(" : { "); part.text.append(field); part.text.append("?: ");
+    let optional = checker.strict_null_checks && !checker.exact_optional_property_types;
+    if fallback == "never" && optional { part.text.append("undefined"); }
+    else {
+        part.text.append(if fallback == variable { name } else { fallback });
+        if optional && fallback != "undefined" { part.text.append(" | undefined"); }
+    }
+    part.text.append("; }");
+    append_assignment_detail(checker.diagnostics, actual.text, part.text);
+    return true;
+}
+
 fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               first: i64, last: i64, value: i64, actual: u8, offset: i64, constant: bool = false) -> bool {
     if first < 0 || last <= first { return false; }
     if owner >= 0 && value >= 0 && checker.type_members[first].kind == TypeSyntaxKind.Generic &&
        check_indexed_pair(checker, source, path, owner, Span { start: first, end: last }, value, offset) { return true; }
+    if owner >= 0 && value >= 0 && first + 2 == last && checker.type_members[first].kind == TypeSyntaxKind.Generic &&
+       check_deferred_record(checker, source, path, owner, first, value, offset) { return true; }
     if checker.namespace_declarations.count > 0 && owner >= 0 && value >= 0 &&
        check_qualified_record(checker, source, path, owner, Span { start: first, end: last }, value, offset) { return true; }
     if checker.has_class_binding && value >= 0 && first + 1 == last && checker.type_members[first].keyof &&

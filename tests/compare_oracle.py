@@ -10658,6 +10658,30 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"deferred_record_{name}_{mode}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True,
+                                            "exactOptionalPropertyTypes": exact}, "files": ["main.ts"]}),
+                "main.ts": (
+                    "type Data<T>={test:string}&(T extends object ? {arg:T} : {arg?:" + fallback + "});\n"
+                    "function f<A extends object>(a:A,x:Data<A>)" + (":Data<A>" if mode == "return" else "") +
+                    "{" + action + body + ";}\n"
+                    "const concrete:Data<string>={test:'ok'};\n"
+                ),
+            },
+        )
+        for name, body, fallback, exact in [
+            ("direct", "{test:'hi',arg:a}", "undefined", False),
+            ("extra", "{test:'bye',arg:a,arr:a}", "undefined", False),
+            ("order", "{arg:a,test:'hi'}", "null", False),
+            ("primary", "{test:42,arg:a}", "undefined", False),
+            ("optional", "{test:'hi'}", "never", False),
+            ("empty", "{test:'hi',arg:{}}", "T", True),
+            ("exact", "{test:'hi',arg:a}", "never", True),
+        ]
+        for mode, action in [("assign", "x="), ("initialize", "const y:Data<A>="), ("return", "return ")]
+    },
+    **{
         f"variadic_target_{name}_{use}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
