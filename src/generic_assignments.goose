@@ -9915,6 +9915,91 @@ fn resolved_promise_input(checker: Checker&, source: const u8[:], owner: i64, in
     return index;
 }
 
+// An explicit await distributes over a union. When a generic call preserves
+// the caller's T in one branch, the other branch can still fail the return
+// check. Keep the whole union in the diagnostic for the open target.
+fn check_awaited_union_return(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                             result: Span, input: i64, offset: i64) -> bool {
+    let target = assignment_type_parameter(checker, source, result.start, result.end);
+    if target < 0 { return false; }
+    let expressions = checker.expressions;
+    var index = ungroup(expressions, input);
+    if expressions[index].kind == ExpressionKind.Leaf {
+        let local = local_reference(checker, index);
+        if local < 0 || flow_at(checker, local, index).value >= 0 { return false; }
+        let state .= checker.local_states[local];
+        if state.immediate_write >= 0 || state.deferred_write || !runs_in_current_flow(checker, state.function_expression) { return false; }
+        let binding .= checker.locals[local];
+        if binding.type_start != binding.type_end || binding.binding_source >= 0 || binding.initializer < 0 { return false; }
+        index = ungroup(expressions, binding.initializer);
+    }
+    let awaited .= expressions[index];
+    if awaited.kind != ExpressionKind.Unary || !spells(source, awaited.token, "await") { return false; }
+    let call .= expressions[ungroup(expressions, awaited.left)];
+    if call.kind != ExpressionKind.Call || call.construct || call.optional || call.type_arguments != 0 ||
+       call.spread_arguments || call.alternate != 1 || call.right < 0 { return false; }
+    let argument = ungroup(expressions, expressions[call.right].left);
+    if expressions[argument].kind != ExpressionKind.Leaf { return false; }
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, argument);
+    if assignment_type_parameter(checker, source, start, end) != target { return false; }
+    let binding = module_value_reference(checker, source, expressions, owner, call.left);
+    if binding < 0 || checker.values[binding].first_overload >= 0 { return false; }
+    let function .= checker.declarations[binding];
+    if !function.function_declaration || function.generic_count != 1 || function.generic_start + 1 != function.generic_end ||
+       function.parameter_start + 1 != function.parameter_end || function.rest_parameter { return false; }
+    let formal .= checker.parameters[function.parameter_start];
+    let nodes = checker.type_members;
+    let generic = Span { start: function.generic_start, end: function.generic_end };
+    if type_parameter_index(source, nodes, generic, Span { start: formal.type_start, end: formal.type_end }) != 0 { return false; }
+    let union = awaited_return_annotation(checker, source, Span { start: function.type_start, end: function.type_end });
+    if union.start + 2 != union.end || nodes[union.start].end != union.start + 1 ||
+       nodes[union.start].intersection || nodes[union.start + 1].intersection { return false; }
+    let left = Span { start: union.start, end: union.start + 1 };
+    let right = Span { start: left.end, end: union.end };
+    let first = type_parameter_index(source, nodes, generic, left) == 0;
+    if first == (type_parameter_index(source, nodes, generic, right) == 0) { return false; }
+    let other = if first { right } else { left };
+    if !signature_atom(checker, other) { return false; }
+    let token = nodes[other.start].token;
+    let types = primitive_type(source, token);
+    let nullish = (types & TYPE_NULLISH) != 0;
+    if types == TYPE_NEVER || types == TYPE_VOID || (nullish && !checker.strict_null_checks) { return false; }
+    if types == TYPE_UNKNOWN {
+        let record = simple_interface_record(checker, source, binding, other);
+        if record.interface_index < 0 || record.fields.start >= record.fields.end ||
+           contains(checker.augmentation_heads, checker.declaration_base + record.interface_index) { return false; }
+        var at = record.fields.start;
+        while at < record.fields.end {
+            let field .= nodes[at];
+            if field.kind != TypeSyntaxKind.ObjectProperty || object_member_name(source, field.token) == "then" { return false; }
+            at = field.end;
+        }
+    }
+    let constraint, _, known = assignment_constraint(checker, source, target, -1);
+    if !known || (constraint.len > 0 && constraint != "number" && constraint != "string" && constraint != "boolean") { return false; }
+    let open = constraint.len == 0;
+    let other_first = !nullish && (open || types != TYPE_UNKNOWN);
+    var display = Diagnostics {};
+    if other_first { append_token(source, token, display.text); display.text.append(" | "); }
+    if open { display.text.append("Awaited<"); }
+    append_token(source, nodes[target].token, display.text);
+    if open { display.text.push('>'); }
+    if !other_first { display.text.append(" | "); append_token(source, token, display.text); }
+    let alternative = source[token.start..token.end];
+    if !compare_parameter_source(checker, source, path, target, result.start, offset, display.text, alternative) { return false; }
+    if alternative == constraint {
+        let parameter = nodes[target].token;
+        let name = source[parameter.start..parameter.end];
+        checker.diagnostics.text.append("    Type '");
+        checker.diagnostics.text.append(alternative);
+        checker.diagnostics.text.append("' is not assignable to type '");
+        checker.diagnostics.text.append(name);
+        checker.diagnostics.text.append("'.\n    ");
+        append_parameter_mismatch(checker.diagnostics, alternative, name, constraint);
+    }
+    return true;
+}
+
 fn returned_assignment_input(checker: Checker&, source: const u8[:], owner: i64, input: i64, async_function: bool) -> i64 {
     if !async_function || input < 0 { return input; }
     let value = resolved_promise_input(checker, source, owner, input);

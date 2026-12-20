@@ -12894,6 +12894,35 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"awaited_union_return_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true,"lib":["es2015"]},"files":["main.ts"]}',
+                "main.ts": f"async function f<{param}>(x:T):Promise<T> {{ {body} }}\n"
+                           "interface Extra { a:string; b:string; }\n"
+                           f"declare function read<U>(x:U):{result};\n",
+            },
+        )
+        for name, param, result, body in [
+            ("local", "T", "U | Extra", "let y=await read(x); return y;"),
+            ("first", "T", "Extra | U", "const y=await read(x); return y;"),
+            ("direct", "T", "U | Extra", "return await read(x);"),
+            ("promise", "T", "Promise<U | Extra>", "return await read(x);"),
+            ("primitive", "T", "U | number", "return await read(x);"),
+            ("boolean", "T", "boolean | U", "return await read(x);"),
+            ("nullable", "T", "null | U", "return await read(x);"),
+            ("undefined", "T", "U | undefined", "let y=await read(x); return y;"),
+            ("constrained", "T extends number", "U | number", "return await read(x);"),
+            ("string_constraint", "T extends string", "string | U", "const y=await read(x); return y;"),
+            ("boolean_constraint", "T extends boolean", "U | boolean", "return await read(x);"),
+            ("other", "T extends number", "U | string", "return await read(x);"),
+            ("identity", "T", "U", "return await read(x);"),
+            ("ignored", "T", "U | Extra", "let y=await read(x); return x;"),
+            ("explicit_any", "T", "U | Extra", "const y:any=await read(x); return y;"),
+            ("any", "T", "U | any", "return await read(x);"),
+            ("never", "T", "U | never", "return await read(x);"),
+        ]
+    },
+    **{
         f"open_method_argument_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

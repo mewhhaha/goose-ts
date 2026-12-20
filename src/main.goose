@@ -50056,7 +50056,10 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
             let async_return = if arrow { checker.arrow_scopes[checker.arrow_scopes.len - 1].async_function } else { declarations[owner].async_function };
             let invalid_promise = async_return && !generator && !arrow && has_expression &&
                 invalid_async_return(checker, source, path, owner, statement.expression, statement.token.start);
-            let annotation_error = invalid_promise || (result.start < result.end &&
+            let union_error = !invalid_promise && async_return && !generator && !arrow && has_expression &&
+                result.start + 1 == result.end && declarations[owner].generic_count > 0 &&
+                check_awaited_union_return(checker, source, path, owner, result, statement.expression, statement.token.start);
+            let annotation_error = invalid_promise || union_error || (result.start < result.end &&
                 (!generator || checked == TYPE_NULL || checked == TYPE_UNDEFINED) &&
                 check_annotated_assignment(checker, source, path, owner,
                 result.start, result.end, returned_assignment_input(checker, source, owner, statement.expression, async_return),
