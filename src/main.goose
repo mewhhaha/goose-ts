@@ -16,6 +16,7 @@ import query_callbacks;
 import dom_observers;
 import type_identity;
 import generic_assignments;
+import isolated_declarations;
 import tuple_members;
 import class_contracts;
 import unused;
@@ -57051,6 +57052,7 @@ root struct Program {
     enum_values: EnumMemberValue[>..] = [],
     enum_text: u8[>..] = [],
     preserve_const_enums: bool = false,
+    isolated_declarations: bool = false,
     isolated_modules: bool = false,
     verbatim_module_syntax: bool = false,
     erasable_syntax_only: bool = false,
@@ -78627,6 +78629,8 @@ fn configure_check_files(program: Program&, arguments: u8[:][:]) {
         if argument == "--pretty" && !flag { continue; }
         if argument == "--strict" { options.strict = if flag { 1 } else { 0 }; }
         else if argument == "--isolatedModules" { options.isolated_modules = if flag { 1 } else { 0 }; }
+        else if argument == "--isolatedDeclarations" { options.isolated_declarations = if flag { 1 } else { 0 }; }
+        else if argument == "--declaration" || argument == "-d" { options.declaration = if flag { 1 } else { 0 }; }
         else if argument == "--verbatimModuleSyntax" { options.verbatim_module_syntax = if flag { 1 } else { 0 }; }
         else if argument == "--erasableSyntaxOnly" { options.erasable_syntax_only = if flag { 1 } else { 0 }; }
         else if argument == "--preserveConstEnums" { options.preserve_const_enums = if flag { 1 } else { 0 }; }
@@ -78665,6 +78669,9 @@ fn configure_check_files(program: Program&, arguments: u8[:][:]) {
     if program.files.len == 0 { abort("expected a source file"); }
     program.synthetic_default_imports = options.synthetic_default_imports != 0 && options.module_interop != 0;
     apply_strict_options(program, options);
+    if program.isolated_declarations && options.declaration != 1 {
+        program.option_errors.append("error TS5069: Option 'isolatedDeclarations' cannot be specified without specifying option 'declaration' or option 'composite'.\n");
+    }
     if program.isolated_modules && options.preserve_const_enums == 0 {
         program.option_errors.append("error TS5091: Option 'preserveConstEnums' cannot be disabled when '");
         program.option_errors.append(if options.verbatim_module_syntax == 1 { "verbatimModuleSyntax" } else { "isolatedModules" });
@@ -78684,6 +78691,7 @@ fn apply_strict_options(program: Program&, options: const ProjectOptions&) {
     program.erasable_syntax_only = options.erasable_syntax_only == 1;
     program.verbatim_module_syntax = options.verbatim_module_syntax == 1;
     program.isolated_modules = options.isolated_modules == 1 || program.verbatim_module_syntax;
+    program.isolated_declarations = options.isolated_declarations == 1;
     program.preserve_const_enums = program.isolated_modules || options.preserve_const_enums == 1;
     program.define_class_fields = if options.define_class_fields >= 0 { options.define_class_fields == 1 }
                                   else { program.target_year < 0 || program.target_year >= 2022 };
@@ -79446,6 +79454,8 @@ fn main() {
     if !early_errors {
         report_resource_global_types(program);
         report_generator_global_types(program);
+        // Declaration diagnostics follow semantic checking across the entire project.
+        if program.isolated_declarations && !program.failed { check_isolated_declarations(program); }
     }
     if program.reports.len > 0 && !early_errors { write_file_reports(program); }
     // A check-only run completed its requested work even when it found errors.

@@ -10658,6 +10658,55 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"isolated_function_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "esnext", "strict": False,
+                                               "isolatedDeclarations": True, **options}, "files": ["main.ts"]}),
+                "main.ts": code + "\n",
+            },
+        )
+        for name, options, code in [
+            ("return", {"declaration": True}, "export function f() {}"),
+            ("async_arrow", {"declaration": True}, "export const f=async ()=>{};"),
+            ("mutable", {"declaration": True}, "var f=function named(){};f.x=1;"),
+            ("strict_call", {"declaration": True, "strict": True}, "var f=function named(){};f.call=()=>{};"),
+            ("call_result", {"declaration": True, "strictBindCallApply": True}, "let f=()=>0;f.call=()=>1;"),
+            ("loose_call", {"declaration": True}, "var f=function named(){};f.call=()=>{};"),
+            ("nested", {"declaration": True}, "function f():void{} f.x=1;function g(){f.y=2;}"),
+            ("nested_existing", {"declaration": True}, "function f():void{} f.x=1;function g():void{f.x=2;}"),
+            ("nested_init", {"declaration": True}, "function f():void{} const x=(f.init=1);function g():void{f.missing=0;}"),
+            ("nested_union", {"declaration": True}, 'function f():void{} f.x=1;f.x="s";function g():void{f.y=0;}'),
+            ("nested_record", {"declaration": True}, "function f():void{} f.x={ok:true};function g():void{f.y=0;}"),
+            ("nested_long", {"declaration": True}, "function f():void{} " +
+             "".join(f"f.example{i}=1;" for i in range(35)) + "function g():void{f.missing=0;}"),
+            ("shadow", {"declaration": True}, "function f():void{} f.x=1;function g(f:any):void{f.y=2;}"),
+            ("literal", {"declaration": True}, "export function f() { return 1; }"),
+            ("arrow", {"declaration": True}, "const f=()=>{};f.a=1;"),
+            ("annotated", {"declaration": True}, "const f=():void=>{};f.a=1;"),
+            ("explicit_export", {"declaration": True}, "function f():void{} f.x=0; export {f};"),
+            ("hidden", {"declaration": True}, "export {};function f(){} f.x=1;"),
+            ("writes", {"declaration": True}, "export function f(){} f.apply=()=>{};f.call=()=>{};f.length=10;f.length=10;"),
+            ("distinct", {"declaration": True}, "function f():void{} function g():void{} f.x=1;g.x=2;f.x=3;"),
+            ("parameter", {"declaration": True}, "export function f(x):void{}"),
+            ("defaults", {"declaration": True}, "export function f(x=1,y=1+2,z={p:1+2}):void{}"),
+            ("array", {"declaration": True}, "export function f(x=[1+2] as const):void{}"),
+            ("call", {"declaration": True}, "export const f=()=>Math.random();"),
+            ("const_array", {"declaration": True}, "export function f(){return [] as const;}"),
+            ("ordinary_array", {"declaration": True}, "export function f(){return [];}"),
+            ("semantic", {"declaration": True, "strict": True}, "export function f(x){}"),
+            ("missing_option", {}, "export function f(){}"),
+            ("composite", {"composite": True}, "export function f(){} f.x=0;"),
+            ("disabled", {"declaration": True, "isolatedDeclarations": False}, "export function f(){} f.x=0;"),
+        ]
+    },
+    "isolated_function_project_phase": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "tsconfig.json": '{"compilerOptions":{"declaration":true,"isolatedDeclarations":true},"files":["a.ts","b.ts"]}',
+            "a.ts": "export function f(){}\nf.x=0;\n",
+            "b.ts": "export const x:string=1;\n",
+        },
+    ),
+    **{
         f"mapped_tag_keys_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

@@ -62,6 +62,7 @@ struct ProjectOptions {
     decorator_metadata: i64 = -1,
     declaration: i64 = -1,
     declaration_map: i64 = -1,
+    isolated_declarations: i64 = -1,
     composite: i64 = -1,
     allow_ts_extensions: i64 = -1,
     allow_js: i64 = -1,
@@ -157,6 +158,7 @@ root struct ProjectConfig {
     metadata_key: i64 = -1,
     declaration_key: i64 = -1,
     declaration_map_key: i64 = -1,
+    isolated_declarations_key: i64 = -1,
     factory_key: i64 = -1,
     factory_value: i64 = -1,
     fragment_key: i64 = -1,
@@ -247,6 +249,10 @@ fn collect_option_errors(config: ProjectConfig&, output: u8[>..]&) {
         errors.push(OptionDiagnostic { offset: dependency_offset(config.declaration_key, config.declaration_map_key),
                                        code: 5069, option: "declarationMap" });
     }
+    if options.isolated_declarations == 1 && options.declaration != 1 && options.composite != 1 {
+        errors.push(OptionDiagnostic { offset: dependency_offset(config.declaration_key, config.isolated_declarations_key),
+                                       code: 5069, option: "isolatedDeclarations" });
+    }
     if options.strict_null_checks == 0 || (options.strict_null_checks < 0 && options.strict == 0) {
         if options.exact_optional_property_types == 1 {
             errors.push(OptionDiagnostic { offset: dependency_offset(config.null_checks_key, config.exact_optional_key),
@@ -332,7 +338,9 @@ fn collect_option_errors(config: ProjectConfig&, output: u8[>..]&) {
         } else if issue.code == 5053 {
             message.text.append("TS5053: Option 'lib' cannot be specified with option 'noLib'.\n");
         } else if issue.code == 5069 {
-            message.text.append("TS5069: Option 'declarationMap' cannot be specified without specifying option 'declaration' or option 'composite'.\n");
+            message.text.append("TS5069: Option '");
+            message.text.append(issue.option);
+            message.text.append("' cannot be specified without specifying option 'declaration' or option 'composite'.\n");
         } else if issue.code == 6304 {
             message.text.append("TS6304: Composite projects may not disable declaration emit.\n");
         } else if issue.code == 5095 {
@@ -760,11 +768,13 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
     let metadata = json::member(compiler, "emitDecoratorMetadata");
     let declaration = json::member(compiler, "declaration");
     let declaration_map = json::member(compiler, "declarationMap");
+    let isolated_declarations = json::member(compiler, "isolatedDeclarations");
     let removed_target = valid_target && ascii_equal_folded(target, "es5");
     if config.layers.len == 0 && (parents.start >= 0 || target_error != 0 || removed_target || removed_module.len > 0 ||
                                   removed_resolution.len > 0 || iteration != null || preserve_enums != null ||
                                   initialization != null || exact_optional != null || metadata != null || has_factory || has_fragment ||
-                                  declaration != null || declaration_map != null || json::member(compiler, "noLib") != null) {
+                                  declaration != null || declaration_map != null || isolated_declarations != null ||
+                                  json::member(compiler, "noLib") != null) {
         config.root_source.append(raw);
         config.compiler_key = option_offset(text, compiler, false);
         config.factory_key = option_offset(text, json::member(compiler, "jsxFactory"), false);
@@ -787,6 +797,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
         config.metadata_key = option_offset(text, metadata, false);
         config.declaration_key = option_offset(text, declaration, false);
         config.declaration_map_key = option_offset(text, declaration_map, false);
+        config.isolated_declarations_key = option_offset(text, isolated_declarations, false);
     }
     let detection, valid_detection = json::as_string(json::member(compiler, "moduleDetection"));
     let force_modules = if !valid_detection { -1 } else if detection == "force" { 1 } else { 0 };
@@ -846,6 +857,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
             decorator_metadata: read_config_bool(config, metadata, path),
             declaration: read_config_bool(config, declaration, path),
             declaration_map: read_config_bool(config, declaration_map, path),
+            isolated_declarations: read_config_bool(config, isolated_declarations, path),
             composite: read_config_bool(config, json::member(compiler, "composite"), path),
             allow_ts_extensions: allow_ts_extensions,
             allow_js: read_config_bool(config, json::member(compiler, "allowJs"), path),
@@ -917,6 +929,7 @@ fn merge_config(base: ProjectOptions&, override: ProjectOptions) {
     if override.decorator_metadata >= 0 { base.decorator_metadata = override.decorator_metadata; }
     if override.declaration >= 0 { base.declaration = override.declaration; }
     if override.declaration_map >= 0 { base.declaration_map = override.declaration_map; }
+    if override.isolated_declarations >= 0 { base.isolated_declarations = override.isolated_declarations; }
     if override.composite >= 0 { base.composite = override.composite; }
     if override.allow_ts_extensions >= 0 { base.allow_ts_extensions = override.allow_ts_extensions; }
     if override.allow_js >= 0 { base.allow_js = override.allow_js; }

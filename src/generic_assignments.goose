@@ -12863,10 +12863,204 @@ fn check_bound_member_write(checker: Checker&, source: const u8[:], path: const 
     return false;
 }
 
+// CallableFunction.call returns the caller's choice of R. A fixed return
+// type cannot implement that signature, even on a parameterless function.
+fn check_call_method_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           value: i64, offset: i64) -> bool {
+    let expressions = checker.expressions;
+    let input .= expressions[ungroup(expressions, value)];
+    let expected = if checker.strict_bind_call_apply {
+        "<T, A extends any[], R>(this: (this: T, ...args: A) => R, thisArg: T, ...args: A) => R"
+    } else { "(this: Function, thisArg: any, ...argArray: any[]) => any" };
+    var actual = Diagnostics {};
+    if input.kind == ExpressionKind.Leaf {
+        let kind = literal_type(source, input.token);
+        if kind == TYPE_UNKNOWN || kind == TYPE_NULL { return false; }
+        append_type(actual, kind);
+        seek_diagnostic(checker, source, offset);
+        report_named_type_mismatch(checker.diagnostics, path, checker.position, actual.text, expected);
+    } else {
+        if !checker.strict_bind_call_apply || input.kind != ExpressionKind.Arrow || input.async_function ||
+           input.generator || input.right >= 0 || input.type_start != input.type_end ||
+           input.generic_start != input.generic_end { return false; }
+        if input.body >= 0 {
+            if checker.statements[input.body].child >= 0 { return false; }
+            seek_diagnostic(checker, source, offset);
+            report_named_type_mismatch(checker.diagnostics, path, checker.position, "() => void", expected);
+            checker.diagnostics.text.append("  Type 'void' is not assignable to type 'R'.\n  ");
+            append_parameter_mismatch(checker.diagnostics, "void", "R", "");
+        } else {
+            if input.left < 0 { return false; }
+            let result = ungroup(expressions, input.left);
+            let body .= expressions[result];
+            if body.kind != ExpressionKind.Leaf { return false; }
+            var kind = literal_type(source, body.token);
+            if undefined_guard(checker, source, checker.declarations[owner], expressions, result) { kind = TYPE_UNDEFINED; }
+            if kind == TYPE_UNKNOWN || (!checker.strict_null_checks && (kind & TYPE_NULLISH) != 0) { return false; }
+            append_type(actual, kind);
+            seek_diagnostic(checker, source, body.token.start);
+            report_parameter_assignment(checker.diagnostics, path, checker.position, actual.text, "R", "");
+        }
+    }
+    checker.failed = true;
+    return true;
+}
+
+struct FunctionWriteField { key: Token, value: i64, types: u8 }
+
+// Assignment expressions in initializers and control statements contribute
+// properties too. Collect the whole shape before deciding whether a key exists.
+fn function_write_fields(checker: Checker&, source: const u8[:], target: i64, name: const u8[:], key: const u8[:],
+                         display: Diagnostics&) -> bool {
+    let expressions = checker.expressions;
+    var fields: FunctionWriteField[>..] = [];
+    for &write in expressions {
+        if write.kind != ExpressionKind.Assignment || !spells(source, write.token, "=") { continue; }
+        let index = ungroup(expressions, write.left);
+        if index == target { continue; }
+        let field .= expressions[index];
+        if field.kind != ExpressionKind.Property && field.kind != ExpressionKind.Element { continue; }
+        let receiver .= expressions[ungroup(expressions, field.left)];
+        if receiver.kind != ExpressionKind.Leaf || !spells(source, receiver.token, name) { continue; }
+        var nested = false;
+        for &other in checker.declarations {
+            if other.function_declaration && other.body >= 0 && other.name.start < receiver.token.start &&
+               receiver.token.start < checker.statements[other.body].scope_end { nested = true; break; }
+        }
+        if nested { continue; }
+        var token = field.token;
+        if field.kind == ExpressionKind.Element {
+            if field.right < 0 { return false; }
+            token = expressions[ungroup(expressions, field.right)].token;
+            if token.kind != TokenKind.String && token.kind != TokenKind.Number { return false; }
+        }
+        let property = object_member_name(source, token);
+        if property == key { return false; }
+        let value = ungroup(expressions, write.right);
+        let node .= expressions[value];
+        let types = if node.kind == ExpressionKind.Leaf { literal_type(source, node.token) } else { TYPE_UNKNOWN };
+        var prior = -1;
+        for &entry, ordinal in fields {
+            if object_member_name(source, entry.key) == property { prior = ordinal; break; }
+        }
+        if prior >= 0 {
+            if fields[prior].types == TYPE_UNKNOWN || types == TYPE_UNKNOWN { return false; }
+            fields[prior].types |= types;
+        } else { fields.push(FunctionWriteField { key: token, value: value, types: types }); }
+    }
+    // The node builder charges three units for the signature and four for
+    // void. Above its default budget it still prints the last property.
+    let limit = 160;
+    var width = 7;
+    var i = 0;
+    while i < fields.len {
+        if i > 0 { display.text.append("; "); }
+        if width > limit && fields.len - i > 4 {
+            display.text.append("... ");
+            format(display.text, fields.len - i - 1);
+            display.text.append(" more ...; ");
+            i = fields.len - 1;
+        }
+        let entry .= fields[i];
+        if !append_index_property_name(source, entry.key, display) { return false; }
+        display.text.append(": ");
+        width += object_member_name(source, entry.key).len + 1;
+        let node .= expressions[entry.value];
+        if entry.types != TYPE_UNKNOWN {
+            let start = display.text.len;
+            append_type(display, entry.types);
+            width += display.text.len - start;
+        } else if width > limit {
+            display.text.append("...");
+        } else if node.kind == ExpressionKind.Object {
+            let record = AssignmentRecord { literal: node.left, empty_literal: node.left < 0 };
+            if !append_assignment_record(checker, source, record, display) { return false; }
+            width += 2;
+            var next = node.left;
+            while next >= 0 {
+                let member .= expressions[next];
+                if member.left < 0 { return false; }
+                let kind = literal_type(source, expressions[ungroup(expressions, member.left)].token);
+                if kind == TYPE_UNKNOWN { return false; }
+                width += object_member_name(source, member.token).len + 1 + primitive_name(kind).len;
+                next = member.right;
+            }
+        } else { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+// Only declarations and unannotated const functions acquire properties
+// through writes in their own scope. Nested writes see the resulting shape.
+fn check_function_property_write(checker: Checker&, source: const u8[:], path: const u8[:],
+                                 owner: i64, target: i64, value: i64, offset: i64) -> bool {
+    let expressions = checker.expressions;
+    let access .= expressions[target];
+    if owner < 0 || expressions[access.left].kind != ExpressionKind.Leaf { return false; }
+    let origin = module_value_reference(checker, source, expressions, owner, access.left);
+    if origin < 0 { return false; }
+    let item .= checker.declarations[origin];
+    let name = object_member_name(source, item.name);
+    let key = object_member_name(source, access.token);
+    if item.namespace_owner >= 0 || checker.declarations[owner].namespace_owner >= 0 ||
+       contains(checker.namespace_declarations, name) || (key != "call" && function_object_property(key)) ||
+       object_prototype_property(key) || checker.values[origin].first_overload >= 0 { return false; }
+    let declared = item.function_declaration;
+    let variable = !declared && item.initializer >= 0 &&
+        (spells(source, item.keyword, "var") || spells(source, item.keyword, "let") || spells(source, item.keyword, "const"));
+    if !declared && (!variable || expressions[ungroup(expressions, item.initializer)].kind != ExpressionKind.Arrow) {
+        return false;
+    }
+    let annotated = !declared && item.type_start < item.type_end;
+    let expands = declared || (!annotated && spells(source, item.keyword, "const"));
+    if key == "call" {
+        if expands || (annotated && (checker.type_members[item.type_start].kind != TypeSyntaxKind.Function ||
+            checker.type_members[item.type_start].end != item.type_end)) { return false; }
+        return check_call_method_write(checker, source, path, owner, value, offset);
+    }
+    var fields = Diagnostics {};
+    if expands {
+        if !checker.declarations[owner].function_declaration { return false; }
+        if !function_write_fields(checker, source, target, name, key, fields) { return false; }
+    }
+    var display = Diagnostics {};
+    let method = fields.text.len > 0;
+    if method { display.text.append("{ "); }
+    if declared {
+        if !append_local_function_signature(checker, source, item, method, display) { return false; }
+    } else if annotated {
+        if checker.type_members[item.type_start].kind != TypeSyntaxKind.Function ||
+           checker.type_members[item.type_start].end != item.type_end ||
+           !append_jsx_prop_annotation(checker, source, checker.declarations,
+                Span { start: item.type_start, end: item.type_end }, false, display) { return false; }
+    } else {
+        let arrow .= expressions[ungroup(expressions, item.initializer)];
+        if method {
+            if arrow.right >= 0 || arrow.body < 0 || checker.statements[arrow.body].child >= 0 ||
+               arrow.type_start < arrow.type_end || arrow.async_function || arrow.generator { return false; }
+            display.text.append("(): void");
+        } else if !append_function_value(checker, source, origin, item.initializer, display) { return false; }
+    }
+    if method {
+        display.text.append("; ");
+        display.text.append(fields.text);
+        display.text.append("; }");
+    }
+    seek_diagnostic(checker, source, access.token.start);
+    report_missing_property(checker.diagnostics, path, checker.position, key, display.text);
+    checker.failed = true;
+    return true;
+}
+
 fn check_typed_member_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                             target: i64, value: i64, actual: u8, offset: i64, expected_type: u8) -> bool {
     let expressions = checker.expressions;
     if expected_type == TYPE_UNKNOWN && check_nullish_class_write(checker, source, path, owner, target, actual, offset) {
+        return true;
+    }
+    if expected_type == TYPE_UNKNOWN && value >= 0 &&
+       check_function_property_write(checker, source, path, owner, target, value, offset) {
         return true;
     }
     if expected_type == TYPE_UNKNOWN && value >= 0 && actual != TYPE_UNKNOWN &&

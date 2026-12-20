@@ -1,0 +1,190 @@
+// Declaration diagnostics run only after the project has passed semantic
+// checking. They inspect source syntax even when --noEmit is in effect.
+struct IsolatedIssue { offset: i64, code: i64 }
+
+fn isolated_function_result(statements: const Statement[:], body: i64) -> i64 {
+    if body < 0 { return -1; }
+    let root_statement .= statements[body];
+    if root_statement.kind != StatementKind.Block { return -1; }
+    var child = root_statement.child;
+    var result = -1;
+    while child >= 0 {
+        let statement .= statements[child];
+        if statement.kind == StatementKind.Return {
+            if result >= 0 || statement.expression < 0 { return -1; }
+            result = statement.expression;
+        } else if statement.kind == StatementKind.If || statement.kind == StatementKind.Block ||
+                  statement.kind == StatementKind.Try || statement.kind == StatementKind.Switch ||
+                  loop_statement(statement.kind) {
+            // A nested return needs control-flow analysis.
+            return -2;
+        }
+        child = statement.next;
+    }
+    return result;
+}
+
+recursive fn isolated_inference(expressions: const Expression[:], value: i64, issues: IsolatedIssue[>..]&,
+                                parameter: bool = false, constant: bool = false) {
+    let node .= expressions[ungroup(expressions, value)];
+    if node.kind == ExpressionKind.ConstAssertion {
+        isolated_inference(expressions, node.left, issues, parameter, true);
+    } else if node.kind == ExpressionKind.Array && !constant {
+        issues.push(IsolatedIssue { offset: node.token.start, code: 9017 });
+    } else if node.kind == ExpressionKind.Object || node.kind == ExpressionKind.Array {
+        var index = node.left;
+        while index >= 0 {
+            let member .= expressions[index];
+            if (member.kind == ExpressionKind.ObjectMember || member.kind == ExpressionKind.ArrayElement) &&
+               member.left >= 0 && !member.object_spread {
+                isolated_inference(expressions, member.left, issues, false, constant);
+            }
+            index = member.right;
+        }
+    } else if node.kind == ExpressionKind.Binary || node.kind == ExpressionKind.Call {
+        issues.push(IsolatedIssue { offset: expression_start(expressions, value), code: if parameter { 9011 } else { 9013 } });
+    }
+}
+
+fn isolated_function_issues(source: const u8[:], statements: const Statement[:], expressions: const Expression[:],
+                            parameters: const Parameter[:], item: const Declaration&, arrow: i64,
+                            issues: IsolatedIssue[>..]&) {
+    var name = if item.anonymous { item.statement_start } else { item.name.start };
+    var annotated = item.type_start < item.type_end;
+    var body = item.body;
+    var result = -1;
+    if arrow >= 0 {
+        let node .= expressions[arrow];
+        annotated = node.type_start < node.type_end;
+        body = node.body;
+        result = node.left;
+        if node.alternate >= 0 { name = expressions[node.alternate].token.start; }
+        else if !spells(source, node.token, "function") {
+            name = node.token.start;
+            if node.async_function {
+                let assignment = scan(source, item.name.end);
+                if spells(source, assignment, "=") { name = scan(source, assignment.end).start; }
+            }
+        }
+    }
+    if !annotated {
+        if body >= 0 { result = isolated_function_result(statements, body); }
+        if result == -1 { issues.push(IsolatedIssue { offset: name, code: 9007 }); }
+        else if result >= 0 { isolated_inference(expressions, result, issues); }
+    }
+    if arrow < 0 {
+        for &parameter in parameters[item.parameter_start..item.parameter_end] {
+            if parameter.type_start < parameter.type_end { continue; }
+            if parameter.default_value >= 0 { isolated_inference(expressions, parameter.default_value, issues, true); }
+            else {
+                let offset = if parameter.rest_start >= 0 { parameter.rest_start } else { parameter.name.start };
+                issues.push(IsolatedIssue { offset: offset, code: 9011 });
+            }
+        }
+    }
+}
+
+struct ExpandoKey { owner: i64, key: Token }
+
+fn isolated_file_issues(program: Program&, parsed: const ParsedFile&, source: const u8[:], issues: IsolatedIssue[>..]&) {
+    let declarations = program.declarations[parsed.declarations.start..parsed.declarations.end];
+    let statements = program.statements[parsed.statements.start..parsed.statements.end];
+    let expressions = program.expressions[parsed.expressions.start..parsed.expressions.end];
+    let parameters = program.parameters[parsed.parameters.start..parsed.parameters.end];
+    let specifiers = program.specifiers[parsed.specifiers.start..parsed.specifiers.end];
+    var exports = HashTable<const u8[:], i64> {};
+    var signatures = HashTable<const u8[:], i64> {};
+    var functions = HashTable<const u8[:], i64> {};
+    for &item, index in declarations {
+        if item.namespace_owner >= 0 || item.class_member { continue; }
+        if item.export_list && !item.reexport {
+            for &specifier in specifiers[item.export_start..item.export_end] {
+                if !specifier.type_only { insert(exports, object_member_name(source, specifier.local), index); }
+            }
+        } else if item.function_declaration && item.overload_signature {
+            insert(signatures, object_member_name(source, item.name), index);
+        }
+    }
+    for &item, index in declarations {
+        if item.namespace_owner >= 0 || item.class_member || item.executable_statement || item.export_list { continue; }
+        let name = object_member_name(source, item.name);
+        if parsed.is_module && !item.exported && !item.default_export && !contains(exports, name) { continue; }
+        if item.function_declaration {
+            if !item.overload_signature && contains(signatures, name) { continue; }
+            isolated_function_issues(source, statements, expressions, parameters, item, -1, issues);
+            insert(functions, name, index);
+        } else if item.initializer >= 0 && item.type_start == item.type_end && !item.class_declaration &&
+                  !item.enum_declaration && !item.alias && !item.module_import && !item.namespace_declaration {
+            let value = ungroup(expressions, item.initializer);
+            if expressions[value].kind != ExpressionKind.Arrow { continue; }
+            isolated_function_issues(source, statements, expressions, parameters, item, value, issues);
+            if spells(source, item.keyword, "const") { insert(functions, name, index); }
+        }
+    }
+    if functions.count == 0 { return; }
+    // The declaration emitter creates one property per symbol, at its first write.
+    var seen: ExpandoKey[>..] = [];
+    for &item in declarations {
+        if !item.executable_statement || item.namespace_owner >= 0 || item.body < 0 { continue; }
+        let statement .= statements[item.body];
+        if statement.kind != StatementKind.Assignment || statement.assignment_operator != '=' { continue; }
+        let target .= expressions[ungroup(expressions, statement.child)];
+        if target.kind != ExpressionKind.Property && target.kind != ExpressionKind.Element { continue; }
+        let receiver .= expressions[ungroup(expressions, target.left)];
+        if receiver.kind != ExpressionKind.Leaf || receiver.token.kind != TokenKind.Identifier { continue; }
+        let owner = get(functions, object_member_name(source, receiver.token));
+        if owner == null { continue; }
+        var key = target.token;
+        if target.kind == ExpressionKind.Element {
+            if target.right < 0 { continue; }
+            key = expressions[ungroup(expressions, target.right)].token;
+            if key.kind != TokenKind.String && key.kind != TokenKind.Number { continue; }
+        }
+        var duplicate = false;
+        for &prior in seen {
+            if prior.owner == owner && object_member_name(source, prior.key) == object_member_name(source, key) {
+                duplicate = true;
+                break;
+            }
+        }
+        if !duplicate {
+            issues.push(IsolatedIssue { offset: receiver.token.start, code: 9023 });
+            seen.push(ExpandoKey { owner: owner, key: key });
+        }
+        if key.kind == TokenKind.String { issues.push(IsolatedIssue { offset: receiver.token.start, code: 9013 }); }
+    }
+}
+
+fn check_isolated_declarations(program: Program&) {
+    for &parsed, index in program.parsed {
+        let file = program.files[index];
+        if !parsed.check_diagnostics || !emitted_input(program.paths, file) { continue; }
+        let source = program.sources[parsed.source.start..parsed.source.end];
+        var issues: IsolatedIssue[>..] = [];
+        isolated_file_issues(program, parsed, source, issues);
+        if issues.len == 0 { continue; }
+        sort(issues) { a, b => a.offset < b.offset || (a.offset == b.offset && a.code > b.code) }
+        let path = program.paths[file.start..file.end];
+        var position = DiagnosticPosition { offset: 0, line: 1, column: 1 };
+        var message = Diagnostics {};
+        for issue in issues {
+            advance_position(position, source, issue.offset);
+            append_diagnostic_position(message, path, position);
+            if issue.code == 9007 {
+                message.text.append("TS9007: Function must have an explicit return type annotation with --isolatedDeclarations.\n");
+            } else if issue.code == 9011 {
+                message.text.append("TS9011: Parameter must have an explicit type annotation with --isolatedDeclarations.\n");
+            } else if issue.code == 9013 {
+                message.text.append("TS9013: Expression type can't be inferred with --isolatedDeclarations.\n");
+            } else if issue.code == 9017 {
+                message.text.append("TS9017: Only const arrays can be inferred with --isolatedDeclarations.\n");
+            } else {
+                message.text.append("TS9023: Assigning properties to functions without declaring them is not supported with --isolatedDeclarations. Add an explicit declaration for the properties assigned to this function.\n");
+            }
+        }
+        let start = program.diagnostics.len;
+        program.diagnostics.append(message.text);
+        program.reports.push(FileReport { path: file, start: start, end: program.diagnostics.len });
+        program.failed = true;
+    }
+}
