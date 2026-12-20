@@ -10658,6 +10658,28 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"union_member_visibility_{kind}_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
+                "main.ts": "class Zebra{" + left + "item!:number;}class Apple{" + right + "item!:string;}"
+                           "class Middle{item!:number;}\n" + use,
+            },
+        )
+        for kind, left, right in [
+            ("private", "", "private "), ("protected", "protected ", ""),
+            ("both", "private ", "private "), ("mixed", "private ", "protected "), ("public", "", ""),
+        ]
+        for case, use in [
+            ("direct", "declare var v:Zebra|Apple;v.item;"),
+            ("reverse", "declare var v:Apple|Zebra;v.item;"),
+            ("local", "let v:Zebra|Apple;v.item;"),
+            ("three", "declare var v:Zebra|Apple|Middle;v.item;"),
+            ("parameter", "function read(v:Zebra|Apple){v.item;}"),
+            ("alias", "type Pair=Zebra|Apple;declare var v:Pair;v.item;"),
+            ("missing", "let v:Zebra|Apple;v.what;"),
+        ]
+    },
+    **{
         f"unassigned_class_union_{case}_{binding}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',

@@ -42316,6 +42316,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             if report && expressions[expression.left].kind == ExpressionKind.Leaf {
                 check_unassigned_array_union(checker, source, path, owner, expression.left, token, receiver_annotation);
                 check_unassigned_class_union(checker, source, path, owner, expression.left, token, receiver_annotation);
+                check_union_visibility(checker, source, path, owner, expression.left, token, receiver_annotation);
             }
             if report && start < end && mutable_array_method(name) && standard_readonly_array(checker, source, receiver_annotation) &&
                !array_narrowed_by_guard(checker, source, expressions, owner, expression.left) {

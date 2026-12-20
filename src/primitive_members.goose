@@ -1207,9 +1207,85 @@ fn check_excluded_class_instance(checker: Checker&, source: const u8[:], path: c
     }
 }
 
+fn insert_union_class(checker: Checker&, source: const u8[:], origins: i64[>..<]&, origin: i64) -> bool {
+    let name = object_member_name(source, checker.all_declarations[origin].name);
+    var index = origins.len;
+    origins.push(origin);
+    while index > 0 {
+        let prior = origins[index - 1];
+        if prior == origin { return false; }
+        if compare(object_member_name(source, checker.all_declarations[prior].name), name) <= 0 { break; }
+        origins[index] = prior;
+        index -= 1;
+    }
+    origins[index] = origin;
+    return true;
+}
+
+fn append_union_classes(checker: Checker&, source: const u8[:], origins: const i64[:], display: Diagnostics&) {
+    for origin in origins {
+        if display.text.len > 0 { display.text.append(" | "); }
+        append_token(source, checker.all_declarations[origin].name, display.text);
+    }
+}
+
+// Restricted members from different declarations cannot form a common
+// property. An inherited member shared by all arms keeps its visibility.
+fn check_union_visibility(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                          receiver: i64, token: Token, annotation: Span) {
+    if !checker.has_class_binding || annotation.start < 0 || annotation.start >= annotation.end ||
+       checker.arrow_scopes.len > 0 || source[token.start] == '#' { return; }
+    let context .= checker.declarations[owner];
+    if !context.function_declaration && (!context.executable_statement || context.body < 0 ||
+       checker.statements[context.body].kind != StatementKind.Expression) { return; }
+    let key = object_member_name(source, token);
+    if object_prototype_property(key) ||
+       !unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, receiver) { return; }
+    let nodes = checker.type_members;
+    let alias = annotation.start + 1 == annotation.end;
+    let span = if alias { contextual_type_span(checker, source, annotation.start, annotation.end) } else { annotation };
+    if span.start < 0 || span.start + 1 >= span.end { return; }
+    let target = module_value_reference(checker, source, checker.expressions, owner, receiver);
+    if target >= 0 && checker.declarations[target].initializer >= 0 { return; }
+    var origins: i64[>..<] = [];
+    var first = -1;
+    var shared = true;
+    var restricted = ClassPropertyName { name: key };
+    for at in span.start..span.end {
+        let part .= nodes[at];
+        if part.kind != TypeSyntaxKind.Name || part.intersection || part.end != at + 1 || part.keyof { return; }
+        let origin, _ = class_annotation_origin(checker, source, at, at + 1);
+        if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len ||
+           !checker.all_declarations[origin].class_declaration || checker.all_declarations[origin].generic_count != 0 ||
+           !insert_union_class(checker, source, origins, origin) { return; }
+        collect_class_members(checker, origin);
+        var found = -1;
+        for &member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+            if member.static_member || member.name != key { continue; }
+            found = member.declaration;
+            if member.visibility != 0 { restricted = member; }
+            break;
+        }
+        if found < 0 { return; }
+        if first < 0 { first = found; }
+        else if found != first { shared = false; }
+    }
+    if restricted.visibility == 0 { return; }
+    if shared {
+        check_member_visibility(checker, source, path, token, owner, origins[0], restricted, false);
+        return;
+    }
+    var display = Diagnostics {};
+    if alias { append_token(source, nodes[annotation.start].token, display.text); }
+    else { append_union_classes(checker, source, origins, display); }
+    seek_diagnostic(checker, source, token.start);
+    report_missing_property(checker.diagnostics, path, checker.position, key, display.text);
+    checker.failed = true;
+}
+
 // A negative instanceof test still admits undefined for a variable
 // without an initializer. On that path the missing-member diagnostic
-// uses the declared union in class declaration order.
+// uses the declared union in display order.
 fn check_unassigned_class_union(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                 receiver: i64, token: Token, annotation: Span) {
     if !checker.strict_null_checks || !checker.has_class_binding || annotation.start < 0 ||
@@ -1256,22 +1332,14 @@ fn check_unassigned_class_union(checker: Checker&, source: const u8[:], path: co
         }
         let presence, _, _ = named_union_property(checker, source, Span { start: at, end: at + 1 }, key);
         if presence == PropertyPresence.Unknown { return; }
-        if presence == PropertyPresence.Missing && (missing < 0 || origin < missing) { missing = origin; }
-        var index = origins.len;
-        origins.push(origin);
-        while index > 0 && origins[index - 1] > origin {
-            origins[index] = origins[index - 1];
-            index -= 1;
-        }
-        if index > 0 && origins[index - 1] == origin { return; }
-        origins[index] = origin;
+        if presence == PropertyPresence.Missing && (missing < 0 ||
+           compare(object_member_name(source, checker.all_declarations[origin].name),
+                   object_member_name(source, checker.all_declarations[missing].name)) < 0) { missing = origin; }
+        if !insert_union_class(checker, source, origins, origin) { return; }
     }
     if missing < 0 || (left >= 0 && origins.len != 2) { return; }
     var display = Diagnostics {};
-    for origin in origins {
-        if display.text.len > 0 { display.text.append(" | "); }
-        append_token(source, checker.all_declarations[origin].name, display.text);
-    }
+    append_union_classes(checker, source, origins, display);
     report_missing_union_member(checker, source, path, token, display.text,
                                 object_member_name(source, checker.all_declarations[missing].name));
 }
