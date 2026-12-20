@@ -10658,6 +10658,25 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"conditional_merge_{name}_{depth}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": f"type Join<X,Y>=keyof X & keyof Y extends never ? X & Y : Omit<X,{keys}> & Y;\n"
+                           "declare const join:<A,B>(a:A,b:B)=>Join<A,B>;const r0={p0:1};\n"
+                           + "".join(f"const r{i}=join(r{i-1},{{" + (previous.format(i-1) if i > 1 else "")
+                                     + f"p{i}:true}});\n" for i in range(1, depth+1))
+                           + f"r{depth}.p0;r{depth}.p{depth};r{depth}.absent;\n",
+            },
+        )
+        for name, keys, previous, depths in [
+            ("disjoint", "keyof Y & keyof X", "", (1, 3, 20)),
+            ("overlap", "keyof Y & keyof X", "p{0}:1,", (2, 5, 15, 30, 40, 42, 50)),
+            ("several", "keyof Y & keyof X", "p{0}:1,p0:'x',", (2, 3, 4)),
+            ("all", "keyof Y", "p{0}:1,", (2, 3, 5)),
+        ]
+        for depth in depths
+    },
+    **{
         f"merged_record_{name}_{depth}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

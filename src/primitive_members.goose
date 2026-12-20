@@ -498,15 +498,29 @@ fn merge_projection(checker: Checker&, source: const u8[:], scope: i64, result: 
     let alias = local_record_declaration(checker, source, result, scope);
     if alias < 0 { return -1; }
     let decl .= checker.declarations[alias];
-    let start = decl.type_start;
+    var start = decl.type_start;
     let last = decl.type_end - 1;
-    if !decl.alias || decl.generic_count != 2 || decl.generic_start + 2 != decl.generic_end ||
-       (last != start + 3 && last != start + 4) || nodes[start].kind != TypeSyntaxKind.Generic ||
+    if !decl.alias || decl.generic_count != 2 || decl.generic_start + 2 != decl.generic_end { return -1; }
+    let base = object_member_name(source, nodes[decl.generic_start].token);
+    let added = object_member_name(source, nodes[decl.generic_start+1].token);
+    // Disjoint keys can use an intersection directly, preserving both operands.
+    if last >= start + 9 && nodes[start].keyof {
+        let condition .= nodes[start+2];
+        if !nodes[start+1].keyof || !nodes[start+1].intersection ||
+           !spells(source, nodes[start].token, base) || !spells(source, nodes[start+1].token, added) ||
+           condition.kind != TypeSyntaxKind.Conditional || condition.base_end != start + 4 ||
+           condition.arguments != start + 6 || condition.end != decl.type_end ||
+           nodes[start+3].keyof || !spells(source, nodes[start+3].token, "never") ||
+           nodes[start+4].keyof || !spells(source, nodes[start+4].token, base) ||
+           !nodes[start+5].intersection || nodes[start+5].keyof || !spells(source, nodes[start+5].token, added) {
+            return -1;
+        }
+        start = condition.arguments;
+    }
+    if (last != start + 3 && last != start + 4) || nodes[start].kind != TypeSyntaxKind.Generic ||
        !spells(source, nodes[start].token, "Omit") || !unshadowed_standard_type(checker, source, nodes[start].token) ||
        nodes[start].arguments != 2 || nodes[start].keyof || nodes[start].end != last ||
        nodes[start+1].keyof || !nodes[start+2].keyof || !nodes[last].intersection || nodes[last].keyof { return -1; }
-    let base = object_member_name(source, nodes[decl.generic_start].token);
-    let added = object_member_name(source, nodes[decl.generic_start+1].token);
     if !spells(source, nodes[start+1].token, base) || !spells(source, nodes[start+2].token, added) ||
        !spells(source, nodes[last].token, added) || (last == start + 4 &&
        (!nodes[start+3].intersection || !nodes[start+3].keyof || !spells(source, nodes[start+3].token, base))) { return -1; }
@@ -535,6 +549,117 @@ fn merge_signature(checker: Checker&, source: const u8[:], scope: i64, span: Spa
     }
     return merge_projection(checker, source, scope, result, object_member_name(source, nodes[parameter].token),
                             object_member_name(source, nodes[signature.generics.end-1].token));
+}
+
+// Collect the keys removed at each step, oldest first. An empty range means
+// this operand belongs to the current flat intersection.
+fn conditional_merge_display(source: const u8[:], expressions: const Expression[:], records: const i64[:],
+                             name: const u8[:], all_keys: bool, display: Diagnostics&) -> bool {
+    var seen = HashTable<const u8[:], i64> {};
+    var removed: Token[>..<] = [];
+    var offsets: i64[>..<] = [];
+    offsets.push(0);
+    for i in records.len {
+        let object .= expressions[records[records.len - i - 1]];
+        if object.kind != ExpressionKind.Object || object.left < 0 { return false; }
+        let start = removed.len;
+        var overlaps = false;
+        var at = object.left;
+        while at >= 0 {
+            let field .= expressions[at];
+            if field.left < 0 || field.alternate >= 0 || field.token.kind != TokenKind.Identifier { return false; }
+            let key = object_member_name(source, field.token);
+            let value .= expressions[ungroup(expressions, field.left)];
+            let kind = literal_type(source, value.token);
+            if key == name || value.kind != ExpressionKind.Leaf ||
+               (kind != TYPE_STRING && kind != TYPE_BOOLEAN && kind != TYPE_NUMBER) { return false; }
+            let previous = get(seen, key);
+            if previous != null {
+                let index: i64 = previous;
+                if index == i { return false; }
+                overlaps = true;
+            }
+            if all_keys || previous != null {
+                var pos = removed.len;
+                removed.push(field.token);
+                while pos > start && compare(key, object_member_name(source, removed[pos-1])) < 0 {
+                    removed[pos] = removed[pos-1];
+                    pos -= 1;
+                }
+                removed[pos] = field.token;
+            }
+            insert(seen, key, i);
+            at = field.right;
+        }
+        if !overlaps { while removed.len > start { removed.pop(); } }
+        offsets.push(removed.len);
+    }
+    // Each enclosing intersection and Omit type argument consumes a
+    // separator on descent. Elide an entire argument list past the limit.
+    var width = 0;
+    var first = 0;
+    for j in records.len {
+        let i = records.len - 1 - j;
+        if offsets[i] == offsets[i+1] { continue; }
+        display.text.append("Omit<");
+        width += 2;
+        if width > 160 {
+            display.text.append("...> & ...");
+            first = i + 1;
+            break;
+        }
+        width += 2;
+    }
+    var i = first;
+    while i < records.len {
+        if offsets[i] != offsets[i+1] {
+            display.text.append(", ");
+            width += 2;
+            for j in offsets[i]..offsets[i+1] {
+                if j > offsets[i] { display.text.append(" | "); }
+                let key = object_member_name(source, removed[j]);
+                display.text.push('"');
+                display.text.append(key);
+                display.text.push('"');
+                width += key.len + 2;
+                if offsets[i+1] - offsets[i] > 1 { width += 2; }
+            }
+            display.text.push('>');
+            width += 10;
+        }
+        if i > 0 { display.text.append(" & "); }
+        if width > 160 {
+            var end = i + 1;
+            while end < records.len && offsets[end] == offsets[end+1] { end += 1; }
+            if end - i > 4 {
+                display.text.append("... ");
+                format(display.text, end - i - 1);
+                display.text.append(" more ... & ");
+                i = end - 1;
+            }
+        }
+        width += 2;
+        if width > 160 { display.text.append("..."); }
+        else {
+            display.text.append("{ ");
+            var at = expressions[records[records.len - i - 1]].left;
+            while at >= 0 {
+                let field .= expressions[at];
+                let key = object_member_name(source, field.token);
+                let kind = literal_type(source, expressions[ungroup(expressions, field.left)].token);
+                display.text.append(key);
+                display.text.append(": ");
+                display.text.append(primitive_name(kind));
+                display.text.append("; ");
+                width += key.len + primitive_name(kind).len + 1;
+                at = field.right;
+            }
+            display.text.push('}');
+            width += 2;
+        }
+        i += 1;
+    }
+    return true;
 }
 
 let MERGE_DEPTH_LIMIT: i64 = 100 / 2;
@@ -624,6 +749,20 @@ fn check_record_merge(checker: Checker&, source: const u8[:], path: const u8[:],
         }
     }
     if alias < 0 { return false; }
+    let projection .= checker.declarations[alias];
+    if nodes[projection.type_start].keyof {
+        if wrapped { return false; }
+        let name = object_member_name(source, token);
+        var display = Diagnostics {};
+        if !conditional_merge_display(source, expressions, records[..], name,
+                                      projection.type_end == projection.type_start + 10, display) { return false; }
+        var text = Diagnostics {};
+        append_diagnostic_type(text, display.text);
+        seek_diagnostic(checker, source, token.start);
+        report_missing_property(checker.diagnostics, path, checker.position, name, text.text);
+        checker.failed = true;
+        return true;
+    }
     // Each fluent step instantiates both the wrapper and its merge. At the
     // 100-level limit the call fails and the innermost result displays as any.
     let limit = MERGE_DEPTH_LIMIT;
