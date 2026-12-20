@@ -760,6 +760,51 @@ fn relational_operand(checker: Checker&, source: const u8[:], owner: i64, input:
     return true;
 }
 
+fn comparison_instance(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> i64 {
+    let expressions = checker.expressions;
+    if expressions[index].kind != ExpressionKind.Leaf || expressions[index].token.kind != TokenKind.Identifier { return -1; }
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, index);
+    if !uses_declared_operand_type(checker, slot, index) { return -1; }
+    var annotation = Span { start: 0, end: 0 };
+    let origin, _ = class_instance_origin(checker, source, expressions, owner, index, annotation);
+    if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len { return -1; }
+    let instance .= checker.all_declarations[origin];
+    if !instance.class_declaration || instance.generic_count != 0 || instance.namespace_owner >= 0 ||
+       instance.class_index_start >= 0 || contains(checker.augmentation_heads, origin) { return -1; }
+    if annotation.start < annotation.end && (!signature_atom(checker, annotation) ||
+       !spells(source, checker.type_members[annotation.start].token, object_member_name(source, instance.name))) { return -1; }
+    return origin;
+}
+
+// Two unions can overlap even when neither is assignable to the other.
+// Instance comparisons also ignore static fields on the constructors.
+fn incompatible_instance(checker: Checker&, source: const u8[:], actual: i64, required: i64) -> bool {
+    let fields = compare_class_fields(checker, source, actual, required);
+    return fields.count > 0 || fields.restriction.supplied >= 0 ||
+           (fields.incompatible >= 0 && (fields.actual & fields.expected) == 0);
+}
+
+fn compare_class_instances(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           expression: const Expression&, equality: bool) -> bool {
+    if owner < 0 || !checker.has_class_binding { return false; }
+    let a = comparison_instance(checker, source, owner, ungroup(checker.expressions, expression.left));
+    if a < 0 { return false; }
+    let b = comparison_instance(checker, source, owner, ungroup(checker.expressions, expression.right));
+    if b < 0 || a == b || !incompatible_instance(checker, source, a, b) ||
+       !incompatible_instance(checker, source, b, a) { return false; }
+    let left = object_member_name(source, checker.all_declarations[a].name);
+    let right = object_member_name(source, checker.all_declarations[b].name);
+    seek_diagnostic(checker, source, expression_start(checker.expressions, expression.left));
+    if equality {
+        report_disjoint_comparison(checker.diagnostics, path, checker.position, left, right);
+    } else {
+        let operator = object_member_name(source, expression.token);
+        report_incompatible_operator(checker.diagnostics, path, checker.position, operator, left, right);
+    }
+    checker.failed = true;
+    return true;
+}
+
 fn compare_relational_values(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                              expression: const Expression&, left: u8, right: u8) -> bool {
     let operator = object_member_name(source, expression.token);
@@ -772,9 +817,11 @@ fn compare_relational_values(checker: Checker&, source: const u8[:], path: const
     let a = if left == TYPE_UNKNOWN { class_value_origin(checker, source, expressions, owner, lhs) } else { -1 };
     let b = if right == TYPE_UNKNOWN { class_value_origin(checker, source, expressions, owner, rhs) } else { -1 };
     let limit = checker.declaration_base + checker.declarations.len;
+    if a < 0 && b < 0 && left == TYPE_UNKNOWN && right == TYPE_UNKNOWN {
+        return compare_class_instances(checker, source, path, owner, expression, false);
+    }
     if (a >= 0 && (a < checker.declaration_base || a >= limit)) ||
-       (b >= 0 && (b < checker.declaration_base || b >= limit)) ||
-       (a < 0 && b < 0 && left == TYPE_UNKNOWN && right == TYPE_UNKNOWN) { return false; }
+       (b >= 0 && (b < checker.declaration_base || b >= limit)) { return false; }
     if a >= 0 && b >= 0 && (a == b || !incompatible_class_value(checker, source, a, b) ||
                             !incompatible_class_value(checker, source, b, a)) { return false; }
     var x = Diagnostics {};
@@ -863,7 +910,9 @@ fn check_equality_overlap(checker: Checker&, source: const u8[:], path: const u8
         return;
     }
     if left == TYPE_UNKNOWN && right == TYPE_UNKNOWN {
-        if checker.has_class_binding { compare_class_values(checker, source, path, owner, expression); }
+        if checker.has_class_binding && !compare_class_instances(checker, source, path, owner, expression, true) {
+            compare_class_values(checker, source, path, owner, expression);
+        }
         return;
     }
     if ((left | right) & ~allowed) != 0 { return; }

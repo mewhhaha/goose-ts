@@ -10658,6 +10658,31 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"instance_comparison_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": f"class A {{{left}}} class B {{{right}}}\n"
+                           f"declare const a:A; declare const b:B;\n{code}\n",
+            },
+        )
+        for name, left, right, code in [
+            ("public", "x!:string", "x!:number", "a < b; b >= a;"),
+            ("equal", "x!:number", "x!:string", "a == b; b !== a;"),
+            ("private", "private x!:string", "private x!:string", "a > b; b === a;"),
+            ("visibility", "private x!:string", "x!:string", "b <= a; a != b;"),
+            ("protected", "protected x!:number", "protected x!:number", "a >= b;"),
+            ("missing", "x!:string", "y!:string", "a !== b;"),
+            ("methods", "foo(){}", "bar(){}", "b > a;"),
+            ("parameter", "x!:string", "x!:boolean", "function f(x:A,y:B){return x === y;}"),
+            ("same", "x!:number", "x!:number", "a < b; a == b;"),
+            ("overlap", "x!:number|string", "x!:string|boolean", "a > b; b !== a;"),
+            ("optional", "x?:number", "x?:string", "a > b; a !== b;"),
+            ("subtype", "x!:string", "x!:string;y!:number", "b < a; a === b;"),
+            ("static", "static x:number", "static x:string", "b >= a; b !== a;"),
+            ("narrowed", "x!:number", "x!:string", "function f(x:A,y:B){if(x instanceof B) x === y;}"),
+        ]
+    },
+    **{
         f"relational_declaration_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2020","strict":false},"files":["main.ts"]}',
