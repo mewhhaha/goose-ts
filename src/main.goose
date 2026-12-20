@@ -3365,25 +3365,49 @@ fn construct_return_argument(checker: Checker&, source: const u8[:], signature: 
     return constructor_inferred_argument(checker, source, signature.parameters, source[token.start..token.end]);
 }
 
+fn collect_ordinary_call_signatures(checker: Checker&, source: const u8[:], start: i64, end: i64) -> bool {
+    let first, last = object_member_span(checker, source, checker.declarations, start, end);
+    // A construct signature does not hide inherited call signatures. Visit
+    // own overloads first, then the bases in declaration order.
+    var pending: Span[>..<] = [];
+    var visited: i64[>..<] = [];
+    enqueue_interface_bases(checker.type_members, first, last, pending);
+    if pending.len > 0 { visited.push(first); }
+    var fields = Span { start: first, end: last };
+    var generic = false;
+    while fields.start < fields.end {
+        var index = fields.start;
+        while index < fields.end {
+            let item .= checker.type_members[index];
+            if !spells(source, item.token, "new") {
+                if item.kind == TypeSyntaxKind.GenericFunction { generic = true; }
+                if item.kind == TypeSyntaxKind.Function {
+                    checker.binary_chain.push(index);
+                }
+            }
+            index = item.end;
+        }
+        fields = next_interface_base(checker, source, checker.declarations, pending, visited, true);
+    }
+    return generic;
+}
+
 recursive fn ordinary_call_in_constructor_type(checker: Checker&, source: const u8[:], owner: i64,
                                                call: const Expression&, start: i64, end: i64) -> MethodSelection {
-    let first, last = object_member_span(checker, source, checker.declarations, start, end);
-    var fallback = MethodSelection {};
-    var index = first;
-    while index < last {
-        let item .= checker.type_members[index];
-        if item.kind == TypeSyntaxKind.Function && !spells(source, item.token, "new") {
-            if fallback.signature.start < fallback.signature.end {
-                if call.spread_arguments || call.type_arguments > 0 { return fallback; }
-                var selected = select_overloaded_signature(checker, source, owner, call, first, last, false);
-                if selected.signature.start >= selected.signature.end { selected.signature = fallback.signature; }
-                return selected;
-            }
-            fallback.signature = Span { start: index, end: item.end };
-        }
-        index = item.end;
+    // Keep indices on the work stack while nested calls check arguments.
+    let base = checker.binary_chain.len;
+    let generic = collect_ordinary_call_signatures(checker, source, start, end);
+    if checker.binary_chain.len == base { return MethodSelection {}; }
+    let fallback = checker.binary_chain[base];
+    var selected = MethodSelection {};
+    if checker.binary_chain.len > base + 1 && !generic && !call.spread_arguments && call.type_arguments == 0 {
+        selected = select_overloaded_signature(checker, source, owner, call, base, checker.binary_chain.len, false);
     }
-    return fallback;
+    while checker.binary_chain.len > base { checker.binary_chain.pop(); }
+    if selected.signature.start >= selected.signature.end {
+        selected.signature = Span { start: fallback, end: checker.type_members[fallback].end };
+    }
+    return selected;
 }
 
 fn callable_annotation(checker: Checker&, source: const u8[:], start: i64, end: i64) -> CallableAnnotation {
@@ -7380,7 +7404,7 @@ fn enqueue_interface_bases(members: const TypeSyntax[:], first: i64, last: i64, 
 }
 
 fn next_interface_base(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
-                       pending: Span[>..<]&, visited: i64[>..<]&) -> Span {
+                       pending: Span[>..<]&, visited: i64[>..<]&, repeated_signatures: bool = false) -> Span {
     while pending.len > 0 {
         let base = pending.pop();
         let first, last = object_member_span(checker, source, declarations, base.start, base.end);
@@ -7389,7 +7413,12 @@ fn next_interface_base(checker: Checker&, source: const u8[:], declarations: con
         for index in visited {
             if index == first { seen = true; break; }
         }
-        if seen { continue; }
+        if seen {
+            // Separate bases may contribute the same overload. Don't
+            // expand the same heritage again, even for cyclic declarations.
+            if repeated_signatures && first != visited[0] { return Span { start: first, end: last }; }
+            continue;
+        }
         visited.push(first);
         enqueue_interface_bases(checker.type_members, first, last, pending);
         return Span { start: first, end: last };
@@ -24946,17 +24975,14 @@ recursive fn select_overloaded_signature(checker: Checker&, source: const u8[:],
     var candidates = 0;
     var at = first;
     while at < end {
-        let property .= nodes[at];
-        let span = Span { start: if method { at + 1 } else { at }, end: property.end };
-        at = property.end;
+        let index = if method { at } else { checker.binary_chain[at] };
+        let property .= nodes[index];
+        let span = Span { start: if method { index + 1 } else { index }, end: property.end };
         if method {
             if property.kind != TypeSyntaxKind.ObjectProperty ||
                object_member_name(source, property.token) != object_member_name(source, nodes[first].token) { break; }
-        } else {
-            if spells(source, property.token, "new") { continue; }
-            if property.kind == TypeSyntaxKind.GenericFunction { return empty; }
-            if property.kind != TypeSyntaxKind.Function { continue; }
-        }
+            at = property.end;
+        } else { at += 1; }
         let signature = callable_annotation(checker, source, span.start, span.end);
         let arity = annotated_callable_arity(checker, source, span);
         if signature.generic_count != 0 || arity.minimum < 0 || arity.maximum < 0 { return empty; }

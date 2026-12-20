@@ -12813,6 +12813,38 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"inherited_call_with_constructor_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "es2015", "strict": True,
+                }, "files": ["index.ts"]}),
+                "index.ts": "interface A { (v: string): string; }\n"
+                            "interface B extends A {} interface C extends A {}\n"
+                            "interface X { x: string; }\n"
+                            f"interface D extends {bases} {{ new (v: string): number; {extra} }}\n"
+                            f"declare const d: D; {use};\n",
+            },
+        )
+        for name, bases, extra, use in [
+            ("valid", "A", "", "const s: string = d('ok')"),
+            ("argument", "A", "", "d(123)"),
+            ("arity", "A", "", "d()"),
+            ("return", "A", "", "const v: boolean = d('ok')"),
+            ("member", "A", "", "d('ok').typo()"),
+            ("new", "A", "", "const n: number = new d('ok')"),
+            ("bad_new", "A", "", "new d(123)"),
+            ("no_call", "X", "", "d('ok')"),
+            ("transitive", "B", "", "d('ok')"),
+            ("second", "X, A", "", "d(123)"),
+            ("first", "A, X", "", "d('ok')"),
+            ("diamond", "B, C", "", "d(123)"),
+            ("overload_base", "A", "(n: number): boolean;", "d('ok')"),
+            ("overload_own", "A", "(n: number): boolean;", "const b: boolean = d(123)"),
+        ]
+    },
+    **{
         f"overload_any_argument_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
