@@ -56335,11 +56335,14 @@ fn check_namespace_export_merge(checker: Checker&, source: const u8[:], path: co
         if space != null { counterpart = space; }
     }
     if counterpart < 0 { return; }
+    // For mixed namespace blocks the group check already considered which
+    // blocks contribute a value, even when the first one was empty.
+    if declaration.class_declaration && checker.alias_states[counterpart].inconsistent_export { return; }
     let other .= checker.declarations[counterpart];
     let space = if declaration.namespace_declaration { index } else { counterpart };
     let value = if declaration.namespace_declaration { counterpart } else { index };
     let merged .= checker.declarations[value];
-    if !spells(source, checker.declarations[space].name, name) { return; }
+    if merged.interface_type || !spells(source, checker.declarations[space].name, name) { return; }
     if merged.const_enum && ambient_namespace_has_value(checker, source, space) {
         export_error(checker, source, path, token.start, name, 2567);
         return;
@@ -56363,7 +56366,7 @@ fn check_namespace_export_merge(checker: Checker&, source: const u8[:], path: co
             return;
         }
     }
-    if other.exported != declaration.exported {
+    if other.exported != declaration.exported && !checker.alias_states[index].inconsistent_export {
         if !merged.alias && !(if declaration.namespace_declaration { ambient_namespace_has_value(checker, source, space) }
                              else { declared_namespace_has_value(checker, source, space) }) { return; }
         seek_diagnostic(checker, source, token.start);
@@ -74400,7 +74403,49 @@ fn check_ambient_initializer(checker: Checker&, source: const u8[:], path: const
     }
 }
 
-fn bind_namespace_conflicts(checker: Checker&, source: const u8[:], index: i64) {
+struct MergeVisibility {
+    local: u8 = 0,
+    exported: u8 = 0,
+    has_interface: bool = false,
+}
+
+// Export visibility belongs to a single block, even when separate blocks
+// contribute members to the same namespace. Interfaces share a class's
+// type meaning, but not the namespace meaning of a same-named module.
+fn bind_merge_visibility(checker: Checker&, source: const u8[:], named_default: i64) {
+    let declarations = checker.declarations;
+    var groups = HashTable<ScopedMemberName, MergeVisibility> {};
+    for &part, index in declarations {
+        if !(part.interface_type || part.class_declaration || part.namespace_declaration) ||
+           part.default_export || part.global_augmentation { continue; }
+        let parent = part.namespace_owner;
+        let exported = if parent < 0 { part.exported } else { exported_namespace_child(declarations, part) };
+        let key = ScopedMemberName { owner: parent, name: source[part.name.start..part.name.end] };
+        // Named defaults use default_merge_group, which also handles TS2652.
+        if parent < 0 && named_default >= 0 && spells(source, declarations[named_default].name, key.name) { continue; }
+        let spaces = declaration_spaces(checker, source, index);
+        var group .= get_or_insert(groups, key, MergeVisibility {});
+        if part.interface_type { group.has_interface = true; }
+        if exported { group.exported |= spaces; } else { group.local |= spaces; }
+    }
+    for &part, index in declarations {
+        if !(part.interface_type || part.class_declaration || part.namespace_declaration) ||
+           part.default_export || part.global_augmentation { continue; }
+        let key = ScopedMemberName { owner: part.namespace_owner, name: source[part.name.start..part.name.end] };
+        let group = get(groups, key);
+        if group == null { continue; }
+        let mixed = group.local & group.exported;
+        let namespaces = (mixed & MERGE_NAMESPACE) != 0;
+        if (part.namespace_declaration && namespaces) ||
+           (part.class_declaration && namespaces && (mixed & MERGE_VALUE) != 0) ||
+           (!part.namespace_declaration && group.has_interface && (mixed & MERGE_TYPE) != 0) {
+            checker.alias_states[index].inconsistent_export = true;
+        }
+    }
+}
+
+fn bind_namespace_conflicts(checker: Checker&, source: const u8[:], index: i64,
+                            groups: HashTable<i64, ModuleVariableGroup>&, members: VariableDeclarationLink[>..]&) {
     let current .= checker.declarations[index];
     if current.class_member || current.binding_pattern >= 0 || current.overload_signature || current.module_import ||
        current.executable_statement || current.export_list { return; }
@@ -74420,6 +74465,12 @@ fn bind_namespace_conflicts(checker: Checker&, source: const u8[:], index: i64) 
     if !module_variable_declaration(source, current) && !current.function_declaration && !current.class_declaration { return; }
     let first = own_namespace_member(checker, source, parent, name, false);
     if first < 0 || first >= index { return; }
+    let scope .= checker.declarations[parent];
+    if (!scope.ambient || scope.namespace_explicit_exports) && spells(source, current.keyword, "var") &&
+       spells(source, checker.declarations[first].keyword, "var") {
+        bind_repeated_module_variable(checker, source, first, index, groups, members);
+        return;
+    }
     bind_namespace_value_pair(checker, source, first, index);
 }
 
@@ -74730,7 +74781,9 @@ fn bind_repeated_module_variable(checker: Checker&, source: const u8[:], first: 
             if function_scoped && variable {
                 checker.values[index].redeclared_from = group.first_exported;
                 variable_group_add(members, index, group.exported_declarations);
-                variable_group_conflict(checker, members, group.exported_declarations, index, VARIABLE_EXPORT_DUPLICATE);
+                if declaration.namespace_owner < 0 {
+                    variable_group_conflict(checker, members, group.exported_declarations, index, VARIABLE_EXPORT_DUPLICATE);
+                }
             } else {
                 variable_group_conflict(checker, members, group.exported_declarations, index,
                                        if function_scoped { VARIABLE_DUPLICATE } else { VARIABLE_BLOCK_CONFLICT });
@@ -75671,7 +75724,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         let declaration .= declarations[index];
         if declaration.namespace_owner >= 0 {
             if declaration.interface_type && checker.has_class_binding { has_class_interfaces = true; }
-            bind_namespace_conflicts(checker, source, index);
+            bind_namespace_conflicts(checker, source, index, variable_groups, repeated_variables);
             continue;
         }
         if declaration.export_assignment {
@@ -76815,6 +76868,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     let default_group = if parsed.check_diagnostics && default_exports <= 1 {
         default_merge_group(checker, source, named_default)
     } else { DefaultMerge {} };
+    if parsed.check_diagnostics && !declaration_file && (has_namespace || is_module) {
+        bind_merge_visibility(checker, source, named_default);
+    }
     for index in declarations.len {
         var declaration = declarations[index];
         // Star exports still publish module members, and ambient module bodies bind imports.
@@ -77168,7 +77224,10 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                        declaration.initializer, members.len > 0,
                                        spells(source, declaration.keyword, "const"));
         }
-        if checker.no_implicit_any && declaration.bare_variable && (declaration.exported || declaration.ambient) {
+        // The local copy drops namespace export modifiers above. A bare
+        // exported binding still needs a type on its first declaration.
+        if checker.no_implicit_any && declaration.bare_variable && (declarations[index].exported || declaration.ambient) &&
+           (declaration.namespace_owner < 0 || checker.values[index].redeclared_from < 0) {
             let token = declaration.name;
             seek_diagnostic(checker, source, token.start);
             report_implicit_any_variable(checker.diagnostics, input_path, checker.position, source[token.start..token.end]);

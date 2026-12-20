@@ -13334,6 +13334,43 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"merged_export_visibility_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","module":"commonjs"},"files":["index.ts"]}',
+                "index.ts": code + "\n",
+            },
+        )
+        for name, code in [
+            ("interface", "interface X {} export interface X {}"),
+            ("class", "interface X {} export class X {}"),
+            ("empty", "namespace X {} export namespace X {}"),
+            ("type_and_value", "interface X {} export const X=1;"),
+            ("type_and_namespace", "interface X {} export namespace X { var x; }"),
+            ("nested", "namespace N { export interface X {} interface X {} }"),
+            ("repeated", "namespace N { interface X {} interface X {} export interface X {} }"),
+            ("split", "namespace N { interface X {} } namespace N { export interface X {} }"),
+            ("instantiated", "namespace N { namespace X { var i; } export namespace X { var i; } }"),
+            ("class_namespace", "namespace N { class X {} namespace X {} export namespace X { var x; } }"),
+            ("local_class", "class X {} namespace X {} export namespace X { var y; }"),
+            ("exported_class", "export class X {} namespace X {} export namespace X { var y; }"),
+            ("dotted", "namespace N.M { interface X {} export interface X {} }"),
+            ("implicit", "declare namespace N { interface X {} export interface X {} }"),
+            ("variable", "namespace N { var x:number; export var x:string; }"),
+            ("list", "namespace N { export var a,x:number=10,b; var x; }"),
+            ("bare_export", "namespace N { export let x; }"),
+            ("bare_repeated", "namespace N { export var x; export var x; }"),
+            ("bare_local", "namespace N { var x; }"),
+            ("local_again", "namespace N { var x:number; export var x:string; var x:boolean; }"),
+            ("export_again", "namespace N { export var x:string; var x:number; export var x:boolean; }"),
+            ("same_type", "namespace N { var x:string; export var x:string; }"),
+            ("same_visibility", "namespace N { export var x:number; export var x:string; }"),
+            ("separate_variables", "namespace N { var x:number; } namespace N { export var x:string; }"),
+            ("ambient_variable", "declare namespace N { var x:number; export var x:string; }"),
+        ]
+    },
+    **{
         f"nested_namespace_variable_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
