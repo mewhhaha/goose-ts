@@ -29241,6 +29241,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
            checker.parameters[parameter_start].type_end {
             rejected_argument = check_dictionary_array_argument(checker, source, path, owner, call, expected_result, argument.token.start);
         }
+        if report && !rejected_argument && call.alternate == 1 && checker.diagnostics.text.len == before_arguments &&
+           expressions[argument.left].kind == ExpressionKind.Object {
+            rejected_argument = check_limited_identity(checker, source, path, owner, call, expressions[argument.left]);
+        }
         if report && !rejected_argument && single_input && local_generic && local_signature && parameter_count == 1 &&
            !rest_parameter && !local_overload && !invalid_arrow_constraint && checker.diagnostics.text.len == before_arguments {
             rejected_argument = check_binding_callback_input(checker, source, path, arrow_generic, context,

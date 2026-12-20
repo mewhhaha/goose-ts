@@ -10658,6 +10658,26 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"reverse_mapped_limit_{kind}_{order}_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
+                "main.ts": declaration.replace("KEYS", keys) + "(" + value + ");",
+            },
+        )
+        for kind, declaration in [
+            ("function", "type T={x:number,y:string};declare function check<U extends T>(v:{[K in KEYS]:U[K]}):U;\ncheck"),
+            ("unordered", "interface T{y:string,x:number}declare function check<U extends T>(v:{[K in KEYS]:U[K]}):U;\ncheck"),
+            ("factory", "const check=<T>()=><U extends T>(v:{[K in KEYS]:U[K]})=>v;\ncheck<{x:number,y:string}>()"),
+        ]
+        for order, keys in [("forward", "keyof U & keyof T"), ("reverse", "keyof T & keyof U")]
+        for case, value in [
+            ("accepted", '{x:1,y:"a"}'), ("excess", '{x:1,y:"a",z:true}'),
+            ("asserted", '{x:1 as number,y:"a",z:12}'), ("missing", "{x:1}"),
+            ("fallback", "{x:1,z:2}"), ("mismatch", '{x:"a",y:"a",extra:1}'),
+            ("order", '{y:"b",x:1,z:false}'),
+        ]
+    },
+    **{
         f"switch_true_fallthrough_{kind}_{case}_{start}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

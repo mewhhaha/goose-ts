@@ -487,6 +487,162 @@ fn check_indexed_pair(checker: Checker&, source: const u8[:], path: const u8[:],
     return true;
 }
 
+// Reverse mapping over keyof U & keyof Bound infers only the keys in
+// Bound. A missing required key makes inference fall back to the bound.
+fn limited_identity_bound(checker: Checker&, source: const u8[:], owner: i64, callee: i64) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    let target .= expressions[ungroup(expressions, callee)];
+    var generic = -1;
+    var input = empty;
+    var bound = empty;
+    if target.kind == ExpressionKind.Leaf {
+        let index = result_function_target(checker, source, expressions, owner, callee);
+        if index < 0 || checker.values[index].first_overload >= 0 { return empty; }
+        let declaration .= checker.declarations[index];
+        if declaration.generic_count != 1 || declaration.parameter_start + 1 != declaration.parameter_end ||
+           declaration.rest_parameter { return empty; }
+        let param .= checker.parameters[declaration.parameter_start];
+        input = Span { start: param.type_start, end: param.type_end };
+        generic = declaration.generic_start;
+        bound = parameter_constraint(checker, generic);
+    } else if target.kind == ExpressionKind.Call && !target.construct && !target.optional &&
+              target.type_arguments == 1 && target.alternate == 0 {
+        let index = module_const_reference(checker, source, expressions, owner, target.left);
+        if index < 0 || checker.declarations[index].initializer < 0 { return empty; }
+        let outer .= expressions[ungroup(expressions, checker.declarations[index].initializer)];
+        if outer.kind != ExpressionKind.Arrow || outer.right >= 0 || outer.generic_start + 1 != outer.generic_end { return empty; }
+        let returned = sole_return_expression(checker, outer);
+        if returned < 0 { return empty; }
+        let arrow .= expressions[ungroup(expressions, returned)];
+        if arrow.kind != ExpressionKind.Arrow || arrow.right < 0 || arrow.generic_start + 2 != arrow.generic_end { return empty; }
+        let param .= expressions[arrow.right];
+        if param.right >= 0 || param.rest || !spells(source, nodes[arrow.generic_start + 1].token,
+           object_member_name(source, nodes[outer.generic_start].token)) { return empty; }
+        generic = arrow.generic_start;
+        input = Span { start: param.left, end: param.alternate };
+        bound = explicit_call_type_argument(nodes, target, 0);
+    } else { return empty; }
+    let at = input.start;
+    let constraint = parameter_constraint(checker, generic);
+    if at < 0 || at + 7 != input.end || constraint.start + 1 != constraint.end ||
+       nodes[at].kind != TypeSyntaxKind.Mapped || nodes[at].end != input.end ||
+       nodes[at + 1].kind != TypeSyntaxKind.MappedKey || nodes[at + 1].optional ||
+       !nodes[at + 2].keyof || !nodes[at + 3].keyof || !nodes[at + 3].intersection ||
+       nodes[at + 5].kind != TypeSyntaxKind.IndexSuffix ||
+       !spells(source, nodes[at + 6].token, object_member_name(source, nodes[at + 1].token)) { return empty; }
+    let name = object_member_name(source, nodes[generic].token);
+    let limit = object_member_name(source, nodes[constraint.start].token);
+    if !spells(source, nodes[at + 4].token, name) ||
+       !((spells(source, nodes[at + 2].token, name) && spells(source, nodes[at + 3].token, limit)) ||
+         (spells(source, nodes[at + 2].token, limit) && spells(source, nodes[at + 3].token, name))) { return empty; }
+    let first, last = object_member_span(checker, source, checker.declarations, bound.start, bound.end);
+    return Span { start: first, end: last };
+}
+
+fn check_limited_identity(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                          call: const Expression&, object: const Expression&) -> bool {
+    if owner < 0 || call.construct || call.optional || call.type_arguments != 0 || call.spread_arguments ||
+       object.object_spread || object.left < 0 { return false; }
+    let fields = limited_identity_bound(checker, source, owner, call.left);
+    if fields.start >= fields.end { return false; }
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    var extra = -1;
+    var invalid = -1;
+    var expected = TYPE_UNKNOWN;
+    var supplied = TYPE_UNKNOWN;
+    var entry = object.left;
+    var actual = Diagnostics {};
+    actual.text.append("{ ");
+    while entry >= 0 {
+        let member .= expressions[entry];
+        if member.token.kind != TokenKind.Identifier || member.alternate >= 0 || member.left < 0 { return false; }
+        let name = object_member_name(source, member.token);
+        let start, end = own_property_annotation(checker, source, name, fields.start, fields.end);
+        if start >= end {
+            if extra < 0 { extra = entry; }
+        } else {
+            let want = assignment_field_type(checker, source, Span { start: start, end: end });
+            let have = literal_assignment_field(checker, source, member.left);
+            if want.array || have.array || want.types == TYPE_UNKNOWN || have.types == TYPE_UNKNOWN { return false; }
+            if invalid < 0 && want.types != have.types {
+                invalid = entry;
+                expected = want.types;
+                supplied = have.types;
+            }
+            actual.text.append(name);
+            actual.text.append(": ");
+            append_type(actual, have.types);
+            actual.text.append("; ");
+        }
+        entry = member.right;
+    }
+    actual.text.push('}');
+    var inferred = Diagnostics {};
+    var fallback = Diagnostics {};
+    inferred.text.append("{ ");
+    fallback.text.append("{ ");
+    var missing: Span[5] = default<Span[5]>();
+    var count = 0;
+    // The intersected keyof union supplies the display order for both
+    // inferred members and the fallback to the constraint.
+    var keys: i64[>..<] = [];
+    var next = fields.start;
+    while next < fields.end {
+        let field .= nodes[next];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.token.kind != TokenKind.Identifier ||
+           field.end != next + 2 || field.base_end != next + 1 { return false; }
+        keys.push(next);
+        next = field.end;
+    }
+    sort(keys) { x, y => compare(object_member_name(source, nodes[x].token), object_member_name(source, nodes[y].token)) < 0 }
+    for at in keys {
+        let field .= nodes[at];
+        let name = object_member_name(source, field.token);
+        let typ = primitive_type(source, nodes[at + 1].token);
+        if typ != TYPE_STRING && typ != TYPE_NUMBER && typ != TYPE_BOOLEAN { return false; }
+        fallback.text.append(name);
+        fallback.text.append(": ");
+        append_type(fallback, typ);
+        if field.optional && checker.strict_null_checks { fallback.text.append(" | undefined"); }
+        fallback.text.append("; ");
+        let value = object_literal_property(source, expressions, object.left, name);
+        if value >= 0 {
+            let literal .= expressions[ungroup(expressions, value)];
+            inferred.text.append(name);
+            inferred.text.append(": ");
+            if literal.kind == ExpressionKind.TypeAssertion { append_type(inferred, typ); }
+            else if literal.kind != ExpressionKind.Leaf || !assignment_literal_text(source, literal.token, inferred) { return false; }
+            inferred.text.append("; ");
+        } else if !field.optional {
+            if count < missing.len { missing[count] = Span { start: field.token.start, end: field.token.end }; }
+            count += 1;
+        }
+    }
+    fallback.text.push('}');
+    inferred.text.push('}');
+    if invalid >= 0 {
+        report_assignment_difference(checker, source, path, expressions[invalid].token.start,
+                                     primitive_name(supplied), primitive_name(expected), false);
+        return true;
+    }
+    if extra >= 0 {
+        let token = expressions[extra].token;
+        seek_diagnostic(checker, source, token.start);
+        report_excess_property(checker.diagnostics, path, checker.position, object_member_name(source, token),
+                               if count > 0 { fallback.text[..] } else { inferred.text[..] }, "");
+    } else if count > 0 {
+        seek_diagnostic(checker, source, object.token.start);
+        let shown = min(count, missing.len);
+        report_missing_required_properties(checker.diagnostics, path, checker.position, actual.text, fallback.text,
+                                           source, missing[..shown], count - shown);
+    } else { return false; }
+    checker.failed = true;
+    return true;
+}
+
 // Indexing { [K in U]: T } by the same U exposes T. When inference falls
 // back to its constraint, contextually check array elements at their own sites.
 fn check_mapped_value_bound(checker: Checker&, source: const u8[:], path: const u8[:], call: const Expression&,
