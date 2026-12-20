@@ -19527,18 +19527,56 @@ fn callback_enum_origin(checker: Checker&, source: const u8[:], owner: i64, gene
     return if member.found && !member.reverse { member.origin } else { -1 };
 }
 
+// Keep the enum's identity when the other union constituent is boolean.
+// The primitive type mask alone loses both the declaration and its member set.
+fn boolean_enum_target(checker: Checker&, source: const u8[:], annotation: Span) -> EnumReference {
+    var span = annotation;
+    var i = span.start;
+    while i < annotation.end {
+        let part .= checker.type_members[i];
+        if part.keyof || part.intersection || part.end <= i || part.end > annotation.end ||
+           part.base_end != part.end { return EnumReference {}; }
+        if part.kind == TypeSyntaxKind.Name && part.end == i + 1 && spells(source, part.token, "boolean") {
+            if i == annotation.start { span.start = part.end; }
+            else if part.end == annotation.end { span.end = i; }
+            else { return EnumReference {}; }
+        } else if part.kind != TypeSyntaxKind.Name && part.kind != TypeSyntaxKind.Qualified {
+            return EnumReference {};
+        }
+        i = part.end;
+    }
+    if span.start >= span.end || span.end - span.start != annotation.end - annotation.start - 1 { return EnumReference {}; }
+    return enum_annotation_reference(checker, source, span);
+}
+
+fn enum_has_one_value(checker: Checker&, definition: EnumDefinition) -> bool {
+    let members = definition.members;
+    if members.end <= members.start + 1 { return true; }
+    let first = checker.enum_values[members.start].value;
+    for i in members.start + 1..members.end {
+        let other = checker.enum_values[i].value;
+        if !first.known || !other.known || !equal_enum_constants(checker, first, other) { return false; }
+    }
+    return true;
+}
+
 fn check_enum_initializer_type(checker: Checker&, source: const u8[:], path: const u8[:], expressions: const Expression[:],
                                 owner: i64, name: Token, annotation: Span, initializer: i64, expected_type: u8,
                                 supplied_type: u8, assignment: i64 = -1, argument: bool = false, report: bool = true,
                                 inferred_origin: i64 = -1) -> bool {
     if !checker.has_enum_bindings || initializer < 0 { return false; }
     var expected = EnumReference {};
+    var boolean_union = false;
     var object_target = false;
     if inferred_origin >= 0 {
         expected.origin = inferred_origin;
     } else if annotation.start < annotation.end {
         expected = enum_annotation_reference(checker, source, annotation);
         let query .= checker.type_members[annotation.start];
+        if expected.origin < 0 && query.end < annotation.end && supplied_type != TYPE_BOOLEAN {
+            expected = boolean_enum_target(checker, source, annotation);
+            boolean_union = expected.origin >= 0;
+        }
         if !argument && query.kind == TypeSyntaxKind.Query && !query.keyof && query.base_end == annotation.end &&
            query.end == annotation.end && query.arguments == 0 {
             let root = source[query.token.start..query.token.end];
@@ -19582,6 +19620,11 @@ fn check_enum_initializer_type(checker: Checker&, source: const u8[:], path: con
         assigned_enum_reference(checker, source, owner, index)
     } else { EnumReference {} };
     let enum_member = actual.origin >= 0 && !actual.reverse && (actual.found || expression.kind == ExpressionKind.Leaf);
+    if boolean_union && !actual.found {
+        if expression.kind != ExpressionKind.Leaf { return false; }
+        let literal = literal_type(source, expression.token);
+        if literal != TYPE_NUMBER && literal != TYPE_STRING { return false; }
+    }
     // The runtime enum object and its individual members are distinct.
     // Member queries use the same literal and flow checks as E.member.
     let object_source = if bare < 0 && !argument && expression.kind == ExpressionKind.Leaf && expression.token.kind == TokenKind.Identifier {
@@ -19671,10 +19714,10 @@ fn check_enum_initializer_type(checker: Checker&, source: const u8[:], path: con
             let single_target = target.members.end == target.members.start + 1;
             let member = if single_source { definition.members.start } else { actual.member };
             let wanted = if single_target { target.members.start } else { expected.member };
-            qualify = ((!expected.found || single_target) && (!actual.found || single_source)) ||
+            qualify = !boolean_union && (((!expected.found || single_target) && (!actual.found || single_source)) ||
                       (expected.found && actual.found && !single_target && !single_source &&
                        checker.published_sources[checker.enum_values[member].name.start..checker.enum_values[member].name.end] ==
-                       checker.published_sources[checker.enum_values[wanted].name.start..checker.enum_values[wanted].name.end]);
+                       checker.published_sources[checker.enum_values[wanted].name.start..checker.enum_values[wanted].name.end]));
             // A reference to a member must also match a literal value in the
             // destination. A computed member has its own identity.
             var matches = member < 0 && wanted < 0;
@@ -19683,6 +19726,7 @@ fn check_enum_initializer_type(checker: Checker&, source: const u8[:], path: con
                 let first = if wanted < 0 { target.members.start } else { wanted };
                 let end = if wanted < 0 { target.members.end } else { wanted + 1 };
                 for j in first..end {
+                    if boolean_union && !accepts_enum_member(checker, source, expected, j) { continue; }
                     let other = checker.enum_values[j].value;
                     if constant.known && other.known && equal_enum_constants(checker, constant, other) {
                         matches = true;
@@ -19690,7 +19734,7 @@ fn check_enum_initializer_type(checker: Checker&, source: const u8[:], path: con
                     }
                 }
             }
-            let explain = (member < 0) == (wanted < 0);
+            let explain = !boolean_union && (member < 0) == (wanted < 0);
             if matches && related_enums(checker, definition, target, expected.origin, explain, detail) { return false; }
         }
         let preserve = target != null || expected_type == TYPE_NEVER;
@@ -19704,7 +19748,8 @@ fn check_enum_initializer_type(checker: Checker&, source: const u8[:], path: con
             }
         } else if actual.choices.start < actual.choices.end { append_enum_union(checker, source, definition, actual, supplied.text); }
         else { append_enum_display(checker, definition, target == null || qualify, supplied.text, actual.origin); }
-        if preserve && actual.member >= 0 && definition.members.end - definition.members.start > 1 {
+        if preserve && actual.member >= 0 && definition.members.end - definition.members.start > 1 &&
+           (!boolean_union || !enum_has_one_value(checker, definition)) {
             let key = checker.enum_values[actual.member].name;
             supplied.text.push('.');
             supplied.text.append(checker.published_sources[key.start..key.end]);
@@ -19796,7 +19841,9 @@ fn check_enum_initializer_type(checker: Checker&, source: const u8[:], path: con
     }
     if !report { return true; }
     var wanted = Diagnostics {};
+    if boolean_union { wanted.text.append("boolean | "); }
     if target == null { append_type(wanted, expected_type); }
+    else if boolean_union && enum_has_one_value(checker, target) { append_enum_display(checker, target, false, wanted.text); }
     else if expected.choices.start < expected.choices.end { append_enum_union(checker, source, target, expected, wanted.text); }
     else {
         append_enum_display(checker, target, qualify, wanted.text, expected.origin);

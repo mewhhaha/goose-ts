@@ -10658,6 +10658,23 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"boolean_enum_union_{case}_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
+                "main.ts": "namespace X{export enum E{A,B}}namespace Y{export enum E{" + members + "}}"
+                           f"const v:{target}={value};",
+            },
+        )
+        for kind, target in [("whole", "X.E|boolean"), ("first", "X.E.A|boolean"),
+                             ("second", "boolean|X.E.B"), ("all", "X.E.A|X.E.B|boolean")]
+        for case, members, value in [
+            ("equivalent", "A,B", "Y.E.A"), ("computed", "A=1<<1,B=1<<2", "Y.E.A"),
+            ("other_member_differs", "A=0,B=3", "Y.E.A"), ("string_enum", 'A="a",B="b"', "Y.E.B"),
+            ("own_member", "A,B", "X.E.B"), ("boolean", "A,B", "false"),
+            ("number", "A,B", "1"), ("string", "A,B", '"x"'),
+        ]
+    },
+    **{
         f"generic_pick_variance_{case}_{kind}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
