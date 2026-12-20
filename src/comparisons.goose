@@ -900,6 +900,48 @@ fn append_index_operand(checker: Checker&, source: const u8[:], span: Span, key:
     return append_signature_atom(checker, source, span, display);
 }
 
+fn comparison_record(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> AssignmentRecord {
+    let span = declared_comparison_operand(checker, source, owner, input);
+    if span.start >= span.end || checker.type_members[span.start].kind != TypeSyntaxKind.Generic {
+        return AssignmentRecord {};
+    }
+    return annotated_record(checker, source, owner, span.start, span.end);
+}
+
+// A conflict in a shared field is enough to rule out overlap, even for
+// recursive interfaces. An unused type argument alone proves nothing.
+fn compare_generic_records(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           expression: const Expression&, equality: bool) -> bool {
+    if owner < 0 { return false; }
+    let a = comparison_record(checker, source, owner, expression.left);
+    if a.interface_index < 0 { return false; }
+    let b = comparison_record(checker, source, owner, expression.right);
+    if b.interface_index < 0 || a.site == b.site { return false; }
+    let allowed = TYPE_NUMBER | TYPE_BOOLEAN | TYPE_STRING | TYPE_BIGINT;
+    var index = a.fields.start;
+    while index < a.fields.end {
+        let current = index;
+        let field .= checker.type_members[current];
+        index = field.end;
+        if index <= current || index > a.fields.end { return false; }
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.object_accessor != 0 ||
+           field.token.kind != TokenKind.Identifier { continue; }
+        let x = assignment_field(checker, source, a, current);
+        if x.array || x.types == TYPE_UNKNOWN || (x.types & ~allowed) != 0 { continue; }
+        let name = object_member_name(source, field.token);
+        let start, end = own_property_annotation(checker, source, name, b.fields.start, b.fields.end);
+        if start >= end || checker.type_members[start - 1].object_accessor != 0 { continue; }
+        let y = assignment_field(checker, source, b, start - 1);
+        if y.array || y.types == TYPE_UNKNOWN || (y.types & ~allowed) != 0 || (x.types & y.types) != 0 { continue; }
+        var left = Diagnostics {};
+        var right = Diagnostics {};
+        if !append_assignment_record(checker, source, a, left) ||
+           !append_assignment_record(checker, source, b, right) { return false; }
+        return report_operand_comparison(checker, source, path, expression, equality, left.text, right.text);
+    }
+    return false;
+}
+
 fn compare_indexed_objects(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                            expression: const Expression&, equality: bool) -> bool {
     if owner < 0 { return false; }
@@ -1050,6 +1092,7 @@ fn compare_relational_values(checker: Checker&, source: const u8[:], path: const
     if a < 0 && b < 0 && left == TYPE_UNKNOWN && right == TYPE_UNKNOWN {
         return compare_class_instances(checker, source, path, owner, expression, false) ||
                compare_indexed_objects(checker, source, path, owner, expression, false) ||
+               compare_generic_records(checker, source, path, owner, expression, false) ||
                compare_object_signatures(checker, source, path, owner, expression, false);
     }
     if (a >= 0 && (a < checker.declaration_base || a >= limit)) ||
@@ -1143,6 +1186,7 @@ fn check_equality_overlap(checker: Checker&, source: const u8[:], path: const u8
     }
     if left == TYPE_UNKNOWN && right == TYPE_UNKNOWN {
         if compare_indexed_objects(checker, source, path, owner, expression, true) ||
+           compare_generic_records(checker, source, path, owner, expression, true) ||
            compare_object_signatures(checker, source, path, owner, expression, true) { return; }
         if checker.has_class_binding && !compare_class_instances(checker, source, path, owner, expression, true) {
             compare_class_values(checker, source, path, owner, expression);

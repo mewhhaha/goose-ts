@@ -10658,6 +10658,26 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"generic_record_comparison_{case}_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
+                "main.ts": f"interface Box<T>{{{members}}}declare let a:Box<number>,b:Box<{argument}>;{use}",
+            },
+        )
+        for kind, use in [("equal", "a===b;"), ("unequal", "b!=a;"), ("ordering", "a<b;")]
+        for case, members, argument in [
+            ("simple", "data:T", "string"),
+            ("recursive", "data:T;next:Box<T>", "boolean"),
+            ("expanding", "data:T;next:Box<T>;owner:Box<Box<T>>", "string"),
+            ("optional", "data?:T", "string"),
+            ("readonly", "readonly data:T", "boolean"),
+            ("unused", "data:number", "string"),
+            ("same", "data:T", "number"),
+            ("overlap", "data:T", "number|string"),
+            ("any", "data:T", "any"),
+        ]
+    },
+    **{
         f"qualified_return_end_{ns}_{case}_{extension}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True, "jsx": "preserve"},
