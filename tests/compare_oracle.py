@@ -10658,6 +10658,43 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"isolated_value_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"esnext","strict":true,"declaration":true,'
+                                 '"isolatedDeclarations":true},"files":["main.ts"]}',
+                "main.ts": "export {};declare function fn():number;const k=1;const arr:number[]=[1,2];\n" + code + "\n",
+            },
+        )
+        for name, code in [
+            ("reference", "export const x=k;export let y=k;"),
+            ("literals", "export const a=-1,b=-1n,c=true,d=null,e=undefined;"),
+            ("asserted", "export const a=k as number;export const b:number=k;"),
+            ("template", "export const a=`s${1}`;export let b=`s${1}`;"),
+            ("template_assertion", "export let a=`s${1}` as const;"),
+            ("fields", "export class C{x=fn();y=k;z=k+1;}"),
+            ("visibility", "export class C{private x=fn();#y=fn();protected z=fn();public q=fn();}"),
+            ("readonly", "export class C{x=`s${1}`;readonly y=`s${1}`;}"),
+            ("static", "export class C{static a=fn();private static b=fn();static readonly c=k;}"),
+            ("annotated", "export class C{x:number=fn();readonly y:number=k;}"),
+            ("private", "class C{x=fn();}"),
+            ("parameter", "export function f(a=k,b:number=k):void{}"),
+            ("array", "export class C{x=[1,2];y=[k,...arr] as const;}"),
+            ("spread", "export const x=[1,...arr,...arr] as const;"),
+            ("unasserted", "export const x=[...arr];"),
+            ("array_name", "export const x=[k,k] as const;"),
+            ("object_name", "export const x={a:k};"),
+            ("shorthand", "export function f(x:number){return ({x});}"),
+            ("shorthand_value", "export const x={a:fn(),k};"),
+            ("object_spread", "const o={z:1};export const x={k,...o};"),
+            ("explicit_name", "export const x={k:k};"),
+            ("pattern", "export const [x,y]=[1,2];"),
+            ("default", "export let [x,y=1]=arr;"),
+            ("annotated_default", "export const [x,y=fn()]:number[]=arr;"),
+            ("alias", "export const {x:y=1}={x:1};"),
+            ("selective", "const [a,b=2,c=3]=arr;export {b};"),
+        ]
+    },
+    **{
         f"isolated_key_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"esnext","strict":true,"declaration":true,'

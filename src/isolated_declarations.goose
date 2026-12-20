@@ -39,11 +39,48 @@ fn isolated_literal_key(source: const u8[:], expressions: const Expression[:], i
     return operand.kind == ExpressionKind.Leaf && operand.token.kind == TokenKind.Number;
 }
 
+fn isolated_needs_annotation(source: const u8[:], expressions: const Expression[:], value: i64, constant: bool) -> bool {
+    let node .= expressions[ungroup(expressions, value)];
+    if node.kind == ExpressionKind.Leaf {
+        if node.token.kind == TokenKind.RegExp { return true; }
+        return node.token.kind == TokenKind.Identifier &&
+               !contains_sorted_name("false null true undefined", object_member_name(source, node.token));
+    }
+    if node.kind == ExpressionKind.Template { return constant && node.left >= 0; }
+    if node.kind == ExpressionKind.ConstAssertion {
+        let asserted .= expressions[ungroup(expressions, node.left)];
+        return asserted.kind == ExpressionKind.Template && asserted.left >= 0;
+    }
+    if node.kind == ExpressionKind.Unary {
+        let operand .= expressions[node.left];
+        return !spells(source, node.token, "-") || operand.kind != ExpressionKind.Leaf ||
+               (operand.token.kind != TokenKind.Number && operand.token.kind != TokenKind.BigInt);
+    }
+    return node.kind == ExpressionKind.Call || node.kind == ExpressionKind.Binary ||
+           node.kind == ExpressionKind.Property || node.kind == ExpressionKind.Element ||
+           node.kind == ExpressionKind.NonNullAssertion || node.kind == ExpressionKind.Satisfies;
+}
+
+recursive fn isolated_binding_default(expressions: const Expression[:], index: i64) -> bool {
+    if index < 0 { return false; }
+    let node .= expressions[index];
+    if node.kind == ExpressionKind.BindingDefault { return true; }
+    if node.kind != ExpressionKind.Array && node.kind != ExpressionKind.Object { return false; }
+    var child = node.left;
+    while child >= 0 {
+        if isolated_binding_default(expressions, expressions[child].left) { return true; }
+        child = expressions[child].right;
+    }
+    return false;
+}
+
 recursive fn isolated_inference(source: const u8[:], expressions: const Expression[:], classes: const Declaration[:],
                                 value: i64, issues: IsolatedIssue[>..]&,
                                 parameter: bool = false, constant: bool = false) {
     let node .= expressions[ungroup(expressions, value)];
-    if node.kind == ExpressionKind.Class {
+    if parameter && isolated_needs_annotation(source, expressions, value, false) {
+        issues.push(IsolatedIssue { offset: expression_start(expressions, value), code: 9011 });
+    } else if node.kind == ExpressionKind.Class {
         issues.push(IsolatedIssue { offset: classes[node.alternate].name.start, code: 9022 });
     } else if node.kind == ExpressionKind.ConstAssertion {
         isolated_inference(source, expressions, classes, node.left, issues, parameter, true);
@@ -51,6 +88,36 @@ recursive fn isolated_inference(source: const u8[:], expressions: const Expressi
         issues.push(IsolatedIssue { offset: node.token.start, code: 9017 });
     } else if node.kind == ExpressionKind.Object || node.kind == ExpressionKind.Array {
         var index = node.left;
+        if node.kind == ExpressionKind.Array {
+            // A spread prevents inferring the tuple as a whole.
+            while index >= 0 {
+                let element .= expressions[index];
+                if spells(source, element.token, "...") {
+                    issues.push(IsolatedIssue { offset: element.token.start, code: 9018 });
+                    return;
+                }
+                index = element.right;
+            }
+            index = node.left;
+        } else {
+            // Report all shorthand and spread names before attempting to
+            // infer any of the object's value expressions.
+            let before = issues.len;
+            while index >= 0 {
+                let property .= expressions[index];
+                if property.kind == ExpressionKind.ObjectMember && property.left >= 0 {
+                    let child .= expressions[property.left];
+                    if spells(source, property.token, "...") {
+                        issues.push(IsolatedIssue { offset: property.token.start, code: 9015 });
+                    } else if child.kind == ExpressionKind.Leaf && child.token.start == property.token.start {
+                        issues.push(IsolatedIssue { offset: property.token.start, code: 9016 });
+                    }
+                }
+                index = property.right;
+            }
+            if issues.len > before { return; }
+            index = node.left;
+        }
         while index >= 0 {
             let member .= expressions[index];
             if member.kind == ExpressionKind.ObjectMember && member.alternate >= 0 &&
@@ -61,12 +128,20 @@ recursive fn isolated_inference(source: const u8[:], expressions: const Expressi
                                              key_identifier: if direct { member.alternate } else { -1 } });
             } else if (member.kind == ExpressionKind.ObjectMember || member.kind == ExpressionKind.ArrayElement) &&
                       member.left >= 0 && !member.object_spread {
-                isolated_inference(source, expressions, classes, member.left, issues, false, constant);
+                let child .= expressions[ungroup(expressions, member.left)];
+                if child.kind == ExpressionKind.Leaf && child.token.kind == TokenKind.Identifier &&
+                   isolated_needs_annotation(source, expressions, member.left, constant) {
+                    let code = if node.kind == ExpressionKind.Array { 9039 } else { 9013 };
+                    let offset = if code == 9039 { child.token.start } else { expression_start(expressions, member.left) };
+                    issues.push(IsolatedIssue { offset: offset, code: code });
+                } else {
+                    isolated_inference(source, expressions, classes, member.left, issues, false, constant);
+                }
             }
             index = member.right;
         }
     } else if node.kind == ExpressionKind.Binary || node.kind == ExpressionKind.Call {
-        issues.push(IsolatedIssue { offset: expression_start(expressions, value), code: if parameter { 9011 } else { 9013 } });
+        issues.push(IsolatedIssue { offset: expression_start(expressions, value), code: 9013 });
     }
 }
 
@@ -204,9 +279,34 @@ fn isolated_file_issues(program: Program&, parsed: const ParsedFile&, source: co
         if item.namespace_owner >= 0 || item.class_member || item.executable_statement || item.export_list { continue; }
         let name = object_member_name(source, item.name);
         if parsed.is_module && !item.exported && !item.default_export && !contains(exports, name) { continue; }
-        if item.enum_declaration {
+        if item.binding_pattern >= 0 {
+            // The parser preserves both the binding pattern and its variable
+            // declarations. Report defaults per exported binding, otherwise
+            // check the initializer just once at the pattern.
+            if isolated_binding_default(expressions, item.binding_pattern) {
+                if item.binding_leaf { issues.push(IsolatedIssue { offset: item.name.start, code: 9019 }); }
+                continue;
+            }
+            if item.binding_leaf || item.initializer < 0 || item.type_start < item.type_end { continue; }
+            let init .= expressions[ungroup(expressions, item.initializer)];
+            if init.kind == ExpressionKind.Object {
+                isolated_inference(source, expressions, classes, item.initializer, issues);
+            } else if init.kind != ExpressionKind.Array && init.kind != ExpressionKind.ConstAssertion {
+                issues.push(IsolatedIssue { offset: item.name.start, code: 9010 });
+            }
+        } else if item.enum_declaration {
             isolated_enum_issues(source, expressions, item, enum_bindings, issues);
         } else if item.class_declaration {
+            for &field in declarations[index + 1..index + 1 + item.class_member_count] {
+                if field.initializer < 0 || field.type_start != field.type_end || field.function_declaration ||
+                   field.static_block || private_binding(source, field.statement_start, field.name) { continue; }
+                let _, readonly = member_modifiers(source, field.statement_start, field.name.start);
+                if isolated_needs_annotation(source, expressions, field.initializer, readonly) {
+                    issues.push(IsolatedIssue { offset: field.name.start, code: 9012 });
+                } else {
+                    isolated_inference(source, expressions, classes, field.initializer, issues);
+                }
+            }
             if item.initializer < 0 { continue; }
             // Only a bare or dotted name can be copied to the declaration
             // without evaluating the base. Parentheses are significant here.
@@ -248,8 +348,7 @@ fn isolated_file_issues(program: Program&, parsed: const ParsedFile&, source: co
         if !spells(source, item.keyword, "const") && !spells(source, item.keyword, "let") &&
            !spells(source, item.keyword, "var") { continue; }
         if parsed.is_module && !item.exported && !contains(exports, object_member_name(source, item.name)) { continue; }
-        let value .= expressions[ungroup(expressions, item.initializer)];
-        if value.kind == ExpressionKind.Binary || value.kind == ExpressionKind.Call {
+        if isolated_needs_annotation(source, expressions, item.initializer, spells(source, item.keyword, "const")) {
             issues.push(IsolatedIssue { offset: item.name.start, code: 9010 });
         }
     }
@@ -308,10 +407,20 @@ fn check_isolated_declarations(program: Program&) {
                 message.text.append("TS9010: Variable must have an explicit type annotation with --isolatedDeclarations.\n");
             } else if issue.code == 9011 {
                 message.text.append("TS9011: Parameter must have an explicit type annotation with --isolatedDeclarations.\n");
+            } else if issue.code == 9012 {
+                message.text.append("TS9012: Property must have an explicit type annotation with --isolatedDeclarations.\n");
             } else if issue.code == 9013 {
                 message.text.append("TS9013: Expression type can't be inferred with --isolatedDeclarations.\n");
+            } else if issue.code == 9015 {
+                message.text.append("TS9015: Objects that contain spread assignments can't be inferred with --isolatedDeclarations.\n");
+            } else if issue.code == 9016 {
+                message.text.append("TS9016: Objects that contain shorthand properties can't be inferred with --isolatedDeclarations.\n");
             } else if issue.code == 9017 {
                 message.text.append("TS9017: Only const arrays can be inferred with --isolatedDeclarations.\n");
+            } else if issue.code == 9018 {
+                message.text.append("TS9018: Arrays with spread elements can't inferred with --isolatedDeclarations.\n");
+            } else if issue.code == 9019 {
+                message.text.append("TS9019: Binding elements with initializers can't be exported directly with --isolatedDeclarations.\n");
             } else if issue.code == 9020 {
                 message.text.append("TS9020: Enum member initializers must be computable without references to external symbols with --isolatedDeclarations.\n");
             } else if issue.code == 9021 {
@@ -320,6 +429,10 @@ fn check_isolated_declarations(program: Program&) {
                 message.text.append("TS9022: Inference from class expressions is not supported with --isolatedDeclarations.\n");
             } else if issue.code == 9038 {
                 message.text.append("TS9038: Computed property names on class or object literals cannot be inferred with --isolatedDeclarations.\n");
+            } else if issue.code == 9039 {
+                message.text.append("TS9039: Type containing private name '");
+                append_token(source, scan(source, issue.offset), message.text);
+                message.text.append("' can't be used with --isolatedDeclarations.\n");
             } else {
                 message.text.append("TS9023: Assigning properties to functions without declaring them is not supported with --isolatedDeclarations. Add an explicit declaration for the properties assigned to this function.\n");
             }
