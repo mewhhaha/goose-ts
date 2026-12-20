@@ -12894,6 +12894,31 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"class_key_literal_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": f"class C {{ {members} }}\nclass D extends C {{}}\n"
+                           f"let key:keyof {target} = {initial};\nkey = {value};\n",
+            },
+        )
+        for name, members, target, initial, value in [
+            ("field", "x=1;y=1;#hidden=1", "C", "'x'", "'#hidden'"),
+            ("unprefixed", "x=1;y=1;#hidden=1", "C", "'y'", "'hidden'"),
+            ("method", "x=1;y=1;#hidden(){}", "D", "'#hidden'", "'hidden'"),
+            ("accessor", "x=1;y=1;get #hidden(){return 1}", "C", "'x'", "'hidden'"),
+            ("private", "private hidden=1", "C", "'hidden'", "'x'"),
+            ("protected", "x=1;protected hidden=1", "D", "'hidden'", "'x'"),
+            ("static", "x=1;static hidden=1", "C", "'x'", "'hidden'"),
+            ("public", "x=1;y=1", "D", "'y'", "'x'"),
+            ("optional", "name?:string", "C", "'name'", "'age'"),
+            ("parameter", "constructor(public name=1,private age=1){}", "D", "'name'", "'age'"),
+            ("suggest", "name=1;age=2;#names=3", "C", "'names'", "'name'"),
+            ("pair", "get name(){return 1} set name(x:number){}", "C", "'name'", "'age'"),
+            ("numeric", "x=1;y=1", "D", "'x'", "0"),
+            ("indexed", "[k:string]:unknown;private hidden=1", "C", "'hidden'", "'other'"),
+        ]
+    },
+    **{
         f"class_dictionary_assertion_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

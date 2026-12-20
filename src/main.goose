@@ -37121,6 +37121,13 @@ fn append_jsx_union_literals(checker: Checker&, source: const u8[:], span: Span,
 
 fn report_literal_suggestion(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
                              supplied: const u8[:], expected: const u8[:], suggestion: Token) {
+    var display = Diagnostics {};
+    append_jsx_string_literal(source, suggestion, display);
+    report_spelling_suggestion(checker, source, path, offset, supplied, expected, display.text);
+}
+
+fn report_spelling_suggestion(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                              supplied: const u8[:], expected: const u8[:], suggestion: const u8[:]) {
     seek_diagnostic(checker, source, offset);
     let message = checker.diagnostics;
     append_diagnostic_position(message, path, checker.position);
@@ -37129,7 +37136,7 @@ fn report_literal_suggestion(checker: Checker&, source: const u8[:], path: const
     message.text.append("' is not assignable to type '");
     message.text.append(expected);
     message.text.append("'. Did you mean '");
-    append_jsx_string_literal(source, suggestion, message);
+    message.text.append(suggestion);
     message.text.append("'?\n");
     checker.failed = true;
 }

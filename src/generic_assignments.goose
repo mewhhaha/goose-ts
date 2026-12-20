@@ -11780,9 +11780,69 @@ fn check_satisfies_record(checker: Checker&, source: const u8[:], path: const u8
     return true;
 }
 
+// keyof sees the public instance surface, even inside the declaring class.
+// Only reduce a finite key set when the complete inheritance chain is known.
+fn check_class_key_literal(checker: Checker&, source: const u8[:], path: const u8[:], syntax: TypeSyntax,
+                           value: i64, offset: i64) -> bool {
+    let node .= checker.expressions[ungroup(checker.expressions, value)];
+    if node.kind != ExpressionKind.Leaf || (node.token.kind != TokenKind.String && node.token.kind != TokenKind.Number) {
+        return false;
+    }
+    let name = object_member_name(source, syntax.token);
+    let local = get(checker.aliases, name);
+    if local == null || !checker.declarations[local].class_declaration || checker.declarations[local].generic_count != 0 ||
+       declared_type_parameter(checker, source, name) { return false; }
+    let origin = checker.declaration_base + local;
+    let _, indexed, _ = class_index_signature(checker, source, origin, false, TYPE_NUMBER, "", false);
+    if indexed { return false; }
+    collect_class_members(checker, origin);
+    if !checker.class_members_complete { return false; }
+    let input = object_member_name(source, node.token);
+    var single = -1;
+    var multiple = false;
+    var closest = -1;
+    var best = (input.len * 2 / 5 + 1) * 10;
+    let members = checker.class_members[checker.class_members_range.start..checker.class_members_range.end];
+    for &member, index in members {
+        if member.static_member || member.visibility != 0 { continue; }
+        let key = member.name;
+        if key.len == 0 || decimal_index_name(key) { return false; }
+        if key[0] == '#' { continue; }
+        for byte in key { if byte == '"' || byte == '\\' { return false; } }
+        if key == input { return false; }
+        if single < 0 { single = index; }
+        else if key != members[single].name { multiple = true; }
+        if node.token.kind == TokenKind.String {
+            let distance = property_spelling_distance(input, key, best);
+            if distance < best { best = distance; closest = index; }
+        }
+    }
+    var actual = Diagnostics {};
+    if !assignment_literal_text(source, node.token, actual) { return false; }
+    var expected = Diagnostics {};
+    if single < 0 { expected.text.append("never"); }
+    else if !multiple {
+        expected.text.push('"'); expected.text.append(members[single].name); expected.text.push('"');
+    } else {
+        expected.text.append("keyof ");
+        expected.text.append(name);
+        if closest >= 0 {
+            var suggestion = Diagnostics {};
+            suggestion.text.push('"'); suggestion.text.append(members[closest].name); suggestion.text.push('"');
+            report_spelling_suggestion(checker, source, path, offset, actual.text, expected.text, suggestion.text);
+            return true;
+        }
+    }
+    report_assignment_difference(checker, source, path, offset, actual.text, expected.text, false);
+    return true;
+}
+
 fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               first: i64, last: i64, value: i64, actual: u8, offset: i64, constant: bool = false) -> bool {
     if first < 0 || last <= first { return false; }
+    if checker.has_class_binding && value >= 0 && first + 1 == last && checker.type_members[first].keyof &&
+       checker.type_members[first].kind == TypeSyntaxKind.Name &&
+       check_class_key_literal(checker, source, path, checker.type_members[first], value, offset) { return true; }
     if value >= 0 && checker.type_members[first].kind == TypeSyntaxKind.Object &&
        check_satisfies_record(checker, source, path, Span { start: first, end: last }, value, offset) { return true; }
     if owner >= 0 && value >= 0 && first + 2 == last && checker.type_members[first].kind == TypeSyntaxKind.Generic &&
