@@ -10658,6 +10658,29 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"optional_spread_read_{case}_{exact}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strictNullChecks": True, "exactOptionalPropertyTypes": exact}, "files": ["main.ts"]}),
+                "main.ts": "interface A {a:number}\nfunction f(" + parameter + ") { " + body + " }",
+            },
+        )
+        for exact in (False, True)
+        for case, parameter, body in [
+            ("nullable", "x?:{a:number}|null", "let b={...x}; let v:number=b.a;"),
+            ("indexed", "x:{a:string}|undefined", "const b={...x}; let v:string=b['a'];"),
+            ("optional", "x:{a?:boolean}", "let b={...x}; let v:boolean=b.a;"),
+            ("named", "x?:A", "let b={z:1,...x}; let v:number=b.a;"),
+            ("required", "x:A", "let b={...x}; let v:number=b.a;"),
+            ("overwrite", "x?:A", "let b={...x,a:1}; let v:number=b.a;"),
+            ("write", "x?:A", "let b={...x}; b.a=1; let v:number=b.a;"),
+            ("source_guard", "x?:A", "if(!x)return; let b={...x}; let v:number=b.a;"),
+            ("value_guard", "x?:A", "let b={...x}; if(!b.a)return; let v:number=b.a;"),
+            ("presence", "x?:A", "let b={...x}; if('a' in b){let v:number=b.a;}"),
+            ("asserted", "x?:A", "let b={...x}; let v:number=b.a!;"),
+            ("target", "x?:A", "let b={...x}; let v:number|undefined=b.a;"),
+        ]
+    },
+    **{
         f"alias_argument_cycle_{case}_{scope}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),

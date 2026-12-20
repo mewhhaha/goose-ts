@@ -42583,6 +42583,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             if member.optional && checker.strict_null_checks && property != TYPE_UNKNOWN { property |= TYPE_UNDEFINED; }
             property = member_value_after_narrowing(checker, source, expressions, owner, index, property, true);
         }
+        if property == TYPE_UNKNOWN && checker.strict_null_checks && owner >= 0 {
+            property = optional_spread_read(checker, source, owner, index);
+        }
         if property == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property {
             let receiver = declared_collection_receiver(checker, source, expressions, owner, expression.left);
             let base = partial_operand(checker, source, receiver);

@@ -532,6 +532,46 @@ recursive fn spread_requirement(checker: Checker&, source: const u8[:], input: S
     return if possible { SpreadRequirement.Required } else { SpreadRequirement.Never };
 }
 
+// A spread of a nullable object can contribute no keys. The copy keeps
+// optional fields, but a separate explicit writer can make a key required.
+fn optional_spread_read(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> u8 {
+    let expressions = checker.expressions;
+    let receiver = ungroup(expressions, expressions[index].left);
+    if expressions[receiver].kind != ExpressionKind.Leaf { return TYPE_UNKNOWN; }
+    let slot = local_reference(checker, receiver);
+    if slot < 0 { return TYPE_UNKNOWN; }
+    let local .= checker.locals[slot];
+    if local.initializer < 0 || local.type_start != local.type_end || local.binding_root >= 0 { return TYPE_UNKNOWN; }
+    let object .= expressions[ungroup(expressions, local.initializer)];
+    if object.kind != ExpressionKind.Object || !object.object_spread { return TYPE_UNKNOWN; }
+    let key = member_key(expressions, index);
+    if key.kind == TokenKind.End { return TYPE_UNKNOWN; }
+    let name = object_member_name(source, key);
+    var types = TYPE_UNKNOWN;
+    var at = object.left;
+    while at >= 0 {
+        let entry .= expressions[at];
+        if spells(source, entry.token, "...") {
+            let input = ungroup(expressions, entry.left);
+            if expressions[input].kind != ExpressionKind.Leaf { return TYPE_UNKNOWN; }
+            let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input);
+            let field, end = property_annotation_named(checker, source, checker.declarations, name, first, last);
+            if field >= end || field < 1 || checker.type_members[field - 1].kind != TypeSyntaxKind.ObjectProperty {
+                return TYPE_UNKNOWN;
+            }
+            if !checker.type_members[field - 1].optional &&
+               expression_nullish_type(checker, source, checker.declarations, expressions, owner, input) == 0 { return TYPE_UNKNOWN; }
+            let part = ambient_primitive_type(source, checker.type_members, field, end);
+            if part == TYPE_UNKNOWN || (types != TYPE_UNKNOWN && types != part) { return TYPE_UNKNOWN; }
+            types = part;
+        } else if entry.alternate >= 0 || object_member_name(source, entry.token) == name { return TYPE_UNKNOWN; }
+        at = entry.right;
+    }
+    if types == TYPE_UNKNOWN { return TYPE_UNKNOWN; }
+    let read = optional_member_types(checker, source, owner, index, types);
+    return member_value_after_narrowing(checker, source, expressions, owner, index, read, true);
+}
+
 recursive fn spread_field_presence(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                    expressions: const Expression[:], owner: i64, operand: i64, name: const u8[:],
                                    check_overwrite: bool = false, branch_depth: i64 = 0) -> SpreadField {
