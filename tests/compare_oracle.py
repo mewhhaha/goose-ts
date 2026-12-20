@@ -10658,6 +10658,33 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"infer_constraints_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "type S=string;type A={a:string};type B={a:number};\n"
+                           f"type Q<T>=T extends {pattern}?U:never;\n",
+            },
+        )
+        for name, pattern in [
+            ("object", "{x:infer U extends string;y:infer U extends number}"),
+            ("tuple", "[infer U extends number,infer U extends string]"),
+            ("omitted", "[infer U,infer U extends string]"),
+            ("all", "[infer U extends string,infer U extends number,infer U]"),
+            ("last", "[infer U extends string,infer U extends string,infer U extends number]"),
+            ("distinct", "[infer U extends string,infer V extends number]"),
+            ("nested", "[infer U extends string,[infer U extends number]]"),
+            ("separate", "[infer U extends string]?U:T extends [infer U extends number]"),
+            ("alias", "[infer U extends string,infer U extends S]"),
+            ("arrays", "[infer U extends string[],infer U extends number[]]"),
+            ("records", "[infer U extends A,infer U extends B]"),
+            ("union", "[infer U extends string|number,infer U extends number|string]"),
+            ("literal", "[infer U extends string,infer U extends 'a']"),
+            ("unknown", "[infer U extends unknown,infer U]"),
+            ("any", "[infer U extends any,infer U]"),
+            ("visibility", "[infer U,infer V extends U]"),
+        ]
+    },
+    **{
         f"compound_addend_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

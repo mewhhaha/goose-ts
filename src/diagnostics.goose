@@ -1942,10 +1942,11 @@ fn report_name_error(message: Diagnostics&, path: const u8[:], position: Diagnos
     else if code == 2384 { message.text.append(": Overload signatures must all be ambient or non-ambient.\n"); return; }
     else if code == 2393 { message.text.append(": Duplicate function implementation.\n"); return; }
     else if code == 2397 { message.text.append(": Declaration name conflicts with built-in global identifier '"); }
-    else if code == 2428 {
+    else if code == 2428 || code == 2838 {
         message.text.append(": All declarations of '");
         message.text.append(name);
-        message.text.append("' must have identical type parameters.\n");
+        message.text.append(if code == 2838 { "' must have identical constraints.\n" }
+                            else { "' must have identical type parameters.\n" });
         return;
     }
     else if code == 2434 { message.text.append(": A namespace declaration cannot be located prior to a class or function with which it is merged.\n"); return; }

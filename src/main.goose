@@ -54457,6 +54457,7 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
             let conditional = syntax.conditional_start;
             let branch_start = index + syntax.base_end - conditional;
             let branch_end = index + syntax.arguments - conditional;
+            let prior = inferred.len;
             for item in conditional + 1..syntax.base_end {
                 let candidate = checker.type_members[item];
                 if candidate.kind == TypeSyntaxKind.Infer && candidate.conditional_start == conditional {
@@ -54464,6 +54465,9 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                         token: checker.type_members[item + 1].token, start: branch_start, end: branch_end,
                     });
                 }
+            }
+            if inferred.len > prior + 1 {
+                check_infer_constraints(checker, source, path, conditional, syntax.base_end);
             }
             continue;
         }

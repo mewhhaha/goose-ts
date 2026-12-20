@@ -1238,6 +1238,46 @@ fn different_parameter_types(checker: Checker&, source: const u8[:], owner: i64,
     return false;
 }
 
+// Repeated infer declarations share a type parameter within one extends
+// clause. Omitted constraints inherit the first explicit constraint.
+fn check_infer_constraints(checker: Checker&, source: const u8[:], path: const u8[:], conditional: i64, end: i64) {
+    let nodes = checker.type_members;
+    for i in conditional + 1..end {
+        if nodes[i].kind != TypeSyntaxKind.Infer || nodes[i].conditional_start != conditional { continue; }
+        let token = nodes[i + 1].token;
+        let name = source[token.start..token.end];
+        var bound = Span { start: 0, end: 0 };
+        var conflict = false;
+        var count = 0;
+        for j in conditional + 1..end {
+            let item .= nodes[j];
+            if item.kind != TypeSyntaxKind.Infer || item.conditional_start != conditional ||
+               !spells(source, nodes[j + 1].token, name) { continue; }
+            if j < i { break; }
+            count += 1;
+            let next = Span { start: j + 2, end: item.base_end };
+            if next.start >= next.end { continue; }
+            if bound.start == bound.end {
+                bound = next;
+                // The effective constraint for explicit any is unknown.
+                let resolved = contextual_type_span(checker, source, next.start, next.end);
+                conflict = resolved.start + 1 == resolved.end && spells(source, nodes[resolved.start].token, "any");
+            } else if different_parameter_types(checker, source, checker.type_owner, bound, next) {
+                conflict = true;
+            }
+        }
+        if count < 2 || !conflict { continue; }
+        for j in i..end {
+            if nodes[j].kind != TypeSyntaxKind.Infer || nodes[j].conditional_start != conditional { continue; }
+            let declaration = nodes[j + 1].token;
+            if !spells(source, declaration, name) { continue; }
+            seek_diagnostic(checker, source, declaration.start);
+            report_name_error(checker.diagnostics, path, checker.position, name, 2838);
+            checker.failed = true;
+        }
+    }
+}
+
 struct MergedParameter {
     constraint: Span,
     fallback: Span,
