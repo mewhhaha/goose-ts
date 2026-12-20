@@ -12813,6 +12813,35 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"generic_primitive_fields_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "es2015", "strict": strict,
+                }, "files": ["index.ts"]}),
+                "index.ts": f"declare function f<T>(obj: {{ {fields} }}): T;\n"
+                            f"const o = {{ {values} }};\n"
+                            f"const v: {target} = f(" + ("o" if stored else "{ " + values + " }") + ");\n",
+            },
+        )
+        for name, fields, values, target, strict, stored in [
+            ("undefined_first", "x:T; y:T", "x:undefined, y:'a'", "number", True, False),
+            ("undefined_last", "x:T; y:T", "x:1, y:undefined", "number", True, False),
+            ("nullable", "x:T; y:T", "x:null, y:1", "string", True, False),
+            ("nullable_ok", "x:T; y:T", "x:null, y:1", "number | null", True, False),
+            ("boolean", "x:T; y:T", "x:true, y:false", "number", True, False),
+            ("numeric", "x:T; y:T", "x:1, y:2", "string", True, False),
+            ("string", "x:T; y:T", "x:'a', y:'b'", "boolean", True, True),
+            ("conflict", "x:T; y:T", "x:1, y:'s'", "string", True, False),
+            ("three", "x:T; y:T; z:T", "x:1, y:null, z:undefined", "number", True, False),
+            ("stored", "x:T; y:T", "x:undefined, y:'a'", "boolean", True, True),
+            ("loose", "x:T; y:T", "x:undefined, y:'a'", "boolean", False, False),
+            ("loose_stored", "x:T; y:T", "x:undefined, y:'a'", "boolean", False, True),
+            ("nullish", "x:T; y:T", "x:null, y:undefined", "boolean", True, False),
+        ]
+    },
+    **{
         f"inherited_call_with_constructor_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

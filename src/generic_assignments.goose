@@ -8924,8 +8924,8 @@ struct PrimitiveProjection {
     nullish: u8 = TYPE_UNKNOWN,
 }
 
-// A single inference site can supply T directly, through an array element
-// or through a required property. Preserve nullish return constituents.
+// One argument can supply T directly, through an array element or
+// through required properties. Preserve nullish return constituents.
 fn primitive_projection(checker: Checker&, source: const u8[:], generics: Span, input: Span, output: Span) -> PrimitiveProjection {
     let empty = PrimitiveProjection {};
     let members = checker.type_members;
@@ -8946,10 +8946,15 @@ fn primitive_projection(checker: Checker&, source: const u8[:], generics: Span, 
         return result;
     }
     let shape .= members[input.start];
-    if shape.kind != TypeSyntaxKind.Object || shape.base_end != input.end || shape.keyof || input.start + 3 != input.end { return empty; }
-    let field .= members[input.start + 1];
-    if field.kind != TypeSyntaxKind.ObjectProperty || field.optional || field.end != input.end ||
-       type_parameter_index(source, members, generics, Span { start: input.start + 2, end: input.end }) != 0 { return empty; }
+    if shape.kind != TypeSyntaxKind.Object || shape.base_end != input.end || shape.keyof || input.start + 1 >= input.end { return empty; }
+    if members[generics.start].const_parameter && input.start + 3 != input.end { return empty; }
+    var index = input.start + 1;
+    while index < input.end {
+        let field .= members[index];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.optional || field.end != index + 2 ||
+           type_parameter_index(source, members, generics, Span { start: index + 1, end: field.end }) != 0 { return empty; }
+        index = field.end;
+    }
     result.field = input.start + 1;
     return result;
 }
@@ -8976,15 +8981,38 @@ fn projected_argument_primitive(checker: Checker&, source: const u8[:], owner: i
         types = array.types;
     } else if projection.field >= 0 {
         let expressions = checker.expressions;
-        let key = object_member_name(source, checker.type_members[projection.field].token);
         let literal = prior_const_initializer(checker, source, expressions, owner, argument, 9223372036854775807);
         let object .= expressions[ungroup(expressions, if literal >= 0 { literal } else { argument })];
         if object.kind != ExpressionKind.Object { return TYPE_UNKNOWN; }
-        let field = object_literal_property(source, expressions, object.left, key);
-        if field < 0 { return TYPE_UNKNOWN; }
-        let value = literal_assignment_field(checker, source, field);
-        if value.array { return TYPE_UNKNOWN; }
-        types = value.types;
+        let end = checker.type_members[projection.field - 1].base_end;
+        let multiple = checker.type_members[projection.field].end < end;
+        if multiple && object.object_spread { return TYPE_UNKNOWN; }
+        var index = projection.field;
+        types = TYPE_UNKNOWN;
+        while index < end {
+            let member .= checker.type_members[index];
+            let key = object_member_name(source, member.token);
+            let field = object_literal_property(source, expressions, object.left, key);
+            if field < 0 { return TYPE_UNKNOWN; }
+            let value = literal_assignment_field(checker, source, field);
+            if value.array { return TYPE_UNKNOWN; }
+            if !multiple { types = value.types; break; }
+            var candidate = value.types;
+            if candidate == TYPE_UNKNOWN && owner >= 0 &&
+               nullish_array_alternative(checker, source, owner, ungroup(expressions, field)) {
+                candidate = TYPE_UNDEFINED;
+            }
+            if candidate == TYPE_UNKNOWN || candidate == TYPE_VOID { return TYPE_UNKNOWN; }
+            // Infer in parameter declaration order. The first primitive
+            // supplies the target for conflicting later fields.
+            if (types & ~TYPE_NULLISH) == 0 { types |= candidate & ~TYPE_NULLISH; }
+            if checker.strict_null_checks { types |= candidate & TYPE_NULLISH; }
+            else if literal >= 0 && (candidate & TYPE_NULLISH) != 0 {
+                // A stored nullish property already widened to any.
+                return TYPE_UNKNOWN;
+            }
+            index = member.end;
+        }
     }
     if types == TYPE_UNKNOWN || types == TYPE_VOID { return TYPE_UNKNOWN; }
     return if checker.strict_null_checks { types | projection.nullish } else { types };
