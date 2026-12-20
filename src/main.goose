@@ -74174,6 +74174,49 @@ struct MergedNamespaceMember {
     first_function: i64 = -1,
 }
 
+// A dotted namespace and its expanded form share exported implementations.
+// Locals, including mixed-export conflicts, belong to just one block.
+fn bind_nested_namespace_order(checker: Checker&, source: const u8[:], owners: const i64[:]) {
+    let declarations = checker.declarations;
+    var blocks = HashTable<ScopedMemberName, i64> {};
+    var shared = HashTable<ScopedMemberName, i64> {};
+    for &part, index in declarations {
+        let parent = part.namespace_owner;
+        if parent < 0 || part.ambient || part.class_member || part.overload_signature ||
+           (!part.class_declaration && !part.function_declaration) { continue; }
+        let name = source[part.name.start..part.name.end];
+        let local = ScopedMemberName { owner: parent, name: name };
+        if !contains(blocks, local) { insert(blocks, local, index); }
+        if part.exported {
+            let key = ScopedMemberName { owner: owners[parent], name: name };
+            if !contains(shared, key) { insert(shared, key, index); }
+        }
+    }
+    for &space, index in declarations {
+        let parent = space.namespace_owner;
+        if parent < 0 || !space.namespace_declaration || space.ambient { continue; }
+        let name = source[space.name.start..space.name.end];
+        let local = get(blocks, ScopedMemberName { owner: parent, name: name });
+        var implementation = -1;
+        if local != null {
+            implementation = local;
+            if space.exported != declarations[local].exported && namespace_has_runtime(declarations, index, true) {
+                checker.alias_states[index].inconsistent_export = true;
+                checker.alias_states[local].inconsistent_export = true;
+            }
+        }
+        if space.exported {
+            let value = get(shared, ScopedMemberName { owner: owners[parent], name: name });
+            if value == null || !same_namespace_scope(source, declarations, parent, declarations[value].namespace_owner) { continue; }
+            implementation = value;
+        }
+        if index < implementation && checker.alias_states[index].merge_error == 0 &&
+           namespace_has_runtime(declarations, index, false) {
+            checker.alias_states[index].merge_error = 2434;
+        }
+    }
+}
+
 // Namespace blocks have separate locals but share their exported members.
 // A merged class contributes its static side to that same value space.
 fn bind_merged_namespace_members(checker: Checker&, source: const u8[:]) {
@@ -74188,6 +74231,7 @@ fn bind_merged_namespace_members(checker: Checker&, source: const u8[:]) {
         let key = ScopedMemberName { owner: parent, name: source[space.name.start..space.name.end] };
         owners[index] = get_or_insert(scopes, key, index);
     }
+    bind_nested_namespace_order(checker, source, owners);
     var classes = HashTable<i64, i64> {};
     var statics = HashTable<ScopedMemberName, i64> {};
     for &class, index in declarations {

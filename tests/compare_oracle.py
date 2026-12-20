@@ -12984,6 +12984,33 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"nested_namespace_order_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["index.ts"]}',
+                "index.ts": code + "\n",
+            },
+        )
+        for name, code in [
+            ("dotted", "namespace A.B.C { export class D {} } namespace A {export namespace B {export class C {}}}"),
+            ("function", "namespace A.C { export const a=1; } namespace A { export function C() {} }"),
+            ("local", "namespace A { namespace C { class D {} } class C {} }"),
+            ("local_function", "namespace A { namespace C { export function g() {} } function C() {} }"),
+            ("overload", "namespace A.C { class D {} } namespace A { export function C(x:number):void; export function C(x:any){} }"),
+            ("both", "namespace A.C { class D {} } namespace A.C { export const b=2 } namespace A { export class C {} }"),
+            ("between", "namespace A.C { class D {} } namespace A { export class C {} } namespace A.C { export const b=2 }"),
+            ("mixed", "namespace A { namespace C { export class D {} } export class C {} }"),
+            ("mixed_reverse", "namespace A { export namespace C { class D {} } function C() {} }"),
+            ("mixed_const_enum", "namespace A { namespace C { export const enum I { A } } export class C {} }"),
+            ("ambient", "namespace A.C { class D {} } namespace A { export declare class C {} }"),
+            ("type_only", "namespace A.C { export interface I {} } namespace A { export class C {} }"),
+            ("other_parent", "namespace A.C { class D {} } namespace B { export class C {} }"),
+            ("other_local", "namespace A { namespace C { class D {} } } namespace A { export class C {} }"),
+            ("reverse", "namespace A { export class C {} } namespace A.C { export class D {} }"),
+        ]
+    },
+    **{
         f"named_default_merge_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
