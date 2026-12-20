@@ -3697,8 +3697,16 @@ fn inherited_signature_pair(checker: Checker&, source: const u8[:], supplied: Ty
     return true;
 }
 
-fn heritage_reference(checker: Checker&, owner: i64, reference: i64) -> TypeView {
-    return TypeView { syntax: Span { start: reference, end: checker.type_members[reference].end }, owner: owner };
+fn append_heritage_reference(checker: Checker&, source: const u8[:], owner: i64, reference: i64, display: Diagnostics&) -> bool {
+    let node .= checker.type_members[reference];
+    let view = TypeView { syntax: Span { start: reference, end: node.end }, owner: owner };
+    if spells(source, node.token, "Partial") && key_preserving_utility(checker, source, node) {
+        display.text.append("Partial<");
+        if !append_assignment_reference(checker, source, type_argument_view(checker, view, 0), display) { return false; }
+        display.text.push('>');
+        return true;
+    }
+    return append_assignment_reference(checker, source, view, display);
 }
 
 // Class methods store their parameters on the declaration. Interface
@@ -3756,7 +3764,7 @@ fn inherited_view(checker: Checker&, source: const u8[:], property: InheritedPro
     }
     let field .= checker.type_members[property.index];
     view.syntax = Span { start: field.base_end, end: field.end };
-    return view, 0, field.optional;
+    return view, 0, field.optional || property.partial;
 }
 
 // Separate base branches must agree on identity, including the declaration
@@ -3805,6 +3813,21 @@ fn inherited_parameter_difference(checker: Checker&, source: const u8[:], name: 
     return true;
 }
 
+// A primitive mask alone cannot distinguish e.g. 1 from 2 | undefined.
+fn optional_union_includes(checker: Checker&, source: const u8[:], left: Span, right: Span, implicit: u8) -> bool {
+    let members = checker.type_members;
+    for index in right.start..right.end {
+        let token = members[index].token;
+        if (primitive_type(source, token) & implicit) != 0 { continue; }
+        var found = false;
+        for other in left.start..left.end {
+            if discriminant_literal_equal(source, members[other].token, token) { found = true; break; }
+        }
+        if !found { return false; }
+    }
+    return true;
+}
+
 fn compare_base_members(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                         name: const u8[:], previous: InheritedProperty, property: InheritedProperty,
                         comparison: IdentityComparison&) -> bool {
@@ -3828,6 +3851,14 @@ fn compare_base_members(checker: Checker&, source: const u8[:], path: const u8[:
             from = ambient_primitive_type(source, checker.type_members, a.syntax.start, a.syntax.end);
             to = ambient_primitive_type(source, checker.type_members, b.syntax.start, b.syntax.end);
             if from == TYPE_UNKNOWN || to == TYPE_UNKNOWN { return false; }
+            // Without exact optionals, both read types already include
+            // undefined. In loose mode null also disappears from unions.
+            if from != to && optional && !checker.exact_optional_property_types {
+                let implicit = if checker.strict_null_checks { TYPE_UNDEFINED } else { TYPE_NULLISH };
+                if (from | implicit) == (to | implicit) &&
+                   optional_union_includes(checker, source, a.syntax, b.syntax, implicit) &&
+                   optional_union_includes(checker, source, b.syntax, a.syntax, implicit) { return false; }
+            }
             if from == to {
                 if a.syntax.end != a.syntax.start + 1 || b.syntax.end != b.syntax.start + 1 { return false; }
                 let x = checker.type_members[a.syntax.start].token;
@@ -3874,9 +3905,9 @@ fn compare_base_members(checker: Checker&, source: const u8[:], path: const u8[:
     append_declared_generic_name(checker, source, derived, label);
     var parent = Diagnostics {};
     var other = Diagnostics {};
-    if !append_assignment_reference(checker, source, heritage_reference(checker, owner, property.reference), parent) { return false; }
+    if !append_heritage_reference(checker, source, owner, property.reference, parent) { return false; }
     if previous.branch >= 0 &&
-       !append_assignment_reference(checker, source, heritage_reference(checker, owner, previous.reference), other) { return false; }
+       !append_heritage_reference(checker, source, owner, previous.reference, other) { return false; }
     seek_diagnostic(checker, source, derived.name.start);
     let message = checker.diagnostics;
     append_diagnostic_position(message, path, checker.position);

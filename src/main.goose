@@ -52688,7 +52688,7 @@ fn numeric_index_name(name: const u8[:]) -> bool {
 
 // Compare members introduced on different branches of an interface's
 // heritage. Pairs from a single branch are checked at their common base.
-struct IndexBase { declaration: i64, branch: i64, reference: i64 = -1, view: TypeView }
+struct IndexBase { declaration: i64, branch: i64, reference: i64 = -1, view: TypeView, partial: bool = false }
 
 struct InheritedProperty {
     index: i64,
@@ -52697,6 +52697,7 @@ struct InheritedProperty {
     view: TypeView = TypeView { syntax: Span { start: 0, end: 0 }, owner: -1 },
     overloaded: bool = false,
     class_field: bool = false,
+    partial: bool = false,
 }
 
 fn report_interface_cycle(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, direct: bool) {
@@ -52802,7 +52803,19 @@ fn check_interface_heritage(checker: Checker&, source: const u8[:], path: const 
         var index = span.start;
         while index < end {
             let next = members[index].end;
-            let base = local_record_declaration(checker, source, Span { start: index, end: next }, current.declaration);
+            var operand = Span { start: index, end: next };
+            // Compare the projected properties of distinct bases. Keep the
+            // original heritage reference for branch identity and display.
+            if members[root.start].end < heritage_end && spells(source, members[index].token, "Partial") {
+                let inner = property_utility_operand(checker, source, operand, true);
+                if inner.start < inner.end && members[inner.start].end == inner.end &&
+                   members[inner.start].base_end == inner.end && !members[inner.start].keyof {
+                    operand = inner;
+                }
+            }
+            let partial = current.partial || operand.start != index;
+            let base = local_record_declaration(checker, source, operand, current.declaration);
+            if partial && (base < 0 || !checker.declarations[base].interface_type) { index = next; continue; }
             if base >= 0 && checker.declarations[base].class_declaration {
                 for slot in 2 {
                     if signatures[slot] >= 0 { continue; }
@@ -52826,8 +52839,8 @@ fn check_interface_heritage(checker: Checker&, source: const u8[:], path: const 
                 }
                 if !seen {
                     let branch = if current.branch < 0 { base } else { current.branch };
-                    let view = bind_type_view(checker, type_view_slice(current.view, index, next), base, comparison.bindings);
-                    let entry = IndexBase { declaration: base, branch: branch, reference: reference, view: view };
+                    let view = bind_type_view(checker, type_view_slice(current.view, operand.start, next), base, comparison.bindings);
+                    let entry = IndexBase { declaration: base, branch: branch, reference: reference, view: view, partial: partial };
                     var at = bases.len;
                     bases.push(entry);
                     // Finish one direct base's ancestors before moving to the next base.
@@ -52853,23 +52866,24 @@ fn check_interface_heritage(checker: Checker&, source: const u8[:], path: const 
                     name = source[item.token.start - item.arguments..close.end];
                 }
                 let previous = get(properties, name);
-                let property = InheritedProperty { index: index, branch: current.branch, reference: current.reference, view: current.view };
+                let property = InheritedProperty { index: index, branch: current.branch, reference: current.reference,
+                                                   view: current.view, partial: current.partial };
                 if previous == null {
                     insert(properties, name, property);
                 } else if previous.branch < 0 && current.branch < 0 {
                     insert(properties, name, InheritedProperty { index: index, branch: -1, view: current.view, overloaded: true });
                 } else if previous.branch >= 0 && previous.reference != current.reference {
                     compare_base_members(checker, source, path, owner, name, previous, property, comparison);
-                } else if previous.branch < 0 && current.branch >= 0 &&
+                } else if !current.partial && previous.branch < 0 && current.branch >= 0 &&
                           (!simple || checker.declarations[current.declaration].generic_count > 0) &&
                           !contains(reported, current.reference) &&
                           compare_base_members(checker, source, path, owner, name, previous, property, comparison) {
                     insert(reported, current.reference, true);
-                } else if previous.branch < 0 && compare &&
+                } else if !current.partial && previous.branch < 0 && compare &&
                           check_inherited_property(checker, source, path, owner, current.branch, previous, index, "", current.declaration) {
                     insert(reported, current.reference, true);
                 }
-            } else if item.kind == TypeSyntaxKind.IndexSignature {
+            } else if !current.partial && item.kind == TypeSyntaxKind.IndexSignature {
                 let keys = broad_index_keys(source, members, item.base_end - item.arguments, item.base_end);
                 for slot in 2 {
                     let mask = if slot == 0 { TYPE_NUMBER } else { TYPE_STRING };

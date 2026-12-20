@@ -19165,6 +19165,38 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"partial_heritage_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strict": strict, "exactOptionalPropertyTypes": exact,
+                }, "files": ["index.ts"]}),
+                "index.ts": "interface P { x: number }\n" + source + "\n",
+            },
+        )
+        for name, strict, exact, source in [
+            ("qualified", True, True, "namespace L { export interface P { x: number } export interface A extends Partial<P> {} } "
+             "namespace R { export interface B { x?: number | undefined } } interface A extends L.A, R.B {}"),
+            ("implicit", True, False, "interface A extends Partial<P> {} interface B { x?: number | undefined } interface C extends A, B {}"),
+            ("reverse", True, True, "interface A extends Partial<P> {} interface B { x?: number | undefined } interface C extends B, A {}"),
+            ("required", True, False, "interface B { x: number } interface C extends Partial<P>, B {}"),
+            ("optional", True, True, "interface B { x?: number } interface C extends Partial<P>, B {}"),
+            ("generic", True, True, "interface A<T> { x: T } interface B { x?: string } interface C extends Partial<A<number>>, B {}"),
+            ("nested", True, True, "interface A extends P {} interface B { x?: number | undefined } interface C extends Partial<A>, B {}"),
+            ("both", True, True, "interface Q { x: string } interface C extends Partial<P>, Partial<Q> {}"),
+            ("distinct", True, True, "interface B { y: number } interface C extends Partial<P>, B {}"),
+            ("direct", True, False, "interface A { x?: number } interface B { x?: number | undefined } interface C extends A, B {}"),
+            ("loose", False, False, "interface A { x?: number } interface B { x?: number | null } interface C extends A, B {}"),
+            ("nullable", True, False, "interface A { x?: number } interface B { x?: number | null } interface C extends A, B {}"),
+            ("literal", True, False, "interface A { x?: 1 } interface B { x?: 2 | undefined } interface C extends A, B {}"),
+            ("reordered", True, False, "interface A { x?: 1 | 2 } interface B { x?: 2 | 1 | undefined } interface C extends A, B {}"),
+            ("shadow", True, True, "export {}; type Partial<T> = { y: string }; interface A extends Partial<P> {} "
+             "interface B { x: number } interface C extends A, B {}"),
+            ("override", True, True, "interface A extends Partial<P> {} interface B { x?: number | undefined } interface C extends A, B { x: number }"),
+        ]
+    },
+    **{
         f"parameter_heritage_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
