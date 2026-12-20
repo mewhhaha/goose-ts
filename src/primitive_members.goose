@@ -1094,6 +1094,47 @@ fn primitive_enum_display(checker: Checker&, source: const u8[:], owner: i64, re
     return true;
 }
 
+// A record in a union cannot supply members for an unconstrained T.
+// In strict mode even Object's members require a non-nullish receiver.
+fn check_parameter_record_union(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                receiver: i64, token: Token, annotation: Span) {
+    let nodes = checker.type_members;
+    let next = nodes[annotation.start].end;
+    if next <= annotation.start || next >= annotation.end || nodes[next].intersection ||
+       nodes[next].end != annotation.end { return; }
+    let reversed = nodes[annotation.start].kind == TypeSyntaxKind.Object;
+    let object = if reversed { annotation.start } else { next };
+    let at = if reversed { next } else { annotation.start };
+    let record .= nodes[object];
+    if record.kind != TypeSyntaxKind.Object || record.keyof || record.base_end != record.end ||
+       nodes[at].end != at + 1 || !unrefined_object_receiver(checker, source, checker.declarations,
+                                                             checker.expressions, owner, receiver) { return; }
+    let parameter = assignment_type_parameter(checker, source, at, at + 1);
+    if parameter < 0 { return; }
+    let constraint = parameter_constraint(checker, parameter);
+    let name = object_member_name(source, token);
+    var unconstrained = constraint.start == constraint.end;
+    if !unconstrained {
+        if constraint.start + 1 != constraint.end { return; }
+        let bound .= nodes[constraint.start];
+        if bound.kind == TypeSyntaxKind.Name && !bound.keyof {
+            unconstrained = spells(source, bound.token, "any") || spells(source, bound.token, "unknown");
+            let scalar = primitive_type(source, bound.token);
+            if !unconstrained && !spells(source, bound.token, "object") &&
+               scalar != TYPE_STRING && scalar != TYPE_NUMBER && scalar != TYPE_BOOLEAN { return; }
+            if contains_sorted_name(primitive_members(scalar), name) { return; }
+        } else if bound.kind != TypeSyntaxKind.Object || bound.keyof { return; }
+    }
+    if object_prototype_property(name) && (!unconstrained || !checker.strict_null_checks) { return; }
+    var display = Diagnostics {};
+    let parameter_name = object_member_name(source, nodes[at].token);
+    display.text.append(parameter_name);
+    display.text.append(" | ");
+    if !append_jsx_object_annotation(checker, source, checker.declarations,
+                                     Span { start: object + 1, end: record.end }, display, 8) { return; }
+    report_missing_union_member(checker, source, path, token, display.text, parameter_name);
+}
+
 fn check_parameter_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           root: i64, token: Token, optional: bool) {
     let expressions = checker.expressions;
@@ -1140,7 +1181,12 @@ fn check_parameter_member(checker: Checker&, source: const u8[:], path: const u8
     let annotation = Span { start: first, end: last };
     let nullable = checker.type_members[first].end < last;
     let selected = if nullable { nonnull_union_constituent(checker, source, annotation) } else { annotation };
-    if selected.start + 1 != selected.end { return; }
+    if selected.start + 1 != selected.end {
+        if nullable && !optional && !asserted && origin == receiver && expressions[origin].kind == ExpressionKind.Leaf {
+            check_parameter_record_union(checker, source, path, owner, receiver, token, annotation);
+        }
+        return;
+    }
     let parameter = assignment_type_parameter(checker, source, selected.start, selected.end);
     if parameter < 0 { return; }
     let constraint = Span { start: parameter + 1, end: checker.type_members[parameter].base_end };

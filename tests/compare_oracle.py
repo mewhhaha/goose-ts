@@ -12894,6 +12894,28 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"union_parameter_object_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),
+                "main.ts": f"function f<{param}>(x:{union}) {body}\n",
+            },
+        )
+        for name, param, union, body, strict in [
+            ("guard", "T", "T|{data:T}", ":x is {data:T} {return x.hasOwnProperty('data');}", True),
+            ("negative", "T", "T|{data:T}", ":x is T {return !x.hasOwnProperty('data');}", True),
+            ("reverse", "T", "{data:T}|T", "{return x.hasOwnProperty('data');}", True),
+            ("unknown", "U extends unknown", "U|{item:U}", "{return x.toString();}", True),
+            ("any", "T extends any", "T|{data:T}", "{return x.valueOf();}", True),
+            ("item", "T", "{data:T}|T", "{return x.data;}", True),
+            ("missing", "T", "T|{data:T}", "{return x.bad;}", True),
+            ("empty", "T extends {}", "T|{data:T}", "{return x.toString();}", True),
+            ("object", "T extends object", "T|{data:T}", "{return x.hasOwnProperty('data');}", True),
+            ("optional", "T", "T|{data:T}", "{return x?.hasOwnProperty('data');}", True),
+            ("nonnull", "T", "T|{data:T}", "{if(x!=null)return x.hasOwnProperty('data');return false;}", True),
+            ("loose", "T", "T|{data:T}", "{return x.hasOwnProperty('data');}", False),
+        ]
+    },
+    **{
         f"unassigned_array_union_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
