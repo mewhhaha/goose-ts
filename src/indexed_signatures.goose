@@ -58,28 +58,86 @@ fn indexed_key_pair(checker: Checker&, source: const u8[:], generic: Span) -> bo
            spells(source, nodes[constraint.start].token, source[name.start..name.end]);
 }
 
-// A structural constraint on T does not close its key set. Comparing
-// T[keyof T] to a concrete type considers every property key domain.
-fn check_indexed_constraint(checker: Checker&, source: const u8[:], path: const u8[:], start: i64,
-                             target: i64, offset: i64) -> bool {
+fn indexed_key_parameter(checker: Checker&, source: const u8[:], start: i64) -> i64 {
     let nodes = checker.type_members;
     let root .= nodes[start];
     let key .= nodes[start + 2];
     if root.kind != TypeSyntaxKind.Name || root.keyof || root.base_end != start + 1 || root.end != start + 3 ||
-       nodes[start+1].kind != TypeSyntaxKind.IndexSuffix || key.kind != TypeSyntaxKind.Name ||
-       !signature_atom(checker, Span { start: target, end: target + 1 }) { return false; }
+       nodes[start+1].kind != TypeSyntaxKind.IndexSuffix || key.kind != TypeSyntaxKind.Name { return -1; }
     let name = object_member_name(source, root.token);
     let parameter = index_parameter_binding(checker, source, name);
-    if parameter < 0 { return false; }
+    if parameter < 0 { return -1; }
     if key.keyof {
-        if !spells(source, key.token, name) { return false; }
+        if !spells(source, key.token, name) { return -1; }
     } else {
         let index = index_parameter_binding(checker, source, object_member_name(source, key.token));
-        if index < 0 { return false; }
+        if index < 0 { return -1; }
         let keys = parameter_constraint(checker, index);
         if keys.start + 1 != keys.end || nodes[keys.start].kind != TypeSyntaxKind.Name ||
-           !nodes[keys.start].keyof || !spells(source, nodes[keys.start].token, name) { return false; }
+           !nodes[keys.start].keyof || !spells(source, nodes[keys.start].token, name) { return -1; }
     }
+    return parameter;
+}
+
+// Satisfying the index signature's constraint is insufficient for a write.
+// The selected property can have a narrower type in a particular instance.
+fn check_indexed_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, start: i64,
+                        value: i64, actual: u8, offset: i64) -> bool {
+    let parameter = indexed_key_parameter(checker, source, start);
+    if parameter < 0 || checker.expressions[value].kind != ExpressionKind.Leaf { return false; }
+    if actual == TYPE_UNKNOWN {
+        if !unknown_input(checker, source, owner, value) { return false; }
+    } else if actual != TYPE_STRING && actual != TYPE_NUMBER && actual != TYPE_BOOLEAN &&
+              !(checker.strict_null_checks && (actual == TYPE_UNDEFINED || actual == TYPE_NULL)) { return false; }
+    let nodes = checker.type_members;
+    let bound = parameter_constraint(checker, parameter);
+    var constraint = TYPE_UNKNOWN;
+    if bound.start < bound.end {
+        let at = bound.start;
+        let head .= nodes[at];
+        if head.keyof || head.end != bound.end || head.base_end != bound.end { return false; }
+        if at + 3 == bound.end && builtin_record(checker, source, head) &&
+           spells(source, nodes[at+1].token, "string") && !nodes[at+1].keyof && !nodes[at+2].keyof {
+            constraint = primitive_type(source, nodes[at+2].token);
+            if constraint == TYPE_UNKNOWN { return false; }
+        } else if head.kind == TypeSyntaxKind.Object {
+            var field = at + 1;
+            while field < bound.end {
+                let part .= nodes[field];
+                if part.end <= field || part.end > bound.end { return false; }
+                if part.kind == TypeSyntaxKind.IndexSignature {
+                    if part.arguments != 1 || part.invalid_index_parameter || part.base_end + 1 != part.end ||
+                       broad_index_keys(source, nodes, field + 1, part.base_end) != TYPE_STRING ||
+                       !signature_atom(checker, Span { start: part.base_end, end: part.end }) { return false; }
+                    constraint = primitive_type(source, nodes[part.base_end].token);
+                    if constraint == TYPE_UNKNOWN { return false; }
+                } else if part.kind != TypeSyntaxKind.ObjectProperty { return false; }
+                field = part.end;
+            }
+        } else if head.kind != TypeSyntaxKind.Name || (!spells(source, head.token, "object") &&
+                  !spells(source, head.token, "unknown") && primitive_type(source, head.token) == TYPE_UNKNOWN) { return false; }
+    }
+    var target = Diagnostics {};
+    append_token(source, nodes[start].token, target.text);
+    target.text.append(if nodes[start+2].keyof { "[keyof " } else { "[" });
+    append_token(source, nodes[start+2].token, target.text);
+    target.text.push(']');
+    let supplied = primitive_name(actual);
+    report_assignment_difference(checker, source, path, offset, supplied, target.text, false);
+    append_parameter_mismatch(checker.diagnostics, supplied, target.text,
+                              if constraint != TYPE_UNKNOWN && constraint == actual { supplied } else { "" });
+    return true;
+}
+
+// A structural constraint on T does not close its key set. Comparing
+// T[keyof T] to a concrete type considers every property key domain.
+fn check_indexed_constraint(checker: Checker&, source: const u8[:], path: const u8[:], start: i64,
+                             target: i64, offset: i64) -> bool {
+    let parameter = indexed_key_parameter(checker, source, start);
+    if parameter < 0 || !signature_atom(checker, Span { start: target, end: target + 1 }) { return false; }
+    let nodes = checker.type_members;
+    let name = object_member_name(source, nodes[start].token);
+    let key .= nodes[start + 2];
     let expected = object_member_name(source, nodes[target].token);
     if expected != "object" && expected != "string" && expected != "number" && expected != "boolean" { return false; }
     let constraint = parameter_constraint(checker, parameter);

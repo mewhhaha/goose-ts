@@ -10658,6 +10658,33 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"indexed_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": f"function f<T extends {bound},P extends keyof T>(x:T[P],y:{arg}){{\n{body}\n}}\n",
+            },
+        )
+        for name, bound, arg, body in [
+            ("object", "object", "string", "x=y;"),
+            ("empty", "{}", "number", "x=y;"),
+            ("primitive", "number", "boolean", "x=y;"),
+            ("null", "null", "string", "x=y;"),
+            ("undefined", "undefined", "string", "x=y;"),
+            ("void", "void", "string", "x=y;"),
+            ("never", "never", "string", "x=y;"),
+            ("field", "{a:number}", "number", "x=y;"),
+            ("index", "{[n:string]:number}", "number", "x=y;"),
+            ("index_error", "{[n:string]:number}", "string", "x=y;"),
+            ("record", "Record<string,string>", "string", "let z:T[P]=y;"),
+            ("literal", "object", "boolean", "x=true;"),
+            ("direct", "object", "number", "let z:T[keyof T]=y;"),
+            ("unknown", "object", "unknown", "x=y;"),
+            ("any", "object", "any", "x=y;"),
+            ("bottom", "object", "never", "x=y;"),
+            ("same", "object", "T[P]", "x=y;"),
+        ]
+    },
+    **{
         f"indexed_constraint_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

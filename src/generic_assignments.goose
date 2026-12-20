@@ -14322,6 +14322,8 @@ fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: cons
         index_parameter_binding(checker, source, source[node.token.start..node.token.end])
     } else { assignment_type_parameter(checker, source, first, last) };
     let index = if value < 0 { -1 } else { ungroup(checker.expressions, value) };
+    if !argument && !element && index >= 0 && owner >= 0 && last == first + 3 &&
+       check_indexed_target(checker, source, path, owner, first, index, actual, offset) { return true; }
     if !argument && !element && index >= 0 && last == first + 2 && node.kind == TypeSyntaxKind.Name &&
        check_parameter_pair(checker, source, path, owner, first, index, actual, offset) { return true; }
     if !argument && !element && index >= 0 && checker.strict_null_checks && last == first + 1 &&
