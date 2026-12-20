@@ -41607,7 +41607,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         if !asserted && callback.returns.start < callback.returns.end && array_context.mapped_element == TYPE_UNKNOWN &&
            array_context.typed_from_result == TYPE_UNKNOWN {
             check_contextual_arrow(checker, source, path, owner, index, context, callback,
-                                   contextual_types, arity, return_types);
+                                   contextual_types, arity, return_types, property_offset);
         }
         if (array_context.static_callback == StaticCallback.ObjectGroup || array_context.group_key != TYPE_UNKNOWN) &&
            array_context.parameters > 0 && !array_context.invalid_group_input &&

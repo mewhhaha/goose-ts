@@ -10658,6 +10658,37 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"object_callback_any_position_{case}_{form}_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "const dest:{run" + optional + "(p:any):number}={run:" + arrow + body + "};",
+            },
+        )
+        for case, body in [("block", "{return undefined;}"), ("short", "undefined"), ("other", "null")]
+        for form, arrow in [("inferred", "(s)=>"), ("explicit", "(s:any)=>")]
+        for kind, optional in [("optional", "?"), ("required", "")]
+    },
+    **{
+        f"object_callback_any_{case}_{strict}_{form}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),
+                "main.ts": "type RecordType={required:number; run?(p:" + param + "):" + result + "};\n"
+                           + prefix + "{run:(value)=>{return " + body + ";}};",
+            },
+        )
+        for case, param, result, body in [
+            ("null", "any", "any", "null"),
+            ("undefined", "string", "any", "undefined"),
+            ("identity", "any", "number", "value"),
+            ("literal", "any", "any", "42"),
+            ("boolean", "any", "unknown", "true"),
+            ("void", "any", "void", '"hello"'),
+            ("bad_return", "any", "number", '"bad"'),
+        ]
+        for strict in (False, True)
+        for form, prefix in [("assign", "let dest:RecordType;dest="), ("init", "const dest:RecordType=")]
+    },
+    **{
         f"object_callback_missing_{case}_{form}_{key}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

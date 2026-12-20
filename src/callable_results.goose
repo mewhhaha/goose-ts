@@ -2433,7 +2433,7 @@ fn callback_arity_scope(checker: Checker&, source: const u8[:], generic: Span,
 // expression. Explicitly typed callbacks compare signatures at the assignment.
 fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           index: i64, target: Span, expected: CallableAnnotation, context: const ContextualTypeArguments&,
-                          arity: bool, inferred: u8) {
+                          arity: bool, inferred: u8, property_offset: i64 = -1) {
     if expected.generic_count != 0 || expected.returns.start >= expected.returns.end { return; }
     let nodes = checker.type_members;
     let expressions = checker.expressions;
@@ -2481,8 +2481,9 @@ fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8
                 if !item.rest && item.left + 1 != item.alternate { return; }
                 let supplied = annotation_member_type(source, nodes[item.left].token);
                 let required = annotation_member_type(source, nodes[at + 1].token);
-                if supplied == TYPE_UNKNOWN || required == TYPE_UNKNOWN { return; }
-                if conflict.text.len == 0 {
+                if supplied == TYPE_UNKNOWN || required == TYPE_UNKNOWN {
+                    if !spells(source, nodes[item.left].token, "any") || !spells(source, nodes[at + 1].token, "any") { return; }
+                } else if conflict.text.len == 0 {
                     signature_atom_difference(checker, source, at + 1, item.left, formal.optional, item.optional,
                                               true, conflict, false, item.token, formal.token);
                 }
@@ -2539,7 +2540,18 @@ fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8
                        else { value.right };
         }
     }
-    if !logical && !arity && !variable_parameters && !typed_parameters && conflict.text.len == 0 &&
+    // An optional property context includes undefined. Compare the whole
+    // signature even for a concise arrow with an inferred parameter.
+    let property = property_offset >= 0 && !argument && !arity && mismatch && conflict.text.len == 0 &&
+                   !variable_parameters && count == 1 && expected.parameters.start + 2 == expected.parameters.end &&
+                   !arrow.async_function && arrow.type_start == arrow.type_end;
+    let optional = property && checker.strict_null_checks && !checker.exact_optional_property_types && target.start > 0 &&
+                   nodes[target.start - 1].kind == TypeSyntaxKind.ObjectProperty && nodes[target.start - 1].optional;
+    if property {
+        selected = index;
+        offset = if optional && actual == TYPE_UNDEFINED { expression_start(expressions, index) } else { property_offset };
+    }
+    if !optional && !logical && !arity && !variable_parameters && !typed_parameters && conflict.text.len == 0 &&
        arrow.body < 0 && arrow.type_start == arrow.type_end {
         report_assignment_difference(checker, source, path, expression_start(expressions, arrow.left),
                                      returned.text, primitive_name(result), false);

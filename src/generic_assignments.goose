@@ -198,18 +198,30 @@ fn append_record_callback(checker: Checker&, source: const u8[:], item: i64, con
     if signature.generic_count != 0 || first >= signature.parameters.end || nodes[first].end != signature.parameters.end ||
        nodes[first].optional || nodes[first].rest || first + 2 != signature.parameters.end ||
        signature.returns.start + 1 != signature.returns.end { return false; }
-    let input = primitive_type(source, nodes[first + 1].token);
-    let output = primitive_type(source, nodes[signature.returns.start].token);
-    if (input & (TYPE_STRING | TYPE_NUMBER | TYPE_BOOLEAN)) == 0 || output == TYPE_UNKNOWN ||
+    let input_name = nodes[first + 1].token;
+    let output_name = nodes[signature.returns.start].token;
+    let input = primitive_type(source, input_name);
+    let output = primitive_type(source, output_name);
+    let any_input = spells(source, input_name, "any");
+    if (!any_input && (input & (TYPE_STRING | TYPE_NUMBER | TYPE_BOOLEAN)) == 0) ||
+       (output == TYPE_UNKNOWN && !spells(source, output_name, "any") && !spells(source, output_name, "unknown")) ||
        (param.left < param.alternate && (param.left + 1 != param.alternate ||
-           primitive_type(source, nodes[param.left].token) != input)) { return false; }
+           !spells(source, nodes[param.left].token, object_member_name(source, input_name)))) { return false; }
     let body .= expressions[ungroup(expressions, returned)];
     let name = object_member_name(source, param.token);
     var actual = TYPE_UNKNOWN;
     if body.kind == ExpressionKind.Leaf {
-        actual = if spells(source, body.token, name) { input } else { literal_type(source, body.token) };
-        if actual == TYPE_UNKNOWN { return false; }
-    } else if body.kind == ExpressionKind.Property {
+        if spells(source, body.token, name) { actual = input; }
+        else if checker.type_owner >= 0 && undefined_guard(checker, source, checker.declarations[checker.type_owner],
+                                                           expressions, ungroup(expressions, returned)) {
+            actual = TYPE_UNDEFINED;
+        } else {
+            actual = literal_type(source, body.token);
+            if actual == TYPE_UNKNOWN { return false; }
+        }
+        // A non-strict nullish return widens to any in the source signature.
+        if !checker.strict_null_checks && (actual & TYPE_NULLISH) != 0 { actual = TYPE_UNKNOWN; }
+    } else if body.kind == ExpressionKind.Property && !any_input {
         let receiver .= expressions[ungroup(expressions, body.left)];
         let key = object_member_name(source, body.token);
         let wrapper = if input == TYPE_STRING { "String" } else if input == TYPE_NUMBER { "Number" } else { "Boolean" };
@@ -219,11 +231,11 @@ fn append_record_callback(checker: Checker&, source: const u8[:], item: i64, con
         // An unresolved property is already diagnosed in the body and
         // supplies the error type (displayed as any) for the return.
     } else { return false; }
-    if actual != TYPE_UNKNOWN && actual != output && output != TYPE_VOID { return false; }
+    if actual != TYPE_UNKNOWN && output != TYPE_UNKNOWN && actual != output && output != TYPE_VOID { return false; }
     display.text.push('(');
     append_token(source, param.token, display.text);
     display.text.append(": ");
-    append_type(display, input);
+    append_token(source, input_name, display.text);
     display.text.append(") => ");
     if actual == TYPE_UNKNOWN { display.text.append("any"); }
     else { append_type(display, actual); }
