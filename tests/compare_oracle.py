@@ -10658,6 +10658,28 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"generator_iterable_result_{kind}_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":' + strict + '},"files":["main.ts"]}',
+                "main.ts": (
+                    'class Foo {x=1} class Bar extends Foo {y=""} class Baz {z=1}\n'
+                    'var g:()=>Iterable<' + target + '>=function*(){' + body + '};'
+                ),
+            },
+        )
+        for kind, strict, target in [
+            ("strict", "true", "Foo"), ("loose", "false", "Foo"), ("nullable", "true", "Foo|undefined"),
+        ]
+        for name, body in [
+            ("bare", "yield;"), ("subclass", "yield new Bar;"), ("unrelated", "yield new Baz;"),
+            ("return", "yield new Baz;return 1;"),
+            ("union", "yield;yield new Bar;yield new Baz;"), ("mixed", "yield new Bar;yield new Baz;"),
+            ("delegated", "yield;yield *[new Bar];yield *[new Baz];"),
+            ("duplicate", "yield;yield new Baz;yield new Baz;"),
+            ("reduced", "yield new Foo;yield new Bar;yield;"),
+        ]
+    },
+    **{
         f"object_rest_assignment_shape_{source_kind}_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","noImplicitAny":true},"files":["main.ts"]}',

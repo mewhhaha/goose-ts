@@ -1025,12 +1025,13 @@ fn append_iterator_yield_difference(message: Diagnostics&, element: u8, expected
 }
 
 fn append_iterator_result_difference(message: Diagnostics&, element: const u8[:], expected: const u8[:],
-                                      returned: const u8[:], result: const u8[:], returning: bool) {
+                                      returned: const u8[:], result: const u8[:], returning: bool,
+                                      nested: bool = false, describe_element: bool = true) {
     let variant = if returning { "IteratorReturnResult<" } else { "IteratorYieldResult<" };
     let from = if returning { returned } else { element };
     let to = if returning { result } else { expected };
     for level in 3 {
-        if returning { message.text.append("  "); }
+        if returning || nested { message.text.append("  "); }
         message.text.append("    ");
         for i in level { message.text.append("  "); }
         message.text.append("Type '");
@@ -1049,12 +1050,151 @@ fn append_iterator_result_difference(message: Diagnostics&, element: const u8[:]
         }
         message.text.append(">'.\n");
     }
-    if returning { message.text.append("  "); }
+    if !describe_element { return; }
+    if returning || nested { message.text.append("  "); }
     message.text.append("          Type '");
     message.text.append(from);
     message.text.append("' is not assignable to type '");
     message.text.append(to);
     message.text.append("'.\n");
+}
+
+// A contextually typed generator still infers its own yield union. A bare
+// yield adds undefined, and delegating to an array contributes its element
+// type and an unknown next input.
+fn check_iterable_generator(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            signature: CallableAnnotation, arrow: const Expression&, offset: i64) -> bool {
+    if arrow.async_function || arrow.body < 0 || arrow.right >= 0 || arrow.type_start < arrow.type_end ||
+       arrow.generic_start < arrow.generic_end || signature.generic_count != 0 ||
+       signature.parameters.start != signature.parameters.end || signature.returns.start >= signature.returns.end ||
+       checker.type_members[signature.returns.start].arguments != 1 ||
+       !spells(source, checker.type_members[signature.returns.start].token, "Iterable") { return false; }
+    let target = generator_channels(checker, source, signature.returns).yielded;
+    let optional = target.start + 2 == target.end && !checker.type_members[target.start + 1].intersection &&
+                   spells(source, checker.type_members[target.start + 1].token, "undefined");
+    let base = Span { start: target.start, end: if optional { target.end - 1 } else { target.end } };
+    if !signature_atom(checker, base) { return false; }
+    let required, _ = class_annotation_origin(checker, source, base.start, base.end);
+    let first = checker.declaration_base;
+    let end = first + checker.declarations.len;
+    if required < first || required >= end || !checker.all_declarations[required].class_declaration ||
+       checker.all_declarations[required].generic_count != 0 { return false; }
+    let expressions = checker.expressions;
+    let body .= checker.statements[arrow.body];
+    if body.kind != StatementKind.Block { return false; }
+    var delegated = false;
+    var bare = false;
+    var returned = TYPE_VOID;
+    var classes: i64[>..<] = [];
+    var next = body.child;
+    while next >= 0 {
+        let statement .= checker.statements[next];
+        next = statement.next;
+        if statement.kind == StatementKind.Return && next < 0 && statement.expression >= 0 {
+            let result .= expressions[ungroup(expressions, statement.expression)];
+            if result.kind != ExpressionKind.Leaf { return false; }
+            returned = literal_type(source, result.token);
+            if returned == TYPE_UNKNOWN || (returned & TYPE_NULLISH) != 0 { return false; }
+            break;
+        }
+        if statement.kind != StatementKind.Expression || statement.expression < 0 { return false; }
+        let item .= expressions[statement.expression];
+        if item.kind != ExpressionKind.Yield { return false; }
+        if item.left < 0 { bare = checker.strict_null_checks; continue; }
+        var index = ungroup(expressions, item.left);
+        if item.delegated_yield {
+            let array .= expressions[index];
+            if array.kind != ExpressionKind.Array || array.left < 0 || expressions[array.left].right >= 0 ||
+               expressions[array.left].left < 0 || spells(source, expressions[array.left].token, "...") { return false; }
+            index = ungroup(expressions, expressions[array.left].left);
+            delegated = true;
+        }
+        let value .= expressions[index];
+        var binding = -1;
+        if value.kind == ExpressionKind.Call && value.construct && value.type_arguments == 0 {
+            binding = module_value_reference(checker, source, expressions, owner, value.left);
+        } else if value.kind == ExpressionKind.Leaf {
+            let site = module_value_reference(checker, source, expressions, owner, index);
+            if site < 0 { return false; }
+            let declaration .= checker.declarations[site];
+            if declaration.function_declaration || declaration.type_start + 1 != declaration.type_end ||
+               checker.type_members[declaration.type_start].kind != TypeSyntaxKind.Name { return false; }
+            let key = checker.type_members[declaration.type_start].token;
+            binding = type_view_target(checker, source, site, object_member_name(source, key));
+        }
+        if binding < 0 || !checker.declarations[binding].class_declaration ||
+           checker.declarations[binding].generic_count != 0 { return false; }
+        let origin = first + binding;
+        // Keep a stable order and eliminate duplicate constituents.
+        var at = 0;
+        while at < classes.len && classes[at] < origin { at += 1; }
+        if at < classes.len && classes[at] == origin { continue; }
+        classes.push(origin);
+        var move = classes.len - 1;
+        while move > at { classes[move] = classes[move - 1]; move -= 1; }
+        classes[at] = origin;
+    }
+    var yielded = Diagnostics {};
+    var incompatible = -1;
+    let undefined_error = bare && !optional;
+    var count = 0;
+    for origin in classes {
+        var absorbed = false;
+        for other in classes {
+            if other != origin && instance_assignable(checker, source, origin, other) &&
+               !instance_assignable(checker, source, other, origin) { absorbed = true; break; }
+        }
+        if absorbed { continue; }
+        if count > 0 { yielded.text.append(" | "); }
+        append_token(source, checker.all_declarations[origin].name, yielded.text);
+        count += 1;
+        if !undefined_error && incompatible < 0 && !instance_assignable(checker, source, origin, required) { incompatible = origin; }
+    }
+    if bare {
+        if count > 0 { yielded.text.append(" | "); }
+        yielded.text.append("undefined");
+        count += 1;
+    }
+    let difference = compare_class_fields(checker, source, incompatible, required);
+    if !undefined_error && difference.count == 0 { return false; }
+    let wanted = class_display_name(checker, required);
+    var element = Diagnostics {};
+    element.text.append(wanted);
+    if optional && checker.strict_null_checks { element.text.append(" | undefined"); }
+    let prefix = "() => ";
+    var actual = Diagnostics {};
+    actual.text.append(prefix);
+    actual.text.append("Generator<");
+    actual.text.append(yielded.text);
+    actual.text.append(", ");
+    append_type(actual, returned);
+    actual.text.append(if delegated { ", unknown>" } else { ", any>" });
+    var expected = Diagnostics {};
+    expected.text.append(prefix);
+    expected.text.append("Iterable<");
+    expected.text.append(element.text);
+    expected.text.push('>');
+    report_assignment_difference(checker, source, path, offset, actual.text, expected.text, false);
+    let message = checker.diagnostics;
+    message.text.append("  Type '");
+    message.text.append(actual.text[prefix.len..]);
+    message.text.append("' is not assignable to type '");
+    message.text.append(expected.text[prefix.len..]);
+    message.text.append("'.\n    The types returned by '[Symbol.iterator]().next(...)' are incompatible between these types.\n");
+    append_iterator_result_difference(message, yielded.text, element.text, primitive_name(returned), "any",
+                                      false, true, undefined_error || count > 1);
+    if count > 1 { message.text.append("  "); }
+    if undefined_error && count > 1 {
+        message.text.append("            Type 'undefined' is not assignable to type '");
+        message.text.append(wanted);
+        message.text.append("'.\n");
+    } else if !undefined_error {
+        message.text.append("          ");
+        let shown = if difference.count > 5 { 4 } else { difference.count };
+        report_missing_required_properties(message, "", checker.position, class_display_name(checker, incompatible),
+                                           wanted, source, difference.missing[..shown], difference.count - shown, true);
+    }
+    return true;
 }
 
 // A generator callback returns an iterator. Its final return value must
@@ -4971,6 +5111,8 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
                 return check_returned_callback_argument(checker, source, path, owner, value, expected, offset);
             }
             else if !argument && expression.kind == ExpressionKind.Arrow && checker.type_members[target.start].kind == TypeSyntaxKind.Function {
+                if expression.generator && owner >= 0 && check_iterable_generator(checker, source, path, owner, expected,
+                                                                                expression, offset) { return true; }
                 return check_callable_parameter_write(checker, source, path, owner, expected, value, offset);
             }
             else {
