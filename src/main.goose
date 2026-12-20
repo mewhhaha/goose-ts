@@ -19408,6 +19408,8 @@ fn check_enum_initializer_type(checker: Checker&, source: const u8[:], path: con
         report_assignment_difference(checker, source, path, name.start, value.text, wanted.text, false);
         return true;
     }
+    let direct_write = assignment >= 0 && index == ungroup(expressions, initializer);
+    var parameter = -1;
     var incompatible = -1;
     if object_definition != null {
         if target == null && (annotation.start + 1 != annotation.end ||
@@ -19444,8 +19446,16 @@ fn check_enum_initializer_type(checker: Checker&, source: const u8[:], path: con
         return false;
     } else if supplied_type == TYPE_UNKNOWN && expression.kind == ExpressionKind.Leaf &&
               expression.token.kind == TokenKind.Identifier && literal_type(source, expression.token) == TYPE_UNKNOWN {
-        let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
-        if start + 1 != end || !spells(source, checker.type_members[start].token, "unknown") { return false; }
+        // Preserve an unconstrained parameter's identity. A bounded
+        // parameter may already be assignable to this enum.
+        if direct_write { parameter = operand_type_parameter(checker, source, owner, index); }
+        if parameter >= 0 {
+            let bound, _, known = assignment_constraint(checker, source, parameter, -1);
+            if !known || (bound.len > 0 && bound != "unknown") { return false; }
+        } else {
+            let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+            if start + 1 != end || !spells(source, checker.type_members[start].token, "unknown") { return false; }
+        }
     }
     var supplied = Diagnostics {};
     var detail = Diagnostics {};
@@ -19556,8 +19566,19 @@ fn check_enum_initializer_type(checker: Checker&, source: const u8[:], path: con
                 if !append_escaped_export_name(object_member_name(source, token), decoded) { return false; }
                 json::format_string(supplied.text, decoded);
             } else { append_token(source, token, supplied.text); }
+        } else if direct_write && expression.kind == ExpressionKind.Object {
+            if !append_closed_index_object(checker, source, expressions, index, false, supplied, 8, owner) { return false; }
+        } else if direct_write && expression.kind == ExpressionKind.Array && expression.left < 0 {
+            supplied.text.append(if checker.strict_null_checks { "never[]" } else { "undefined[]" });
+        } else if direct_write && expression.kind == ExpressionKind.TypeAssertion && supplied_type == TYPE_VOID {
+            supplied.text.append("void");
+        } else if direct_write && expression.kind == ExpressionKind.Unary && spells(source, token, "void") {
+            if !checker.strict_null_checks { return false; }
+            supplied.text.append("undefined");
         } else if target != null && expression.kind == ExpressionKind.Leaf && token.kind == TokenKind.Identifier {
-            if supplied_type == TYPE_UNKNOWN {
+            if parameter >= 0 {
+                append_token(source, checker.type_members[parameter].token, supplied.text);
+            } else if supplied_type == TYPE_UNKNOWN {
                 supplied.text.append("unknown");
             } else if supplied_type == TYPE_BOOLEAN {
                 let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, index);

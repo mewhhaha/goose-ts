@@ -12894,6 +12894,36 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"enum_destination_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),
+                "main.ts": f"enum E {{ {members} }} var e: E;\n"
+                           "function f<T, U extends unknown, N extends number, V extends E>"
+                           f"(x: T, u: U, n: N, v: V, a: any) {{ e = {value}; }}\n",
+            },
+        )
+        for name, members, value, strict in [
+            ("object", "A, B", "{}", True),
+            ("fields", "A, B", "{ a: 1 }", True),
+            ("string_enum", "A = 'a', B = 'b'", "{}", True),
+            ("array", "A, B", "[]", True),
+            ("array_loose", "A, B", "[]", False),
+            ("void", "A, B", "<void>null", True),
+            ("void_string", "A = 'a'", "null as void", True),
+            ("void_loose", "A, B", "undefined as void", False),
+            ("undefined", "A, B", "void 0", True),
+            ("undefined_loose", "A, B", "void 0", False),
+            ("parameter", "A, B", "x", True),
+            ("parameter_mixed", "A = 'a', B = 1", "x", True),
+            ("unknown_bound", "A, B", "u", True),
+            ("enum_bound", "A, B", "v", True),
+            ("number_bound", "A, B", "n", True),
+            ("any", "A, B", "a", True),
+            ("cast", "A, B", "x as unknown as E", True),
+            ("member", "A, B", "E.A", True),
+        ]
+    },
+    **{
         f"fluent_class_receiver_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
