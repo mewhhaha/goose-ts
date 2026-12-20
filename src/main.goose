@@ -30336,6 +30336,19 @@ fn check_class_index_member(checker: Checker&, source: const u8[:], path: const 
             checker.failed = true;
             continue;
         }
+        if expected == TYPE_UNKNOWN && signature >= 0 && inherited_at < 0 && !field.static_member &&
+           field.accessor == 0 && field.computed_key < 0 && start_type < end_type && !scan_spells(source, end, "?") {
+            var display = Diagnostics {};
+            if parameter_index_mismatch(checker, source, origin - checker.declaration_base, signature,
+                                        Span { start: start_type, end: end_type }, display) {
+                let token = checker.type_members[checker.type_members[signature].base_end].token;
+                seek_diagnostic(checker, source, offset);
+                report_incompatible_index_property(checker.diagnostics, path, checker.position, source[field.name.start..end],
+                                                   key_name, actual, expected, display.text, source[token.start..token.end]);
+                checker.failed = true;
+                continue;
+            }
+        }
         if optional && actual != TYPE_UNKNOWN { actual |= TYPE_UNDEFINED; }
         if signature >= 0 && ((actual == TYPE_UNKNOWN) != (expected == TYPE_UNKNOWN)) {
             check_structured_index(checker, source, path, offset, source[field.name.start..end], key_name,

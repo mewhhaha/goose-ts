@@ -1830,7 +1830,8 @@ struct OverrideType {
     parameter: i64 = -1,
 }
 
-fn override_type(checker: Checker&, source: const u8[:], owner: i64, span: Span) -> OverrideType {
+fn override_type(checker: Checker&, source: const u8[:], owner: i64, span: Span,
+                 parameter_target: bool = false) -> OverrideType {
     if span.start >= span.end { return OverrideType {}; }
     let node .= checker.type_members[span.start];
     if node.kind == TypeSyntaxKind.Object && span.start + 1 == span.end { return OverrideType { name: "{}" }; }
@@ -1842,7 +1843,8 @@ fn override_type(checker: Checker&, source: const u8[:], owner: i64, span: Span)
     let class .= checker.declarations[owner];
     let parameter = find_type_parameter(checker.type_members, source, name, class.generic_start, class.generic_end);
     if parameter >= 0 { return OverrideType { name: name, parameter: parameter }; }
-    if name == "object" || (boxed_primitive(name).len > 0 && unshadowed_standard_type(checker, source, node.token)) {
+    let builtin = parameter_target && (name == "Date" || name == "RegExp");
+    if name == "object" || ((builtin || boxed_primitive(name).len > 0) && unshadowed_standard_type(checker, source, node.token)) {
         return OverrideType { name: name };
     }
     return OverrideType {};
@@ -2149,6 +2151,66 @@ fn check_record_override(checker: Checker&, source: const u8[:], path: const u8[
     return true;
 }
 
+// A field must be assignable to the index or inherited parameter itself.
+// Its terminal constraint determines the explanation for a failed assignment.
+fn parameter_field_mismatch(checker: Checker&, source: const u8[:], owner: i64, actual: OverrideType,
+                            target: i64, constraint: Diagnostics&) -> bool {
+    if actual.types == TYPE_NEVER || (actual.types == TYPE_UNKNOWN && actual.name.len == 0) { return false; }
+    if actual.parameter >= 0 {
+        // U extends T (possibly transitively) proves assignability. Sharing
+        // a bound only explains the error: T and U can be different subtypes.
+        let from, reaches, known_from = assignment_constraint(checker, source, actual.parameter, target);
+        if reaches || from == "never" { return false; }
+        let to, _, known_to = assignment_constraint(checker, source, target, -1);
+        if known_from && known_to {
+            let supported = "Date RegExp bigint boolean never number object string symbol unknown";
+            if (from.len > 0 && !contains_sorted_name(supported, from)) ||
+               (to.len > 0 && !contains_sorted_name(supported, to)) { return false; }
+            if to == from || to == "unknown" { constraint.text.append(to); }
+        } else {
+            let supplied = override_type(checker, source, owner, parameter_constraint(checker, actual.parameter));
+            let required = override_type(checker, source, owner, parameter_constraint(checker, target));
+            if supplied.types == TYPE_UNKNOWN || required.types == TYPE_UNKNOWN || supplied.types == TYPE_NEVER { return false; }
+            if override_accepts(checker, supplied, required) { append_override_type(constraint, required); }
+        }
+        return true;
+    }
+    var parameter = target;
+    for _ in 24 {
+        let bound = parameter_constraint(checker, parameter);
+        if bound.start >= bound.end { return true; }
+        let value = override_type(checker, source, owner, bound, true);
+        if value.parameter >= 0 {
+            parameter = value.parameter;
+            continue;
+        }
+        if !append_override_type(constraint, value) { return false; }
+        if !override_accepts(checker, actual, value) { constraint.text.clear(); }
+        return true;
+    }
+    return false;
+}
+
+fn parameter_index_mismatch(checker: Checker&, source: const u8[:], owner: i64, signature: i64,
+                            field: Span, display: Diagnostics&) -> bool {
+    let class .= checker.declarations[owner];
+    if class.generic_count == 0 { return false; }
+    // An inherited signature uses the base's parameter bindings.
+    var at = class.class_index_start;
+    while at >= 0 && at != signature { at = checker.type_members[at].argument_end; }
+    if at < 0 { return false; }
+    let item .= checker.type_members[at];
+    let target = override_type(checker, source, owner, Span { start: item.base_end, end: item.end });
+    if target.parameter < 0 { return false; }
+    let actual = override_type(checker, source, owner, field, true);
+    let previous = checker.enclosing_class_generics;
+    checker.enclosing_class_generics = Span { start: class.generic_start, end: class.generic_end };
+    var constraint = Diagnostics {};
+    let mismatch = parameter_field_mismatch(checker, source, owner, actual, target.parameter, constraint);
+    checker.enclosing_class_generics = previous;
+    return mismatch && append_override_type(display, actual);
+}
+
 fn check_override_field(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64,
                         index: i64, prior: i64) -> bool {
     let field .= checker.declarations[index];
@@ -2159,7 +2221,7 @@ fn check_override_field(checker: Checker&, source: const u8[:], path: const u8[:
        prior <= base || prior > base + parent.class_member_count || source[field.name.start] == '#' ||
        scan_spells(source, field.name.end, "?") || scan_spells(source, original.name.end, "?") { return false; }
     if parent.generic_count == 0 && check_callback_field_override(checker, source, path, owner, base, field, original) { return true; }
-    let actual = if field.type_start < field.type_end {
+    var actual = if field.type_start < field.type_end {
         override_type(checker, source, owner, Span { start: field.type_start, end: field.type_end })
     } else { OverrideType { types: class_field_primitive(checker, source, checker.declaration_base + index) } };
     var required = Span { start: original.type_start, end: original.type_end };
@@ -2197,6 +2259,9 @@ fn check_override_field(checker: Checker&, source: const u8[:], path: const u8[:
         }
     }
     let target = override_type(checker, source, owner, required);
+    if target.parameter >= 0 && field.type_start < field.type_end {
+        actual = override_type(checker, source, owner, Span { start: field.type_start, end: field.type_end }, true);
+    }
     // Let the ordinary contract check retain its union and optional-property details.
     if parent.generic_count == 0 && target.types != TYPE_UNKNOWN && actual.types != TYPE_UNKNOWN { return false; }
     var before = Diagnostics {};
@@ -2204,33 +2269,16 @@ fn check_override_field(checker: Checker&, source: const u8[:], path: const u8[:
     if !append_override_type(before, actual) || !append_override_type(after, target) ||
        before.text[..] == after.text[..] || actual.types == TYPE_NEVER { return false; }
     var constraint = Diagnostics {};
-    if actual.parameter >= 0 && target.parameter >= 0 {
-        // U extends T (possibly transitively) proves assignability. Sharing
-        // a bound only explains the error: T and U can be different subtypes.
-        let from, reaches, known_from = assignment_constraint(checker, source, actual.parameter, target.parameter);
-        if reaches || from == "never" { return false; }
-        let to, _, known_to = assignment_constraint(checker, source, target.parameter, -1);
-        if known_from && known_to {
-            let supported = "bigint boolean never number object string symbol unknown";
-            if (from.len > 0 && !contains_sorted_name(supported, from)) ||
-               (to.len > 0 && !contains_sorted_name(supported, to)) { return false; }
-            if to == from || to == "unknown" { constraint.text.append(to); }
-        } else {
-            let supplied = override_type(checker, source, owner, parameter_constraint(checker, actual.parameter));
-            let required = override_type(checker, source, owner, parameter_constraint(checker, target.parameter));
-            if supplied.types == TYPE_UNKNOWN || required.types == TYPE_UNKNOWN || supplied.types == TYPE_NEVER { return false; }
-            if override_accepts(checker, supplied, required) { append_override_type(constraint, required); }
-        }
-    } else if actual.parameter >= 0 || target.parameter >= 0 {
-        let parameter = if actual.parameter >= 0 { actual.parameter } else { target.parameter };
-        let bound = parameter_constraint(checker, parameter);
+    if target.parameter >= 0 {
+        if !parameter_field_mismatch(checker, source, owner, actual, target.parameter, constraint) { return false; }
+    } else if actual.parameter >= 0 {
+        let bound = parameter_constraint(checker, actual.parameter);
         if bound.start < bound.end {
             let value = override_type(checker, source, owner, bound);
-            if value.parameter >= 0 || !append_override_type(constraint, value) { return false; }
-            if actual.parameter >= 0 {
-                if override_accepts(checker, value, target) { return false; }
-            } else if !override_accepts(checker, actual, value) { constraint.text.clear(); }
-        } else if actual.parameter >= 0 && target.name == "{}" && !checker.strict_null_checks { return false; }
+            if value.parameter >= 0 || !append_override_type(constraint, value) || override_accepts(checker, value, target) {
+                return false;
+            }
+        } else if target.name == "{}" && !checker.strict_null_checks { return false; }
     } else if override_accepts(checker, actual, target) { return false; }
     begin_contract_error(checker, source, path, field.name, derived.name, parent.name, owner, arguments.text);
     let message = checker.diagnostics;

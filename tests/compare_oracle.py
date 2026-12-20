@@ -12894,6 +12894,33 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"index_parameter_field_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "class Base<X> { value:X; }\n"
+                           f"class Child<{params}>" + (f" extends Base<{index}>" if inherit else "") +
+                           f" {{ [key:{key}]:{index}; value:{field}; }}\n",
+            },
+        )
+        for name, params, key, index, field, inherit in [
+            ("independent", "T,U", "string", "T", "U", False),
+            ("reversed", "T extends U,U", "string", "T", "U", True),
+            ("same", "T extends U,U", "string", "T", "T", True),
+            ("chain", "T extends U,U extends V,V", "string", "V", "T", True),
+            ("reverse_chain", "T extends U,U extends V,V", "string", "T", "V", False),
+            ("bound", "T extends U,U extends Date", "string", "T", "Date", True),
+            ("direct", "T extends RegExp", "string", "T", "RegExp", True),
+            ("long_bound", "T extends U,U extends V,V extends Date", "string", "T", "V", True),
+            ("long_valid", "T extends U,U extends V,V extends Date", "string", "V", "T", True),
+            ("sibling", "T extends Date,U extends Date", "string", "T", "U", True),
+            ("primitive", "T extends U,U extends string", "string", "T", "string", True),
+            ("unrelated", "T extends U,U extends Date", "string", "T", "string", True),
+            ("number_key", "T extends U,U extends Date", "number", "T", "U", True),
+            ("never", "T,U extends never", "string", "T", "U", True),
+            ("any", "T", "string", "T", "any", False),
+        ]
+    },
+    **{
         f"override_type_parameter_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
