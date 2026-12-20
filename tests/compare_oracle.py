@@ -12984,6 +12984,35 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"early_module_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["index.ts"]}',
+                "index.ts": code + "\n",
+            },
+        )
+        for name, code in [
+            ("static", "class C { static { f = (x:number)=>x; } } let f:(x:number)=>number;"),
+            ("static_context", "class C { static { f = x=>x; } } let f:(x:number)=>number;"),
+            ("static_type", "class C { static { f='bad'; } } let f:number;"),
+            ("static_const", "class C { static { f=1; } } const f=0;"),
+            ("static_earlier", "let f:number; class C { static { f=1; } }"),
+            ("static_var", "class C { static { f=1; } } var f:number;"),
+            ("static_local", "class C { static { let f=2; f=1; } } let f:number;"),
+            ("static_ambient", "class C { static { f=1; } } declare let f:number;"),
+            ("static_deferred", "class C { static { const g=()=>{f=1;}; } } let f:number;"),
+            ("static_called", "class C { static { (()=>{f=1;})(); } } let f:number;"),
+            ("static_read", "class C { static { f+=1; } } let f:number;"),
+            ("static_group", "class C { static { (f)=1; } } let f:number;"),
+            ("static_method", "class C { static g(){f=1;} } let f:number;"),
+            ("direct", "f=1; let f:number;"),
+            ("direct_type", "f='bad'; let f:number;"),
+            ("direct_const", "f=1; const f=0;"),
+            ("function", "function g(){f=1;} let f:number;"),
+        ]
+    },
+    **{
         f"merged_class_contract_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -43708,7 +43708,7 @@ fn inferred_getter_only(checker: Checker&, source: const u8[:], owner: i64, rece
 
 fn assignment_target(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                      expressions: const Expression[:], owner: i64, target: i64,
-                     accessor_target: bool&, exact_optional: bool&, readonly_name: Span&) -> u8, i64 {
+                     accessor_target: bool&, exact_optional: bool&, readonly_name: Span&, early_write: bool&) -> u8, i64 {
     let expression = expressions[target];
     if expression.kind == ExpressionKind.Property || expression.kind == ExpressionKind.Element {
         if checker.has_class_binding {
@@ -43883,6 +43883,12 @@ fn assignment_target(checker: Checker&, source: const u8[:], declarations: const
     if declaration.function_declaration { return TYPE_UNKNOWN, 2630; }
     if declaration.class_declaration { return TYPE_UNKNOWN, 2629; }
     if declaration.enum_declaration { return TYPE_UNKNOWN, 2628; }
+    let enclosing .= declarations[owner];
+    if index > owner && !declaration.ambient && !enclosing.ambient &&
+       (enclosing.static_block || (enclosing.executable_statement && !enclosing.function_declaration)) &&
+       (spells(source, declaration.keyword, "let") || spells(source, declaration.keyword, "const")) {
+        early_write = runs_in_current_flow(checker, -1);
+    }
     if declaration.resource != ResourceKind.None || spells(source, declaration.keyword, "const") { return TYPE_UNKNOWN, 2588; }
     let annotation = checker.values[index].annotation;
     if annotation != TYPE_UNKNOWN { return annotation, 0; }
@@ -45439,8 +45445,17 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         expected = resolve_annotation(checker, source, declarations, checker.type_members, signature.base_end, signature.end);
         if signature.readonly_property { code = 2542; }
     } else if check_target {
+        var early_write = false;
         expected, code = assignment_target(checker, source, declarations, expressions, owner, target_index,
-                                           accessor_target, exact_optional, readonly_name);
+                                           accessor_target, exact_optional, readonly_name, early_write);
+        // Compound assignments already read the target. A plain write can
+        // independently fail its type check or attempt to reassign a const.
+        if report && early_write && operator == '=' && !projected {
+            let token = target_expression.token;
+            seek_diagnostic(checker, source, token.start);
+            report_early_reference(checker.diagnostics, path, checker.position, source[token.start..token.end], true, false);
+            checker.failed = true;
+        }
     }
     let reads_target = operator != '=' && code != 2630;
     if report && target_index == statement.child && target_expression.kind == ExpressionKind.Leaf &&
