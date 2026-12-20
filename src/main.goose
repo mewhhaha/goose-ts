@@ -42508,6 +42508,12 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             let name = source[token.start..token.end];
             if report { check_global_receiver(checker, source, path, receiver_annotation, token, index, false); }
             if report && expressions[expression.left].kind == ExpressionKind.Leaf {
+                if start == end {
+                    let local = local_reference(checker, expression.left);
+                    if local >= 0 && checker.locals[local].catch_parameter {
+                        check_structural_member(checker, source, path, owner, expression.left, receiver_annotation, token);
+                    }
+                }
                 check_unassigned_array_union(checker, source, path, owner, expression.left, token, receiver_annotation);
                 check_unassigned_class_union(checker, source, path, owner, expression.left, token, receiver_annotation);
                 check_union_visibility(checker, source, path, owner, expression.left, token, receiver_annotation);

@@ -10658,6 +10658,26 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"catch_guard_member_{case}_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),
+                "main.ts": "declare function isGood(x:any): x is {type:'foo'; dontPanic():void;};"
+                           f"function test(){{try{{}}catch(e{annotation}){{{body}}}}}",
+            },
+        )
+        for kind, annotation, strict in [("implicit_any", "", False), ("implicit_unknown", "", True),
+                                         ("explicit_any", ":any", True), ("explicit_unknown", ":unknown", True)]
+        for case, body in [
+            ("method", "if(isGood(e)){e.doPanic();}"), ("present", "if(isGood(e)){e.dontPanic();e.type;}"),
+            ("error", "if(e instanceof Error){e.message;e.massage;}"),
+            ("else_if", "if(isGood(e)){e.unknownProp;}else if(e instanceof Error){e.massage;}"),
+            ("negative", "if(!isGood(e)){}else{e.unknownProp;}"),
+            ("write", "if(isGood(e)){e={};e.unknownProp;}"),
+            ("shadow", "if(isGood(e)){{let e:any;e.unknownProp;}}"),
+            ("presence", 'if(isGood(e)&&"unknownProp" in e){e.unknownProp;}'),
+        ]
+    },
+    **{
         f"boolean_enum_union_{case}_{kind}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),

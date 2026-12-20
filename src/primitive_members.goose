@@ -1393,19 +1393,32 @@ fn check_unassigned_array_union(checker: Checker&, source: const u8[:], path: co
 // For a union, identify the first constituent without the member. Leave
 // unresolved or augmented declarations to their own member lookup.
 fn check_structural_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                           receiver: i64, annotation: Span, token: Token, alias: const u8[:] = "") -> bool {
+                           receiver: i64, declared: Span, token: Token, alias: const u8[:] = "") -> bool {
     let name = source[token.start..token.end];
     if object_prototype_property(name) { return false; }
-    if check_class_primitive_member(checker, source, path, owner, receiver, annotation, token) { return true; }
-    if annotation.start + 1 == annotation.end {
-        let declared = checker.type_members[annotation.start].token;
-        if spells(source, declared, "any") || spells(source, declared, "unknown") {
-            let guarded = guarded_standard_object(checker, source, owner, ungroup(checker.expressions, receiver));
-            return check_standard_instance_member(checker, source, path, owner, receiver, token, guarded);
-        }
-    }
+    if declared.start < declared.end && check_class_primitive_member(checker, source, path, owner, receiver, declared, token) { return true; }
+    let untyped = declared.start == declared.end || (declared.start + 1 == declared.end &&
+                  (spells(source, checker.type_members[declared.start].token, "any") ||
+                   spells(source, checker.type_members[declared.start].token, "unknown")));
+    var annotation = declared;
     var filter_index = -1;
-    if !unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, receiver) {
+    if untyped {
+        let root = ungroup(checker.expressions, receiver);
+        let guarded = guarded_standard_object(checker, source, owner, root);
+        if check_standard_instance_member(checker, source, path, owner, receiver, token, guarded) { return true; }
+        // A positive predicate supplies the entire object shape for any or
+        // unknown. A later write or presence guard can change that shape.
+        if checker.flow_facts.len == 0 || checker.expressions[root].kind != ExpressionKind.Leaf { return false; }
+        let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, root);
+        if slot < 0 { return false; }
+        let fact = flow_at(checker, slot, root);
+        if fact.value < 0 || fact.discriminant >= 0 || fact.array { return false; }
+        let flow .= checker.flow_values[fact.value];
+        if flow.kind != FlowValueKind.Narrow || flow.right < 0 { return false; }
+        annotation = Span { start: flow.right + 1, end: checker.type_members[flow.right].end };
+        if annotation.start >= annotation.end || checker.type_members[annotation.start].kind != TypeSyntaxKind.Object ||
+           checker.type_members[annotation.start].end != annotation.end { return false; }
+    } else if !unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, receiver) {
         if !direct_object_union(checker, source, annotation) { return false; }
         filter_index = object_flow_discriminant(checker, source, checker.declarations, checker.expressions, owner, receiver);
         if filter_index < 0 { return false; }
