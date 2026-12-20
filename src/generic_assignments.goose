@@ -7902,6 +7902,45 @@ fn independent_interface_fields(checker: Checker&, source: const u8[:], fields: 
     return true;
 }
 
+// Two parameters of the same generic class can contribute different
+// candidates for T. A shared base or an unused parameter need not conflict.
+fn check_common_class_argument(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                               generic: Span, first: Span, second: Span, left: i64, right: i64, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    if first.start + 2 != first.end || second.start + 2 != second.end ||
+       nodes[first.start].kind != TypeSyntaxKind.Generic || nodes[second.start].kind != TypeSyntaxKind.Generic { return false; }
+    let wrapper, a = class_annotation_origin(checker, source, first.start, first.end);
+    let other, b = class_annotation_origin(checker, source, second.start, second.end);
+    let start = checker.declaration_base;
+    let end = start + checker.declarations.len;
+    if wrapper < start || wrapper >= end || wrapper != other ||
+       type_parameter_index(source, nodes, generic, a) != 0 || type_parameter_index(source, nodes, generic, b) != 0 { return false; }
+    let class .= checker.all_declarations[wrapper];
+    if !class.class_declaration || class.generic_count != 1 || class.initializer >= 0 ||
+       !instance_exposes_parameter(checker, source, wrapper - start) { return false; }
+    let expressions = checker.expressions;
+    var annotation = Span { start: 0, end: 0 };
+    let lhs, wanted = class_instance_origin(checker, source, expressions, owner, ungroup(expressions, left), annotation);
+    let rhs, supplied = class_instance_origin(checker, source, expressions, owner, ungroup(expressions, right), annotation);
+    if lhs != wrapper || rhs != wrapper || wanted.start + 1 != wanted.end || supplied.start + 1 != supplied.end { return false; }
+    let target, array, _ = assignment_class(checker, source, wanted);
+    let actual, many, _ = assignment_class(checker, source, supplied);
+    if target < start || actual < start || array || many || actual == target { return false; }
+    // Either candidate can be the common supertype. When neither works,
+    // inference keeps the first and diagnoses the second argument.
+    let reverse = compare_class_fields(checker, source, target, actual);
+    if reverse.count == 0 && reverse.restriction.supplied < 0 && reverse.incompatible < 0 { return false; }
+    let comparison = compare_class_fields(checker, source, actual, target);
+    if comparison.count == 0 && comparison.restriction.supplied < 0 && comparison.incompatible < 0 { return false; }
+    var from = Diagnostics {};
+    var to = Diagnostics {};
+    if !assignment_class_label(checker, source, wrapper, supplied, from) ||
+       !assignment_class_label(checker, source, wrapper, wanted, to) { return false; }
+    report_assignment_difference(checker, source, path, offset, from.text, to.text, true);
+    append_class_field_difference(checker, source, path, comparison, actual, target, true);
+    return true;
+}
+
 // For two candidates of T the constraint is not a third candidate. If
 // neither interface covers the other, inference keeps the first argument.
 fn check_common_interface_argument(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,

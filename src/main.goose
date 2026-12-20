@@ -28928,6 +28928,15 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 Span { start: formal.type_start, end: formal.type_end }
             };
             let ordinal = type_parameter_index(source, checker.type_members, arrow_generic, annotation);
+            if report && ordinal < 0 && index == 1 && call.alternate == 2 && parameter_count == 2 &&
+               generic_count == 1 && arrow_generic.start + 1 == arrow_generic.end && checker.has_class_binding &&
+               local_generic && local_signature && !rest_parameter && !invalid_arrow_constraint && overload < 0 &&
+               !rejected_argument && checker.diagnostics.text.len == before_arguments {
+                let first .= checker.parameters[parameter_start];
+                rejected_argument = check_common_class_argument(checker, source, path, owner, arrow_generic,
+                    Span { start: first.type_start, end: first.type_end }, annotation,
+                    expressions[call.right].left, argument.left, argument.token.start);
+            }
             if ordinal >= 0 {
                 let bound = call_parameter_bound(checker, source, arrow_generic, call, annotation);
                 if report && checker.has_enum_bindings && index == 1 && call.alternate == 2 && parameter_count == 2 &&

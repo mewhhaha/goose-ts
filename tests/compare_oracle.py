@@ -12894,6 +12894,34 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"common_class_argument_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": f"class A {{ {left} }} class B {base} {{ {right} }} class Box<T> {{ {field} }}\n"
+                           "declare function f<T>(a:Box<T>,b:Box<T>):T;\n" + code + "\n",
+            },
+        )
+        for name, left, right, base, field, code in [
+            ("separate", "private x!:string;", "private x!:string;", "", "p!:T;",
+             "var a=new Box<A>(); var b=new Box<B>(); f(a,b);"),
+            ("annotated", "private x!:string;", "private x!:number;", "", "p!:T;",
+             "declare let a:Box<A>,b:Box<B>; f(a,b);"),
+            ("construct", "private x!:string;", "private x!:string;", "", "p!:T;", "f(new Box<A>(),new Box<B>());"),
+            ("protected", "protected x!:string;", "protected x!:string;", "", "p!:T;", "f(new Box<A>(),new Box<B>());"),
+            ("private_target", "private x!:string;", "x!:string;", "", "p!:T;", "f(new Box<A>(),new Box<B>());"),
+            ("private_source", "x!:string;", "private x!:string;", "", "p!:T;", "f(new Box<A>(),new Box<B>());"),
+            ("methods", "private f(){}", "private f(){}", "", "p!:T;", "f(new Box<A>(),new Box<B>());"),
+            ("optional", "private x!:string;", "private x!:string;", "", "p?:T;", "f(new Box<A>(),new Box<B>());"),
+            ("hidden", "private x!:string;", "private x!:string;", "", "private p!:T;", "f(new Box<A>(),new Box<B>());"),
+            ("public", "x!:string;", "x!:number;", "", "p!:T;", "f(new Box<A>(),new Box<B>());"),
+            ("disjoint", "private x!:string;", "private y!:string;", "", "p!:T;", "f(new Box<A>(),new Box<B>());"),
+            ("unused", "private x!:string;", "private x!:string;", "", "", "f(new Box<A>(),new Box<B>());"),
+            ("shared", "private x!:string;", "", "extends A", "p!:T;", "f(new Box<A>(),new Box<B>());"),
+            ("wider", "", "private x!:string;", "", "p!:T;", "f(new Box<B>(),new Box<A>());"),
+            ("same", "private x!:string;", "private x!:string;", "", "p!:T;", "f(new Box<A>(),new Box<A>());"),
+        ]
+    },
+    **{
         f"specialized_base_field_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
