@@ -12813,6 +12813,32 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"alias_query_cycle_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict},
+                                               "files": ["main.ts"]}),
+                "main.ts": source + "\n",
+            },
+        )
+        for name, strict, source in [
+            ("before", True, "type R = typeof x; var x: R;"),
+            ("after", False, "var x: R; type R = typeof x;"),
+            ("ambient", True, "declare const x: R; type R = typeof x;"),
+            ("return", True, "type R = ReturnType<typeof f>; function f(): R { return 1; }"),
+            ("ambient_return", False, "declare function f(n:number): R; type R = ReturnType<typeof f>;"),
+            ("inferred", True, "function f(): R { return 1; } const x = f(); type R = typeof x;"),
+            ("loose", False, "function f(): R { return null; } var x = f(); type R = typeof x;"),
+            ("group", False, "var x: R; type R = (typeof x);"),
+            ("union", False, "var x: R; type R = typeof x | undefined;"),
+            ("shadow", True, "function f<R>(): R { throw 0; } type R = ReturnType<typeof f>;"),
+            ("deferred", False, "function f(): R { return null; } type R = typeof f;"),
+            ("array", False, "var x: R; type R = typeof x[];"),
+            ("object", True, "var x: R; type R = { k: typeof x };"),
+            ("concrete", True, "function f(): number { return 1; } type R = ReturnType<typeof f>;"),
+            ("typed_result", True, "function f(): R { return 1; } var x:number = f(); type R = typeof x;"),
+        ]
+    },
+    **{
         f"enum_reverse_update_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {

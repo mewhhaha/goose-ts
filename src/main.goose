@@ -77252,7 +77252,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         if declaration.exported && !declaration.function_declaration && !declaration.default_export {
             check_declared_export(checker, source, input_path, declaration.name);
         }
-        if checker.alias_states[index].circular && !keyword_type(source, declaration.name) {
+        let query_cycle = declaration.alias && check_alias_query_cycle(checker, source, input_path, declaration);
+        if (query_cycle || checker.alias_states[index].circular) && !keyword_type(source, declaration.name) {
             let name = declaration.name;
             seek_diagnostic(checker, source, name.start);
             report_circular_alias(checker.diagnostics, input_path, checker.position, source[name.start..name.end]);

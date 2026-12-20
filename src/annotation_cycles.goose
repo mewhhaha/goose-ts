@@ -223,6 +223,65 @@ fn circular_annotation(checker: Checker&, source: const u8[:], path: const u8[:]
     checker.failed = true;
 }
 
+// Resolve a direct alias-to-value cycle in either declaration order. A query
+// on a function alone can defer its return type. ReturnType or a call needs
+// that type while the alias is still being resolved.
+fn check_alias_query_cycle(checker: Checker&, source: const u8[:], path: const u8[:], alias: const Declaration&) -> bool {
+    if alias.interface_type || alias.generic_count != 0 || alias.namespace_owner >= 0 ||
+       alias.type_start >= alias.type_end || checker.javascript { return false; }
+    let nodes = checker.type_members;
+    var at = alias.type_start;
+    while at < alias.type_end && nodes[at].kind == TypeSyntaxKind.Group &&
+          nodes[at].end == alias.type_end && nodes[at].base_end == alias.type_end { at += 1; }
+    if at == alias.type_end { return false; }
+    let head .= nodes[at];
+    if head.keyof || head.end != head.base_end { return false; }
+    let utility = head.kind == TypeSyntaxKind.Generic;
+    if utility {
+        if head.base_end != at + 2 || !spells(source, head.token, "ReturnType") ||
+           !unshadowed_standard_type(checker, source, head.token) { return false; }
+        at += 1;
+    }
+    let query .= nodes[at];
+    if query.kind != TypeSyntaxKind.Query || query.keyof || query.end != at + 1 { return false; }
+    let binding = get(checker.symbols, source[query.token.start..query.token.end]);
+    if binding == null { return false; }
+    let value .= checker.declarations[binding];
+    if value.namespace_owner >= 0 || value.class_member || value.binding_pattern >= 0 { return false; }
+    var target: i64 = binding;
+    let variable = module_variable_declaration(source, value);
+    if variable && value.type_start == value.type_end {
+        if value.initializer < 0 { return false; }
+        let call .= checker.expressions[ungroup(checker.expressions, value.initializer)];
+        if call.kind != ExpressionKind.Call || call.construct || call.optional { return false; }
+        let callee .= checker.expressions[ungroup(checker.expressions, call.left)];
+        if callee.kind != ExpressionKind.Leaf { return false; }
+        let function = get(checker.symbols, source[callee.token.start..callee.token.end]);
+        if function == null { return false; }
+        target = function;
+    } else if variable == utility { return false; }
+    let declaration .= checker.declarations[target];
+    let start = declaration.type_start;
+    if declaration.type_end != start + 1 || nodes[start].kind != TypeSyntaxKind.Name || nodes[start].keyof ||
+       !spells(source, nodes[start].token, source[alias.name.start..alias.name.end]) { return false; }
+    if !declaration.function_declaration {
+        if !variable || target != binding { return false; }
+        circular_annotation(checker, source, path, value.name);
+        return true;
+    }
+    if declaration.namespace_owner >= 0 || declaration.class_member || checker.values[target].first_overload >= 0 ||
+       type_parameter_index(source, nodes, Span { start: declaration.generic_start, end: declaration.generic_end },
+                            Span { start: start, end: declaration.type_end }) >= 0 { return false; }
+    seek_diagnostic(checker, source, nodes[start].token.start);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append("TS2577: Return type annotation circularly references itself.\n");
+    if variable && checker.no_implicit_any && !checker.values[binding].circular {
+        seek_diagnostic(checker, source, value.name.start);
+        report_circular_value(checker.diagnostics, path, checker.position, source[value.name.start..value.name.end], false);
+    }
+    return true;
+}
+
 // The checker can defer object members and function signatures while it
 // resolves an enclosing type. A value query needs the referenced type now.
 fn next_annotation_query(members: const TypeSyntax[:], first: i64, end: i64) -> i64 {
