@@ -10658,6 +10658,32 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"alias_constraint_member_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict},
+                                            "files": ["main.ts"]}),
+                "main.ts": f"type Tree<U> = {body};\n"
+                           f"class C {{ static f<T extends Tree<{arg}>>(x:T){{{use}}} }}\n",
+            },
+        )
+        for name, strict, body, arg, use in [
+            ("recursive", False, "U & {kids?:Tree<U>[]}", "any", "x.kids;"),
+            ("reversed", True, "{kids?:Tree<U>[]} & U", "any", "x.kids;"),
+            ("calls", True, "U & {kids:number}", "any", "x(); new x();"),
+            ("loose_calls", False, "U & {kids:number}", "any", "x(); new x();"),
+            ("union", True, "U | {kids:number}", "any", "x.kids;"),
+            ("unknown_union", True, "U | {kids:number}", "unknown", "x.kids;"),
+            ("identity", True, "U", "any", "x.kids; x.toString();"),
+            ("strict_prototype", True, "U & {}", "any", "x.toString();"),
+            ("loose_prototype", False, "U & {}", "any", "x.toString();"),
+            ("unknown_intersection", True, "U & {kids:number}", "unknown", "x.kids;"),
+            ("record", True, "{kids:U}", "any", "x.kids;"),
+            ("array", True, "U[]", "any", "x.length;"),
+            ("array_intersection", True, "U[] & {kids:number}", "any", "x.kids;"),
+            ("primitive", True, "U & {kids:number}", "string", "x.kids;"),
+        ]
+    },
+    **{
         f"parameter_invocation_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict},

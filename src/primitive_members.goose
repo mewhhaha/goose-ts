@@ -1191,7 +1191,7 @@ fn check_parameter_member(checker: Checker&, source: const u8[:], path: const u8
     if parameter < 0 { return; }
     let constraint = Span { start: parameter + 1, end: checker.type_members[parameter].base_end };
     let name = source[token.start..token.end];
-    let unconstrained = unbounded_parameter(checker, source, parameter, constraint);
+    let unconstrained = unbounded_parameter(checker, source, owner, parameter, constraint);
     if !unconstrained {
         let head .= checker.type_members[constraint.start];
         let primitive = resolve_annotation(checker, source, checker.declarations, checker.type_members, constraint.start, constraint.end);

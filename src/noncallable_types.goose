@@ -1,8 +1,42 @@
+// Only a top-level constituent can absorb a union or intersection.
+// In particular, substituting any into a field or array preserves its shape.
+fn unbounded_alias_constraint(checker: Checker&, source: const u8[:], owner: i64, bound: Span) -> bool {
+    let nodes = checker.type_members;
+    let head .= nodes[bound.start];
+    if head.kind != TypeSyntaxKind.Generic || head.keyof || head.base_end != bound.end { return false; }
+    let target = local_record_declaration(checker, source, bound, owner);
+    if target < 0 { return false; }
+    let alias .= checker.declarations[target];
+    if !alias.alias || alias.interface_type || alias.generic_count != head.arguments { return false; }
+    let parameters = Span { start: alias.generic_start, end: alias.generic_end };
+    let args = TypeView { syntax: bound, owner: owner };
+    var any_part = false;
+    var unknown_part = false;
+    var intersection = false;
+    var at = alias.type_start;
+    while at < alias.type_end {
+        let part .= nodes[at];
+        let span = Span { start: at, end: part.end };
+        if part.end <= at || part.end > alias.type_end || part.keyof || part.base_end != part.end { return false; }
+        intersection = intersection || part.intersection;
+        at = part.end;
+        if part.kind == TypeSyntaxKind.Object { continue; }
+        let ordinal = type_parameter_index(source, nodes, parameters, span);
+        let item = if ordinal < 0 { span } else { type_argument_view(checker, args, ordinal).syntax };
+        if !signature_atom(checker, item) { return false; }
+        let token = nodes[item.start].token;
+        if spells(source, token, "any") { any_part = true; }
+        else if spells(source, token, "unknown") { unknown_part = true; }
+        else if primitive_type(source, token) == TYPE_UNKNOWN || spells(source, token, "never") { return false; }
+    }
+    return any_part || (unknown_part && !intersection);
+}
+
 // A direct circular constraint has already produced TS2313. It cannot
 // supply members or signatures to the parameter during error recovery.
-fn unbounded_parameter(checker: Checker&, source: const u8[:], parameter: i64, bound: Span) -> bool {
+fn unbounded_parameter(checker: Checker&, source: const u8[:], owner: i64, parameter: i64, bound: Span) -> bool {
     if bound.start == bound.end { return true; }
-    if !signature_atom(checker, bound) { return false; }
+    if !signature_atom(checker, bound) { return unbounded_alias_constraint(checker, source, owner, bound); }
     let token = checker.type_members[bound.start].token;
     return spells(source, token, "unknown") || spells(source, token, "any") ||
            spells(source, token, object_member_name(source, checker.type_members[parameter].token));
@@ -17,7 +51,7 @@ fn check_parameter_invocation(checker: Checker&, source: const u8[:], path: cons
     let bound = parameter_constraint(checker, parameter);
     let nodes = checker.type_members;
     var display: const u8[:] = "{}";
-    if unbounded_parameter(checker, source, parameter, bound) {
+    if unbounded_parameter(checker, source, owner, parameter, bound) {
         if checker.strict_null_checks && !call.optional && checker.expressions[call.left].kind != ExpressionKind.NonNullAssertion {
             display = "unknown";
         }
