@@ -55665,6 +55665,9 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
             } else if count == 1 && index + 1 < members.len &&
                       (name == "Parameters" || name == "ReturnType" || name == "ConstructorParameters") {
                 check_class_utility_constraint(checker, source, path, start + index, name == "ConstructorParameters");
+            } else if count == 1 && index + 1 < members.len &&
+                      (name == "Uppercase" || name == "Lowercase" || name == "Capitalize" || name == "Uncapitalize") {
+                check_string_mapping_constraint(checker, source, path, start + index + 1);
             }
             continue;
         }

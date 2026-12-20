@@ -10658,6 +10658,24 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"intrinsic_transform_{mapping}_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": code.replace("Transform", mapping),
+            },
+        )
+        for mapping in ["Uppercase", "Lowercase", "Capitalize", "Uncapitalize"]
+        for case, code in [
+            ("valid", 'type X=Transform<"a" | "b">;type Y=Transform<never>;type Z=Transform<any>;'),
+            ("literal", "type X=Transform<42>;"), ("union", 'type X=Transform<"a" | 1>;'),
+            ("numeric", "type X=Transform<1 | 2>;"), ("unknown", "type X=Transform<unknown>;"),
+            ("null", "type X=Transform<null>;"), ("boolean", "type X=Transform<false>;"),
+            ("assign", "function f<T extends string,U extends T>(s:string,x:Transform<T>,y:Transform<U>){s=x;s=y;x=s;x=y;y=s;y=x;}"),
+            ("independent", "function f<T extends string,U extends string>(x:Transform<T>,y:Transform<U>){x=y;y=x;}"),
+            ("narrow", "function f<T extends string,U extends T>(u:U,y:Transform<U>){y=u;}"),
+        ]
+    },
+    **{
         f"intrinsic_keyword_{case}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

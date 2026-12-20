@@ -11988,6 +11988,113 @@ fn numeric_template_text(text: const u8[:]) -> bool {
     return valid && number - number == 0.0;
 }
 
+// Diagnostics widen literal arguments to their primitive types. Distinct
+// numeric literals can still need a union detail after that widening.
+fn check_string_mapping_constraint(checker: Checker&, source: const u8[:], path: const u8[:], first: i64) {
+    let nodes = checker.type_members;
+    let end = nodes[first].argument_end;
+    if end <= first { return; }
+    let token = nodes[first].token;
+    if first + 1 == end && !nodes[first].keyof {
+        let empty = nodes[first].kind == TypeSyntaxKind.Object;
+        if empty || (nodes[first].kind == TypeSyntaxKind.Name &&
+           (spells(source, token, "symbol") || spells(source, token, "object") || spells(source, token, "unknown"))) {
+            seek_diagnostic(checker, source, token.start);
+            append_diagnostic_position(checker.diagnostics, path, checker.position);
+            checker.diagnostics.text.append("TS2344: Type '");
+            checker.diagnostics.text.append(if empty { "{}" } else { source[token.start..token.end] });
+            checker.diagnostics.text.append("' does not satisfy the constraint 'string'.\n");
+            checker.failed = true;
+            return;
+        }
+    }
+    var types = TYPE_UNKNOWN;
+    var distinct = false;
+    var numeric = true;
+    for i in first..end {
+        let node .= nodes[i];
+        if node.kind != TypeSyntaxKind.Name || node.keyof || node.intersection || node.end != i + 1 { return; }
+        let typ = annotation_member_type(source, node.token);
+        if typ == TYPE_UNKNOWN { return; }
+        if typ == TYPE_NEVER || (!checker.strict_null_checks && (typ & TYPE_NULLISH) != 0) { continue; }
+        if node.token.kind != TokenKind.Number && node.token.kind != TokenKind.BigInt { numeric = false; }
+        if !spells(source, node.token, source[token.start..token.end]) { distinct = true; }
+        types |= typ;
+    }
+    if types == TYPE_UNKNOWN || types == TYPE_STRING { return; }
+    seek_diagnostic(checker, source, token.start);
+    report_primitive_alias_constraint(checker.diagnostics, path, checker.position, types, TYPE_STRING, "", numeric && distinct);
+    checker.failed = true;
+}
+
+// A string mapping is covariant in its type parameter. A plain string
+// need not belong to the result for every possible specialization.
+fn check_generic_string_mapping(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                target: Span, value: i64, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let parameter = assignment_type_parameter(checker, source, target.start + 1, target.end);
+    if parameter < 0 || owner < 0 { return false; }
+    let constraint, _, known = assignment_constraint(checker, source, parameter, -1);
+    if !known || constraint != "string" { return false; }
+    let index = ungroup(checker.expressions, value);
+    let input .= checker.expressions[index];
+    if input.kind != ExpressionKind.Leaf { return false; }
+    var annotation = Span { start: 0, end: 0 };
+    if input.token.kind == TokenKind.Identifier {
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, index);
+        if first < 0 || first >= last { return false; }
+        annotation = Span { start: first, end: last };
+    }
+    var wanted = Diagnostics {};
+    append_token(source, nodes[target.start].token, wanted.text);
+    wanted.text.push('<');
+    append_token(source, nodes[target.start+1].token, wanted.text);
+    wanted.text.push('>');
+    var supplied = Diagnostics {};
+    var detail = Diagnostics {};
+    if input.token.kind == TokenKind.String { supplied.text.append("string"); }
+    else if input.token.kind == TokenKind.Identifier {
+        let first = annotation.start;
+        let last = annotation.end;
+        let head .= nodes[first];
+        if first + 1 == last && spells(source, head.token, "string") { supplied.text.append("string"); }
+        else if first + 2 == last && head.kind == TypeSyntaxKind.Generic && !head.keyof &&
+                spells(source, head.token, object_member_name(source, nodes[target.start].token)) {
+            let arg = assignment_type_parameter(checker, source, first+1, last);
+            if arg < 0 { return false; }
+            let bound, compatible, resolved = assignment_constraint(checker, source, arg, parameter);
+            if compatible || !resolved || bound != "string" { return false; }
+            let from = object_member_name(source, nodes[arg].token);
+            let to = object_member_name(source, nodes[parameter].token);
+            append_token(source, head.token, supplied.text);
+            supplied.text.push('<');
+            supplied.text.append(from);
+            supplied.text.push('>');
+            append_assignment_detail(detail, from, to);
+            detail.text.append("  ");
+            append_parameter_mismatch(detail, from, to, constraint);
+        } else {
+            let arg = assignment_type_parameter(checker, source, first, last);
+            if arg < 0 { return false; }
+            let bound, _, resolved = assignment_constraint(checker, source, arg, -1);
+            if !resolved || bound != "string" { return false; }
+            append_token(source, head.token, supplied.text);
+            var current = arg;
+            for depth in 24 {
+                let part = parameter_constraint(checker, current);
+                if part.start + 1 != part.end { return false; }
+                for _ in depth { detail.text.append("  "); }
+                append_assignment_detail(detail, object_member_name(source, nodes[part.start].token), wanted.text);
+                current = assignment_type_parameter(checker, source, part.start, part.end);
+                if current < 0 { break; }
+            }
+        }
+    } else { return false; }
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, false);
+    checker.diagnostics.text.append(detail.text);
+    return true;
+}
+
 fn check_string_mapping_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                   target: Span, value: i64, actual: u8, offset: i64) -> bool {
     let nodes = checker.type_members;
@@ -12010,6 +12117,10 @@ fn check_string_mapping_assignment(checker: Checker&, source: const u8[:], path:
     }
     if at == target.start || at >= target.end { return false; }
     let base .= nodes[at];
+    if at == target.start + 1 && target.end == at + 1 && base.kind == TypeSyntaxKind.Name &&
+       !spells(source, base.token, "string") {
+        return check_generic_string_mapping(checker, source, path, owner, target, value, offset);
+    }
     let numeric = base.kind == TypeSyntaxKind.Template && at + 2 == target.end;
     if numeric {
         let close = scan(source, nodes[at + 1].token.end);
