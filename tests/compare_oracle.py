@@ -10658,6 +10658,27 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"partial_predicate_{kind}_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": (
+                    "type X=" + original + ";type U={name:string;email:string};type P=" + target + ";\n"
+                    "function guard(x:X):x is P{return true;}\n"
+                    'function f(x:X){if(guard(x)){return ' + access + ';}return "";}'
+                ),
+            },
+        )
+        for kind, original, target in [
+            ("nullable", "{}|null|undefined", "Partial<U>"),
+            ("unknown", "unknown", "Partial<U>"),
+            ("readonly", "{}|undefined", "Readonly<U>"),
+        ]
+        for name, access in [
+            ("field", "x.name"), ("missing", "x.other"), ("length", "x.name.length"),
+            ("optional", "x.name?.length"), ("checked", "x.name && x.name.length"),
+        ]
+    },
+    **{
         f"nullish_discriminant_shared_{kind}_{key}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

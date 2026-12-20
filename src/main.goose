@@ -3890,6 +3890,17 @@ fn append_guarded_intersection(checker: Checker&, source: const u8[:], asserted:
     return true;
 }
 
+// Homomorphic utilities preserve nullish constituents of their operand.
+// Only treat a predicate as structural when the operand is itself an object.
+fn mapped_object_predicate(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
+                           start: i64, end: i64) -> Span {
+    let span = contextual_type_span(checker, source, start, end);
+    let operand = property_utility_operand(checker, source, span, true);
+    if operand.start < operand.end && operand.end == span.end &&
+       object_member_span_is_present(checker, source, declarations, operand.start, operand.end) { return span; }
+    return Span { start: 0, end: 0 };
+}
+
 fn make_predicate(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                   parameter: i64, start: i64, end: i64, formal: i64 = 0) -> PublishedPredicate {
     if parameter < 0 { return PublishedPredicate {}; }
@@ -3917,7 +3928,8 @@ fn make_predicate(checker: Checker&, source: const u8[:], declarations: const De
                           (imported.nonnull_query || imported.object_nullish == 0);
     let structural = class_origin >= 0 || is_record || imported_record || asserted.kind == TypeSyntaxKind.Object ||
                      standard_predicate_target(checker, source, start, end).len > 0 ||
-                     object_member_span_is_present(checker, source, declarations, start, end);
+                     object_member_span_is_present(checker, source, declarations, start, end) ||
+                     mapped_object_predicate(checker, source, declarations, start, end).end > 0;
     let nonnullable = asserted.kind == TypeSyntaxKind.Generic && asserted.arguments == 1 &&
                       asserted.base_end == end && standard_nonnullable(checker, source, asserted.token);
     let nonnull = (structural && annotation_nullish_type(checker, source, start, end) == 0) || nonnullable ||
@@ -38028,6 +38040,31 @@ fn predicate_flow_annotation(checker: Checker&, source: const u8[:], function: c
     return empty;
 }
 
+fn narrowed_mapped_field(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> Span, Span, bool {
+    let expressions = checker.expressions;
+    let root = ungroup(expressions, expressions[index].left);
+    let empty = Span { start: 0, end: 0 };
+    let narrowed = predicate_flow_annotation(checker, source, checker.declarations[owner], expressions, root);
+    if narrowed.start >= narrowed.end { return empty, empty, false; }
+    let mapped = mapped_object_predicate(checker, source, checker.declarations, narrowed.start, narrowed.end);
+    if mapped.start >= mapped.end { return empty, empty, false; }
+    // More specific declared shapes may contribute additional properties
+    // or require fields that Partial makes optional.
+    let declared = declared_collection_receiver(checker, source, expressions, owner, root);
+    let branch = nonnull_union_constituent(checker, source, declared);
+    let base = if branch.start < branch.end { branch } else { declared };
+    if !annotation_is_unknown(checker, source, base) &&
+       (base.start + 1 != base.end || checker.type_members[base.start].kind != TypeSyntaxKind.Object) {
+        return empty, empty, false;
+    }
+    let key = member_key(expressions, index);
+    if key.kind == TokenKind.End { return empty, empty, false; }
+    let first, last = property_annotation(checker, source, checker.declarations, key, mapped.start + 1, mapped.end);
+    let optional = first < last && (checker.type_members[first - 1].optional ||
+                                    spells(source, checker.type_members[mapped.start].token, "Partial"));
+    return mapped, Span { start: first, end: last }, optional;
+}
+
 fn narrowed_record_annotation(checker: Checker&, source: const u8[:], function: const Declaration&,
                               expressions: const Expression[:], index: i64, declared: Span) -> Span {
     if !annotation_is_unknown(checker, source, declared) { return Span { start: 0, end: 0 }; }
@@ -41788,6 +41825,22 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 }
             }
         }
+        if left == TYPE_UNKNOWN && checker.flow_values.len > 0 && checker.published_predicates.count > 0 {
+            let mapped, field, optional = narrowed_mapped_field(checker, source, owner, index);
+            if field.start < field.end {
+                let types = resolve_annotation(checker, source, declarations, checker.type_members, field.start, field.end);
+                let read = if optional && types != TYPE_UNKNOWN {
+                    optional_member_types(checker, source, owner, index, types)
+                } else { types };
+                if expression.kind == ExpressionKind.Element {
+                    check_expression(checker, source, path, declarations, expressions, owner, expression.right, report);
+                }
+                return member_value_after_narrowing(checker, source, expressions, owner, index, read, true);
+            }
+            if report && mapped.start < mapped.end && expression.kind == ExpressionKind.Property {
+                check_key_projection_access(checker, source, path, owner, expression.left, mapped, expression.token);
+            }
+        }
         if checker.has_assertion_signatures {
             let root = ungroup(expressions, expression.left);
             let narrowed = predicate_flow_annotation(checker, source, declarations[owner], expressions, root);
@@ -45180,6 +45233,14 @@ fn property_nullish_type(checker: Checker&, source: const u8[:], declarations: c
     if (checker.libraries & LIB_REGEXP_GROUPS) != 0 && expression.kind == ExpressionKind.Property &&
        spells(source, expression.token, "groups") && regexp_result(checker, source, owner, expression.left) {
         return member_value_after_narrowing(checker, source, expressions, owner, index, TYPE_UNDEFINED);
+    }
+    if checker.flow_values.len > 0 && checker.published_predicates.count > 0 {
+        let _, field, optional = narrowed_mapped_field(checker, source, owner, index);
+        if field.start < field.end && !annotation_absorbs_nullish(checker, source, field) {
+            var types = annotation_nullish_type(checker, source, field.start, field.end);
+            if optional { types = optional_member_types(checker, source, owner, index, types); }
+            return member_value_after_narrowing(checker, source, expressions, owner, index, types, true);
+        }
     }
     if checker.has_decorator_syntax && expression.kind == ExpressionKind.Property && spells(source, expression.token, "name") {
         let types = decorator_context_property(checker, source, expressions, owner, expression);
