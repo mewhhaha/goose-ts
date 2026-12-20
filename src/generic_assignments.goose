@@ -5902,7 +5902,8 @@ enum FieldArrayContext { None, Literal, Mutable, ToReadonly, Readonly }
 // diagnostic, and a redeclaration replaces the corresponding base member.
 fn missing_interface_fields(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
                             instance: i64, contract: i64, to_class: bool, from: const u8[:], to: const u8[:], shape: Span,
-                            implementation: bool = false, context: FieldArrayContext = FieldArrayContext.None) -> bool {
+                            implementation: bool = false, context: FieldArrayContext = FieldArrayContext.None,
+                            literal: i64 = -1) -> bool {
     let members = checker.type_members;
     let first = if contract < 0 { shape.start } else { interface_heritage_end(members, shape.start, shape.end) };
     var parent = -1;
@@ -5923,6 +5924,25 @@ fn missing_interface_fields(checker: Checker&, source: const u8[:], path: const 
     collect_class_members(checker, instance, inherited.end > 0);
     if !checker.class_members_complete { return false; }
     let keys = checker.class_members[checker.class_members_range.start..checker.class_members_range.end];
+    // Report missing members only after checking every supplied property.
+    // Incompatible and excess properties take precedence on fresh literals.
+    var property = literal;
+    while property >= 0 {
+        let item .= checker.expressions[property];
+        if item.left < 0 || item.alternate >= 0 || item.token.kind != TokenKind.Identifier { return false; }
+        let field = literal_assignment_field(checker, source, item.left);
+        if field.array || field.types == TYPE_UNKNOWN { return false; }
+        var known = false;
+        for &key in keys {
+            if key.static_member || !spells(source, item.token, key.name) { continue; }
+            let expected = class_field_primitive(checker, source, key.declaration);
+            if expected == TYPE_UNKNOWN || !assignable(field.types, expected, checker.strict_null_checks) { return false; }
+            known = true;
+            break;
+        }
+        if !known { return false; }
+        property = item.right;
+    }
     var next = first;
     while next < shape.end {
         let index = next;
@@ -5948,6 +5968,7 @@ fn missing_interface_fields(checker: Checker&, source: const u8[:], path: const 
         for &key, index in keys {
             if key.static_member || object_prototype_property(key.name) { continue; }
             if context == FieldArrayContext.Literal && contains_sorted_name(ARRAY_MEMBERS, key.name) { continue; }
+            if literal >= 0 && object_literal_property(source, checker.expressions, literal, key.name) >= 0 { continue; }
             let present, _ = own_property_annotation(checker, source, key.name, first, shape.end);
             if present > 0 { continue; }
             var found = false;
@@ -6545,6 +6566,15 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
         let expected, outputs = class_annotation_origin(checker, source, context.start, context.end);
         return check_instance_argument(checker, source, path, owner, expected,
             instance_primitive_argument(checker, source, outputs), index, offset, argument);
+    }
+    if node.kind == ExpressionKind.Object && !array && !argument && declared >= 0 && inferred < 0 &&
+       !contains(checker.augmentation_heads, declared) && checker.all_declarations[declared].class_index_start < 0 {
+        let supplied = AssignmentRecord { literal: node.left, empty_literal: node.left < 0 };
+        var from = Diagnostics {};
+        if !append_assignment_record(checker, source, supplied, from) { return false; }
+        return missing_interface_fields(checker, source, path, offset, declared, -1, true, from.text,
+            object_member_name(source, checker.all_declarations[declared].name), Span { start: 0, end: 0 },
+            false, FieldArrayContext.None, node.left);
     }
     if node.kind == ExpressionKind.Array && !array && !argument && declared >= 0 && inferred < 0 &&
        !augmented_array(checker) && !contains(checker.augmentation_heads, declared) {

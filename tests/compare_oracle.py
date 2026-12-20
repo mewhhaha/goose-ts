@@ -10658,6 +10658,30 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"class_return_contract_literal_{kind}_{result}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
+                "main.ts": "class C{id!:number;" + member + "}class D extends C{name!:string;}\n"
+                           "function make():D{return " + value + ";}",
+            },
+        )
+        for kind, member in [("method", "dispose(){}"), ("static", "static dispose(){}"),
+                             ("optional", "ok?:string;"), ("field", "")]
+        for result, value in [("empty", "{}"), ("partial", "{id:12}"), ("present", '{id:12,name:"a"}')]
+    },
+    **{
+        f"class_return_contract_builtin_{kind}_{body}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
+                "main.ts": "function make():" + name + "{" + value + "}",
+            },
+        )
+        for kind, name in [("date", "Date"), ("regexp", "RegExp"), ("object", "Object"),
+                           ("boxed", "String"), ("optional", "Date|undefined"), ("void", "Date|void"),
+                           ("any", "Date|any"), ("unknown", "Date|unknown")]
+        for body, value in [("empty", ""), ("partial", "if(Math.random())return null as any;")]
+    },
+    **{
         f"constraint_null_assertion_library_{kind}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',

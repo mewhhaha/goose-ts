@@ -53644,6 +53644,10 @@ recursive fn return_end_member(checker: Checker&, source: const u8[:], index: i6
         }
     } else if builtin_record(checker, source, member) {
         return ReturnEndType.Required;
+    } else if member.kind == TypeSyntaxKind.Name &&
+              contains_sorted_name("Boolean Date Error Function Number Object RegExp String", name) &&
+              unshadowed_standard_type(checker, source, token) {
+        return ReturnEndType.Required;
     } else if member.kind == TypeSyntaxKind.Generic && member.arguments == 1 &&
               (name == "Array" || name == "ReadonlyArray") && standard_type(checker.libraries, name) {
         return ReturnEndType.Required;
