@@ -10658,6 +10658,31 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"generic_field_inference_{kind}_{case}_{mode}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":' + strict + '},"files":["main.ts"]}',
+                "main.ts": "export {};class NodeBox<T>{count!:number;value" + annotation + "=" + expression + ";}\n"
+                           "declare function read(x:Container<any>):Container<any>;" + overload + "\n"
+                           "class Container<U>{" + member + "}",
+            },
+        )
+        for kind, member in [
+            ("property", "constructor(public node:NodeBox<U>){}"),
+            ("field", "node!:NodeBox<U>;constructor(node:NodeBox<U>){this.node=node;}"),
+            ("independent", "constructor(public node:NodeBox<any>){}"),
+        ]
+        for case, expression, annotation, overload in [
+            ("inferred", "read(new Container(this)).node.count", "", ""),
+            ("explicit", "read(new Container<T>(this)).node", "", ""),
+            ("identical", "read(new Container<any>(this)).node.count", "", ""),
+            ("single", "read(new Container(this))", "", ""),
+            ("overloaded", "read(new Container(this))", "", "declare function read(x:object):string;"),
+            ("direct", "new Container(this).node.count", "", ""),
+            ("annotated", "read(new Container(this)).node.count", ":number", ""),
+        ]
+        for mode, strict in [("strict", "true"), ("loose", "false")]
+    },
+    **{
         f"default_class_inference_{kind}_{case}_{mode}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":' + strict + '},"files":["main.ts"]}',

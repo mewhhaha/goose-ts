@@ -49666,6 +49666,68 @@ fn field_accepts_undefined(checker: Checker&, source: const u8[:], annotation: S
     return false;
 }
 
+// Comparing two instantiations of a wrapper can require its variance.
+// An instance member of type Owner<U> then leads back to the field whose
+// initializer triggered the comparison, even if a different member is read.
+fn recursive_wrapper_member(checker: Checker&, source: const u8[:], parent: i64, param: const u8[:],
+                           start: i64, end: i64) -> bool {
+    if start + 2 != end { return false; }
+    let origin, args = class_annotation_origin(checker, source, start, end);
+    return origin == checker.declaration_base + parent && args.start + 1 == args.end &&
+           spells(source, checker.type_members[args.start].token, param);
+}
+
+fn field_variance_cycle(checker: Checker&, source: const u8[:], parent: i64, owner: i64, initial: i64) -> bool {
+    let expressions = checker.expressions;
+    var index = ungroup(expressions, initial);
+    let projected = expressions[index].kind == ExpressionKind.Property;
+    while expressions[index].kind == ExpressionKind.Property { index = ungroup(expressions, expressions[index].left); }
+    let call .= expressions[index];
+    if call.kind != ExpressionKind.Call || call.construct || call.optional || call.spread_arguments ||
+       call.type_arguments != 0 || call.alternate != 1 || call.right < 0 { return false; }
+    let arg .= expressions[ungroup(expressions, expressions[call.right].left)];
+    if arg.kind != ExpressionKind.Call || !arg.construct || arg.spread_arguments || arg.alternate != 1 ||
+       arg.right < 0 || arg.type_arguments > 1 { return false; }
+    let receiver .= expressions[ungroup(expressions, expressions[arg.right].left)];
+    if receiver.kind != ExpressionKind.Leaf || !spells(source, receiver.token, "this") { return false; }
+    let wrapper = module_value_reference(checker, source, expressions, owner, arg.left);
+    if wrapper < 0 { return false; }
+    let outer .= checker.declarations[wrapper];
+    if !outer.class_declaration || outer.generic_start + 1 != outer.generic_end { return false; }
+    let target = result_function_target(checker, source, expressions, owner, call.left);
+    if target < 0 { return false; }
+    let first = checker.values[target].first_overload;
+    // A single signature supplies its return type without comparing
+    // arguments until after inference, unless we need to resolve a property.
+    if !projected && first < 0 { return false; }
+    let signature .= checker.declarations[if first < 0 { target } else { first }];
+    if signature.generic_count != 0 || signature.parameter_start + 1 != signature.parameter_end { return false; }
+    let input .= checker.parameters[signature.parameter_start];
+    let origin, args = class_annotation_origin(checker, source, input.type_start, input.type_end);
+    if origin != checker.declaration_base + wrapper || args.start + 1 != args.end { return false; }
+    let nodes = checker.type_members;
+    let expected = object_member_name(source, nodes[args.start].token);
+    if arg.type_arguments == 1 {
+        let actual = explicit_call_type_argument(nodes, arg, 0);
+        if actual.start + 1 != actual.end || spells(source, nodes[actual.start].token, expected) { return false; }
+    }
+    let param = object_member_name(source, nodes[outer.generic_start].token);
+    for &member in checker.declarations[wrapper + 1..wrapper + 1 + outer.class_member_count] {
+        if member.static_member { continue; }
+        if is_constructor(source, member) {
+            for &p in checker.parameters[member.parameter_start..member.parameter_end] {
+                if p.property && recursive_wrapper_member(checker, source, parent, param, p.type_start, p.type_end) {
+                    return true;
+                }
+            }
+        } else if !member.function_declaration &&
+                  recursive_wrapper_member(checker, source, parent, param, member.type_start, member.type_end) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Each unannotated field initialized from this.other has one inference
 // dependency. Mark just the cycle, leaving any path into it unmarked.
 fn mark_field_reference_cycles(checker: Checker&, source: const u8[:], first: i64, members: const Declaration[:]) {
@@ -49675,6 +49737,10 @@ fn mark_field_reference_cycles(checker: Checker&, source: const u8[:], first: i6
         if field.function_declaration || field.static_block || field.initializer < 0 ||
            field.type_start != field.type_end || field.computed_key >= 0 || field.name.kind != TokenKind.Identifier { continue; }
         let read .= checker.expressions[ungroup(checker.expressions, field.initializer)];
+        if !field.static_member && checker.declarations[first - 1].generic_count == 1 &&
+           field_variance_cycle(checker, source, first - 1, first + offset, field.initializer) {
+            checker.values[first + offset].circular = true;
+        }
         if read.kind != ExpressionKind.Property { continue; }
         let base .= checker.expressions[ungroup(checker.expressions, read.left)];
         if base.kind != ExpressionKind.Leaf || !spells(source, base.token, "this") { continue; }
@@ -78312,7 +78378,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 check_class_cycle(checker, source, input_path, checker.declaration_base + index, false, declaration.name);
             }
             let members = declarations[index + 1..index + 1 + declaration.class_member_count];
-            if checker.no_implicit_any && members.len > 1 {
+            if checker.no_implicit_any && (members.len > 1 || declaration.generic_count == 1) {
                 mark_field_reference_cycles(checker, source, index + 1, members);
             }
             check_constructor_overload_visibility(checker, source, input_path, members, declaration.ambient);
