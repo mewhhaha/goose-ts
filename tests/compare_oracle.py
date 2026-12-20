@@ -12894,6 +12894,29 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"merged_inherited_static_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": f"class Base {{ {member} }}\nclass Mid extends Base {{}}\n"
+                           f"class D extends {base} {{}}\nnamespace D {{ {inside} }}\n{after}\n",
+            },
+        )
+        for name, member, base, inside, after in [
+            ("private", "private static x:string", "Base", "export const y=D.x;", ""),
+            ("protected", "protected static x:number", "Mid", "export const y=D.x;", ""),
+            ("outside", "private static x:number", "Mid", "export const z=1;", "const y=D.x;"),
+            ("public", "static x:number", "Mid", "export const y=D.x;", ""),
+            ("method", "private static x(){}", "Mid", "export const y=D.x;", ""),
+            ("getter", "protected static get x(){return 1}", "Base", "export const y=D.x;", ""),
+            ("bracket", "private static x:string", "Base", "export const y=D['x'];", ""),
+            ("write", "static x:string", "Base", "D.x=1;", ""),
+            ("readonly", "static readonly x=1", "Mid", "export const z=1;", "D.x=1;"),
+            ("instance", "x!:number", "Mid", "export const y=D.x;", ""),
+            ("missing", "static x:string", "Base", "export const y=D.other;", ""),
+            ("export", "static x:string", "Mid", "export const y=1;", "const z=D.y;"),
+        ]
+    },
+    **{
         f"dependent_object_argument_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

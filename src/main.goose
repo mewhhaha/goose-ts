@@ -20094,6 +20094,28 @@ fn report_missing_imported_namespace_member(checker: Checker&, source: const u8[
                                     checker.published_sources[offset + name.start..offset + name.end], receiver_start);
 }
 
+// Resolving computed keys can itself require namespace lookup. Only inspect
+// declared names here, without disturbing an active class member collection.
+fn merged_class_static_name(checker: Checker&, origin: i64, name: const u8[:]) -> bool {
+    var current = origin;
+    var remaining = checker.class_heritage.count;
+    while current >= 0 && remaining > 0 {
+        let heritage = get(checker.class_heritage, current);
+        if heritage == null { break; }
+        let range = checker.parsed_files[heritage.file].source;
+        let text = checker.published_sources[range.start..range.end];
+        let first = current + 1;
+        for &field in checker.all_declarations[first..first + checker.all_declarations[current].class_member_count] {
+            if !field.static_member || field.static_block || field.computed_key >= 0 { continue; }
+            if current != origin && text[field.name.start] == '#' { continue; }
+            if object_member_name(text, field.name) == name { return true; }
+        }
+        current = heritage.base;
+        remaining -= 1;
+    }
+    return false;
+}
+
 recursive fn namespace_property(checker: Checker&, source: const u8[:], path: const u8[:],
                       function: const Declaration&, expressions: const Expression[:], owner: i64,
                       access: const Expression&, report: bool) -> NamespaceMember?, bool {
@@ -20146,8 +20168,8 @@ recursive fn namespace_property(checker: Checker&, source: const u8[:], path: co
                 }
                 return local_namespace_value(checker, source, target), true;
             }
-            // A merged namespace also exposes the static side of its class.
-            // Leave those accesses to the ordinary class visibility checks.
+            // Namespace exports take precedence. Resolve remaining static names
+            // through the class hierarchy so visibility uses the declaring class.
             if checker.has_class_binding {
                 let space .= checker.declarations[parent];
                 let class_name = source[space.name.start..space.name.end];
@@ -20155,13 +20177,9 @@ recursive fn namespace_property(checker: Checker&, source: const u8[:], path: co
                 let merged = if space.namespace_owner >= 0 {
                     scoped_namespace_member(checker, source, space.namespace_owner, class_name, false)
                 } else if symbol != null { symbol } else { -1 };
-                if merged >= 0 && checker.declarations[merged].class_declaration {
-                    let class .= checker.declarations[merged];
-                    for &field in checker.declarations[merged + 1..merged + 1 + class.class_member_count] {
-                        if field.static_member && field.computed_key < 0 && object_member_name(source, field.name) == name {
-                            return null, false;
-                        }
-                    }
+                if merged >= 0 && checker.declarations[merged].class_declaration &&
+                   merged_class_static_name(checker, checker.declaration_base + merged, name) {
+                    return null, false;
                 }
             }
             if report {
