@@ -50072,23 +50072,39 @@ fn check_commonjs_class_name(checker: Checker&, source: const u8[:], path: const
 }
 
 // Only a directly referenced parameter of this function is handled here.
-fn mixin_base_signature(checker: Checker&, source: const u8[:], owner: i64, name: Token) -> ConstructSignature {
+fn mixin_base_parameter(checker: Checker&, source: const u8[:], owner: i64, name: Token) -> i64 {
     let function .= checker.declarations[owner];
-    let none = ConstructSignature {};
     if !function.function_declaration || function.generic_count == 0 ||
        checker.arrow_scopes.len != 0 || checker.local_class_scopes.len != 0 ||
-       name.kind != TokenKind.Identifier { return none; }
+       name.kind != TokenKind.Identifier { return -1; }
     let slot = find_parameter(checker, source, function, source[name.start..name.end]);
-    if slot < 0 { return none; }
+    if slot < 0 { return -1; }
     let parameter .= checker.parameters[slot];
-    if parameter.binding >= 0 || parameter.type_start + 1 != parameter.type_end { return none; }
+    if parameter.binding >= 0 || parameter.type_start + 1 != parameter.type_end { return -1; }
     let nodes = checker.type_members;
     let annotation .= nodes[parameter.type_start];
     if annotation.kind != TypeSyntaxKind.Name || annotation.keyof ||
-       annotation.base_end != parameter.type_end { return none; }
+       annotation.base_end != parameter.type_end { return -1; }
     let type_name = source[annotation.token.start..annotation.token.end];
-    let index = find_type_parameter(nodes, source, type_name, function.generic_start, function.generic_end);
-    if index < 0 { return none; }
+    return find_type_parameter(nodes, source, type_name, function.generic_start, function.generic_end);
+}
+
+fn non_constructor_constraint(checker: Checker&, source: const u8[:], index: i64) -> bool {
+    let bound = parameter_constraint(checker, index);
+    if bound.start == bound.end { return true; }
+    if bound.start + 1 != bound.end { return false; }
+    let head .= checker.type_members[bound.start];
+    if head.keyof || head.base_end != bound.end { return false; }
+    if head.kind == TypeSyntaxKind.Object { return true; }
+    if head.kind != TypeSyntaxKind.Name { return false; }
+    let name = object_member_name(source, head.token);
+    return name == "any" || name == "unknown" || name == "object" || name == "string" ||
+           name == "number" || name == "boolean" || name == "bigint" || name == "symbol";
+}
+
+fn mixin_base_signature(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> ConstructSignature {
+    let nodes = checker.type_members;
+    let none = ConstructSignature {};
     var bound = parameter_constraint(checker, index);
     if bound.start >= bound.end { return none; }
     let head .= nodes[bound.start];
@@ -50132,7 +50148,16 @@ fn invalid_mixin_rest(checker: Checker&, source: const u8[:], first: i64, last: 
 
 fn check_mixin_constructor(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: const Expression&,
                            declaration: const Declaration&, members: const Declaration[:]) {
-    let signature = mixin_base_signature(checker, source, owner, base.token);
+    let parameter = mixin_base_parameter(checker, source, owner, base.token);
+    if parameter < 0 { return; }
+    if non_constructor_constraint(checker, source, parameter) {
+        seek_diagnostic(checker, source, base.token.start);
+        report_invalid_class_base(checker.diagnostics, path, checker.position,
+                                  object_member_name(source, checker.type_members[parameter].token));
+        checker.failed = true;
+        return;
+    }
+    let signature = mixin_base_signature(checker, source, owner, parameter);
     if signature.marker < 0 { return; }
     let nodes = checker.type_members;
     var count = 0;

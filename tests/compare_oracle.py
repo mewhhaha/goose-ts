@@ -10658,6 +10658,28 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"generic_class_base_{case}_{form}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "function extend<C" + bound + ">(Base:C)" + result + " { " + body + " }",
+            },
+        )
+        for case, bound in [
+            ("open", ""), ("unknown", " extends unknown"), ("object", " extends object"),
+            ("empty", " extends {}"), ("primitive", " extends string"), ("any", " extends any"),
+            ("constructor", " extends new(...args:any[])=>object"),
+        ]
+        for form, result, body in [
+            ("inferred", "", "return class extends Base {};"),
+            ("anonymous", ":C", "return class extends Base {};"),
+            ("named", ":C", "return class Child extends Base { constructor(...args:any[]) { super(...args); } };"),
+            ("local", ":C", "class Child extends Base {} return Child;"),
+            ("binding", "", "const val:C=class extends Base {};"),
+            ("grouped", "", "let val:C=(class extends Base {});"),
+            ("assigned", "", "let val:C;val=class extends Base {};"),
+        ]
+    },
+    **{
         f"mixin_constructor_{case}_{strict}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":' + strict + '},"files":["main.ts"]}',

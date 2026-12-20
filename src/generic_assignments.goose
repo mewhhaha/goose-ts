@@ -15505,6 +15505,68 @@ fn check_parameter_pair(checker: Checker&, source: const u8[:], path: const u8[:
     return true;
 }
 
+// A class extending an invalid base does not acquire the intersection
+// with the base type parameter that a well-formed mixin would have.
+fn check_class_parameter_value(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                               parameter: i64, value: i64, offset: i64) -> bool {
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, value);
+    let input .= expressions[index];
+    var local = -1;
+    var inferred = source[..0];
+    if input.kind == ExpressionKind.Class {
+        local = input.alternate;
+        // A direct initializer or assignment names its anonymous class.
+        // Parenthesized and returned class expressions have no such name.
+        if value == index && offset >= 0 {
+            let target = scan(source, offset);
+            if target.kind == TokenKind.Identifier &&
+               (scan_spells(source, target.end, ":") || scan_spells(source, target.end, "=")) {
+                inferred = source[target.start..target.end];
+            }
+        }
+    } else if input.kind == ExpressionKind.Leaf && input.token.kind == TokenKind.Identifier {
+        let binding = local_reference(checker, index);
+        if binding < 0 { return false; }
+        let variable .= checker.locals[binding];
+        if variable.class_binding {
+            for i in checker.local_classes.len {
+                let class .= checker.local_classes[i];
+                if class.class_declaration && class.name.start == variable.name.start { local = i; break; }
+            }
+        } else if !variable.mutable && variable.type_start == variable.type_end && variable.initializer >= 0 &&
+                  expressions[variable.initializer].kind == ExpressionKind.Class {
+            local = expressions[variable.initializer].alternate;
+            inferred = source[variable.name.start..variable.name.end];
+        }
+    }
+    if local < 0 || !non_constructor_constraint(checker, source, parameter) { return false; }
+    let class .= checker.local_classes[local];
+    if class.initializer >= 0 {
+        let base = ungroup(expressions, class.initializer);
+        if expressions[base].kind != ExpressionKind.Leaf { return false; }
+        let binding = local_reference(checker, base);
+        if binding >= 0 {
+            if !checker.locals[binding].class_binding { return false; }
+        } else {
+            let generic = mixin_base_parameter(checker, source, owner, expressions[base].token);
+            if generic < 0 || !non_constructor_constraint(checker, source, generic) { return false; }
+        }
+    }
+    let bound, _, known = assignment_constraint(checker, source, parameter, -1);
+    if !known { return false; }
+    var actual = Diagnostics {};
+    actual.text.append("typeof ");
+    if class.anonymous { actual.text.append(if inferred.len > 0 { inferred } else { "(Anonymous class)" }); }
+    else { append_token(source, class.name, actual.text); }
+    let compatible = bound == "object" || bound == "{}" || bound == "unknown";
+    seek_diagnostic(checker, source, offset);
+    report_parameter_assignment(checker.diagnostics, path, checker.position, actual.text,
+        object_member_name(source, checker.type_members[parameter].token), if compatible { bound } else { "" });
+    checker.failed = true;
+    return true;
+}
+
 // A concrete value assignable to a constraint need not be assignable to every
 // instantiation of its type parameter. Keep these diagnostics distinct from
 // ordinary primitive assignments and preserve the type parameter's name.
@@ -15536,6 +15598,8 @@ fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: cons
                                   last, argument) { return true; }
     }
     if parameter < 0 || last != first + 1 { return false; }
+    if !argument && !element && index >= 0 && owner >= 0 && checker.local_classes.len > 0 &&
+       check_class_parameter_value(checker, source, path, owner, parameter, value, offset) { return true; }
     if !argument && index >= 0 && checker.this_class >= 0 &&
        check_this_parameter_input(checker, source, path, owner, parameter, first, index, offset) { return true; }
     if index >= 0 && actual == TYPE_UNKNOWN && !checker.expressions[index].construct &&
