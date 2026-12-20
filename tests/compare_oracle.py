@@ -10658,6 +10658,32 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"parameter_pattern_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": 'type A={p:"a"|"b"};\n' + f"function f({{{pattern}}}:{{{fields}}}){{}}\n",
+            },
+        )
+        for name, pattern, fields in [
+            ("literal", 'p="c"', 'p?:"a"|"b"'),
+            ("rename", 'p:value="c"', 'p:"a"|"b"'),
+            ("number", "p=3", "p?:1|2"),
+            ("cross", "p=1", 'p:"a"|"b"'),
+            ("allowed", 'p="b"', 'p?:"a"|"b"'),
+            ("undefined", "p=undefined", "p?:1|2"),
+            ("required", "p=undefined", "p:1|2"),
+            ("optional", "nested:{p}", "nested?:{p:string}"),
+            ("alias", "nested:{p:value}", "nested?:A"),
+            ("optional_default", 'nested:{p="c"}', 'nested?:{p:"a"|"b"}'),
+            ("optional_cross", "nested:{p=1}", "nested?:{p:string}"),
+            ("optional_missing", "nested:{wrong}", "nested?:A"),
+            ("multiple", 'nested:{p="b",q}', "nested?:{p:string}"),
+            ("nested", 'nested:{p="c"}', "nested:A"),
+            ("fallback", 'nested:{p="c"}={p:"a"}', "nested?:A"),
+            ("valid", 'nested:{p="b"}={p:"a"}', "nested?:A"),
+        ]
+    },
+    **{
         f"infer_constraints_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

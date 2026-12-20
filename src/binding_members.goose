@@ -35,6 +35,21 @@ fn missing_binding_member(checker: Checker&, source: const u8[:], path: const u8
     checker.failed = true;
 }
 
+// A default on a nested property cannot make the containing object defined.
+// Only a default on the object pattern itself removes that possibility.
+fn optional_binding_record(checker: Checker&, source: const u8[:], binding: i64, annotation: Span) -> bool {
+    let nodes = checker.type_members;
+    if !checker.strict_null_checks || annotation.start <= 0 || annotation.start >= annotation.end ||
+       nodes[annotation.start - 1].kind != TypeSyntaxKind.ObjectProperty || !nodes[annotation.start - 1].optional ||
+       checker.expressions[binding].kind != ExpressionKind.Object || checker.expressions[binding].left < 0 { return false; }
+    let span = contextual_type_span(checker, source, annotation.start, annotation.end);
+    if span.start >= span.end || nodes[span.start].end != span.end || nodes[span.start].base_end != span.end { return false; }
+    if nodes[span.start].kind == TypeSyntaxKind.Object { return true; }
+    if nodes[span.start].kind != TypeSyntaxKind.Name { return false; }
+    let first, last = object_member_span(checker, source, checker.declarations, span.start, span.end, true);
+    return first < last;
+}
+
 fn boxed_binding_name(checker: Checker&, primitive: u8) -> const u8[:] {
     if primitive == TYPE_STRING { return "String"; }
     if primitive == TYPE_NUMBER { return "Number"; }

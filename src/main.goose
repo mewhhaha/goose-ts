@@ -42837,6 +42837,11 @@ recursive fn check_pattern_expressions(checker: Checker&, source: const u8[:], p
             let typed_property = parameter >= 0 && checker.strict_null_checks && annotation.start > 0 &&
                                  checker.type_members[annotation.start - 1].kind == TypeSyntaxKind.ObjectProperty &&
                                  expressions[pattern.left].kind == ExpressionKind.Leaf;
+            if typed_property && !(actual == TYPE_UNDEFINED && checker.type_members[annotation.start - 1].optional) {
+                let input = ungroup(expressions, pattern.right);
+                if check_contextual_literal(checker, source, path, expressions[input], annotation, actual,
+                                            expressions[pattern.left].token.start, false, input, owner) { return; }
+            }
             if parameter >= 0 && checker.strict_null_checks && expected != TYPE_UNKNOWN {
                 if typed_property && checker.type_members[annotation.start - 1].optional {
                     expected = union_types(expected, TYPE_UNDEFINED);
@@ -42907,6 +42912,10 @@ recursive fn check_pattern_expressions(checker: Checker&, source: const u8[:], p
                                else { object_member_name(source, item.token) };
                     let first, last = property_annotation_named(checker, source, declarations, name, annotation.start, annotation.end);
                     child = Span { start: first, end: last };
+                    if parameter >= 0 && optional_binding_record(checker, source, item.left, child) {
+                        // The failed property lookups have no contextual type for their defaults.
+                        child = Span { start: 0, end: 0 };
+                    }
                     if name == "length" && first == last {
                         check_binding_length_default(checker, source, path, owner, annotation, expressions[item.left]);
                     }
@@ -43003,8 +43012,23 @@ recursive fn check_object_binding_properties(checker: Checker&, source: const u8
         if expressions[binding].kind == ExpressionKind.BindingDefault { binding = expressions[binding].left; }
         if expressions[binding].kind == ExpressionKind.Object {
             let first, last = property_annotation(checker, source, declarations, token, annotation.start, annotation.end);
-            check_object_binding_properties(checker, source, path, declarations, expressions, owner, binding,
-                                             Span { start: first, end: last });
+            let child = Span { start: first, end: last };
+            if optional_binding_record(checker, source, item.left, child) {
+                var display = Diagnostics {};
+                if append_jsx_prop_annotation(checker, source, declarations, child, true, display) {
+                    var member = expressions[binding].left;
+                    while member >= 0 {
+                        let field .= expressions[member];
+                        let key = binding_key_token(expressions, field);
+                        if key.kind != TokenKind.End && !spells(source, key, "...") {
+                            missing_binding_member(checker, source, path, key, display.text);
+                        }
+                        member = field.right;
+                    }
+                    continue;
+                }
+            }
+            check_object_binding_properties(checker, source, path, declarations, expressions, owner, binding, child);
         }
     }
 }
