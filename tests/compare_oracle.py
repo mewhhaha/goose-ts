@@ -10658,6 +10658,32 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"indexed_field_override_{name}_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": (
+                    "interface A{a:string}interface B{" + fields + "}\n"
+                    "interface P{[k:" + key + "]:A}interface Q{[k:" + key + "]:B}\n"
+                    "class Base{field!:P}\n" + declaration + " extends Base{field!:Q};\n"
+                    'const obj:{3:string}={3:"x"};obj[' + value + "];\n"
+                ),
+            },
+        )
+        for kind, declaration, value in [
+            ("declared", "class D", "D"),
+            ("named", "const x=class D", "x"),
+            ("anonymous", "const x=class", "x"),
+        ]
+        for name, key, fields in [
+            ("missing", "string", "b:string"),
+            ("wrong", "string", "a:number"),
+            ("compatible", "string", "a:string;b:number"),
+            ("numeric_missing", "number", "b:number"),
+            ("numeric_wrong", "number", "a:boolean"),
+            ("numeric_valid", "number", "a:string"),
+        ]
+    },
+    **{
         f"qualified_enum_contract_{name}_{strict}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True,

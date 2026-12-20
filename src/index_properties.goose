@@ -295,7 +295,7 @@ fn own_contract_index(checker: Checker&, source: const u8[:], owner: i64, symbol
 // Required fields are displayed in declaration order, followed by those
 // from the parent interface. Stop at an unresolved or cyclic base.
 fn index_record_fields(checker: Checker&, source: const u8[:], owner: i64, supplied: i64,
-                       required: i64, missing: Span[5]&) -> i64, bool {
+                       required: i64, missing: Span[5]&, conflict: Diagnostics? = null) -> i64, bool {
     let nodes = checker.type_members;
     let actual = Span { start: supplied, end: supplied + 1 };
     let origin = local_record_declaration(checker, source, actual, owner);
@@ -329,6 +329,18 @@ fn index_record_fields(checker: Checker&, source: const u8[:], owner: i64, suppl
                 if start < end {
                     let from = ambient_primitive_type(source, nodes, start, end);
                     let to = ambient_primitive_type(source, nodes, field.base_end, field.end);
+                    if conflict != null && compatible && !nodes[start - 1].optional &&
+                       !assignable(from, to, checker.strict_null_checks) &&
+                       (from == TYPE_NUMBER || from == TYPE_BOOLEAN || from == TYPE_STRING) &&
+                       (to == TYPE_NUMBER || to == TYPE_BOOLEAN || to == TYPE_STRING) {
+                        conflict.text.append("        Types of property '");
+                        conflict.text.append(key);
+                        conflict.text.append("' are incompatible.\n          Type '");
+                        append_type(conflict, from);
+                        conflict.text.append("' is not assignable to type '");
+                        append_type(conflict, to);
+                        conflict.text.append("'.\n");
+                    }
                     if nodes[start - 1].optional || !assignable(from, to, checker.strict_null_checks) { compatible = false; }
                     continue;
                 }
@@ -344,6 +356,54 @@ fn index_record_fields(checker: Checker&, source: const u8[:], owner: i64, suppl
         target = local_record_declaration(checker, source, Span { start: fields.start, end: first }, target);
     }
     return -1, false;
+}
+
+// A field can inherit its index contract from a named interface even
+// when neither class declares an index signature of its own.
+fn check_index_field_override(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                              name: Token, base: i64, field: const Declaration&, original: const Declaration&) -> bool {
+    let supplied = Span { start: field.type_start, end: field.type_end };
+    let required = Span { start: original.type_start, end: original.type_end };
+    if !signature_atom(checker, supplied) || !signature_atom(checker, required) ||
+       field.function_declaration || original.function_declaration || field.static_member ||
+       field.computed_key >= 0 || original.computed_key >= 0 || field.accessor != 0 || original.accessor != 0 ||
+       scan_spells(source, field.name.end, "?") || scan_spells(source, original.name.end, "?") { return false; }
+    let left = local_record_declaration(checker, source, supplied, owner);
+    let right = local_record_declaration(checker, source, required, base - checker.declaration_base);
+    if left < 0 || right < 0 || left == right || !checker.declarations[left].interface_type ||
+       !checker.declarations[right].interface_type || checker.declarations[left].generic_count != 0 ||
+       checker.declarations[right].generic_count != 0 { return false; }
+    let from, key = own_contract_index(checker, source, left);
+    let to, target = own_contract_index(checker, source, right);
+    let nodes = checker.type_members;
+    if from < 0 || to < 0 || key != target || primitive_type(source, nodes[from].token) != TYPE_UNKNOWN { return false; }
+    var missing: Span[5] = default<Span[5]>();
+    var conflict = Diagnostics {};
+    let count, compatible = index_record_fields(checker, source, owner, from, to, missing, conflict);
+    if compatible || count < 0 || (count == 0 && conflict.text.len == 0) { return false; }
+    begin_contract_error(checker, source, path, field.name, name, checker.all_declarations[base].name);
+    let message = checker.diagnostics;
+    append_token(source, nodes[supplied.start].token, message.text);
+    message.text.append("' is not assignable to type '");
+    append_token(source, nodes[required.start].token, message.text);
+    message.text.append("'.\n    '");
+    append_type(message, key);
+    message.text.append("' index signatures are incompatible.\n      ");
+    let actual = object_member_name(source, nodes[from].token);
+    let expected = object_member_name(source, nodes[to].token);
+    if count > 0 {
+        let shown = if count > 5 { 4 } else { count };
+        report_missing_required_properties(message, "", checker.position, actual, expected, source,
+                                           missing[..shown], count - shown, false, true);
+    } else {
+        message.text.append("Type '");
+        message.text.append(actual);
+        message.text.append("' is not assignable to type '");
+        message.text.append(expected);
+        message.text.append("'.\n");
+        message.text.append(conflict.text);
+    }
+    return true;
 }
 
 fn check_index_contract(checker: Checker&, source: const u8[:], path: const u8[:],

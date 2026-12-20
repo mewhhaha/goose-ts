@@ -2278,6 +2278,8 @@ fn check_override_field(checker: Checker&, source: const u8[:], path: const u8[:
        prior <= base || prior > base + parent.class_member_count || source[field.name.start] == '#' ||
        scan_spells(source, field.name.end, "?") || scan_spells(source, original.name.end, "?") { return false; }
     if parent.generic_count == 0 && check_callback_field_override(checker, source, path, owner, base, field, original) { return true; }
+    if parent.generic_count == 0 && derived.generic_count == 0 &&
+       check_index_field_override(checker, source, path, owner, derived.name, base, field, original) { return true; }
     var actual = if field.type_start < field.type_end {
         override_type(checker, source, owner, Span { start: field.type_start, end: field.type_end })
     } else { OverrideType { types: class_field_primitive(checker, source, checker.declaration_base + index) } };

@@ -49715,6 +49715,20 @@ recursive fn check_local_class(checker: Checker&, source: const u8[:], path: con
         if binding < 0 || checker.locals[binding].class_binding {
             if binding >= 0 && !declaration.anonymous { check_class_cycle(checker, source, path, index, true, declaration.name); }
             let handled = check_named_base(checker, source, path, expressions[target], base);
+            if class_expression && expression_name.start >= 0 && declaration.generic_count == 0 &&
+               base >= checker.declaration_base && base < checker.declaration_base + checker.declarations.len &&
+               checker.all_declarations[base].generic_count == 0 {
+                for &field in members {
+                    if field.function_declaration || field.static_member || field.computed_key >= 0 ||
+                       field.type_start >= field.type_end || source[field.name.start] == '#' { continue; }
+                    let prior = lookup_class_member_key(checker, source, base, false,
+                        object_member_name(source, field.name), SymbolSource.None);
+                    if prior > base && prior <= base + checker.all_declarations[base].class_member_count {
+                        check_index_field_override(checker, source, path, owner, expression_name, base,
+                                                   field, checker.all_declarations[prior]);
+                    }
+                }
+            }
             if base >= 0 && checker.parameter_default.owner == owner && expressions[target].kind == ExpressionKind.Leaf {
                 let token = expressions[target].token;
                 check_default_reference(checker, source, path, token, source[token.start..token.end]);

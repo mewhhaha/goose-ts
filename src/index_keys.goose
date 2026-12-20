@@ -384,6 +384,12 @@ fn check_index_key(checker: Checker&, source: const u8[:], path: const u8[:], ow
                 return;
             }
             check_key_annotation(checker, source, path, first, last, offset, false);
+        } else if node.kind == ExpressionKind.Leaf && initializer >= 0 && nodes[initializer].kind == ExpressionKind.Class {
+            let class .= checker.local_classes[nodes[initializer].alternate];
+            var display = Diagnostics {};
+            display.text.append("typeof ");
+            append_token(source, if class.anonymous { node.token } else { class.name }, display.text);
+            invalid_index_key(checker, source, path, offset, display.text[..]);
         } else if initializer >= 0 && nodes[initializer].kind == ExpressionKind.Arrow &&
                   !nodes[initializer].async_function && !nodes[initializer].generator {
             var display = Diagnostics {};
