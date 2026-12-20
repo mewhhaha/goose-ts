@@ -12894,6 +12894,33 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"mutable_union_tag_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": 'type U={tag:"foo",value:number}|{tag:"bar",value:number};\n'
+                           'declare function f(a:U):void;\n' + body + "\n",
+            },
+        )
+        for name, body in [
+            ("let", 'let t="foo"; f({tag:t,value:1});'),
+            ("var", 'var t="bar"; f({tag:t,value:1});'),
+            ("other", 'let t="miss"; f({tag:t,value:1});'),
+            ("extra", 'let t="foo"; f({tag:t,value:1,more:2});'),
+            ("local", 'function g(){let t="foo"; f({tag:t,value:1});}'),
+            ("assignment", 'let t="foo"; const a:U={tag:t,value:1};'),
+            ("reassigned", 'let t="foo"; t="bar"; f({tag:t,value:1});'),
+            ("wrapped", 'let t=("foo"); f({tag:t,value:1});'),
+            ("typed", 'let t:string="foo"; f({tag:t,value:1});'),
+            ("const", 'const t="foo"; f({tag:t,value:1});'),
+            ("asserted", 'let t="foo" as const; f({tag:t,value:1});'),
+            ("literal", 'let t:"foo"="foo"; f({tag:t,value:1});'),
+            ("narrow", 'let t="foo"; if(t==="foo"){f({tag:t,value:1});}'),
+            ("narrow_wrong", 'let t="foo"; if(t==="other"){f({tag:t,value:1});}'),
+            ("both", 'let t="foo"; if(t==="bar"||t==="foo"){f({tag:t,value:1});}'),
+            ("exclude", 'let t="foo"; if(t!=="bar"){f({tag:t,value:1});}'),
+        ]
+    },
+    **{
         f"class_key_literal_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

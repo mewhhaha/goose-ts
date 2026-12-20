@@ -76689,11 +76689,15 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                            annotation_nullish_type(checker, source, declaration.type_start, declaration.type_end) != 0;
             let boolean = declaration.initializer >= 0 && (types == TYPE_BOOLEAN || declaration.type_start == declaration.type_end) &&
                           literal_type(source, expressions[declaration.initializer].token) == TYPE_BOOLEAN;
+            // A comparison can narrow an inferred module string to a union tag.
+            let inferred_string = parsed.has_flow && declaration.initializer >= 0 && declaration.type_start == declaration.type_end &&
+                                  expressions[ungroup(expressions, declaration.initializer)].kind == ExpressionKind.Leaf &&
+                                  expressions[ungroup(expressions, declaration.initializer)].token.kind == TokenKind.String;
             let empty = checker.no_implicit_any && declaration.type_start == declaration.type_end &&
                         empty_array_initializer(expressions, declaration.initializer);
             let callable = types == TYPE_UNKNOWN && (spells(source, declaration.keyword, "var") || spells(source, declaration.keyword, "let")) &&
                            callable_variable(checker, source, declaration);
-            let literals = boolean || types == TYPE_BOOLEAN || checker.values[index].annotation_unknown ||
+            let literals = boolean || inferred_string || types == TYPE_BOOLEAN || checker.values[index].annotation_unknown ||
                            enum_flow_binding(checker, source, index, declaration) ||
                            (checker.has_literal_predicates && (types == TYPE_STRING || types == TYPE_NUMBER) &&
                             declaration.type_start + 1 == declaration.type_end &&
@@ -76712,7 +76716,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                                  primitive_union || (checker.strict_null_checks && (types & TYPE_NULLISH) != 0);
                 checker.values[index].module_flow_slot = flow_slots as i32;
                 checker.module_flow_declarations.push(index);
-                checker.mutable_module_types.push(if boolean { TYPE_BOOLEAN } else { types });
+                checker.mutable_module_types.push(if boolean { TYPE_BOOLEAN } else if inferred_string { TYPE_STRING } else { types });
                 flow_slots += 1;
             }
         }

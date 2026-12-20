@@ -482,15 +482,35 @@ fn check_union_tag(checker: Checker&, source: const u8[:], path: const u8[:], ow
                    union: Span, field: const Expression&, actual: u8) {
     let key = object_member_name(source, field.token);
     let value = ungroup(checker.expressions, field.left);
-    let item .= checker.expressions[value];
+    var item = checker.expressions[value];
     if item.kind != ExpressionKind.Leaf || (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) { return; }
     if actual == TYPE_STRING && item.token.kind != TokenKind.String {
         let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, value);
-        if first + 1 != last || !spells(source, checker.type_members[first].token, "string") { return; }
+        if first == last {
+            // A mutable binding initialized from a fresh string literal widens
+            // to string. Const bindings and const assertions retain the tag.
+            let initial = prior_variable_initializer(checker, source, checker.expressions, owner, value, item.token.start, false);
+            if initial < 0 || prior_const_initializer(checker, source, checker.expressions, owner, value, item.token.start) >= 0 {
+                return;
+            }
+            let literal .= checker.expressions[initial];
+            if literal.kind != ExpressionKind.Leaf || literal.token.kind != TokenKind.String { return; }
+        } else if first + 1 != last || !spells(source, checker.type_members[first].token, "string") { return; }
         let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, value);
         if slot >= 0 {
             let fact = flow_at(checker, slot, value);
             if fact.literal_start < fact.literal_end { return; }
+            var current = fact.value;
+            while current >= 0 {
+                let flow .= checker.flow_values[current];
+                if flow.kind != FlowValueKind.Narrow { break; }
+                if flow.included_literal >= 0 {
+                    item = checker.expressions[flow.included_literal];
+                    if item.token.kind != TokenKind.String { return; }
+                    break;
+                }
+                current = flow.left;
+            }
         }
     }
     var choices: Token[>..<] = [];
