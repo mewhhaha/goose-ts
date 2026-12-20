@@ -10658,6 +10658,31 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"generator_record_return_{kind}_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "esnext", "strict": True}, "files": ["main.ts"]}),
+                "main.ts": ("async " if kind.startswith("Async") else "") +
+                           f"function* f():{kind}<any,{{tag:{annotation}}},any>{{{init}return {expr};}}",
+            },
+        )
+        for kind in ("AsyncGenerator", "AsyncIterator", "Generator", "Iterator")
+        for case, annotation, init, expr in [
+            ("stored", "'ok'", "const v={tag:'ok'};", "v"),
+            ("number", "1", "let v={tag:1};", "(v)"),
+            ("boolean", "true", "const v={tag:true};", "v"),
+            ("primitive", "string", "const v={tag:1};", "v"),
+            ("wide", "string", "const v={tag:'ok'};", "v"),
+            ("fresh", "'ok'", "", "{tag:'ok'}"),
+            ("constant", "'ok'", "const v={tag:'ok'} as const;", "v"),
+            ("resolved", "'ok'", "const v={tag:'ok'};", "Promise.resolve(v)"),
+            ("awaited", "'ok'", "const v={tag:'ok',extra:1};", "await Promise.resolve(v)"),
+            ("context", "'ok'", "", "Promise.resolve({tag:'ok'})"),
+            ("explicit", "'ok'", "const v={tag:'ok'};", "Promise.resolve<any>(v)"),
+            ("annotated", "'ok'", "const v:{tag:'ok'}={tag:'ok'};", "Promise.resolve(v)"),
+        ]
+        if kind.startswith("Async") or "Promise" not in expr
+    },
+    **{
         f"this_class_base_{case}_{kind}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "module": "esnext", "strict": True}, "files": ["main.ts"]}),

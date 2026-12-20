@@ -13575,6 +13575,66 @@ fn append_literal_record(display: Diagnostics&, key: const u8[:], value: const u
     display.text.append("; }");
 }
 
+// A named object has already widened, unlike a fresh return literal which
+// receives its context from the generator's return channel.
+fn check_generator_record_return(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                 target: Span, value: i64, offset: i64, asynchronous: bool) -> bool {
+    let nodes = checker.type_members;
+    if target.start + 3 != target.end || nodes[target.start].kind != TypeSyntaxKind.Object ||
+       nodes[target.start].end != target.end || nodes[target.start].base_end != target.end { return false; }
+    let member .= nodes[target.start + 1];
+    if member.kind != TypeSyntaxKind.ObjectProperty || member.token.kind != TokenKind.Identifier ||
+       member.end != target.end || member.optional || member.readonly_property || member.object_accessor != 0 { return false; }
+    let expressions = checker.expressions;
+    var index = ungroup(expressions, value);
+    if asynchronous {
+        if expressions[index].kind == ExpressionKind.Unary && spells(source, expressions[index].token, "await") {
+            index = ungroup(expressions, expressions[index].left);
+        }
+        index = resolved_promise_input(checker, source, owner, index);
+        if index < 0 { return false; }
+        index = ungroup(expressions, index);
+    }
+    if expressions[index].kind != ExpressionKind.Leaf { return false; }
+    let initial = prior_variable_initializer(checker, source, expressions, owner, index, offset, true, false, false, true);
+    if initial < 0 || expressions[initial].kind != ExpressionKind.Object { return false; }
+    let key = object_member_name(source, member.token);
+    var kind = TYPE_UNKNOWN;
+    var field = expressions[initial].left;
+    while field >= 0 {
+        let entry .= expressions[field];
+        if entry.left < 0 || entry.alternate >= 0 || entry.token.kind != TokenKind.Identifier { return false; }
+        let item .= expressions[ungroup(expressions, entry.left)];
+        if item.kind != ExpressionKind.Leaf { return false; }
+        let primitive = literal_type(source, item.token);
+        if primitive != TYPE_STRING && primitive != TYPE_NUMBER && primitive != TYPE_BOOLEAN { return false; }
+        if spells(source, entry.token, key) {
+            if kind != TYPE_UNKNOWN { return false; }
+            kind = primitive;
+        }
+        field = entry.right;
+    }
+    if kind == TYPE_UNKNOWN { return false; }
+    let wanted = Span { start: target.start + 2, end: target.end };
+    var expected = Diagnostics {};
+    if !describe_literal_target(checker, source, wanted, expected) {
+        if !signature_atom(checker, wanted) { return false; }
+        let primitive = primitive_type(source, nodes[wanted.start].token);
+        if primitive == kind || (primitive != TYPE_STRING && primitive != TYPE_NUMBER && primitive != TYPE_BOOLEAN) { return false; }
+        append_type(expected, primitive);
+    }
+    var actual = Diagnostics {};
+    var left = Diagnostics {};
+    var right = Diagnostics {};
+    let given = AssignmentRecord { literal: expressions[initial].left, literal_owner: owner };
+    if !append_assignment_record(checker, source, given, left) { return false; }
+    append_type(actual, kind);
+    append_literal_record(right, key, expected.text);
+    report_assignment_difference(checker, source, path, offset, left.text, right.text, false);
+    append_assignment_property_detail(checker, key, actual.text, expected.text);
+    return true;
+}
+
 fn check_satisfies_record(checker: Checker&, source: const u8[:], path: const u8[:],
                           target: Span, value: i64, offset: i64) -> bool {
     let expressions = checker.expressions;
