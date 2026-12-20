@@ -12894,6 +12894,37 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"mapped_callback_input_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict,
+                                                                 "exactOptionalPropertyTypes": name.startswith("exact_")},
+                                            "files": ["main.ts"]}),
+                "main.ts": f"type M<T> = {{[K in keyof T]{modifier}: {signature}}};\n"
+                           f"declare function f<P,C>(o:{{data:P; funcs:M<C>}}{extra}):void;\n"
+                           f"f({{data:{{x:1}}, funcs:{{{members}}}}});\n",
+            },
+        )
+        for name, strict, modifier, signature, extra, members in [
+            ("method", True, "", "()=>T[K]", " & ThisType<P & C>", "a():number{return 1}, b:2"),
+            ("number", True, "", "()=>T[K]", "", "a:1"),
+            ("text", True, "", "()=>T[K]", "", 'a:"bad"'),
+            ("boolean", True, "", "()=>T[K]", "", "a:true"),
+            ("multiple", True, "", "()=>T[K]", "", "a:1,b:false"),
+            ("null", True, "", "()=>T[K]", "", "a:null"),
+            ("undefined", True, "", "()=>T[K]", "", "a:undefined"),
+            ("optional", True, "?", "()=>T[K]", "", "a:undefined"),
+            ("optional_null", True, "?", "()=>T[K]", "", "a:null"),
+            ("exact_optional", True, "?", "()=>T[K]", "", "a:undefined"),
+            ("exact_null", True, "?", "()=>T[K]", "", "a:null"),
+            ("loose", False, "", "()=>T[K]", "", "a:null"),
+            ("concrete", True, "", "()=>number", "", "a:1"),
+            ("parameter", True, "", "(v:number)=>T[K]", "", "a:1"),
+            ("both", True, "", "(v:T[K])=>T[K]", " & ThisType<P & C>", "a:1"),
+            ("valid", True, "", "()=>T[K]", "", "a:()=>1"),
+            ("plain", True, "", "T[K]", "", "a:1"),
+        ]
+    },
+    **{
         f"class_union_nullable_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

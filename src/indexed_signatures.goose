@@ -165,6 +165,144 @@ fn check_mapped_value_bound(checker: Checker&, source: const u8[:], path: const 
     return true;
 }
 
+// Reverse mapping cannot infer T[K] from a non-function. Keep the
+// surrounding signature and instantiate that indexed access with unknown.
+fn append_mapped_callback_atom(checker: Checker&, source: const u8[:], syntax: Span, map: i64,
+                               display: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    let at = syntax.start;
+    if signature_atom(checker, syntax) && primitive_type(source, nodes[at].token) != TYPE_UNKNOWN {
+        return append_signature_atom(checker, source, syntax, display);
+    }
+    if (at + 3 != syntax.end && (at + 4 != syntax.end || !spells(source, nodes[at + 3].token, "undefined"))) ||
+       nodes[at].kind != TypeSyntaxKind.Name || nodes[at].keyof || nodes[at].end != at + 3 ||
+       nodes[at + 1].kind != TypeSyntaxKind.IndexSuffix ||
+       !spells(source, nodes[at].token, object_member_name(source, nodes[map + 2].token)) ||
+       !spells(source, nodes[at + 2].token, object_member_name(source, nodes[map + 1].token)) { return false; }
+    display.text.append("unknown");
+    return true;
+}
+
+fn mapped_callback_signature(checker: Checker&, source: const u8[:], owner: i64, syntax: Span,
+                             display: Diagnostics&) -> bool, bool {
+    let target = local_record_declaration(checker, source, syntax, owner);
+    if target < 0 { return false, false; }
+    let alias .= checker.declarations[target];
+    let nodes = checker.type_members;
+    let at = alias.type_start;
+    if !alias.alias || alias.interface_type || alias.generic_count != 1 || alias.generic_start + 1 != alias.generic_end ||
+       at + 4 >= alias.type_end || nodes[at].kind != TypeSyntaxKind.Mapped || nodes[at].base_end != alias.type_end ||
+       nodes[at + 1].kind != TypeSyntaxKind.MappedKey || nodes[at + 2].kind != TypeSyntaxKind.Name ||
+       !nodes[at + 2].keyof || nodes[at + 2].end != at + 3 ||
+       !spells(source, nodes[at + 2].token, object_member_name(source, nodes[alias.generic_start].token)) ||
+       nodes[at + 3].kind != TypeSyntaxKind.Function || nodes[at + 3].end != alias.type_end { return false, false; }
+    let signature = callable_annotation(checker, source, at + 3, alias.type_end);
+    if signature.returns.start >= signature.returns.end { return false, false; }
+    display.text.push('(');
+    var next = signature.parameters.start;
+    while next < signature.parameters.end {
+        let param .= nodes[next];
+        if param.rest || param.optional || param.token.kind != TokenKind.Identifier { return false, false; }
+        if next > signature.parameters.start { display.text.append(", "); }
+        append_token(source, param.token, display.text);
+        display.text.append(": ");
+        if !append_mapped_callback_atom(checker, source, Span { start: next + 1, end: param.end }, at, display) {
+            return false, false;
+        }
+        next = param.end;
+    }
+    display.text.append(") => ");
+    return append_mapped_callback_atom(checker, source, signature.returns, at, display), nodes[at + 1].optional;
+}
+
+fn check_mapped_callback_inputs(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                generic: Span, input: Span, value: i64) -> bool {
+    let nodes = checker.type_members;
+    let expressions = checker.expressions;
+    let object .= expressions[ungroup(expressions, value)];
+    if object.kind != ExpressionKind.Object || object.object_spread || generic.start + 2 != generic.end ||
+       input.start >= input.end || nodes[input.start].kind != TypeSyntaxKind.Object { return false; }
+    let end = nodes[input.start].end;
+    if end < input.end && (nodes[end].kind != TypeSyntaxKind.Generic || !nodes[end].intersection ||
+       nodes[end].end != input.end || !spells(source, nodes[end].token, "ThisType") ||
+       !unshadowed_standard_type(checker, source, nodes[end].token)) { return false; }
+    var direct = -1;
+    var mapped = -1;
+    var start = -1;
+    var next = input.start + 1;
+    while next < end {
+        let field .= nodes[next];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.optional { return false; }
+        let at = next + 1;
+        next = field.end;
+        if at + 1 == next && direct < 0 {
+            direct = type_parameter_index(source, nodes, generic, Span { start: at, end: next });
+            if direct < 0 { return false; }
+        } else if at + 2 == next && nodes[at].kind == TypeSyntaxKind.Generic && mapped < 0 {
+            mapped = type_parameter_index(source, nodes, generic, Span { start: at + 1, end: next });
+            if mapped < 0 { return false; }
+            start = at;
+        } else { return false; }
+    }
+    if direct < 0 || mapped < 0 || direct == mapped { return false; }
+    let key = object_member_name(source, nodes[start - 1].token);
+    let property = object_literal_property(source, expressions, object.left, key);
+    if property < 0 { return false; }
+    let members .= expressions[ungroup(expressions, property)];
+    if members.kind != ExpressionKind.Object || members.object_spread { return false; }
+    var wanted = Diagnostics {};
+    let known, optional = mapped_callback_signature(checker, source, owner, Span { start: start, end: start + 2 }, wanted);
+    if !known { return false; }
+    var rejected = false;
+    next = members.left;
+    while next >= 0 {
+        let entry .= expressions[next];
+        next = entry.right;
+        if entry.alternate >= 0 || entry.left < 0 || spells(source, entry.token, "...") { continue; }
+        let index = ungroup(expressions, entry.left);
+        let literal .= expressions[index];
+        if literal.kind != ExpressionKind.Leaf { continue; }
+        let actual = if undefined_guard(checker, source, checker.declarations[owner], expressions, index) {
+            TYPE_UNDEFINED
+        } else { literal_type(source, literal.token) };
+        if actual == TYPE_UNKNOWN || (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) { continue; }
+        if optional && actual == TYPE_UNDEFINED {
+            if !checker.exact_optional_property_types || members.left < 0 || expressions[members.left].right >= 0 ||
+               entry.token.kind != TokenKind.Identifier { continue; }
+            var parent = object.left;
+            while parent >= 0 && expressions[parent].left != property { parent = expressions[parent].right; }
+            if parent < 0 { continue; }
+            let name = object_member_name(source, entry.token);
+            var provided = Diagnostics {};
+            provided.text.append("{ ");
+            provided.text.append(name);
+            provided.text.append(": undefined; }");
+            var target = Diagnostics {};
+            append_token(source, nodes[start].token, target.text);
+            target.text.append("<{ ");
+            target.text.append(name);
+            target.text.append(": unknown; }>");
+            report_assignment_difference(checker, source, path, expressions[parent].token.start,
+                                         provided.text, target.text, false, true);
+            append_assignment_property_detail(checker, name, "undefined", wanted.text);
+            return true;
+        }
+        var supplied = Diagnostics {};
+        append_type(supplied, actual);
+        if optional && actual == TYPE_NULL && !checker.exact_optional_property_types {
+            var union = Diagnostics {};
+            union.text.push('(');
+            union.text.append(wanted.text);
+            union.text.append(") | undefined");
+            report_assignment_difference(checker, source, path, entry.token.start, supplied.text, union.text, false);
+        } else {
+            report_assignment_difference(checker, source, path, entry.token.start, supplied.text, wanted.text, false);
+        }
+        rejected = true;
+    }
+    return rejected;
+}
+
 // A single object argument can supply both T (from T[]) and K (from
 // K extends keyof T). Check the inferred key before reporting missing
 // fields on the instantiated interface.

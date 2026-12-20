@@ -29047,6 +29047,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             if !rejected_argument && local_signature && !checker.parameters[parameter_start].optional {
                 rejected_argument = check_mapped_value_bound(checker, source, path, call, arrow_generic, context,
                                                               argument.left, argument.token.start, actual);
+                if !rejected_argument {
+                    rejected_argument = check_mapped_callback_inputs(checker, source, path, owner, arrow_generic, context, argument.left);
+                }
             }
             if !rejected_argument && local_signature {
                 rejected_argument = check_inferred_callback_arity(checker, source, path, owner, arrow_generic, context, argument.left);
