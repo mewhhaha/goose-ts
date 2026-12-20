@@ -12894,6 +12894,38 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"specialized_base_field_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": f"class A<T{constraint}> {{ {member} }} class {derived} extends A<{fixed}> {{ {own} }}\n"
+                           f"declare let x:A<{target}>; declare let y:{instance};\n" + use.replace("TARGET", target) + "\n",
+            },
+        )
+        for name, constraint, member, derived, fixed, own, target, instance, use in [
+            ("length", " extends {length:number}", "p!:T;", "B<U>", "string", "q!:U;",
+             "{length:number; other:number}", "B<number>", "x=y;"),
+            ("compatible", "", "p!:T;", "B<U>", "string", "", "{length:number}", "B<number>", "x=y;"),
+            ("optional", "", "p!:T;", "B<U>", "string", "", "{length:number; q?:number}", "B<number>", "x=y;"),
+            ("missing", "", "p!:T;", "B<U>", "string", "", "{q:number}", "B<string>", "x=y;"),
+            ("argument", "", "p!:T;", "B<U>", "boolean", "", "{enabled:boolean}", "B<number>",
+             "declare function f(a:A<TARGET>):void; f(y);"),
+            ("initializer", "", "p!:T;", "B<U>", "number", "", "{x:number}", "B<string>", "const z:A<TARGET>=y;"),
+            ("direct", "", "p!:T;", "B", "string", "", "{x:number}", "B", "x=y;"),
+            ("static_only", "", "p!:T;", "B", "string", "static q=1;", "{x:number}", "B", "x=y;"),
+            ("static_method", "", "p!:T;", "B", "string", "static f(){}", "{x:number}", "B", "x=y;"),
+            ("static_block", "", "p!:T;", "B", "string", "static {}", "{x:number}", "B", "x=y;"),
+            ("instance", "", "p!:T;", "B", "string", "static q=1; r=1;", "{x:number}", "B", "x=y;"),
+            ("private", "", "private p!:T;", "B<U>", "string", "", "{x:number}", "B<number>", "x=y;"),
+            ("protected", "", "protected p!:T;", "B<U>", "string", "", "{x:number}", "B<number>", "x=y;"),
+            ("readonly", "", "readonly p!:T;", "B<U>", "string", "", "{x:number}", "B<number>", "x=y;"),
+            ("second", "", "p!:number; q!:T;", "B<U>", "string", "", "{x:number}", "B<number>", "x=y;"),
+            ("override", "", "p!:T;", "B<U>", "string", "p!:any;", "{x:number}", "B<number>", "x=y;"),
+            ("partial_override", "", "p!:T; q!:T;", "B<U>", "string", "p!:any;", "{x:number}", "B<number>", "x=y;"),
+            ("unused", "", "", "B<U>", "string", "", "{x:number}", "B<number>", "x=y;"),
+            ("empty", "", "p!:T;", "B<U>", "string", "", "{}", "B<number>", "x=y;"),
+        ]
+    },
+    **{
         f"inherited_constructor_arguments_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

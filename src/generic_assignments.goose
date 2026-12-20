@@ -5820,6 +5820,76 @@ fn method_result_class(checker: Checker&, source: const u8[:], owner: i64, call:
     return fallback;
 }
 
+// A subclass can fix the base parameter independently of its own type
+// arguments. Compare the inherited field against the requested record.
+fn check_specialized_base_field(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                                actual: i64, target: i64, inputs: Span, outputs: Span, argument: bool) -> bool {
+    let nodes = checker.type_members;
+    if outputs.start >= outputs.end || nodes[outputs.start].kind != TypeSyntaxKind.Object ||
+       nodes[outputs.start].base_end != outputs.end || outputs.start + 1 == outputs.end { return false; }
+    let first = checker.declaration_base;
+    let end = first + checker.declarations.len;
+    if actual < first || actual >= end || target < first || target >= end || actual == target { return false; }
+    let derived .= checker.all_declarations[actual];
+    let base .= checker.all_declarations[target];
+    if !derived.class_declaration || !base.class_declaration || derived.initializer < 0 ||
+       base.generic_count != 1 || base.initializer >= 0 { return false; }
+    let heritage = get(checker.class_heritage, actual);
+    if heritage == null || heritage.base != target { return false; }
+    let reference .= checker.expressions[ungroup(checker.expressions, derived.initializer)];
+    if reference.kind != ExpressionKind.Leaf { return false; }
+    let input = Span { start: reference.type_start, end: reference.type_end };
+    let primitive = instance_primitive_argument(checker, source, input);
+    if primitive != TYPE_STRING && primitive != TYPE_NUMBER && primitive != TYPE_BOOLEAN && primitive != TYPE_BIGINT {
+        return false;
+    }
+    let fields = Span { start: outputs.start + 1, end: outputs.end };
+    let rejected, weak = incompatible_primitive_fields(checker, source, fields, primitive);
+    if rejected == TYPE_UNKNOWN || weak { return false; }
+    let generics = Span { start: base.generic_start, end: base.generic_end };
+    for index in target + 1..target + 1 + base.class_member_count {
+        let field .= checker.all_declarations[index];
+        if field.static_member || field.static_block || field.function_declaration || field.computed_key >= 0 { continue; }
+        let annotation = Span { start: field.type_start, end: field.type_end };
+        if type_parameter_index(source, nodes, generics, annotation) != 0 { continue; }
+        let name = object_member_name(source, field.name);
+        let key = ClassPropertyName { name: name, declaration: index };
+        if class_key_redeclared(checker, source, actual, target, false, key) { continue; }
+        // With no new instance members or type parameters the diagnostic
+        // compares the base type arguments directly, even with statics.
+        var direct = derived.generic_count == 0;
+        if direct {
+            for &member in checker.all_declarations[actual + 1..actual + 1 + derived.class_member_count] {
+                if !member.static_member && !member.static_block { direct = false; break; }
+            }
+        }
+        if !direct && scan_spells(source, field.name.end, "?") { return false; }
+        var from = Diagnostics {};
+        var to = Diagnostics {};
+        var wanted = Diagnostics {};
+        if !assignment_class_label(checker, source, actual, inputs, from) ||
+           !append_jsx_object_annotation(checker, source, checker.declarations, fields, wanted, 8, true) { return false; }
+        append_token(source, base.name, to.text);
+        to.text.push('<');
+        to.text.append(wanted.text);
+        to.text.push('>');
+        report_assignment_difference(checker, source, path, offset, from.text, to.text, argument);
+        if direct {
+            checker.diagnostics.text.append("  Type '");
+            append_type(checker.diagnostics, primitive);
+            checker.diagnostics.text.append("' is not assignable to type '");
+            checker.diagnostics.text.append(wanted.text);
+            checker.diagnostics.text.append("'.\n");
+        } else {
+            var supplied = Diagnostics {};
+            append_type(supplied, primitive);
+            append_assignment_property_detail(checker, name, supplied.text, wanted.text);
+        }
+        return true;
+    }
+    return false;
+}
+
 fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           context: Span, value: i64, offset: i64, argument: bool, inferred: i64 = -1) -> bool {
     if inferred < 0 && context.start >= 0 && context.start < context.end &&
@@ -5877,6 +5947,9 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
            instance_primitive_argument(checker, source, outputs), index, offset, argument) { return true; }
         if node.construct || start < 0 || start >= end { return false; }
         let actual, inputs = class_annotation_origin(checker, source, start, end);
+        if check_specialized_base_field(checker, source, path, offset, actual, expected, inputs, outputs, argument) {
+            return true;
+        }
         return check_class_method_assignment(checker, source, path, offset, actual, expected, inputs, outputs, argument);
     }
     var instance, many, readonly = assignment_class(checker, source, supplied);
