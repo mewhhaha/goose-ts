@@ -12894,6 +12894,30 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"predicate_method_contract_{relation}_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "interface Tag { a: 1 }\n" + (
+                    f"interface A {{ ok():{target}; }}\n" if relation == "implements" else
+                    f"class A {{ ok():{target} {{ throw 0; }} }}\n"
+                ) + f"class B {relation} A {{ ok(){method} }}\n",
+            },
+        )
+        for relation in ("implements", "extends")
+        for name, target, method in [
+            ("empty", "this is { a:1 }", "{}"),
+            ("void", "this is { a:1 }", ":void {}"),
+            ("inferred", "this is { a:1 }", "{ return true; }"),
+            ("boolean", "this is { a:1 }", ":boolean { return false; }"),
+            ("named", "this is Tag", ":number { return 1; }"),
+            ("throw", "this is Tag", "{ throw 0; }"),
+            ("never", "this is Tag", ":never { throw 0; }"),
+            ("valid", "this is Tag", ":this is Tag { return true; }"),
+            ("assertion", "asserts this is Tag", ":void {}"),
+            ("ordinary", "boolean", ":boolean { return true; }"),
+        ]
+    },
+    **{
         f"index_parameter_field_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

@@ -204,6 +204,57 @@ fn begin_contract_error(checker: Checker&, source: const u8[:], path: const u8[:
     checker.failed = true;
 }
 
+// A boolean result alone cannot implement a method that narrows its receiver.
+fn check_receiver_predicate(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            base: i64, index: i64, result: Span) -> bool {
+    if result.start + 1 >= result.end { return false; }
+    let marker .= checker.type_members[result.start];
+    if marker.kind != TypeSyntaxKind.Predicate || marker.assertion_predicate ||
+       !spells(source, marker.token, "this") { return false; }
+    let method .= checker.all_declarations[index];
+    if !method.function_declaration || method.static_member || method.computed_key >= 0 ||
+       method.parameter_start != method.parameter_end || method.accessor != 0 || method.generic_count != 0 ||
+       method.body < 0 || method.async_function || method.generator || source[method.name.start] == '#' { return false; }
+    let name = object_member_name(source, method.name);
+    if single_instance_method(checker, source, checker.declaration_base + owner, name) != index { return false; }
+    let parent .= checker.declarations[base];
+    if parent.class_declaration {
+        if single_instance_method(checker, source, checker.declaration_base + base, name) < 0 { return false; }
+    } else {
+        let shape = declaration_type_shape(checker.type_members, parent);
+        var at = interface_heritage_end(checker.type_members, shape.start, shape.end);
+        while at < shape.end {
+            let member .= checker.type_members[at];
+            if member.kind == TypeSyntaxKind.ObjectProperty && object_member_name(source, member.token) == name &&
+               (result.start < at || result.start >= member.end) { return false; }
+            at = member.end;
+        }
+    }
+    var actual = Diagnostics {};
+    if method.type_start < method.type_end {
+        let annotation = Span { start: method.type_start, end: method.type_end };
+        if checker.type_members[annotation.start].kind == TypeSyntaxKind.Predicate ||
+           !append_jsx_prop_annotation(checker, source, checker.declarations, annotation, false, actual, 8) { return false; }
+    } else {
+        let types = simple_method_return(checker, source, method);
+        if types == TYPE_UNKNOWN { return false; }
+        append_type(actual, types);
+    }
+    var target = Diagnostics {};
+    let narrowed = Span { start: result.start + 1, end: result.end };
+    if !append_jsx_prop_annotation(checker, source, checker.declarations, narrowed, false, target, 8) { return false; }
+    begin_contract_error(checker, source, path, method.name, checker.declarations[owner].name, parent.name, owner);
+    let message = checker.diagnostics;
+    message.text.append("() => ");
+    message.text.append(actual.text);
+    message.text.append("' is not assignable to type '() => this is ");
+    message.text.append(target.text);
+    message.text.append("'.\n    Signature '(): ");
+    message.text.append(actual.text);
+    message.text.append("' must be a type predicate.\n");
+    return true;
+}
+
 fn check_object_result(checker: Checker&, source: const u8[:], path: const u8[:], owner: Token,
                        parent: Token, index: i64, result: Span) -> bool {
     if result.start >= result.end { return false; }
@@ -561,6 +612,12 @@ fn check_implemented_interface(checker: Checker&, source: const u8[:], path: con
                     continue;
                 }
                 if method && signature.parameters.start == signature.parameters.end {
+                    if !computed && restricted < 0 &&
+                       check_receiver_predicate(checker, source, path, owner, base, supplied, signature.returns) {
+                        incompatible = true;
+                        common = true;
+                        continue;
+                    }
                     expected = ambient_primitive_type(source, members, signature.returns.start, signature.returns.end);
                     if expected == TYPE_UNKNOWN && check_object_result(checker, source, path, declaration.name,
                                                                        parent.name, supplied, signature.returns) {
@@ -3029,7 +3086,14 @@ fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[
             }
         }
         let expected, method = class_contract_type(checker, source, prior);
-        let optional = scan_spells(source, checker.all_declarations[prior].name.end, "?");
+        let original .= checker.all_declarations[prior];
+        if method && original.parameter_start == original.parameter_end && original.generic_count == 0 &&
+           check_receiver_predicate(checker, source, path, owner, base - checker.declaration_base,
+                                    checker.declaration_base + index, Span { start: original.type_start, end: original.type_end }) {
+            incompatible = true;
+            continue;
+        }
+        let optional = scan_spells(source, original.name.end, "?");
         if field.static_member {
             if difference.index < 0 {
                 difference = contract_difference(checker, source, checker.declaration_base + index, expected, method, optional);

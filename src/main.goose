@@ -47919,7 +47919,7 @@ fn decorator_callable(checker: Checker&, source: const u8[:], owner: i64, value:
     return inferred_callable_arity(checker, source, owner, index), -1, -1;
 }
 
-fn decorator_factory_return(checker: Checker&, source: const u8[:], method: const Declaration&) -> u8 {
+fn simple_method_return(checker: Checker&, source: const u8[:], method: const Declaration&) -> u8 {
     if !method.function_declaration || method.minimum_arguments > 0 || method.accessor != 0 ||
        method.async_function || method.generator || method.generic_count != 0 { return TYPE_UNKNOWN; }
     let result = Span { start: method.type_start, end: method.type_end };
@@ -47991,7 +47991,7 @@ fn check_decorator_constructor(checker: Checker&, source: const u8[:], path: con
         let call = callable_annotation(checker, source, start, at);
         if call.generic_count != 0 || call.parameters.start != call.parameters.end || !signature_atom(checker, call.returns) { continue; }
         let method .= members[found];
-        let result = decorator_factory_return(checker, source, method);
+        let result = simple_method_return(checker, source, method);
         let infers = type_parameter_index(source, nodes, generic, call.returns) == 0;
         if infers && method.function_declaration && method.type_end == method.type_start + 1 &&
            spells(source, nodes[method.type_start].token, "any") {
