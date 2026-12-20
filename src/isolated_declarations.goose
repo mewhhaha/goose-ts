@@ -24,11 +24,14 @@ fn isolated_function_result(statements: const Statement[:], body: i64) -> i64 {
     return result;
 }
 
-recursive fn isolated_inference(expressions: const Expression[:], value: i64, issues: IsolatedIssue[>..]&,
+recursive fn isolated_inference(expressions: const Expression[:], classes: const Declaration[:],
+                                value: i64, issues: IsolatedIssue[>..]&,
                                 parameter: bool = false, constant: bool = false) {
     let node .= expressions[ungroup(expressions, value)];
-    if node.kind == ExpressionKind.ConstAssertion {
-        isolated_inference(expressions, node.left, issues, parameter, true);
+    if node.kind == ExpressionKind.Class {
+        issues.push(IsolatedIssue { offset: classes[node.alternate].name.start, code: 9022 });
+    } else if node.kind == ExpressionKind.ConstAssertion {
+        isolated_inference(expressions, classes, node.left, issues, parameter, true);
     } else if node.kind == ExpressionKind.Array && !constant {
         issues.push(IsolatedIssue { offset: node.token.start, code: 9017 });
     } else if node.kind == ExpressionKind.Object || node.kind == ExpressionKind.Array {
@@ -37,7 +40,7 @@ recursive fn isolated_inference(expressions: const Expression[:], value: i64, is
             let member .= expressions[index];
             if (member.kind == ExpressionKind.ObjectMember || member.kind == ExpressionKind.ArrayElement) &&
                member.left >= 0 && !member.object_spread {
-                isolated_inference(expressions, member.left, issues, false, constant);
+                isolated_inference(expressions, classes, member.left, issues, false, constant);
             }
             index = member.right;
         }
@@ -47,7 +50,7 @@ recursive fn isolated_inference(expressions: const Expression[:], value: i64, is
 }
 
 fn isolated_function_issues(source: const u8[:], statements: const Statement[:], expressions: const Expression[:],
-                            parameters: const Parameter[:], item: const Declaration&, arrow: i64,
+                            parameters: const Parameter[:], classes: const Declaration[:], item: const Declaration&, arrow: i64,
                             issues: IsolatedIssue[>..]&) {
     var name = if item.anonymous { item.statement_start } else { item.name.start };
     var annotated = item.type_start < item.type_end;
@@ -70,12 +73,12 @@ fn isolated_function_issues(source: const u8[:], statements: const Statement[:],
     if !annotated {
         if body >= 0 { result = isolated_function_result(statements, body); }
         if result == -1 { issues.push(IsolatedIssue { offset: name, code: 9007 }); }
-        else if result >= 0 { isolated_inference(expressions, result, issues); }
+        else if result >= 0 { isolated_inference(expressions, classes, result, issues); }
     }
     if arrow < 0 {
         for &parameter in parameters[item.parameter_start..item.parameter_end] {
             if parameter.type_start < parameter.type_end { continue; }
-            if parameter.default_value >= 0 { isolated_inference(expressions, parameter.default_value, issues, true); }
+            if parameter.default_value >= 0 { isolated_inference(expressions, classes, parameter.default_value, issues, true); }
             else {
                 let offset = if parameter.rest_start >= 0 { parameter.rest_start } else { parameter.name.start };
                 issues.push(IsolatedIssue { offset: offset, code: 9011 });
@@ -91,6 +94,7 @@ fn isolated_file_issues(program: Program&, parsed: const ParsedFile&, source: co
     let statements = program.statements[parsed.statements.start..parsed.statements.end];
     let expressions = program.expressions[parsed.expressions.start..parsed.expressions.end];
     let parameters = program.parameters[parsed.parameters.start..parsed.parameters.end];
+    let classes = program.local_classes[parsed.local_classes.start..parsed.local_classes.end];
     let specifiers = program.specifiers[parsed.specifiers.start..parsed.specifiers.end];
     var exports = HashTable<const u8[:], i64> {};
     var signatures = HashTable<const u8[:], i64> {};
@@ -109,15 +113,31 @@ fn isolated_file_issues(program: Program&, parsed: const ParsedFile&, source: co
         if item.namespace_owner >= 0 || item.class_member || item.executable_statement || item.export_list { continue; }
         let name = object_member_name(source, item.name);
         if parsed.is_module && !item.exported && !item.default_export && !contains(exports, name) { continue; }
-        if item.function_declaration {
+        if item.class_declaration {
+            if item.initializer < 0 { continue; }
+            // Only a bare or dotted name can be copied to the declaration
+            // without evaluating the base. Parentheses are significant here.
+            var base = item.initializer;
+            while expressions[base].kind == ExpressionKind.Property && !expressions[base].optional {
+                base = expressions[base].left;
+            }
+            if expressions[base].kind != ExpressionKind.Leaf || expressions[base].token.kind != TokenKind.Identifier {
+                issues.push(IsolatedIssue { offset: expression_start(expressions, item.initializer), code: 9021 });
+            }
+        } else if item.function_declaration {
             if !item.overload_signature && contains(signatures, name) { continue; }
-            isolated_function_issues(source, statements, expressions, parameters, item, -1, issues);
+            isolated_function_issues(source, statements, expressions, parameters, classes, item, -1, issues);
             insert(functions, name, index);
-        } else if item.initializer >= 0 && item.type_start == item.type_end && !item.class_declaration &&
+        } else if item.initializer >= 0 && item.type_start == item.type_end &&
                   !item.enum_declaration && !item.alias && !item.module_import && !item.namespace_declaration {
             let value = ungroup(expressions, item.initializer);
-            if expressions[value].kind != ExpressionKind.Arrow { continue; }
-            isolated_function_issues(source, statements, expressions, parameters, item, value, issues);
+            let kind = expressions[value].kind;
+            if kind == ExpressionKind.Class || kind == ExpressionKind.Array || kind == ExpressionKind.Object ||
+               kind == ExpressionKind.ConstAssertion {
+                isolated_inference(expressions, classes, value, issues);
+            }
+            if kind != ExpressionKind.Arrow { continue; }
+            isolated_function_issues(source, statements, expressions, parameters, classes, item, value, issues);
             if spells(source, item.keyword, "const") { insert(functions, name, index); }
         }
     }
@@ -178,6 +198,10 @@ fn check_isolated_declarations(program: Program&) {
                 message.text.append("TS9013: Expression type can't be inferred with --isolatedDeclarations.\n");
             } else if issue.code == 9017 {
                 message.text.append("TS9017: Only const arrays can be inferred with --isolatedDeclarations.\n");
+            } else if issue.code == 9021 {
+                message.text.append("TS9021: Extends clause can't contain an expression with --isolatedDeclarations.\n");
+            } else if issue.code == 9022 {
+                message.text.append("TS9022: Inference from class expressions is not supported with --isolatedDeclarations.\n");
             } else {
                 message.text.append("TS9023: Assigning properties to functions without declaring them is not supported with --isolatedDeclarations. Add an explicit declaration for the properties assigned to this function.\n");
             }

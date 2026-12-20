@@ -10658,6 +10658,34 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"isolated_class_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"esnext","strict":true,"declaration":true,'
+                                 '"isolatedDeclarations":true},"files":["main.ts"]}',
+                "main.ts": "export {};class Base<T=string>{} declare function id(c:typeof Base):typeof Base;\n"
+                           "declare namespace ns {class Base {}}\n" + code + "\n",
+            },
+        )
+        for name, code in [
+            ("anonymous", "export const C=class {};"),
+            ("named", "export const C=class Named {};"),
+            ("tuple", "export const C=[class {}, class Named {}] as const;"),
+            ("object", "export const C={ctor:class {}};"),
+            ("array", "export const C=[class {}];"),
+            ("return", "export function make(){return class {};}"),
+            ("arrow", "export const make=()=>class {};"),
+            ("base_call", "export class C extends id(Base) {}"),
+            ("base_group", "export class C extends (Base) {}"),
+            ("base_element", 'export class C extends ns["Base"] {}'),
+            ("base_qualified", "export class C extends ns.Base {}"),
+            ("base_generic", "export class C extends Base<number> {}"),
+            ("base_null", "export class C extends null {}"),
+            ("internal", "const C=class {};class D extends id(Base) {}"),
+            ("annotation", "export const C:(new()=>{})=class {};"),
+            ("assertion", "export const C=class {} as new()=>{};"),
+        ]
+    },
+    **{
         f"isolated_function_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "esnext", "strict": False,
