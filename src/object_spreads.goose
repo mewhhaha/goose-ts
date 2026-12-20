@@ -1,4 +1,4 @@
-enum SpreadField { Unknown, Required, Optional, Missing, Untyped }
+enum SpreadField { Unknown, Required, Optional, Missing, Untyped, Never }
 
 // Falsy constituents can be ignored in a union with a spreadable type.
 // On their own they do not supply an object.
@@ -534,11 +534,15 @@ recursive fn spread_requirement(checker: Checker&, source: const u8[:], input: S
 
 recursive fn spread_field_presence(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                    expressions: const Expression[:], owner: i64, operand: i64, name: const u8[:],
-                                   check_overwrite: bool = false) -> SpreadField {
+                                   check_overwrite: bool = false, branch_depth: i64 = 0) -> SpreadField {
+    if branch_depth > 12 || operand < 0 { return SpreadField.Unknown; }
     let first, last, initializer = expression_annotation(checker, source, declarations, expressions, owner, operand);
     if first < last {
         let span = contextual_type_span(checker, source, first, last);
         if span.start >= span.end { return SpreadField.Unknown; }
+        if branch_depth > 0 && span.start + 1 == span.end && spells(source, checker.type_members[span.start].token, "never") {
+            return SpreadField.Never;
+        }
         if checker.type_members[span.start].end != span.end {
             if check_overwrite && spread_requirement(checker, source, span, name, 12) == SpreadRequirement.Required {
                 return SpreadField.Required;
@@ -561,14 +565,35 @@ recursive fn spread_field_presence(checker: Checker&, source: const u8[:], decla
         return if presence == PropertyPresence.Missing { SpreadField.Missing } else { SpreadField.Unknown };
     }
     let object .= expressions[ungroup(expressions, if initializer >= 0 { initializer } else { operand })];
+    if check_overwrite && object.kind == ExpressionKind.Conditional {
+        let yes = spread_field_presence(checker, source, declarations, expressions, owner, object.right, name, true, branch_depth + 1);
+        let no = spread_field_presence(checker, source, declarations, expressions, owner, object.alternate, name, true, branch_depth + 1);
+        if yes == SpreadField.Never { return no; }
+        if no == SpreadField.Never || yes == no { return yes; }
+        if yes == SpreadField.Untyped || no == SpreadField.Untyped { return SpreadField.Untyped; }
+        return SpreadField.Unknown;
+    }
+    if branch_depth > 0 && (object.kind == ExpressionKind.ConstAssertion || object.kind == ExpressionKind.Satisfies) {
+        return spread_field_presence(checker, source, declarations, expressions, owner, object.left, name, true, branch_depth + 1);
+    }
     if object.kind == ExpressionKind.Object {
         var presence = SpreadField.Missing;
         var next = object.left;
         while next >= 0 {
             let member .= expressions[next];
             let key = object_literal_member_key(expressions, member);
-            if key.kind == TokenKind.End || spells(source, member.token, "...") { presence = SpreadField.Unknown; }
-            else if object_member_name(source, key) == name { return SpreadField.Required; }
+            if branch_depth > 0 && spells(source, member.token, "...") {
+                // An any spread makes the entire branch untyped, even when
+                // an explicit field appeared earlier in the object.
+                let part = spread_field_presence(checker, source, declarations, expressions, owner, member.left, name, true, branch_depth + 1);
+                if part == SpreadField.Untyped || part == SpreadField.Unknown { return part; }
+                if part == SpreadField.Required { presence = part; }
+            } else if key.kind == TokenKind.End || spells(source, member.token, "...") {
+                if presence != SpreadField.Required { presence = SpreadField.Unknown; }
+            } else if object_member_name(source, key) == name {
+                if branch_depth == 0 { return SpreadField.Required; }
+                presence = SpreadField.Required;
+            }
             next = member.right;
         }
         return presence;

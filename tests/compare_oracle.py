@@ -12984,6 +12984,36 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"spread_conditional_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict},
+                                              "files": ["index.ts"]}),
+                "index.ts": "interface A{x:number} interface B{x:string}\n"
+                            "declare const a:A, b:B, opt:{x?:number}, q:boolean, r:boolean, v:any, stopValue:never;\n"
+                            "const result = {x: 1, ...(" + value + ")};\n",
+            },
+        )
+        for name, value, strict in [
+            ("both", "q ? {x:2, y:3} : {x:4, z:5}", True),
+            ("left_only", "q ? {x:2} : {y:3}", True),
+            ("right_only", "q ? {y:3} : {x:2}", True),
+            ("optional", "q ? {x:2} : opt", True),
+            ("undefined", "q ? {x:2} : undefined", True),
+            ("undefined_value", "q ? {x:2} : {x:undefined}", True),
+            ("interfaces", "q ? a : b", True),
+            ("nested", "q ? {x:2} : r ? {x:3} : {x:4}", True),
+            ("nested_omitted", "q ? {x:2} : r ? {x:3} : {}", True),
+            ("untyped", "q ? {x:2} : v", True),
+            ("untyped_last", "q ? {x:2} : {x:3,...v}", True),
+            ("untyped_first", "q ? {...v,x:2} : {x:3}", True),
+            ("nested_spread", "q ? {x:2} : {...a}", True),
+            ("unreachable", "q ? a : stopValue", True),
+            ("loose", "q ? {x:2} : {x:3}", False),
+        ]
+    },
+    **{
         f"spread_required_union_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
