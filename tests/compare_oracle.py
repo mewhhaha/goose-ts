@@ -12894,6 +12894,33 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"class_dictionary_assertion_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": f"class C {{ {member} }}\nnamespace C {{ export const other=1; }}\n"
+                           f"class D extends C {{}}\ndeclare const value:C;\n{cast};\n",
+            },
+        )
+        for name, member, cast in [
+            ("method", "foo(){}", "new C() as Record<string, unknown>"),
+            ("typed", "x=1", "value as Record<string, string>"),
+            ("inherited", "x=1", "new D() as Record<string, unknown>"),
+            ("parameter", "constructor(public x=1){}", "<Record<number, number>>new C()"),
+            ("getter", "get x(){return 1}", "new C() as Record<number, unknown>"),
+            ("private", "private x=1", "new C() as Record<string, unknown>"),
+            ("constructor", "", "C as Record<string, unknown>"),
+            ("index", "x=1", "new C() as { [key:string]:unknown }"),
+            ("optional", "x?:number", "new C() as Record<string, unknown>"),
+            ("empty", "", "new C() as Record<string, unknown>"),
+            ("static", "static foo(){}", "new C() as Record<string, unknown>"),
+            ("existing", "[k:string]:unknown; x=1", "new D() as Record<string, unknown>"),
+            ("any", "x=1", "new C() as Record<string, any>"),
+            ("numeric", "[n:number]:number; x=1", "new C() as Record<number, unknown>"),
+            ("different", "[n:number]:number; x=1", "new C() as Record<string, unknown>"),
+            ("object", "toString(){return ''}", "new C() as Record<string, unknown>"),
+        ]
+    },
+    **{
         f"merged_inherited_static_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

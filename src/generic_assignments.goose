@@ -3021,6 +3021,81 @@ fn check_instantiation_assertion(checker: Checker&, source: const u8[:], path: c
     checker.failed = true;
 }
 
+// A dictionary can be asserted back to an instance with no required fields.
+// For an empty derived class the missing index is reported on its base.
+fn dictionary_instance_owner(checker: Checker&, source: const u8[:], origin: i64) -> i64 {
+    var current = origin;
+    var remaining = checker.class_heritage.count;
+    var display = -1;
+    while current >= checker.declaration_base && current < checker.declaration_base + checker.declarations.len && remaining > 0 {
+        let class .= checker.all_declarations[current];
+        if class.generic_count > 0 || class.anonymous { return -1; }
+        let first = current + 1;
+        for &field in checker.all_declarations[first..first + class.class_member_count] {
+            if field.static_member || field.static_block || field.computed_key >= 0 { continue; }
+            if display < 0 { display = current; }
+            if is_constructor(source, field) {
+                for &parameter in checker.parameters[field.parameter_start..field.parameter_end] {
+                    if parameter.property && !parameter.optional { return display; }
+                }
+            } else if !scan_spells(source, field.name.end, "?") && !object_prototype_property(object_member_name(source, field.name)) {
+                return display;
+            }
+        }
+        let heritage = get(checker.class_heritage, current);
+        if heritage == null { break; }
+        current = heritage.base;
+        remaining -= 1;
+    }
+    return -1;
+}
+
+fn check_dictionary_assertion(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                              index: i64, target: Span, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let head .= nodes[target.start];
+    if head.keyof || head.end != target.end || head.base_end != target.end || target.start + 1 >= target.end { return false; }
+    let first = target.start + 1;
+    let field .= nodes[first];
+    let record = builtin_record(checker, source, head);
+    var key = TYPE_UNKNOWN;
+    if record {
+        if first + 2 != target.end || field.argument_end != first + 1 || !signature_atom(checker, Span { start: first, end: first + 1 }) {
+            return false;
+        }
+        key = primitive_type(source, field.token);
+    } else if head.kind == TypeSyntaxKind.Object && field.kind == TypeSyntaxKind.IndexSignature &&
+              field.end == target.end && field.arguments == 1 && !field.invalid_index_parameter && field.base_end + 1 == field.end {
+        key = broad_index_keys(source, nodes, first + 1, field.base_end);
+    } else { return false; }
+    if (key != TYPE_STRING && key != TYPE_NUMBER) || (key == TYPE_STRING && spells(source, nodes[target.end - 1].token, "any")) {
+        return false;
+    }
+    let shape = class_receiver_shape(checker, source, checker.expressions, owner, index, false);
+    if shape.origin < checker.declaration_base || shape.origin >= checker.declaration_base + checker.declarations.len ||
+       checker.all_declarations[shape.origin].generic_count > 0 { return false; }
+    let _, found, _ = class_index_signature(checker, source, shape.origin, shape.static, key, "", false);
+    if found { return false; }
+    let required = if shape.static { shape.origin } else { dictionary_instance_owner(checker, source, shape.origin) };
+    if required < 0 { return false; }
+    var wanted = Diagnostics {};
+    if record {
+        wanted.text.append("Record<");
+        append_type(wanted, key);
+        wanted.text.append(", ");
+        if !append_signature_atom(checker, source, Span { start: first + 1, end: target.end }, wanted) { return false; }
+        wanted.text.push('>');
+    } else if !append_index_target(checker, source, field, key, wanted) { return false; }
+    var actual = Diagnostics {};
+    if shape.static { actual.text.append("typeof "); }
+    actual.text.append(class_display_name(checker, shape.origin));
+    seek_diagnostic(checker, source, offset);
+    report_unrelated_assertion(checker.diagnostics, path, checker.position, TYPE_UNKNOWN, TYPE_UNKNOWN, actual.text, wanted.text);
+    append_missing_assignment_index(checker.diagnostics, key, if shape.static { actual.text[..] } else { class_display_name(checker, required) });
+    checker.failed = true;
+    return true;
+}
+
 fn check_value_assertion(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                          operand: i64, left: u8, target: Span, offset: i64) {
     if target.start >= target.end || left == TYPE_NEVER { return; }
@@ -3029,6 +3104,8 @@ fn check_value_assertion(checker: Checker&, source: const u8[:], path: const u8[
     let node .= expressions[index];
     let members = checker.type_members;
     let head .= members[target.start];
+    if checker.has_class_binding && left == TYPE_UNKNOWN && (node.construct || node.kind == ExpressionKind.Leaf) &&
+       check_dictionary_assertion(checker, source, path, owner, index, target, offset) { return; }
     if head.kind == TypeSyntaxKind.Tuple && head.base_end == target.end && head.end == target.end &&
        (node.kind == ExpressionKind.Leaf || node.kind == ExpressionKind.TypeAssertion) {
         check_fixed_tuple_assertion(checker, source, path, owner, index, target, offset);
