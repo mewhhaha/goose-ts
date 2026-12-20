@@ -10729,6 +10729,109 @@ fn dom_assignment_name(checker: Checker&, source: const u8[:], annotation: Span)
     return name;
 }
 
+fn queried_record_binding(checker: Checker&, source: const u8[:], owner: i64, at: i64) -> i64 {
+    let nodes = checker.type_members;
+    var query = at;
+    if nodes[at].kind == TypeSyntaxKind.Name {
+        let alias = local_record_declaration(checker, source, Span { start: at, end: at + 1 }, owner);
+        if alias < 0 { return -1; }
+        let decl .= checker.declarations[alias];
+        if !decl.alias || decl.generic_count != 0 || decl.type_start + 1 != decl.type_end { return -1; }
+        query = decl.type_start;
+    }
+    let item .= nodes[query];
+    if item.kind != TypeSyntaxKind.Query || item.keyof || item.base_end != query + 1 || item.arguments != 0 { return -1; }
+    let binding = get(checker.symbols, object_member_name(source, item.token));
+    if binding == null { return -1; }
+    return binding;
+}
+
+// A query can refer back to the very union being displayed. Elide only
+// constituents on the current expansion path, so siblings remain visible.
+recursive fn append_queried_records(checker: Checker&, source: const u8[:], origin: i64,
+                                    active: u64, display: Diagnostics&) -> i64 {
+    let nodes = checker.type_members;
+    let decl .= checker.declarations[origin];
+    var at = decl.type_start;
+    var ordinal = 0;
+    var first_end = -1;
+    while at < decl.type_end {
+        let part .= nodes[at];
+        if ordinal >= 64 || display.text.len > 160 || part.kind != TypeSyntaxKind.Object ||
+           part.intersection || part.keyof || part.base_end != part.end || part.end <= at + 1 { return -1; }
+        let bit = (1 as u64) << ordinal;
+        if ordinal > 0 { display.text.append(" | "); }
+        if (active & bit) != 0 { display.text.append("..."); }
+        else {
+            display.text.append("{ ");
+            var field = at + 1;
+            while field < part.end {
+                let entry .= nodes[field];
+                let value = field + 1;
+                if entry.kind != TypeSyntaxKind.ObjectProperty || entry.token.kind != TokenKind.Identifier ||
+                   entry.optional || entry.readonly_property || entry.end <= value || entry.end > part.end ||
+                   nodes[value].keyof || nodes[value].base_end != value + 1 { return -1; }
+                display.text.append(object_member_name(source, entry.token));
+                display.text.append(": ");
+                let kind = primitive_type(source, nodes[value].token);
+                if nodes[value].kind == TypeSyntaxKind.Name && entry.end == value + 1 &&
+                   (kind == TYPE_STRING || kind == TYPE_BOOLEAN || kind == TYPE_NUMBER || kind == TYPE_BIGINT) {
+                    display.text.append(primitive_name(kind));
+                } else {
+                    if queried_record_binding(checker, source, origin, value) != origin { return -1; }
+                    let array = entry.end == value + 2 && nodes[value+1].kind == TypeSyntaxKind.ArraySuffix;
+                    let nullable = entry.end == value + 2 && nodes[value].end == value + 1 &&
+                                   !nodes[value+1].intersection && spells(source, nodes[value+1].token, "null");
+                    if entry.end != value + 1 && !array && !nullable { return -1; }
+                    let group = array && nodes[decl.type_start].end < decl.type_end;
+                    if group { display.text.push('('); }
+                    if append_queried_records(checker, source, origin, active | bit, display) < 0 { return -1; }
+                    if group { display.text.push(')'); }
+                    if array { display.text.append("[]"); }
+                    if nullable && checker.strict_null_checks { display.text.append(" | null"); }
+                }
+                display.text.append("; ");
+                field = entry.end;
+            }
+            display.text.push('}');
+        }
+        if ordinal == 0 { first_end = display.text.len; }
+        ordinal += 1;
+        at = part.end;
+    }
+    return first_end;
+}
+
+fn check_queried_record_source(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                               input: i64, offset: i64, span: Span, types: u8, argument: bool) -> bool {
+    if span.start < 0 || span.start >= span.end || checker.declarations[owner].function_declaration ||
+       checker.arrow_scopes.len > 0 || checker.namespace_declarations.count > 0 { return false; }
+    let nodes = checker.type_members;
+    let direct = nodes[span.start].kind == TypeSyntaxKind.Object;
+    if !direct && (span.start + 1 != span.end || nodes[span.start].keyof) { return false; }
+    let binding = assignment_origin(checker, source, owner, input);
+    if binding < 0 || !checker.declarations[binding].ambient ||
+       !unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, input) { return false; }
+    let origin = if direct { binding } else { queried_record_binding(checker, source, binding, span.start) };
+    if origin < 0 { return false; }
+    let decl .= checker.declarations[origin];
+    if !decl.ambient || decl.type_start >= decl.type_end || nodes[decl.type_start].kind != TypeSyntaxKind.Object { return false; }
+    var display = Diagnostics {};
+    let first = append_queried_records(checker, source, origin, 0, display);
+    if first < 0 { return false; }
+    var expected = Diagnostics {};
+    append_type(expected, types);
+    report_assignment_difference(checker, source, path, offset, display.text, expected.text, argument);
+    if first < display.text.len {
+        checker.diagnostics.text.append("  Type '");
+        checker.diagnostics.text.append(display.text[..first]);
+        checker.diagnostics.text.append("' is not assignable to type '");
+        checker.diagnostics.text.append(expected.text);
+        checker.diagnostics.text.append("'.\n");
+    }
+    return true;
+}
+
 fn check_nonprimitive_source(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                              value: i64, offset: i64, target: Span, inferred: u8, argument: bool, optional: bool = false) -> bool {
     var types = inferred;
@@ -10761,6 +10864,10 @@ fn check_nonprimitive_source(checker: Checker&, source: const u8[:], path: const
     var annotation = Span { start: 0, end: 0 };
     var standard = assignment_source_annotation(checker, source, owner, input, annotation);
     let expression .= checker.expressions[input];
+    if standard.len == 0 && !object && owner >= 0 && !optional && expression.kind == ExpressionKind.Leaf &&
+       expression.token.kind == TokenKind.Identifier && types != TYPE_UNKNOWN &&
+       (types & ~(TYPE_STRING | TYPE_NUMBER | TYPE_BOOLEAN | TYPE_BIGINT)) == 0 &&
+       check_queried_record_source(checker, source, path, owner, input, offset, annotation, types, argument) { return true; }
     var named = source[..0];
     if standard.len == 0 && owner >= 0 &&
        (types == TYPE_STRING || types == TYPE_BOOLEAN || types == TYPE_NUMBER || types == TYPE_BIGINT) &&

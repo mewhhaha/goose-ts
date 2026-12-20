@@ -10658,6 +10658,29 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"queried_record_{name}_{use}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": f"declare const root:{shape};type NodeRef=typeof root;declare const node:NodeRef;\n"
+                           + statement + "\n",
+            },
+        )
+        for name, shape in [
+            ("single", "{child:NodeRef}"),
+            ("last", "{x:number}|{x:NodeRef}"),
+            ("first", "{child:NodeRef}|{data:string}"),
+            ("middle", "{x:number}|{next:typeof root}|{y:boolean}"),
+            ("array", "{x:string}|{child:NodeRef[]}"),
+            ("nullable", "{x:number}|{next:NodeRef|null}"),
+        ]
+        for use, statement in [
+            ("alias", "let result:string=node;"),
+            ("direct", "let result:number=root;"),
+            ("argument", "declare function consume(s:string):void;consume(node);"),
+            ("valid", "let result:object=node;"),
+        ]
+    },
+    **{
         f"conditional_merge_{name}_{depth}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
