@@ -10658,6 +10658,33 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"conditional_record_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strictNullChecks":true,'
+                                 '"exactOptionalPropertyTypes":' + exact + '},"files":["main.ts"]}',
+                "main.ts": f"declare const a:<T>()=>T extends {{{left}}}?{branches};\n"
+                           f"const b:<{param}>()=>{param} extends {{{right}}}?{branches}=a;\n",
+            },
+        )
+        for name, left, right, branches, param, exact in [
+            ("exact", "a?:string", "a?:string|undefined", "0:1", "T", "true"),
+            ("inexact", "a?:string", "a?:string|undefined", "0:1", "T", "false"),
+            ("reverse", "a?:string|undefined", "a?:string", "0:1", "T", "true"),
+            ("renamed", "a?:string", "a?:string|undefined", "1:0", "U", "true"),
+            ("same", "x?:number", "x?:number", "true:false", "T", "true"),
+            ("boolean", "x?:number", "x?:undefined|number", "true:false", "T", "true"),
+            ("strings", "a?:string", "a?:number", '"yes":"no"', "T", "true"),
+            ("required", "a:string", "a:string|undefined", "0:1", "T", "false"),
+            ("optional", "a?:string", "a:string|undefined", "0:1", "T", "false"),
+            ("readonly", "a?:string", "readonly a?:string", "0:1", "T", "true"),
+            ("keys", "a?:string", "b?:string", "0:1", "T", "true"),
+            ("reordered", "x:number;y:string", "y:string;x:number", "0:1", "T", "true"),
+            ("reordered_union", "x?:number|string", "x?:string|number", "0:1", "T", "true"),
+            ("multiple", "a?:string;b:number", "a?:string|undefined;b:number", "0:1", "T", "true"),
+            ("constant", "a?:string", "a?:number", "1:1", "T", "true"),
+        ]
+    },
+    **{
         f"isolated_callback_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"esnext","strict":false,"declaration":true,'

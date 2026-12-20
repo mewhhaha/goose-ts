@@ -3919,6 +3919,130 @@ fn parameter_array_depth(checker: Checker&, source: const u8[:], index: i64, nam
     return param.end - index - 2;
 }
 
+struct ConditionalField { types: u8, optional: bool, readonly: bool }
+
+// For a deferred T extends { ... } test, the record must be identical after
+// renaming T. Optionality and readonly are part of that identity. The order
+// of the properties and of the primitive union members is immaterial.
+fn conditional_record_test(checker: Checker&, source: const u8[:], signature: CallableAnnotation,
+                           fields: HashTable<const u8[:], ConditionalField>&, display: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    let start = signature.returns.start;
+    let end = signature.returns.end;
+    if signature.generics.start + 1 != signature.generics.end ||
+       signature.parameters.start != signature.parameters.end || start + 5 > end ||
+       !signature_atom(checker, Span { start: start, end: start + 1 }) ||
+       !spells(source, nodes[start].token, object_member_name(source, nodes[signature.generics.start].token)) {
+        return false;
+    }
+    let test .= nodes[start + 1];
+    let record .= nodes[start + 2];
+    if test.kind != TypeSyntaxKind.Conditional || test.end != end || test.base_end != end - 2 ||
+       test.arguments != end - 1 || record.kind != TypeSyntaxKind.Object ||
+       record.base_end != test.base_end || record.keyof ||
+       !signature_atom(checker, Span { start: end - 2, end: end - 1 }) ||
+       !signature_atom(checker, Span { start: end - 1, end: end }) { return false; }
+    display.text.append(" extends {");
+    var index = start + 3;
+    while index < test.base_end {
+        let field .= nodes[index];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.end > test.base_end ||
+           field.end <= index + 1 || field.token.kind != TokenKind.Identifier || field.token.escaped { return false; }
+        let name = object_member_name(source, field.token);
+        if contains(fields, name) { return false; }
+        var types = TYPE_UNKNOWN;
+        for i in index + 1..field.end {
+            if nodes[i].intersection || !signature_atom(checker, Span { start: i, end: i + 1 }) { return false; }
+            let primitive = primitive_type(source, nodes[i].token);
+            if primitive == TYPE_UNKNOWN || primitive == TYPE_NEVER || primitive == TYPE_VOID { return false; }
+            types |= primitive;
+        }
+        if field.optional && !checker.exact_optional_property_types { types |= TYPE_UNDEFINED; }
+        insert(fields, name, ConditionalField { types: types, optional: field.optional, readonly: field.readonly_property });
+        display.text.append(if field.readonly_property { " readonly " } else { " " });
+        display.text.append(name);
+        display.text.append(if field.optional { "?: " } else { ": " });
+        append_type(display, types);
+        display.text.push(';');
+        index = field.end;
+    }
+    display.text.append(if fields.count > 0 { " } ? " } else { "} ? " });
+    if !append_assignment_literal(source, nodes[end - 2].token, display) { return false; }
+    display.text.append(" : ");
+    return append_assignment_literal(source, nodes[end - 1].token, display);
+}
+
+fn check_conditional_signature(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                               signature: CallableAnnotation, expected: CallableAnnotation) -> bool {
+    if !checker.strict_null_checks || signature.returns.start + 5 > signature.returns.end ||
+       expected.returns.start + 5 > expected.returns.end { return false; }
+    let nodes = checker.type_members;
+    var first = nodes[signature.returns.end - 2].token;
+    var second = nodes[signature.returns.end - 1].token;
+    let kind = literal_type(source, first);
+    if (kind != TYPE_STRING && kind != TYPE_BOOLEAN && kind != TYPE_NUMBER) || literal_type(source, second) != kind ||
+       discriminant_literal_equal(source, first, second) ||
+       !discriminant_literal_equal(source, first, nodes[expected.returns.end - 2].token) ||
+       !discriminant_literal_equal(source, second, nodes[expected.returns.end - 1].token) { return false; }
+    var left = HashTable<const u8[:], ConditionalField> {};
+    var right = HashTable<const u8[:], ConditionalField> {};
+    var actual = Diagnostics {};
+    var wanted = Diagnostics {};
+    if !append_signature_generics(checker, source, signature.generics, actual) ||
+       !append_signature_generics(checker, source, expected.generics, wanted) { return false; }
+    actual.text.append("() => ");
+    wanted.text.append("() => ");
+    let result_start = wanted.text.len;
+    append_token(source, nodes[signature.generics.start].token, actual.text);
+    append_token(source, nodes[expected.generics.start].token, wanted.text);
+    let suffix = actual.text.len;
+    if !conditional_record_test(checker, source, signature, left, actual) ||
+       !conditional_record_test(checker, source, expected, right, wanted) { return false; }
+    var distinct = left.count != right.count;
+    var index = signature.returns.start + 3;
+    while !distinct && index < signature.returns.end - 2 {
+        let field .= nodes[index];
+        let name = object_member_name(source, field.token);
+        let x = get(left, name);
+        let y = get(right, name);
+        if x == null { return false; }
+        distinct = y == null || x.types != y.types || x.optional != y.optional || x.readonly != y.readonly;
+        index = field.end;
+    }
+    if !distinct { return false; }
+    var result = Diagnostics {};
+    append_token(source, nodes[expected.generics.start].token, result.text);
+    result.text.append(actual.text[suffix..]);
+    var branches = Diagnostics {};
+    var split = 0;
+    if kind == TYPE_BOOLEAN {
+        branches.text.append("boolean");
+    } else {
+        let a = object_member_name(source, first);
+        let b = object_member_name(source, second);
+        let reversed = if kind == TYPE_NUMBER && a.len != b.len { a.len > b.len } else { compare(a, b) > 0 };
+        if reversed {
+            let swap = first;
+            first = second;
+            second = swap;
+        }
+        if !append_assignment_literal(source, first, branches) { return false; }
+        split = branches.text.len;
+        branches.text.append(" | ");
+        if !append_assignment_literal(source, second, branches) { return false; }
+    }
+    report_assignment_difference(checker, source, path, offset, actual.text, wanted.text, false);
+    let target = wanted.text[result_start..];
+    append_assignment_detail(checker.diagnostics, result.text, target);
+    checker.diagnostics.text.append("  ");
+    append_assignment_detail(checker.diagnostics, branches.text, target);
+    if split > 0 {
+        checker.diagnostics.text.append("    ");
+        append_assignment_detail(checker.diagnostics, branches.text[..split], target);
+    }
+    return true;
+}
+
 // A matching fixed input instantiates the source variable with the target
 // variable. Compare the rest elements after consuming the outer array.
 fn check_generic_rest_assignment(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
@@ -4554,6 +4678,10 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
         signature = resolved;
         constructor = creates;
         abstract_source = abstract_input;
+        if !argument && !construct && !constructor && signature.generic_count == 1 && expected.generic_count == 1 &&
+           checker.type_members[input.start].kind == TypeSyntaxKind.GenericFunction &&
+           checker.type_members[target.start].kind == TypeSyntaxKind.GenericFunction &&
+           check_conditional_signature(checker, source, path, offset, signature, expected) { return true; }
         if !construct && !constructor && signature.generic_count == 1 && expected.generic_count == 1 &&
            check_generic_rest_assignment(checker, source, path, offset, argument, input, target, signature, expected) {
             return true;
