@@ -12894,6 +12894,38 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"record_field_override_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015",' + options + '},"files":["main.ts"]}',
+                "main.ts": "class Base<T> { foo:T; }\n"
+                           f"class Child extends Base<{{{base}}}> {{ foo:{{{field}}}; }}\n",
+            },
+        )
+        for name, base, field, options in [
+            ("required", "bar:string", "bar?:string", '"strict":true'),
+            ("exact", "bar:string", "bar?:string", '"strict":true,"exactOptionalPropertyTypes":true'),
+            ("loose", "bar:string", "bar?:string", '"strict":false'),
+            ("extra", "bar:string", "bar:string;baz:number", '"strict":true'),
+            ("same", "x:number", "x:number", '"strict":true'),
+            ("wrong", "bar:string", "bar:number", '"strict":true'),
+            ("wrong_optional", "bar:string", "bar?:number", '"strict":true'),
+            ("two_optional", "bar?:string", "bar?:number", '"strict":true'),
+            ("exact_hint", "a?:string", "a?:number", '"strict":true,"exactOptionalPropertyTypes":true'),
+            ("later_hint", "a:string;b?:boolean", "a:number;b?:boolean", '"strict":true,"exactOptionalPropertyTypes":true'),
+            ("explicit", "a:string", "a:string|undefined", '"strict":true'),
+            ("explicit_hint", "a?:string", "a:string|undefined", '"strict":true,"exactOptionalPropertyTypes":true'),
+            ("boolean_union", "a?:boolean", "a?:string", '"strict":true'),
+            ("required_union", "a:boolean|undefined", "a?:boolean", '"strict":true'),
+            ("optional_base", "bar?:string", "bar:string", '"strict":true'),
+            ("optional_extra", "bar:string", "bar:string;baz?:number", '"strict":true'),
+            ("missing", "x:number", "y:string", '"strict":true'),
+            ("priority", "a:string;b:number", "a:number", '"strict":true'),
+            ("weak", "x?:number", "y:string", '"strict":true'),
+            ("empty", "x?:number", "", '"strict":true'),
+            ("readonly", "x:boolean", "readonly x?:number", '"strict":true'),
+        ]
+    },
+    **{
         f"awaited_union_return_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true,"lib":["es2015"]},"files":["main.ts"]}',

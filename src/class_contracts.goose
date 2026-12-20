@@ -187,7 +187,7 @@ fn contract_difference(checker: Checker&, source: const u8[:], index: i64,
 }
 
 fn begin_contract_error(checker: Checker&, source: const u8[:], path: const u8[:], name: Token, owner: Token,
-                        parent: Token, derived: i64 = -1, arguments: const u8[:] = "") {
+                        parent: Token, derived: i64 = -1, arguments: const u8[:] = "", type_detail: bool = true) {
     seek_diagnostic(checker, source, name.start);
     let message = checker.diagnostics;
     append_diagnostic_position(message, path, checker.position);
@@ -199,7 +199,8 @@ fn begin_contract_error(checker: Checker&, source: const u8[:], path: const u8[:
     message.text.append("' is not assignable to the same property in base type '");
     append_token(source, parent, message.text);
     message.text.append(arguments);
-    message.text.append("'.\n  Type '");
+    message.text.append("'.\n");
+    if type_detail { message.text.append("  Type '"); }
     checker.failed = true;
 }
 
@@ -2037,6 +2038,112 @@ fn incompatible_instance_field(checker: Checker&, source: const u8[:], owner: i6
     return true;
 }
 
+// Check a field of type T after the heritage clause instantiates T with
+// an object type. Missing required members take priority over type errors.
+fn check_record_override(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64,
+                         field: const Declaration&, target: Span) -> bool {
+    let nodes = checker.type_members;
+    let actual = Span { start: field.type_start, end: field.type_end };
+    for shape in [actual, target] {
+        if shape.start >= shape.end || nodes[shape.start].kind != TypeSyntaxKind.Object ||
+           nodes[shape.start].base_end != shape.end || nodes[shape.start].keyof { return false; }
+        var index = shape.start + 1;
+        while index < shape.end {
+            let member .= nodes[index];
+            if member.kind != TypeSyntaxKind.ObjectProperty || member.token.kind != TokenKind.Identifier ||
+               member.end < index + 2 || !signature_atom(checker, Span { start: index + 1, end: index + 2 }) ||
+               nodes[index + 1].end != index + 2 || nodes[index + 1].intersection { return false; }
+            if member.end != index + 2 && (!checker.strict_null_checks || member.end != index + 3 ||
+               nodes[index + 2].intersection || !spells(source, nodes[index + 2].token, "undefined")) { return false; }
+            let types = primitive_type(source, nodes[index + 1].token);
+            if (types & (TYPE_STRING | TYPE_NUMBER | TYPE_BOOLEAN | TYPE_BIGINT)) == 0 { return false; }
+            index = member.end;
+        }
+    }
+    let left = Span { start: actual.start + 1, end: actual.end };
+    let right = Span { start: target.start + 1, end: target.end };
+    var missing: Span[5] = default<Span[5]>();
+    var count = 0;
+    var difference = -1;
+    var shared = false;
+    var exact = false;
+    var supplied = TYPE_UNKNOWN;
+    var required = TYPE_UNKNOWN;
+    let nullable = checker.strict_null_checks && !checker.exact_optional_property_types;
+    var at = right.start;
+    while at < right.end {
+        let wanted .= nodes[at];
+        let first, last = own_property_annotation(checker, source, object_member_name(source, wanted.token), left.start, left.end);
+        if first >= last {
+            if !wanted.optional {
+                if count >= missing.len { return false; }
+                missing[count] = Span { start: wanted.token.start, end: wanted.token.end };
+                count += 1;
+            }
+        } else {
+            shared = true;
+            let optional = nodes[first - 1].optional;
+            // The exact-optional hint considers all common properties, even
+            // when the first incompatible value is on a different property.
+            if checker.exact_optional_property_types && wanted.optional && wanted.end == at + 2 &&
+               (optional || first + 1 < last) { exact = true; }
+            if difference < 0 {
+                supplied = primitive_type(source, nodes[first].token);
+                required = primitive_type(source, nodes[at + 1].token);
+                if (nullable && optional) || first + 1 < last { supplied |= TYPE_UNDEFINED; }
+                if (nullable && wanted.optional) || wanted.end > at + 2 { required |= TYPE_UNDEFINED; }
+                if (optional && !wanted.optional) || !assignable(supplied, required, checker.strict_null_checks) { difference = at; }
+            }
+        }
+        at = wanted.end;
+    }
+    let weak = !shared && left.start < left.end && right.start < right.end;
+    if count == 0 && difference < 0 && !weak { return false; }
+    var from = Diagnostics {};
+    var to = Diagnostics {};
+    if !append_jsx_object_annotation(checker, source, checker.declarations, left, from, 8) ||
+       !append_jsx_object_annotation(checker, source, checker.declarations, right, to, 8) { return false; }
+    var arguments = Diagnostics {};
+    arguments.text.push('<');
+    arguments.text.append(to.text);
+    arguments.text.push('>');
+    begin_contract_error(checker, source, path, field.name, checker.declarations[owner].name,
+                         checker.all_declarations[base].name, owner, arguments.text, count == 0);
+    let message = checker.diagnostics;
+    if count > 0 {
+        report_missing_required_properties(message, path, checker.position, from.text, to.text, source, missing[..count], 0, true);
+        return true;
+    }
+    message.text.append(from.text);
+    message.text.append(if weak { "' has no properties in common with type '" } else { "' is not assignable to type '" });
+    message.text.append(to.text);
+    if exact { append_exact_optional_hint(message); }
+    else { message.text.append("'.\n"); }
+    if weak { return true; }
+    let key = object_member_name(source, nodes[difference].token);
+    if assignable(supplied, required, checker.strict_null_checks) {
+        message.text.append("    Property '");
+        message.text.append(key);
+        message.text.append("' is optional in type '");
+        message.text.append(from.text);
+        message.text.append("' but required in type '");
+        message.text.append(to.text);
+        message.text.append("'.\n");
+    } else {
+        let display = if (supplied & TYPE_UNDEFINED) != 0 { required } else { argument_target(supplied, required) };
+        append_record_field_difference(message, key, AssignmentField { types: supplied },
+                                       AssignmentField { types: display }, false, false, "  ");
+        // A shared undefined branch leaves a primitive to compare. Reduce
+        // the target only when there is a single non-nullish constituent.
+        var target_name = Diagnostics {};
+        if (supplied & required & TYPE_UNDEFINED) != 0 {
+            append_type(target_name, argument_target(supplied & ~TYPE_UNDEFINED, required));
+        }
+        append_union_mismatch(message, supplied, required, false, target_name.text, "      ");
+    }
+    return true;
+}
+
 fn check_override_field(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64,
                         index: i64, prior: i64) -> bool {
     let field .= checker.declarations[index];
@@ -2058,6 +2165,10 @@ fn check_override_field(checker: Checker&, source: const u8[:], path: const u8[:
         let generics = Span { start: parent.generic_start, end: parent.generic_end };
         let ordinal = type_parameter_index(source, checker.type_members, generics, required);
         var start = heritage.type_start;
+        if ordinal == 0 && parent.generic_count == 1 && start < heritage.type_end &&
+           checker.type_members[start].kind == TypeSyntaxKind.Object {
+            return check_record_override(checker, source, path, owner, base, field, Span { start: start, end: heritage.type_end });
+        }
         for i in parent.generic_count {
             if start >= heritage.type_end { return false; }
             let span = Span { start: start, end: checker.type_members[start].end };

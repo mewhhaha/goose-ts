@@ -2287,10 +2287,14 @@ fn check_implicit_index(checker: Checker&, source: const u8[:], path: const u8[:
 }
 
 fn append_record_field_difference(message: Diagnostics&, key: const u8[:], actual: AssignmentField,
-                                  expected: AssignmentField, undefined_part: bool, optional_target: bool = false) {
+                                  expected: AssignmentField, undefined_part: bool, optional_target: bool = false,
+                                  indent: const u8[:] = "") {
+    message.text.append(indent);
     message.text.append("  Types of property '");
     message.text.append(key);
-    message.text.append("' are incompatible.\n    Type '");
+    message.text.append("' are incompatible.\n");
+    message.text.append(indent);
+    message.text.append("    Type '");
     append_assignment_field(message, actual);
     if undefined_part { message.text.append(" | undefined"); }
     message.text.append("' is not assignable to type '");
@@ -2298,10 +2302,12 @@ fn append_record_field_difference(message: Diagnostics&, key: const u8[:], actua
     if optional_target { message.text.append(" | undefined"); }
     message.text.append("'.\n");
     if undefined_part {
+        message.text.append(indent);
         message.text.append("      Type 'undefined' is not assignable to type '");
         append_assignment_field(message, expected);
         message.text.append("'.\n");
     } else if actual.array && expected.array {
+        message.text.append(indent);
         message.text.append("      Type '");
         append_type(message, actual.types);
         message.text.append("' is not assignable to type '");
@@ -8686,6 +8692,10 @@ fn check_array_index_argument(checker: Checker&, source: const u8[:], path: cons
     return true;
 }
 
+fn append_exact_optional_hint(message: Diagnostics&) {
+    message.text.append("' with 'exactOptionalPropertyTypes: true'. Consider adding 'undefined' to the types of the target's properties.\n");
+}
+
 fn report_assignment_difference(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
                                 supplied: const u8[:], expected: const u8[:], argument: bool, exact_optional: bool = false) {
     seek_diagnostic(checker, source, offset);
@@ -8695,7 +8705,7 @@ fn report_assignment_difference(checker: Checker&, source: const u8[:], path: co
         checker.diagnostics.text.append(supplied);
         checker.diagnostics.text.append(if argument { "' is not assignable to parameter of type '" } else { "' is not assignable to type '" });
         checker.diagnostics.text.append(expected);
-        checker.diagnostics.text.append("' with 'exactOptionalPropertyTypes: true'. Consider adding 'undefined' to the types of the target's properties.\n");
+        append_exact_optional_hint(checker.diagnostics);
     } else if argument {
         append_diagnostic_position(checker.diagnostics, path, checker.position);
         checker.diagnostics.text.append("TS2345: Argument of type '");
