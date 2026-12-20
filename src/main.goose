@@ -30268,6 +30268,113 @@ fn constructor_instance_difference(checker: Checker&, source: const u8[:], path:
     return false;
 }
 
+// An unconstrained class parameter can include null and undefined, even
+// when the instance has no fields. Compare a known bound to the instance
+// instead. Union constraints are displayed with their failing constituent.
+fn check_generic_constructor_value(checker: Checker&, source: const u8[:], path: const u8[:],
+                                   owner: i64, parent: const Declaration&, members: const Declaration[:],
+                                   value: i64, offset: i64, actual: u8) {
+    let node .= checker.expressions[value];
+    if node.kind != ExpressionKind.Leaf || parent.initializer >= 0 || parent.class_index_start >= 0 { return; }
+    let parameter = operand_type_parameter(checker, source, owner, value);
+    if parameter < 0 && (literal_type(source, node.token) == TYPE_UNKNOWN ||
+       (actual != TYPE_NUMBER && actual != TYPE_STRING && actual != TYPE_BOOLEAN)) { return; }
+    if parameter >= 0 && (parameter < parent.generic_start || parameter >= parent.generic_end) { return; }
+    var required: Span[5] = default<Span[5]>();
+    var count = 0;
+    var optional = false;
+    for &member in members {
+        if member.static_member { continue; }
+        if member.computed_key >= 0 || member.accessor != 0 { return; }
+        if is_constructor(source, member) {
+            for &arg in checker.parameters[member.parameter_start..member.parameter_end] {
+                if arg.property { return; }
+            }
+            continue;
+        }
+        let name = object_member_name(source, member.name);
+        if object_prototype_property(name) ||
+           (parameter < 0 && contains_sorted_name(primitive_members(actual), name)) { return; }
+        if scan_spells(source, member.name.end, "?") { optional = true; continue; }
+        if count < required.len { required[count] = Span { start: member.name.start, end: member.name.end }; }
+        count += 1;
+    }
+    let nodes = checker.type_members;
+    let supplied = if parameter >= 0 { object_member_name(source, nodes[parameter].token) }
+                   else { primitive_name(actual) };
+    var expanded = TYPE_UNKNOWN;
+    var nullish = false;
+    var detail: const u8[:] = "";
+    var empty = false;
+    var weak = false;
+    if parameter >= 0 {
+        let bound = parameter_constraint(checker, parameter);
+        var unbounded = bound.start >= bound.end;
+        if !unbounded {
+            let first .= nodes[bound.start];
+            empty = first.kind == TypeSyntaxKind.Object && first.end == bound.end && bound.start + 1 == bound.end;
+            if !empty {
+                let kind = ambient_primitive_type(source, nodes, bound.start, bound.end);
+                if signature_atom(checker, bound) && spells(source, first.token, "object") {
+                    empty = true;
+                    detail = "object";
+                } else if signature_atom(checker, bound) &&
+                          (spells(source, first.token, "unknown") || spells(source, first.token, "any")) {
+                    unbounded = true;
+                } else if checker.strict_null_checks && (kind & TYPE_NULLISH) != 0 {
+                    nullish = true;
+                    expanded = kind;
+                    if (kind & (kind - 1)) != 0 {
+                        detail = if (kind & TYPE_UNDEFINED) != 0 { "undefined" } else { "null" };
+                    }
+                } else {
+                    let nonnull = kind & ~TYPE_NULLISH;
+                    var scalar = nonnull;
+                    if nonnull == (TYPE_STRING | TYPE_NUMBER) {
+                        expanded = nonnull;
+                        scalar = TYPE_STRING;
+                    } else if nonnull == TYPE_BOOLEAN && spells(source, first.token, "boolean") {
+                        expanded = TYPE_BOOLEAN;
+                    }
+                    if scalar != TYPE_NUMBER && scalar != TYPE_STRING && scalar != TYPE_BOOLEAN { return; }
+                    for &member in members {
+                        if !member.static_member && !is_constructor(source, member) && contains_sorted_name(primitive_members(scalar),
+                           object_member_name(source, member.name)) { return; }
+                    }
+                    if expanded != scalar { detail = primitive_name(scalar); }
+                    weak = optional && count == 0;
+                }
+            }
+        }
+        if count == 0 && !weak && !(unbounded && checker.strict_null_checks) && !nullish { return; }
+    } else if count == 0 { return; }
+    var label = Diagnostics {};
+    append_declared_generic_name(checker, source, parent, label);
+    let message = checker.diagnostics;
+    seek_diagnostic(checker, source, offset);
+    if expanded == TYPE_UNKNOWN {
+        report_named_type_mismatch(message, path, checker.position, supplied, label.text);
+    } else {
+        var display = Diagnostics {};
+        append_type(display, expanded);
+        report_named_type_mismatch(message, path, checker.position, display.text, label.text);
+    }
+    if detail.len > 0 {
+        message.text.append("  Type '");
+        message.text.append(detail);
+        message.text.append(if weak { "' has no properties in common with type '" } else { "' is not assignable to type '" });
+        message.text.append(label.text);
+        message.text.append("'.\n");
+    }
+    if empty && count > 0 {
+        let shown = if count > 5 { 4 } else { count };
+        message.text.append(if detail.len > 0 { "    " } else { "  " });
+        report_missing_required_properties(message, "", checker.position, "{}", label.text, source,
+                                           required[..shown], count - shown, false, true);
+    }
+    grammar_error_at(checker, source, path, offset, 2409);
+}
+
 fn check_primitive_instance(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
                             actual: u8, parent: const Declaration&, members: const Declaration[:], returned: bool) {
     if parent.anonymous || parent.generic_count > 0 || actual == TYPE_UNKNOWN || actual == TYPE_NEVER ||
@@ -50611,6 +50718,9 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
                     if constructor_instance_difference(checker, source, path, owner, target, value, statement.token.start) {
                         grammar_error_at(checker, source, path, statement.token.start, 2409);
                     }
+                } else if !parent.anonymous && parent.generic_count > 0 {
+                    check_generic_constructor_value(checker, source, path, owner, parent,
+                        declarations[first..first + parent.class_member_count], value, statement.token.start, actual);
                 } else {
                     check_primitive_instance(checker, source, path, statement.token.start, actual, parent,
                                              declarations[first..first + parent.class_member_count], true);

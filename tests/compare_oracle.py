@@ -10658,6 +10658,32 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"generic_constructor_value_{name}_{strict}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict},
+                                            "files": ["main.ts"]}),
+                "main.ts": "class Box<T" + bound + ">{" + members + "constructor" + body + "}\n",
+            },
+        )
+        for strict in (True, False)
+        for name, bound, members, body in [
+            ("local", "", "", "(){var x:T;return x;}"),
+            ("input", "", "", "(x:T){return x;}"),
+            ("field", "", "a!:number;", "(x:T){return x;}"),
+            ("object", " extends object", "a!:number;", "(x:T){return x;}"),
+            ("empty", " extends {}", "a!:number;b!:string;", "(x:T){return x;}"),
+            ("present", " extends {a:number}", "a!:number;", "(x:T){return x;}"),
+            ("nullable", " extends string|null", "a!:number;", "(x:T){return x;}"),
+            ("nullish", " extends string|null|undefined", "", "(x:T){return x;}"),
+            ("union", " extends string|number", "a!:number;", "(x:T){return x;}"),
+            ("boolean", " extends boolean", "a!:number;", "(x:T){return x;}"),
+            ("weak", " extends number", "a?:number;", "(x:T){return x;}"),
+            ("static", " extends number", "static a:number;", "(x:T){return x;}"),
+            ("scalar", "", "a!:number;", "(){return 1;}"),
+            ("valid", "", "", "(){return 1;}"),
+        ]
+    },
+    **{
         f"indexed_field_override_{name}_{kind}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
