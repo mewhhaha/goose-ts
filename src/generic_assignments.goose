@@ -9195,6 +9195,47 @@ fn distinct_predicate_field(checker: Checker&, source: const u8[:], origin: i64,
     return false;
 }
 
+// For a callable interface the prototype determines the instance type.
+// The call signature can be inherited and its return type can be unrelated.
+fn guard_instance_origin(checker: Checker&, source: const u8[:], owner: i64, right: i64) -> i64 {
+    let symbol = module_value_reference(checker, source, checker.expressions, owner, right);
+    if symbol < 0 { return -1; }
+    let declaration .= checker.declarations[symbol];
+    if declaration.class_declaration { return checker.declaration_base + symbol; }
+    if declaration.initializer >= 0 || declaration.function_declaration ||
+       declaration.type_start + 1 != declaration.type_end { return -1; }
+    let origin, _ = class_annotation_origin(checker, source, declaration.type_start, declaration.type_end);
+    let limit = checker.declaration_base + checker.declarations.len;
+    var current = origin;
+    var prototype = -1;
+    var callable = false;
+    for _ in 24 {
+        if current < checker.declaration_base || current >= limit { break; }
+        let parent .= checker.all_declarations[current];
+        if !parent.interface_type || parent.generic_count != 0 { break; }
+        let nodes = checker.type_members;
+        let fields = declaration_type_shape(nodes, parent);
+        if prototype < 0 {
+            let start, end = own_property_annotation(checker, source, "prototype", fields.start, fields.end);
+            if start < end {
+                if start + 1 != end || nodes[start - 1].optional { return -1; }
+                let target, _ = class_annotation_origin(checker, source, start, end);
+                if target < checker.declaration_base || target >= limit { return -1; }
+                prototype = target;
+            }
+        }
+        var index = interface_heritage_end(nodes, fields.start, fields.end);
+        while index < fields.end {
+            if nodes[index].kind == TypeSyntaxKind.Function { callable = true; break; }
+            if nodes[index].end <= index { return -1; }
+            index = nodes[index].end;
+        }
+        if callable && prototype >= 0 { return prototype; }
+        current = predicate_base(checker, source, current);
+    }
+    return -1;
+}
+
 // For isA(v) && v, the false arm is a value, not just a control-flow
 // edge. A surviving derived member retains its more specific name.
 fn check_guard_and_result(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -9202,13 +9243,20 @@ fn check_guard_and_result(checker: Checker&, source: const u8[:], path: const u8
     if owner < 0 || !spells(source, value.token, "&&") { return false; }
     let expressions = checker.expressions;
     let call .= expressions[ungroup(expressions, value.left)];
-    if call.kind != ExpressionKind.Call || call.construct || call.optional || call.spread_arguments ||
-       call.type_arguments != 0 || call.alternate != 1 { return false; }
-    let callee = result_function_target(checker, source, expressions, owner, call.left);
-    if callee < 0 || checker.values[callee].first_overload >= 0 || checker.declarations[callee].generic_count != 0 { return false; }
-    let predicate = get(checker.published_predicates, checker.declaration_base + callee);
-    if predicate == null || predicate.assertion || predicate.parameter != 0 { return false; }
-    let asserted = if predicate.interface_origin >= 0 { predicate.interface_origin as i64 } else { predicate.class_origin as i64 };
+    var asserted = -1;
+    var operand = call.left;
+    if call.kind == ExpressionKind.Binary && spells(source, call.token, "instanceof") {
+        asserted = guard_instance_origin(checker, source, owner, call.right);
+    } else {
+        if call.kind != ExpressionKind.Call || call.construct || call.optional || call.spread_arguments ||
+           call.type_arguments != 0 || call.alternate != 1 { return false; }
+        let callee = result_function_target(checker, source, expressions, owner, call.left);
+        if callee < 0 || checker.values[callee].first_overload >= 0 || checker.declarations[callee].generic_count != 0 { return false; }
+        let predicate = get(checker.published_predicates, checker.declaration_base + callee);
+        if predicate == null || predicate.assertion || predicate.parameter != 0 { return false; }
+        asserted = if predicate.interface_origin >= 0 { predicate.interface_origin as i64 } else { predicate.class_origin as i64 };
+        operand = expressions[call.right].left;
+    }
     let limit = checker.declaration_base + checker.declarations.len;
     if asserted < checker.declaration_base || asserted >= limit || checker.all_declarations[asserted].generic_count != 0 { return false; }
     let right = ungroup(expressions, value.right);
@@ -9216,7 +9264,7 @@ fn check_guard_and_result(checker: Checker&, source: const u8[:], path: const u8
     let property = result.kind == ExpressionKind.Property;
     let root = if property { result.left } else { right };
     let subject = module_value_reference(checker, source, expressions, owner, root);
-    if subject < 0 || subject != module_value_reference(checker, source, expressions, owner, expressions[call.right].left) {
+    if subject < 0 || subject != module_value_reference(checker, source, expressions, owner, operand) {
         return false;
     }
     let variable .= checker.declarations[subject];

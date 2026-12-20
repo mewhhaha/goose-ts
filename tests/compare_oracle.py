@@ -10658,6 +10658,30 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"instanceof_result_{kind}_{case}_{binding}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
+                "main.ts": declarations + "\n" + (prefix + " g:" + tested + ";" if kind == "interface" else "")
+                           + prefix + " v:" + union + ";\n" + expression.replace("GUARD", "g" if kind == "interface" else tested),
+            },
+        )
+        for kind, declarations in [
+            ("interface", "interface A{():A;prototype:A;x:string;}interface B{():B;prototype:B;y:number;}"
+                          "interface C extends A{prototype:C;z:number;}"),
+            ("class", "class A{x:string;}class B{y:number;}class C extends A{z:number;}"),
+        ]
+        for case, union, tested, expression in [
+            ("base", "A|B", "A", "var z:A|B=v instanceof GUARD&&v;"),
+            ("subtype", "A|B", "C", "var z:A|B;z=v instanceof GUARD&&v;"),
+            ("retain", "B|C", "A", "var z:C|B=v instanceof GUARD&&v;"),
+            ("read", "A|B", "A", "var z:string;z=v instanceof GUARD&&v.x;"),
+            ("derived", "A|B", "C", "var z:number=v instanceof GUARD&&v.z;"),
+            ("inherited", "B|C", "C", "var z:string;z=v instanceof GUARD&&v.x;"),
+            ("boolean", "A|B", "A", "var z:boolean|A|B=v instanceof GUARD&&v;"),
+        ]
+        for binding, prefix in [("local", "var"), ("ambient", "declare var")]
+    },
+    **{
         f"generic_field_inference_{kind}_{case}_{mode}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":' + strict + '},"files":["main.ts"]}',
