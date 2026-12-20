@@ -10658,6 +10658,28 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"jsx_namespace_attribute_{case}_{tag.replace(':', '_')}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "jsx": "preserve", "strict": True}, "files": ["main.tsx"]}),
+                "main.tsx": 'declare namespace JSX {interface IntrinsicElements {"' + tag + '":{' + fields +
+                            '};}} const x=<' + tag + ' ' + attributes + '/>;',
+            },
+        )
+        for tag in ("ns:element", "NS:Upper", "element")
+        for case, fields, attributes in [
+            ("valid", '"ns:attribute":string;', 'ns:attribute="ok"'),
+            ("prefix", '"ns:attribute":string;', 'attribute="bad"'),
+            ("unknown", '"ns:attribute":string;', 'ns:invalid="bad"'),
+            ("typo", "'ns:attribute':string;", 'ns:atribute="bad"'),
+            ("optional", '"ns:attribute"?:string;', 'ns:other="bad"'),
+            ("number", '"ns:attribute":string;', 'ns:attribute={3}'),
+            ("missing", '"ns:attribute":string;', ''),
+            ("data", '"ns:attribute":string;', 'data-id="a"'),
+            ("duplicate", '"ns:attribute":string;', 'ns:attribute="a" ns:attribute="b"'),
+            ("short", '"ns:x":string;', 'x="bad"'),
+        ]
+    },
+    **{
         f"template_widened_reference_{case}_{use}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),

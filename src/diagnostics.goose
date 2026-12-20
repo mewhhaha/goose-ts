@@ -251,7 +251,8 @@ fn report_generator_annotation(message: Diagnostics&, path: const u8[:], positio
 }
 
 fn report_jsx_excess_attribute(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                               name: const u8[:], supplied: const u8[:], expected: const u8[:]) {
+                               name: const u8[:], supplied: const u8[:], expected: const u8[:],
+                               suggestion: const u8[:] = "") {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2322: Type '");
     message.text.append(supplied);
@@ -261,7 +262,13 @@ fn report_jsx_excess_attribute(message: Diagnostics&, path: const u8[:], positio
     message.text.append(name);
     message.text.append("' does not exist on type '");
     message.text.append(expected);
-    message.text.append("'.\n");
+    message.text.append("'.");
+    if suggestion.len > 0 {
+        message.text.append(" Did you mean '");
+        message.text.append(suggestion);
+        message.text.append("'?");
+    }
+    message.text.push('\n');
 }
 
 fn report_missing_required_properties(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,

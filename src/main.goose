@@ -38063,6 +38063,11 @@ recursive fn append_jsx_object_annotation(checker: Checker&, source: const u8[:]
         if iterator || async_iterator {
             display.text.append(if iterator { "[Symbol.iterator]" } else { "[Symbol.asyncIterator]" });
             key_end = scan(source, scan(source, scan(source, key_end).end).end).end;
+        } else if member.token.kind == TokenKind.String {
+            let key = object_member_name(source, member.token);
+            if key.len > 0 && identifier_start(key[0]) && identifier_tail_end(key, 1) == key.len {
+                display.text.append(key);
+            } else { append_token(source, member.token, display.text); }
         } else { append_token(source, member.token, display.text); }
         if member.optional { display.text.push('?'); }
         let annotation = Span { start: property + 1, end: member.end };
@@ -38415,11 +38420,38 @@ fn imported_jsx_props(checker: Checker&, source: const u8[:], annotation: Span) 
     return props;
 }
 
+fn jsx_namespaced_shape(checker: Checker&, source: const u8[:], jsx: Expression, tag: const u8[:], fields: Span) -> bool {
+    for byte in tag { if byte == ':' { return true; } }
+    var at = fields.start;
+    while at < fields.end {
+        let field .= checker.type_members[at];
+        for byte in object_member_name(source, field.token) { if byte == ':' { return true; } }
+        at = field.end;
+    }
+    var next = jsx.left;
+    while next >= 0 {
+        let part .= checker.expressions[next];
+        if part.alternate >= 0 {
+            for byte in source[part.alternate..jsx_name_end(source, part.alternate)] { if byte == ':' { return true; } }
+        }
+        next = part.right;
+    }
+    return false;
+}
+
+// Only component tags have a leading expression for the component name.
+fn jsx_first_attribute(source: const u8[:], expressions: const Expression[:], jsx: Expression) -> i64 {
+    if jsx.left < 0 { return -1; }
+    let start = jsx_name_start(source, jsx.token.start + 1);
+    let tag = source[start..jsx_name_end(source, start)];
+    return if jsx_intrinsic_name(tag) { jsx.left } else { expressions[jsx.left].right };
+}
+
 fn jsx_shape_attributes(checker: Checker&, source: const u8[:], expressions: const Expression[:],
-                        jsx: Expression, fields: Span, remote: JsxProps) -> bool, i64, i64 {
+                        jsx: Expression, fields: Span, remote: JsxProps, namespaced: bool = false) -> bool, i64, i64 {
     var extra = -1;
     var count = 0;
-    let attributes = expressions[jsx.left].right;
+    let attributes = jsx_first_attribute(source, expressions, jsx);
     var next = attributes;
     while next >= 0 {
         let part = expressions[next];
@@ -38432,8 +38464,10 @@ fn jsx_shape_attributes(checker: Checker&, source: const u8[:], expressions: con
         }
         let start = part.alternate;
         let name = source[start..jsx_name_end(source, start)];
+        var hyphen = false;
         for byte in name {
-            if byte == '-' || byte == ':' { return false, -1, 0; }
+            if !namespaced && (byte == '-' || byte == ':') { return false, -1, 0; }
+            if byte == '-' { hyphen = true; }
         }
         var previous = attributes;
         while previous != current {
@@ -38443,7 +38477,7 @@ fn jsx_shape_attributes(checker: Checker&, source: const u8[:], expressions: con
             }
             previous = item.right;
         }
-        if extra < 0 {
+        if extra < 0 && !hyphen {
             if remote.display.start < remote.display.end {
                 let property = imported_object_property(checker, name, remote.fields);
                 if property.name.start == property.name.end { extra = start; }
@@ -38459,7 +38493,7 @@ fn jsx_shape_attributes(checker: Checker&, source: const u8[:], expressions: con
 
 fn jsx_has_attribute(source: const u8[:], expressions: const Expression[:], jsx: Expression,
                      name: const u8[:]) -> bool {
-    var next = expressions[jsx.left].right;
+    var next = jsx_first_attribute(source, expressions, jsx);
     while next >= 0 {
         let part .= expressions[next];
         if jsx.body >= 0 && part.token.end >= jsx.body { break; }
@@ -38489,7 +38523,7 @@ fn jsx_has_prop(checker: Checker&, source: const u8[:], declarations: const Decl
 
 fn jsx_missing_props(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                      expressions: const Expression[:], owner: i64, jsx: Expression, fields: Span,
-                     remote: JsxProps, attribute_count: i64, missing: JsxMissingProps&) {
+                     remote: JsxProps, attribute_count: i64, missing: JsxMissingProps&, preserve_quotes: bool = false) {
     if remote.display.start < remote.display.end {
         if attribute_count == remote.fields.end - remote.fields.start { return; }
         for property in checker.published_objects[remote.fields.start..remote.fields.end] {
@@ -38504,7 +38538,7 @@ fn jsx_missing_props(checker: Checker&, source: const u8[:], declarations: const
             let property .= checker.type_members[index];
             let name = object_member_name(source, property.token);
             if !property.optional && !jsx_has_prop(checker, source, declarations, expressions, owner, jsx, name) {
-                let quote = if property.token.kind == TokenKind.String { 1 } else { 0 };
+                let quote = if !preserve_quotes && property.token.kind == TokenKind.String { 1 } else { 0 };
                 add_jsx_missing_prop(missing, Span { start: property.token.start + quote, end: property.token.end - quote });
             }
             index = property.end;
@@ -38821,7 +38855,7 @@ fn append_jsx_contextual_arrow(checker: Checker&, source: const u8[:], declarati
 fn check_jsx_shape(checker: Checker&, source: const u8[:], path: const u8[:], declarations: const Declaration[:],
                    expressions: const Expression[:], props: Span, fields: Span, remote: JsxProps, tag: i64,
                    extra: i64, missing: const JsxMissingProps&, attributes_start: i64,
-                   children: JsxChildrenType, intrinsic: bool = false) {
+                   children: JsxChildrenType, intrinsic: bool = false, namespaced: bool = false) {
     let imported = remote.display.start < remote.display.end;
     if children.count > 0 {
         if children.explicit || (!children.any && (children.unresolved || (children.any_array && children.count > 1))) { return; }
@@ -38910,7 +38944,11 @@ fn check_jsx_shape(checker: Checker&, source: const u8[:], path: const u8[:], de
             if !assignable(attribute.types, accepted, checker.strict_null_checks) { return; }
         }
         supplied.text.push(' ');
+        var quoted = false;
+        for byte in name { if byte == ':' || byte == '-' { quoted = true; break; } }
+        if quoted { supplied.text.push('"'); }
         supplied.text.append(name);
+        if quoted { supplied.text.push('"'); }
         supplied.text.append(": ");
         let type_start = supplied.text.len;
         if part.kind == ExpressionKind.JsxAttribute {
@@ -38995,8 +39033,13 @@ fn check_jsx_shape(checker: Checker&, source: const u8[:], path: const u8[:], de
     let target = if imported { checker.jsx_type_displays[remote.display.start..remote.display.end] } else { expected.text };
     seek_diagnostic(checker, source, if extra >= 0 { extra } else { tag });
     if extra >= 0 {
-        report_jsx_excess_attribute(checker.diagnostics, path, checker.position, source[extra..jsx_name_end(source, extra)],
-                                    supplied.text, target);
+        let name = source[extra..jsx_name_end(source, extra)];
+        let closest = if namespaced { field_suggestion(checker, source, fields, name) } else { -1 };
+        if closest >= 0 {
+            let suggestion = checker.type_members[closest].token;
+            report_jsx_excess_attribute(checker.diagnostics, path, checker.position, name, supplied.text, target,
+                                        source[suggestion.start..suggestion.end]);
+        } else { report_jsx_excess_attribute(checker.diagnostics, path, checker.position, name, supplied.text, target); }
     } else {
         let names = if imported { checker.published_sources } else { source };
         let displayed = if missing.count > missing.names.len { 4 } else { missing.count };
@@ -39218,6 +39261,27 @@ recursive fn check_jsx_parts(checker: Checker&, source: const u8[:], path: const
         jsx_intrinsic_requirements(checker, source, owner, jsx, missing);
     }
     let intrinsic = missing.count > 0;
+    var namespaced = false;
+    if report && checker.local_jsx_intrinsics && !checker.check_jsx_excess_attributes && !intrinsic &&
+       jsx.left >= 0 && jsx.type_start == jsx.type_end && jsx.body < 0 {
+        let start = jsx_name_start(source, jsx.token.start + 1);
+        let tag = source[start..jsx_name_end(source, start)];
+        if jsx_intrinsic_name(tag) {
+            var budget = 32;
+            let _ = missing_local_jsx_tag(checker, source, tag, "IntrinsicElements", budget, props);
+            if props.start < props.end {
+                fields = jsx_props_fields(checker, source, declarations, props);
+                if fields.start < fields.end && jsx_namespaced_shape(checker, source, jsx, tag, fields) {
+                    namespaced = true;
+                    let known, excess, count = jsx_shape_attributes(checker, source, expressions, jsx, fields, remote, true);
+                    extra = excess;
+                    if known && extra < 0 {
+                        jsx_missing_props(checker, source, declarations, expressions, owner, jsx, fields, remote, count, missing, true);
+                    }
+                }
+            }
+        }
+    }
     var next = jsx.left;
     while next >= 0 {
         let part = expressions[next];
@@ -39328,7 +39392,7 @@ recursive fn check_jsx_parts(checker: Checker&, source: const u8[:], path: const
     if (extra >= 0 || missing.count > 0) && !prop_mismatch {
         let children = jsx_children_type(checker, source, declarations, expressions, owner, jsx);
         check_jsx_shape(checker, source, path, declarations, expressions, props, fields, remote, jsx_name_start(source, jsx.token.start + 1),
-                        extra, missing, attributes_start, children, intrinsic);
+                        extra, missing, attributes_start, children, intrinsic, namespaced);
     }
     checker.jsx_attribute_count = attributes_start;
 }
