@@ -4043,6 +4043,35 @@ fn check_conditional_signature(checker: Checker&, source: const u8[:], path: con
     return true;
 }
 
+// Contextually instantiating (x: T, y: T) uses the target parameters
+// as inference candidates, just as a call with two arguments would.
+fn repeated_parameter_conflict(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                               signature: CallableAnnotation, expected: CallableAnnotation, detail: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    let a = signature.parameters.start;
+    let b = expected.parameters.start;
+    if owner < 0 || signature.generic_count != 1 || expected.generic_count != 0 ||
+       a + 4 != signature.parameters.end || b + 4 != expected.parameters.end ||
+       !signature_atom(checker, expected.returns) || !spells(source, nodes[expected.returns.start].token, "void") {
+        return false;
+    }
+    let variable .= nodes[signature.generics.start];
+    if variable.base_end != signature.generics.end { return false; }
+    for i in [a, a+2, b, b+2] {
+        if nodes[i].end != i+2 || nodes[i].rest || nodes[i].optional ||
+           !signature_atom(checker, Span { start: i+1, end: i+2 }) { return false; }
+    }
+    let name = object_member_name(source, variable.token);
+    if !spells(source, nodes[a+1].token, name) || !spells(source, nodes[a+3].token, name) { return false; }
+    var reason = Diagnostics {};
+    if !common_interface_conflict(checker, source, path, owner,
+            Span { start: signature.generics.start + 1, end: variable.base_end },
+            Span { start: b+1, end: b+2 }, Span { start: b+3, end: b+4 }, 0, reason) { return false; }
+    append_parameter_conflict(source, nodes[a+2].token, nodes[b+2].token, detail);
+    detail.text.append(reason.text);
+    return true;
+}
+
 // Recognize a single parameter mapped over the function's type variable.
 // Return the value node, which is either a scalar or an indexed access.
 fn signature_map_value(checker: Checker&, source: const u8[:], signature: CallableAnnotation) -> i64 {
@@ -4862,7 +4891,8 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
             detail.text.append("  Cannot assign an abstract constructor type to a non-abstract constructor type.\n");
         } else if records {
             if minimum > count || !generic_record_conflict(checker, source, signature, expected, detail) { return false; }
-        } else if !signature_parameter_difference(checker, source, signature, expected, minimum, total, count, detail) {
+        } else if !signature_parameter_difference(checker, source, signature, expected, minimum, total, count, detail) &&
+                  (construct || !repeated_parameter_conflict(checker, source, path, owner, signature, expected, detail)) {
             if callbacks {
                 if !returned_signature_difference(checker, source, signature.returns, expected.returns, detail) { return false; }
             } else if depth > 0 {

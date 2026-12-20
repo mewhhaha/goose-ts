@@ -10658,6 +10658,34 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"repeated_parameter_{name}_{mode}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":false},"files":["main.ts"]}',
+                "main.ts": (
+                    "interface Root {a:number}\n"
+                    f"interface Left extends Root {{{left}}}\ninterface Right extends Root {{{right}}}\n"
+                    f"type Source=<T{bound}>(x:T,y:T)=>void;type Target=(one:Left,two:Right)=>void;\n"
+                    "declare const fn:Source;\n"
+                    f"{action}\n"
+                ),
+            },
+        )
+        for name, left, right, bound in [
+            ("siblings", "c", "d", " extends Root"),
+            ("unconstrained", "c:number", "d:number", ""),
+            ("object", "c:number", "d:string", " extends object"),
+            ("multiple", "c:number;d:string", "e:string", " extends Root"),
+            ("optional", "c?:number", "d:number", " extends Root"),
+            ("subtype", "c:number;d:number", "d:number", " extends Root"),
+            ("same", "c:number", "c:number", " extends Root"),
+        ]
+        for mode, action in [
+            ("assign", "declare let g:Target;g=fn;"),
+            ("initialize", "const g:Target=fn;"),
+            ("argument", "declare function take(f:Target):void;take(fn);"),
+        ]
+    },
+    **{
         f"remapped_parameter_{name}_{scope}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

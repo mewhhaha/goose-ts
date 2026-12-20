@@ -714,7 +714,8 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
                                supplied: AssignmentRecord, wanted: AssignmentRecord, offset: i64,
                                union: Span = Span { start: 0, end: 0 }, argument: bool = false,
                                overload: bool = false, report: bool = true, indexed: bool = false,
-                               container: RecordContainer = RecordContainer {}, receiver: i64 = -1) -> bool {
+                               container: RecordContainer = RecordContainer {}, receiver: i64 = -1,
+                               parameter_detail: Diagnostics? = null) -> bool {
     let members = checker.type_members;
     // An index signature constrains property values without guaranteeing a
     // named property. Call and construct signatures likewise add no fields.
@@ -827,6 +828,12 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
     let wrapped = container.generic >= 0 || container.array != InferenceShapeKind.Unknown;
     let nested = union.start < union.end || supplied.object_keyword || wrapped;
     let shown = if count > 5 { 4 } else { count };
+    if parameter_detail != null {
+        parameter_detail.text.append("  ");
+        report_missing_required_properties(parameter_detail, path, checker.position, right.text, left.text,
+                                           source, missing[..shown], count - shown, true);
+        return true;
+    }
     if wrapped {
         var actual = Diagnostics {};
         var expected = Diagnostics {};
@@ -8349,8 +8356,15 @@ fn check_common_interface_argument(checker: Checker&, source: const u8[:], path:
             if entry.symbol == lhs || entry.symbol == rhs { return false; }
         }
     }
-    var wanted = simple_interface_record(checker, source, owner, literal_reference_annotation(checker, source, owner, left));
-    let supplied = simple_interface_record(checker, source, owner, literal_reference_annotation(checker, source, owner, right));
+    return common_interface_conflict(checker, source, path, owner, bound,
+        literal_reference_annotation(checker, source, owner, left),
+        literal_reference_annotation(checker, source, owner, right), offset);
+}
+
+fn common_interface_conflict(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                             bound: Span, first: Span, second: Span, offset: i64, detail: Diagnostics? = null) -> bool {
+    var wanted = simple_interface_record(checker, source, owner, first);
+    let supplied = simple_interface_record(checker, source, owner, second);
     if wanted.interface_index < 0 || supplied.interface_index < 0 || wanted.interface_index == supplied.interface_index ||
        wanted.fields.start >= wanted.fields.end || supplied.fields.start >= supplied.fields.end { return false; }
     let parent = wanted.fields.start;
@@ -8370,7 +8384,8 @@ fn check_common_interface_argument(checker: Checker&, source: const u8[:], path:
        !check_missing_record_fields(checker, source, path, wanted, own, offset, empty, true, false, false) {
         return false;
     }
-    return check_missing_record_fields(checker, source, path, own, wanted, offset, empty, true);
+    return check_missing_record_fields(checker, source, path, own, wanted, offset, empty, true, false, true,
+                                       false, RecordContainer {}, -1, detail);
 }
 
 // Without a mapper Array.from preserves the input element type. Keep its
