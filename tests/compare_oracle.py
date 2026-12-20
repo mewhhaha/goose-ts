@@ -10658,6 +10658,25 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"optional_record_call_{case}_{argument}_{form}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "declare function make<T>():T;\ndeclare const obj:" + receiver + ";\n"
+                           + guard + "{" + declaration + target + assignment + call + "({value:" + value + "});}",
+            },
+        )
+        for case, receiver, call, target, guard in [
+            ("both", "{read?<T>(arg:{value:T}):T}|undefined", "obj?.read?.", "number", ""),
+            ("method", "{read?<T>(arg:{value:T}):T}", "obj.read?.", "number", ""),
+            ("receiver", "{read<T>(arg:{value:T}):T}|null", "obj?.read", "number", ""),
+            ("defined", "{read<T>(arg:{value:T}):T}", "obj?.read?.", "number", ""),
+            ("optional", "{read?<T>(arg:{value:T}):T}|undefined", "obj?.read?.", "number|undefined", ""),
+            ("guarded", "{read?<T>(arg:{value:T}):T}|undefined", "obj?.read?.", "number", "if(obj?.read)"),
+        ]
+        for argument, value in [("literal", "1"), ("factory", "make()")]
+        for form, declaration, assignment in [("init", "const dest:", "="), ("assign", "let dest:", ";dest=")]
+    },
+    **{
         f"tuple_literal_union_{case}_{form}_{strict}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),

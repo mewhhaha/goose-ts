@@ -10526,8 +10526,38 @@ fn declaration_projection(checker: Checker&, source: const u8[:], function: cons
                                 Span { start: function.type_start, end: function.type_end });
 }
 
+fn optional_record_call(expressions: const Expression[:], index: i64) -> bool {
+    if index < 0 { return false; }
+    let call .= expressions[ungroup(expressions, index)];
+    if call.kind != ExpressionKind.Call || call.construct || call.spread_arguments ||
+       call.type_arguments != 0 || call.alternate != 1 || expressions[call.right].left < 0 { return false; }
+    let callee .= expressions[call.left];
+    return callee.kind == ExpressionKind.Property && (callee.optional || call.optional) &&
+           expressions[ungroup(expressions, expressions[call.right].left)].kind == ExpressionKind.Object;
+}
+
+// A nullary factory returning its unconstrained type parameter has no
+// argument candidate. Its contextual type can come from the outer call.
+fn contextual_factory_primitive(checker: Checker&, source: const u8[:], owner: i64, field: i64, context: Span) -> u8 {
+    if owner < 0 || context.start < 0 || context.start + 1 != context.end ||
+       !primitive_constraint(source, checker.type_members, context.start, context.end) { return TYPE_UNKNOWN; }
+    let expressions = checker.expressions;
+    let call .= expressions[ungroup(expressions, field)];
+    if call.kind != ExpressionKind.Call || call.optional || call.construct || call.alternate != 0 ||
+       call.type_arguments != 0 { return TYPE_UNKNOWN; }
+    let target = result_function_target(checker, source, expressions, owner, call.left);
+    if target < 0 || checker.values[target].first_overload >= 0 { return TYPE_UNKNOWN; }
+    let decl .= checker.declarations[target];
+    if decl.generic_count != 1 || decl.generic_end != decl.generic_start + 1 ||
+       decl.parameter_start != decl.parameter_end || declaration_generic_result(checker, source, decl).parameter != 0 {
+        return TYPE_UNKNOWN;
+    }
+    let kind = primitive_type(source, checker.type_members[context.start].token);
+    return kind & (TYPE_STRING | TYPE_BOOLEAN | TYPE_NUMBER | TYPE_BIGINT);
+}
+
 fn projected_argument_primitive(checker: Checker&, source: const u8[:], owner: i64, argument: i64,
-                                actual: u8, projection: PrimitiveProjection) -> u8 {
+                                actual: u8, projection: PrimitiveProjection, context: Span) -> u8 {
     var types = actual;
     if projection.element {
         let array = primitive_array_input(checker, source, owner, argument);
@@ -10550,7 +10580,13 @@ fn projected_argument_primitive(checker: Checker&, source: const u8[:], owner: i
             if field < 0 { return TYPE_UNKNOWN; }
             let value = literal_assignment_field(checker, source, field);
             if value.array { return TYPE_UNKNOWN; }
-            if !multiple { types = value.types; break; }
+            if !multiple {
+                types = value.types;
+                if types == TYPE_UNKNOWN && literal < 0 && checker.strict_null_checks && (projection.nullish & TYPE_UNDEFINED) != 0 {
+                    types = contextual_factory_primitive(checker, source, owner, field, context);
+                }
+                break;
+            }
             var candidate = value.types;
             if candidate == TYPE_UNKNOWN && owner >= 0 &&
                nullish_array_alternative(checker, source, owner, ungroup(expressions, field)) {

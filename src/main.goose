@@ -27619,6 +27619,18 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                checker.type_members[parameter].end == callable.parameters.end && !checker.type_members[parameter].rest {
                 projection = primitive_projection(checker, source, callable.generics,
                                                    Span { start: parameter + 1, end: callable.parameters.end }, callable.returns);
+                if projection.active && projection.field >= 0 && checker.strict_null_checks && owner >= 0 &&
+                   callee.kind == ExpressionKind.Property && call.left == callee_index && (call.optional || callee.optional) {
+                    if callee.optional && expression_nullish_type(checker, source, declarations, expressions,
+                                                                  owner, callee.left) != 0 {
+                        projection.nullish |= TYPE_UNDEFINED;
+                    }
+                    if call.optional && first > 0 && checker.type_members[first - 1].kind == TypeSyntaxKind.ObjectProperty &&
+                       checker.type_members[first - 1].optional {
+                        projection.nullish |= member_value_after_narrowing(checker, source, expressions, owner,
+                                                                          callee_index, TYPE_UNDEFINED);
+                    }
+                }
             }
         }
         var constructor = if checker.has_constructor_types {
@@ -29156,7 +29168,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
         }
         if projection.active && result == TYPE_UNKNOWN {
-            result = projected_argument_primitive(checker, source, owner, argument.left, actual, projection);
+            result = projected_argument_primitive(checker, source, owner, argument.left, actual, projection, expected_result);
         }
         if index == return_argument {
             result = if actual != TYPE_UNKNOWN && return_constraint != TYPE_UNKNOWN && !assignable(actual, return_constraint, checker.strict_null_checks) {
@@ -46646,7 +46658,12 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
     } else { TYPE_UNKNOWN };
     let right = if projected { projected_type }
     else if update { if left == TYPE_BIGINT { TYPE_BIGINT } else { TYPE_NUMBER } } else {
-        check_expression(checker, source, path, declarations, expressions, owner, statement.expression, false)
+        var context = Span { start: 0, end: 0 };
+        if operator == '=' && target_expression.kind == ExpressionKind.Leaf &&
+           optional_record_call(expressions, statement.expression) {
+            context = literal_reference_annotation(checker, source, owner, target_index);
+        }
+        check_expression(checker, source, path, declarations, expressions, owner, statement.expression, false, context)
     };
     let actual = assignment_result(if update { '-' } else { operator }, left, right);
     if !report { return actual; }
@@ -51640,8 +51657,11 @@ recursive fn infer_local(checker: Checker&, source: const u8[:], declarations: c
         } else if declaration.iteration_source >= 0 {
             actual = iteration_binding_type(checker, source, declarations, expressions, owner, declaration);
         } else {
+            let context = if declaration.type_start < declaration.type_end && optional_record_call(expressions, declaration.initializer) {
+                Span { start: declaration.type_start, end: declaration.type_end }
+            } else { Span { start: 0, end: 0 } };
             actual = check_expression(checker, source, "", declarations, expressions,
-                                      owner, declaration.initializer, false);
+                                      owner, declaration.initializer, false, context);
         }
         checker.value_stack.pop();
         checker.local_states[index].stack_index = -1;
@@ -52216,7 +52236,8 @@ recursive fn infer_value(checker: Checker&, source: const u8[:],
         var context = Span { start: 0, end: 0 };
         if declaration.initializer >= 0 && declaration.type_start < declaration.type_end {
             let init .= expressions[ungroup(expressions, declaration.initializer)];
-            if init.kind == ExpressionKind.Call && expressions[ungroup(expressions, init.left)].kind == ExpressionKind.Arrow {
+            if init.kind == ExpressionKind.Call && (expressions[ungroup(expressions, init.left)].kind == ExpressionKind.Arrow ||
+                                                    optional_record_call(expressions, declaration.initializer)) {
                 context = Span { start: declaration.type_start, end: declaration.type_end };
             }
         }
