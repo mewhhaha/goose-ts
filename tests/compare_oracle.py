@@ -10658,6 +10658,31 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"contextual_pair_{name}_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": (
+                    (f"declare function apply<R>(fn:(a:{left},b:{right})=>R):R;\n" if kind == "fixed" else
+                     "declare function apply<A,B,R>(x:A,y:B,fn:(a:A,b:B)=>R):R;\n") +
+                    f"declare function combine{signature};\n{prefix}apply(" +
+                    ("" if kind == "fixed" else args + ",") + "combine);\n"
+                ),
+            },
+        )
+        for name, left, right, args, signature, prefix in [
+            ("bare", "number", "string", "1,'x'", "<T>(x:T,y:T):T", ""),
+            ("direct", "number", "string", "1,'x'", "<T>(x:T,y:T):T", "const value="),
+            ("conflict", "number", "string", "1,'x'", "<T>(x:T,y:T):T", "var v:string|number;var v="),
+            ("reverse", "string", "number", "'x',1", "<T>(x:T,y:T):T", "var v:number;var v="),
+            ("boolean", "boolean", "number", "true,1", "<T>(x:T,y:T):T", "var v:unknown;var v="),
+            ("same", "number", "number", "1,1", "<T>(x:T,y:T):T", "var v:number;var v="),
+            ("changed", "string", "string", "'a','b'", "<T>(x:T,y:T):T", "var v:number;var v="),
+            ("first", "number", "string", "1,'x'", "<T,U>(x:T,y:U):T", "var v:number;var v="),
+            ("second", "number", "string", "1,'x'", "<T,U>(x:T,y:U):U", "var v:number;var v="),
+        ]
+        for kind in ("fixed", "inferred")
+    },
+    **{
         f"deferred_record_{name}_{mode}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True,

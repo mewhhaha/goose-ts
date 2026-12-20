@@ -4043,6 +4043,114 @@ fn check_conditional_signature(checker: Checker&, source: const u8[:], path: con
     return true;
 }
 
+struct ContextualPair {
+    callback: i64 = -1,
+    parameters: i64 = -1,
+    first: u8 = TYPE_UNKNOWN,
+    second: u8 = TYPE_UNKNOWN,
+    result: u8 = TYPE_UNKNOWN,
+    conflict: bool = false,
+}
+
+// Contextual inputs may be fixed in the callback annotation, or inferred
+// from the preceding arguments. Keep the failed instantiation for the
+// argument diagnostic even though the outer result falls back to unknown.
+fn contextual_pair(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&) -> ContextualPair {
+    let none = ContextualPair {};
+    if owner < 0 || call.kind != ExpressionKind.Call || call.construct || call.spread_arguments ||
+       call.type_arguments != 0 || (call.alternate != 1 && call.alternate != 3) { return none; }
+    let expressions = checker.expressions;
+    let last = call.alternate - 1;
+    let argument = pipeline_argument(expressions, call, last as i32);
+    if argument < 0 || expressions[argument].kind != ExpressionKind.Leaf ||
+       expressions[call.left].kind != ExpressionKind.Leaf { return none; }
+    let outer = module_value_reference(checker, source, expressions, owner, call.left);
+    let callback = module_value_reference(checker, source, expressions, owner, argument);
+    if outer < 0 || callback < 0 || checker.values[outer].first_overload >= 0 ||
+       checker.values[callback].first_overload >= 0 { return none; }
+    let factory .= checker.declarations[outer];
+    let fn_decl .= checker.declarations[callback];
+    if !factory.function_declaration || factory.generic_count != call.alternate ||
+       factory.parameter_end - factory.parameter_start != call.alternate ||
+       factory.generic_end - factory.generic_start != call.alternate || !fn_decl.function_declaration ||
+       (fn_decl.generic_count != 1 && fn_decl.generic_count != 2) ||
+       fn_decl.generic_end - fn_decl.generic_start != fn_decl.generic_count ||
+       fn_decl.parameter_end != fn_decl.parameter_start + 2 { return none; }
+    let nodes = checker.type_members;
+    let generic = Span { start: factory.generic_start, end: factory.generic_end };
+    let formal .= checker.parameters[factory.parameter_start + last];
+    let expected = callable_annotation(checker, source, formal.type_start, formal.type_end);
+    let p = expected.parameters.start;
+    if formal.optional || formal.rest || expected.generic_count != 0 || p + 4 != expected.parameters.end ||
+       type_parameter_index(source, nodes, generic, expected.returns) != last ||
+       type_parameter_index(source, nodes, generic, Span { start: factory.type_start, end: factory.type_end }) != last {
+        return none;
+    }
+    let inner = Span { start: fn_decl.generic_start, end: fn_decl.generic_end };
+    var inputs: u8[2] = [TYPE_UNKNOWN, TYPE_UNKNOWN];
+    for i in 2 {
+        let param .= checker.parameters[fn_decl.parameter_start+i];
+        let item = p + i*2;
+        if param.optional || param.rest || param.binding >= 0 || param.default_value >= 0 ||
+           type_parameter_index(source, nodes, inner, Span { start: param.type_start, end: param.type_end }) !=
+               (if fn_decl.generic_count == 1 { 0 } else { i }) ||
+           nodes[item].optional || nodes[item].rest || nodes[item].end != item+2 ||
+           !signature_atom(checker, Span { start: item+1, end: item+2 }) { return none; }
+        if last == 0 { inputs[i] = primitive_type(source, nodes[item+1].token); }
+        else {
+            let slot .= checker.parameters[factory.parameter_start+i];
+            if slot.optional || slot.rest ||
+               type_parameter_index(source, nodes, generic, Span { start: slot.type_start, end: slot.type_end }) != i ||
+               type_parameter_index(source, nodes, generic, Span { start: item+1, end: item+2 }) != i { return none; }
+            let index = pipeline_argument(expressions, call, i as i32);
+            if index < 0 || expressions[index].kind != ExpressionKind.Leaf { return none; }
+            inputs[i] = literal_type(source, expressions[index].token);
+        }
+        if inputs[i] != TYPE_NUMBER && inputs[i] != TYPE_STRING && inputs[i] != TYPE_BOOLEAN { return none; }
+    }
+    let returned = type_parameter_index(source, nodes, inner, Span { start: fn_decl.type_start, end: fn_decl.type_end });
+    if returned < 0 { return none; }
+    return ContextualPair { callback: callback, parameters: p, first: inputs[0], second: inputs[1],
+                            result: inputs[returned], conflict: fn_decl.generic_count == 1 && inputs[0] != inputs[1] };
+}
+
+fn check_contextual_pair(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                         call: const Expression&, offset: i64) -> bool {
+    let pair = contextual_pair(checker, source, owner, call);
+    if !pair.conflict { return false; }
+    let fn_decl .= checker.declarations[pair.callback];
+    let nodes = checker.type_members;
+    var actual = Diagnostics {};
+    var expected = Diagnostics {};
+    if !append_signature_generics(checker, source, Span { start: fn_decl.generic_start, end: fn_decl.generic_end }, actual) {
+        return false;
+    }
+    for i in 2 {
+        let param .= checker.parameters[fn_decl.parameter_start+i];
+        let separator = if i == 0 { "(" } else { ", " };
+        actual.text.append(separator);
+        append_token(source, param.name, actual.text);
+        actual.text.append(": ");
+        append_token(source, nodes[param.type_start].token, actual.text);
+        expected.text.append(separator);
+        append_token(source, nodes[pair.parameters + 2*i].token, expected.text);
+        expected.text.append(": ");
+        append_type(expected, if i == 0 { pair.first } else { pair.second });
+    }
+    actual.text.append(") => ");
+    append_token(source, nodes[fn_decl.type_start].token, actual.text);
+    expected.text.append(") => ");
+    append_type(expected, pair.result);
+    report_assignment_difference(checker, source, path, offset, actual.text, expected.text, true);
+    append_parameter_conflict(source, checker.parameters[fn_decl.parameter_start+1].name,
+                              nodes[pair.parameters+2].token, checker.diagnostics);
+    actual.text.clear(); expected.text.clear();
+    append_type(actual, pair.second); append_type(expected, pair.first);
+    checker.diagnostics.text.append("  ");
+    append_assignment_detail(checker.diagnostics, actual.text, expected.text);
+    return true;
+}
+
 // Contextually instantiating (x: T, y: T) uses the target parameters
 // as inference candidates, just as a call with two arguments would.
 fn repeated_parameter_conflict(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,

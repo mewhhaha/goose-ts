@@ -29103,6 +29103,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             if callback.kind == ExpressionKind.Arrow && callback.generator {
                 rejected_argument = check_generator_callback_return(checker, source, path, arrow_generic,
                                                                      context, callback, argument.token.start);
+            } else if local_generic && callback.kind == ExpressionKind.Leaf && index + 1 == call.alternate &&
+                      (call.alternate == 1 || call.alternate == 3) {
+                rejected_argument = check_contextual_pair(checker, source, path, owner, call, argument.token.start);
             }
         }
         if index > 0 && forwarded_parameter >= 0 && !rejected_argument && call.alternate >= required &&
@@ -75244,6 +75247,19 @@ fn check_redeclared_variable_type(checker: Checker&, source: const u8[:], path: 
     let after, label_after = declared_variable_primitive(checker, source, index);
     let initial = if checker.declarations[first].binding_leaf { -1 } else { checker.declarations[first].initializer };
     let current = if checker.declarations[index].binding_leaf { -1 } else { checker.declarations[index].initializer };
+    if current >= 0 && checker.declarations[index].type_start == checker.declarations[index].type_end &&
+       checker.declarations[first].type_start < checker.declarations[first].type_end &&
+       (before != TYPE_UNKNOWN || label_before == "unknown") {
+        let pair = contextual_pair(checker, source, index, checker.expressions[ungroup(checker.expressions, current)]);
+        if pair.callback >= 0 {
+            let result = if pair.conflict { TYPE_UNKNOWN } else { pair.result };
+            if before != result {
+                report_redeclared_variable_type(checker, source, path, token, name, before, result, label_before,
+                                                if pair.conflict { "unknown" } else { "" });
+            }
+            return;
+        }
+    }
     compare_variables(checker, source, path, token, name,
         VariableIdentity { view: redeclared_type_view(checker, first), initializer: initial,
                            types: before, label: label_before },
