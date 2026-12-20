@@ -74174,6 +74174,27 @@ struct MergedNamespaceMember {
     first_function: i64 = -1,
 }
 
+fn bind_nested_namespace_variable(checker: Checker&, source: const u8[:], index: i64, first: i64, variable: i64) {
+    let declarations = checker.declarations;
+    let space .= declarations[index];
+    let value .= declarations[variable];
+    if !namespace_has_runtime(declarations, index, true) { return; }
+    // A conflicting variable between two instantiated declarations does
+    // not displace the namespace symbol for the subsequent declaration.
+    if first < variable && variable < index && declarations[first].namespace_owner == space.namespace_owner &&
+       namespace_has_runtime(declarations, first, true) { return; }
+    if space.exported != value.exported && declarations[min(index, variable)].exported {
+        checker.alias_states[index].inconsistent_export = true;
+        checker.alias_states[variable].inconsistent_export = true;
+    } else if variable < index && !spells(source, value.keyword, "var") {
+        checker.alias_states[index].merge_error = 2451;
+        checker.alias_states[variable].merge_error = 2451;
+    } else {
+        checker.alias_states[index].duplicate_name = true;
+        checker.alias_states[variable].duplicate_name = true;
+    }
+}
+
 // A dotted namespace and its expanded form share exported implementations.
 // Locals, including mixed-export conflicts, belong to just one block.
 fn bind_nested_namespace_order(checker: Checker&, source: const u8[:], owners: const i64[:]) {
@@ -74182,8 +74203,8 @@ fn bind_nested_namespace_order(checker: Checker&, source: const u8[:], owners: c
     var shared = HashTable<ScopedMemberName, i64> {};
     for &part, index in declarations {
         let parent = part.namespace_owner;
-        if parent < 0 || part.ambient || part.class_member || part.overload_signature ||
-           (!part.class_declaration && !part.function_declaration) { continue; }
+        if parent < 0 || part.ambient || part.class_member || part.overload_signature || part.binding_pattern >= 0 ||
+           (!part.class_declaration && !part.function_declaration && !module_variable_declaration(source, part)) { continue; }
         let name = source[part.name.start..part.name.end];
         let local = ScopedMemberName { owner: parent, name: name };
         if !contains(blocks, local) { insert(blocks, local, index); }
@@ -74200,6 +74221,10 @@ fn bind_nested_namespace_order(checker: Checker&, source: const u8[:], owners: c
         var implementation = -1;
         if local != null {
             implementation = local;
+            if module_variable_declaration(source, declarations[local]) {
+                bind_nested_namespace_variable(checker, source, index, owners[index], local);
+                continue;
+            }
             if space.exported != declarations[local].exported && namespace_has_runtime(declarations, index, true) {
                 checker.alias_states[index].inconsistent_export = true;
                 checker.alias_states[local].inconsistent_export = true;
@@ -74208,6 +74233,10 @@ fn bind_nested_namespace_order(checker: Checker&, source: const u8[:], owners: c
         if space.exported {
             let value = get(shared, ScopedMemberName { owner: owners[parent], name: name });
             if value == null || !same_namespace_scope(source, declarations, parent, declarations[value].namespace_owner) { continue; }
+            if module_variable_declaration(source, declarations[value]) {
+                bind_nested_namespace_variable(checker, source, index, owners[index], value);
+                continue;
+            }
             implementation = value;
         }
         if index < implementation && checker.alias_states[index].merge_error == 0 &&

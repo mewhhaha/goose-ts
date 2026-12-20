@@ -12984,6 +12984,33 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"nested_namespace_variable_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["index.ts"]}',
+                "index.ts": code + "\n",
+            },
+        )
+        for name, code in [
+            ("var_first", "namespace A { var C=1; namespace C { export class D {} } }"),
+            ("space_first", "namespace A { namespace C { var t; } var C; }"),
+            ("let_first", "namespace A { let C=1; namespace C { const d=1; } }"),
+            ("const_after", "namespace A { namespace C { class D {} } const C=1; }"),
+            ("const_enum", "namespace A { const C=1; namespace C { export const enum D { X } } }"),
+            ("exported_space", "namespace A { export namespace C { class D {} } let C=1; }"),
+            ("exported_var", "namespace A { export var C=1; namespace C { class D {} } }"),
+            ("local_first", "namespace A { let C=1; export namespace C { class D {} } }"),
+            ("dotted_var", "namespace A.C { class D {} } namespace A { export var C=1; }"),
+            ("dotted_const", "namespace A { export const C=1; } namespace A.C { export class D {} }"),
+            ("repeated", "namespace A { namespace C { class D {} } var C; namespace C { const z=1; } }"),
+            ("split", "namespace A { var C; } namespace A.C { export class D {} }"),
+            ("separate", "namespace A { export let C=1; } namespace B.C { const z=1; }"),
+            ("erased", "namespace A { var C; namespace C { export interface I {} } }"),
+            ("empty", "namespace A { namespace C {} const C=1; }"),
+        ]
+    },
+    **{
         f"nested_namespace_order_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
