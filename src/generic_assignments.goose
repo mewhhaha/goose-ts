@@ -1848,6 +1848,95 @@ fn check_container_records(checker: Checker&, source: const u8[:], path: const u
                                        RecordContainer { generic: target.start });
 }
 
+// Compare a string literal property before the shared part of an intersection.
+// A required string property in that part removes the source's optionality.
+fn intersection_string_tag(checker: Checker&, source: const u8[:], syntax: Span, tail: Diagnostics&) -> bool, bool {
+    let at = syntax.start;
+    let nodes = checker.type_members;
+    if at + 3 >= syntax.end || nodes[at].kind != TypeSyntaxKind.Object || nodes[at].end != at + 3 ||
+       nodes[at].keyof || nodes[at + 1].kind != TypeSyntaxKind.ObjectProperty || nodes[at + 1].end != at + 3 ||
+       nodes[at + 1].token.kind != TokenKind.Identifier || nodes[at + 2].token.kind != TokenKind.String ||
+       !nodes[at + 3].intersection || nodes[at + 3].end != syntax.end { return false, false; }
+    let key = object_member_name(source, nodes[at + 1].token);
+    let rest .= nodes[at + 3];
+    var optional = nodes[at + 1].optional;
+    if rest.kind == TypeSyntaxKind.Object {
+        var index = at + 4;
+        while index < syntax.end {
+            let field .= nodes[index];
+            if field.kind != TypeSyntaxKind.ObjectProperty || field.end != index + 2 ||
+               nodes[index + 1].kind != TypeSyntaxKind.Name || primitive_type(source, nodes[index + 1].token) == TYPE_UNKNOWN {
+                return false, false;
+            }
+            if object_member_name(source, field.token) == key {
+                if field.optional || !spells(source, nodes[index + 1].token, "string") { return false, false; }
+                optional = false;
+            }
+            index = field.end;
+        }
+    } else if rest.kind != TypeSyntaxKind.Name ||
+              (!spells(source, rest.token, "string") && !spells(source, rest.token, "number")) { return false, false; }
+    let suffix = Span { start: at + 3, end: syntax.end };
+    return append_intersection_property_type(checker, source, checker.declarations, suffix, tail), optional;
+}
+
+fn check_intersection_tag(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                          target: Span, value: i64, offset: i64, argument: bool) -> bool {
+    if target.start + 3 >= target.end || !checker.type_members[target.start + 3].intersection { return false; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, value);
+    var right = Diagnostics {};
+    let valid, _ = intersection_string_tag(checker, source, target, right);
+    if !valid { return false; }
+    let input = Span { start: first, end: last };
+    var left = Diagnostics {};
+    let known, optional = intersection_string_tag(checker, source, input, left);
+    if !known || left.text != right.text { return false; }
+    let nodes = checker.type_members;
+    let field .= nodes[target.start + 1];
+    let key = object_member_name(source, field.token);
+    if !spells(source, nodes[first + 1].token, key) { return false; }
+    let a = nodes[first + 2].token;
+    let b = nodes[target.start + 2].token;
+    let undefined = optional && checker.strict_null_checks && !checker.exact_optional_property_types;
+    if discriminant_literal_equal(source, a, b) && (!undefined || field.optional) { return false; }
+    var actual = Diagnostics {};
+    var expected = Diagnostics {};
+    var supplied = Diagnostics {};
+    var wanted = Diagnostics {};
+    var part = Diagnostics {};
+    if !append_jsx_string_literal(source, a, actual) || !append_jsx_string_literal(source, b, expected) ||
+       !append_intersection_property_type(checker, source, checker.declarations, input, supplied) ||
+       !append_intersection_property_type(checker, source, checker.declarations, target, wanted) ||
+       !append_jsx_object_annotation(checker, source, checker.declarations,
+                                     Span { start: target.start + 1, end: target.start + 3 }, part, 24) { return false; }
+    let exact = checker.exact_optional_property_types && optional && field.optional;
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, argument, exact);
+    let message = checker.diagnostics;
+    message.text.append("  Type '");
+    message.text.append(supplied.text);
+    message.text.append("' is not assignable to type '");
+    message.text.append(part.text);
+    if exact { append_exact_optional_hint(message); }
+    else { message.text.append("'.\n"); }
+    message.text.append("    Types of property '");
+    message.text.append(key);
+    message.text.append("' are incompatible.\n      Type '");
+    message.text.append(actual.text);
+    if undefined { message.text.append(" | undefined"); }
+    message.text.append("' is not assignable to type '");
+    message.text.append(expected.text);
+    if undefined && field.optional { message.text.append(" | undefined"); }
+    message.text.append("'.\n");
+    if undefined {
+        message.text.append("        Type '");
+        if field.optional { message.text.append(actual.text); } else { message.text.append("undefined"); }
+        message.text.append("' is not assignable to type '");
+        message.text.append(expected.text);
+        message.text.append("'.\n");
+    }
+    return true;
+}
+
 // An intersection requires every constituent. Report the first failing
 // record under the complete target, keeping an alias in the outer message.
 fn check_intersection_fields(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -1855,6 +1944,8 @@ fn check_intersection_fields(checker: Checker&, source: const u8[:], path: const
     let members = checker.type_members;
     let span = contextual_type_span(checker, source, annotation.start, annotation.end);
     if span.start >= span.end || members[span.start].end >= span.end { return false; }
+    if span.start == annotation.start && span.end == annotation.end &&
+       check_intersection_tag(checker, source, path, owner, span, value, offset, argument) { return true; }
     var conflict = -1;
     var at = span.start;
     while at < span.end {

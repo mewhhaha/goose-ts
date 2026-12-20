@@ -12894,6 +12894,29 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"intersection_string_tag_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict,
+                                                                 "exactOptionalPropertyTypes": exact}, "files": ["main.ts"]}),
+                "main.ts": f"declare let x:{{kind{source}}}&{tail}; let y:{{kind{target}}}&{tail}=x;\n",
+            },
+        )
+        for name, strict, exact, source, target, tail in [
+            ("string", True, False, '?: "two"', '?: "one"', "string"),
+            ("object", True, False, "?: 'two'", "?: 'one'", "{a:boolean}"),
+            ("loose", False, False, '?: "two"', '?: "one"', "number"),
+            ("exact", True, True, '?: "two"', '?: "one"', "string"),
+            ("exact_record", True, True, '?: "two"', '?: "one"', "{a:string;b:number}"),
+            ("required", True, False, ': "two"', ': "one"', "string"),
+            ("target_optional", True, False, ': "two"', '?: "one"', "{a:boolean}"),
+            ("source_optional", True, False, '?: "two"', ': "one"', "number"),
+            ("strict_required", True, True, '?: "two"', ': "one"', "string"),
+            ("shared_required", True, False, '?: "two"', '?: "one"', "{kind:string}"),
+            ("same", True, False, '?: "same"', '?: "same"', "{a:boolean}"),
+            ("undefined", True, False, '?: "same"', ': "same"', "string"),
+        ]
+    },
+    **{
         f"nested_nullable_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
