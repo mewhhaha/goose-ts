@@ -10658,6 +10658,27 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"mapped_intersection_assertion_{case}_{grouped}_{operand}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "declaration": True}, "files": ["main.ts"]}),
+                "main.ts": "type Block<K extends PropertyKey>=" + ("({[P in K]?:never})" if grouped else "{[P in K]?:never}") +
+                           ";type Wrap<T>=(T & Block<'a'>);export const v=" + operand + " as " + target + ";",
+            },
+        )
+        for grouped in (False, True)
+        for operand in ("null", "undefined")
+        for case, target in [
+            ("object", "{x:number} & Block<'a'>"),
+            ("alias", "Wrap<{x:number}>"),
+            ("parentheses", "({x:number} & Block<'a'>)"),
+            ("optional", "Wrap<{x:number;y?:string}>"),
+            ("empty", "Wrap<{}>"),
+            ("conflict", "Wrap<{a:string}>"),
+            ("any", "Wrap<any>"),
+            ("never", "Wrap<never>"),
+        ]
+    },
+    **{
         f"destructuring_default_type_guard_{case}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),

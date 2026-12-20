@@ -3901,6 +3901,85 @@ fn invalid_assignment_arity(checker: Checker&, source: const u8[:], span: Span) 
     return maximum >= 0 && (node.arguments < minimum || node.arguments > maximum);
 }
 
+// A nullish assertion against T & Map<K> retains the outer alias in
+// the headline. The comparison detail names the substituted first type.
+fn check_mapped_intersection_assertion(checker: Checker&, source: const u8[:], path: const u8[:],
+                                       owner: i64, syntax: Span, value: u8, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    var body = syntax;
+    while body.start < body.end && nodes[body.start].kind == TypeSyntaxKind.Group &&
+          nodes[body.start].base_end == body.end && !nodes[body.start].keyof { body.start += 1; }
+    if body.start >= body.end { return false; }
+    let head .= nodes[body.start];
+    var base = Span { start: body.start, end: head.end };
+    let wrapped = head.kind == TypeSyntaxKind.Generic && head.base_end == body.end && head.arguments == 1;
+    if wrapped {
+        let target = generic_callable_target(checker, source, body);
+        if target < 0 { return false; }
+        let alias .= checker.declarations[target];
+        if !alias.alias || alias.interface_type || alias.generic_count != 1 { return false; }
+        base = Span { start: body.start + 1, end: body.end };
+        body = contextual_type_span(checker, source, alias.type_start, alias.type_end);
+        if body.start >= body.end || nodes[body.start].kind != TypeSyntaxKind.Name ||
+           nodes[body.start].end != body.start + 1 || nodes[body.start].keyof ||
+           !spells(source, nodes[body.start].token, object_member_name(source, nodes[alias.generic_start].token)) { return false; }
+    }
+    let right = nodes[body.start].end;
+    if right <= body.start || right + 2 != body.end || !nodes[right].intersection ||
+       nodes[right].kind != TypeSyntaxKind.Generic || nodes[right].keyof ||
+       nodes[right].base_end != body.end || nodes[right + 1].token.kind != TokenKind.String { return false; }
+    let target = generic_callable_target(checker, source, Span { start: right, end: body.end });
+    if target < 0 { return false; }
+    let map .= checker.declarations[target];
+    if !map.alias || map.interface_type || map.generic_count != 1 { return false; }
+    let mapped = contextual_type_span(checker, source, map.type_start, map.type_end);
+    if mapped.start + 3 >= mapped.end || nodes[mapped.start].kind != TypeSyntaxKind.Mapped ||
+       nodes[mapped.start].base_end != mapped.end || nodes[mapped.start + 2].keyof ||
+       !spells(source, nodes[mapped.start + 2].token, object_member_name(source, nodes[map.generic_start].token)) { return false; }
+    if base.start >= base.end || nodes[base.start].base_end != base.end || nodes[base.start].keyof { return false; }
+    let input .= nodes[base.start];
+    let empty = (input.kind == TypeSyntaxKind.Object && base.start + 1 == base.end) ||
+                (input.kind == TypeSyntaxKind.Name && spells(source, input.token, "unknown"));
+    var detail = Diagnostics {};
+    if !empty {
+        let primitive = primitive_type(source, input.token);
+        if primitive != TYPE_NUMBER && primitive != TYPE_STRING && primitive != TYPE_BOOLEAN {
+            if !structural_target(checker, source, base) { return false; }
+            // A conflicting discriminant can reduce the intersection to never.
+            let first, last = property_annotation_named(checker, source, checker.declarations,
+                object_member_name(source, nodes[right + 1].token), base.start, base.end);
+            if first < last { return false; }
+        }
+        if !append_jsx_prop_annotation(checker, source, checker.declarations, base, false, detail) { return false; }
+    }
+    var display = Diagnostics {};
+    if wrapped && !empty {
+        append_token(source, head.token, display.text);
+        display.text.push('<');
+        display.text.append(detail.text);
+    } else {
+        if !empty {
+            display.text.append(detail.text);
+            display.text.append(" & ");
+        }
+        append_token(source, nodes[right].token, display.text);
+        display.text.push('<');
+        if !append_assignment_literal(source, nodes[right + 1].token, display) { return false; }
+    }
+    display.text.push('>');
+    seek_diagnostic(checker, source, offset);
+    report_unrelated_assertion(checker.diagnostics, path, checker.position, value, TYPE_UNKNOWN, "", display.text);
+    if !empty {
+        checker.diagnostics.text.append("  Type '");
+        append_type(checker.diagnostics, value);
+        checker.diagnostics.text.append("' is not comparable to type '");
+        checker.diagnostics.text.append(detail.text);
+        checker.diagnostics.text.append("'.\n");
+    }
+    checker.failed = true;
+    return true;
+}
+
 fn structural_target(checker: Checker&, source: const u8[:], span: Span) -> bool {
     let syntax .= checker.type_members[span.start];
     if syntax.end != span.end || syntax.keyof || syntax.intersection { return false; }

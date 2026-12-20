@@ -41843,6 +41843,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 let literal = literal_type(source, head.token) != TYPE_UNKNOWN && !spells(source, head.token, "null") &&
                               expression.type_start + 1 == expression.type_end;
                 let object = expression.type_start + 1 == expression.type_end && spells(source, head.token, "object");
+                if expected == TYPE_UNKNOWN &&
+                   check_mapped_intersection_assertion(checker, source, path, owner, asserted_context, left, offset) {
+                    return expected;
+                }
                 if object { display.text.append("object"); }
                 if object || (literal && append_assignment_literal(source, head.token, display)) ||
                    (expected != TYPE_UNKNOWN && expected != TYPE_NEVER && !assignable(left, expected)) ||
