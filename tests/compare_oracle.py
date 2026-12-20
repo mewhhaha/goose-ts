@@ -13035,6 +13035,32 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"enum_callback_argument_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),
+                "main.ts": f"enum A {{ {members} }} enum B {{ {members} }} declare const b:B;\n"
+                           "declare function f<T,U>(a:{write:(x:T)=>U; read:()=>T},b:T):U;\n"
+                           f"f({{{properties}}},{second});\n",
+            },
+        )
+        for name, members, properties, second, strict in [
+            ("different", "X", "write:x=>x,read:()=>A.X", "B.X", False),
+            ("same", "X", "write:x=>x,read:()=>A.X", "A.X", True),
+            ("reversed", "X", "read:()=>B.X,write:x=>x", "A.X", True),
+            ("block", "X", "write:x=>x,read:()=>{return A.X;}", "B.X", True),
+            ("method", "X", "write:x=>x,read(){return A.X;}", "B.X", False),
+            ("enum_variable", "X", "write:x=>x,read:()=>A.X", "b", True),
+            ("qualified", "X,Y", "write:x=>x,read:()=>A.X", "B.X", True),
+            ("whole_enum", "X,Y", "write:x=>x,read:()=>A.X", "b", True),
+            ("sibling", "X,Y", "write:x=>x,read:()=>A.X", "A.Y", True),
+            ("numeric_member", "X,Y", "write:x=>x,read:()=>A.X", "1", True),
+            ("numeric_other", "X,Y", "write:x=>x,read:()=>A.X", "3", True),
+            ("string", "X,Y", "write:x=>x,read:()=>A.X", '"x"', True),
+            ("boolean", "X,Y", "write:x=>x,read:()=>A.X", "true", True),
+            ("number", "X", "write:x=>x,read:()=>0", "B.X", False),
+        ]
+    },
+    **{
         f"enum_destination_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),

@@ -19331,13 +19331,65 @@ fn bare_enum_reference(checker: Checker&, source: const u8[:], owner: i64, index
     return enum_initializer_member(checker, source, owner, checker.enum_initializer_origin, index);
 }
 
+// A nullary producer can fix T before a context-sensitive consumer of T
+// is checked. Keep the enum identity that primitive inference would lose.
+fn callback_enum_origin(checker: Checker&, source: const u8[:], owner: i64, generic: Span, ordinal: i64,
+                        annotation: Span, input: i64) -> i64 {
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    let value .= expressions[ungroup(expressions, input)];
+    var callback = input;
+    var signature = annotation;
+    if value.kind == ExpressionKind.Object {
+        if annotation.start >= annotation.end || nodes[annotation.start].kind != TypeSyntaxKind.Object ||
+           nodes[annotation.start].base_end != annotation.end { return -1; }
+        callback = -1;
+        var index = annotation.start + 1;
+        while index < annotation.end {
+            let field .= nodes[index];
+            if field.kind != TypeSyntaxKind.ObjectProperty || field.end <= index || field.end > annotation.end { return -1; }
+            let fn_type = callable_annotation(checker, source, index + 1, field.end);
+            if fn_type.returns.start >= fn_type.returns.end || fn_type.generic_count > 0 { return -1; }
+            if type_parameter_index(source, nodes, generic, fn_type.returns) == ordinal {
+                if callback >= 0 { return -1; }
+                callback = object_literal_property(source, expressions, value.left, object_member_name(source, field.token));
+                if callback < 0 { return -1; }
+                signature = Span { start: index + 1, end: field.end };
+            }
+            index = field.end;
+        }
+    }
+    if callback < 0 { return -1; }
+    let producer .= expressions[ungroup(expressions, callback)];
+    var result = -1;
+    if producer.kind == ExpressionKind.ObjectMethod && producer.alternate >= 0 {
+        let method .= checker.local_classes[producer.alternate];
+        if method.accessor != 0 || method.parameter_start != method.parameter_end || method.generic_count != 0 { return -1; }
+        result = iterator_method_return(checker, method);
+    } else if producer.kind == ExpressionKind.Arrow && producer.right < 0 && !producer.async_function &&
+              !producer.generator && producer.type_start == producer.type_end && producer.generic_start == producer.generic_end {
+        result = sole_return_expression(checker, producer);
+    }
+    if result < 0 { return -1; }
+    let fn_type = callable_annotation(checker, source, signature.start, signature.end);
+    if fn_type.generic_count > 0 || fn_type.parameters.start != fn_type.parameters.end ||
+       type_parameter_index(source, nodes, generic, fn_type.returns) != ordinal { return -1; }
+    let index = ungroup(expressions, result);
+    if expressions[index].kind != ExpressionKind.Property && expressions[index].kind != ExpressionKind.Element { return -1; }
+    let member = enum_member_reference(checker, source, expressions, owner, index);
+    return if member.found && !member.reverse { member.origin } else { -1 };
+}
+
 fn check_enum_initializer_type(checker: Checker&, source: const u8[:], path: const u8[:], expressions: const Expression[:],
                                 owner: i64, name: Token, annotation: Span, initializer: i64, expected_type: u8,
-                                supplied_type: u8, assignment: i64 = -1, argument: bool = false, report: bool = true) -> bool {
+                                supplied_type: u8, assignment: i64 = -1, argument: bool = false, report: bool = true,
+                                inferred_origin: i64 = -1) -> bool {
     if !checker.has_enum_bindings || initializer < 0 { return false; }
     var expected = EnumReference {};
     var object_target = false;
-    if annotation.start < annotation.end {
+    if inferred_origin >= 0 {
+        expected.origin = inferred_origin;
+    } else if annotation.start < annotation.end {
         expected = enum_annotation_reference(checker, source, annotation);
         let query .= checker.type_members[annotation.start];
         if !argument && query.kind == TypeSyntaxKind.Query && !query.keyof && query.base_end == annotation.end &&
@@ -28878,6 +28930,18 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             let ordinal = type_parameter_index(source, checker.type_members, arrow_generic, annotation);
             if ordinal >= 0 {
                 let bound = call_parameter_bound(checker, source, arrow_generic, call, annotation);
+                if report && checker.has_enum_bindings && index == 1 && call.alternate == 2 && parameter_count == 2 &&
+                   local_generic && local_signature && !rest_parameter && !invalid_arrow_constraint && overload < 0 &&
+                   !rejected_argument && bound.start == bound.end && checker.diagnostics.text.len == before_arguments {
+                    let first .= checker.parameters[parameter_start];
+                    let span = Span { start: first.type_start, end: first.type_end };
+                    let origin = callback_enum_origin(checker, source, owner, arrow_generic, ordinal, span, expressions[call.right].left);
+                    let definition = get(checker.enum_definitions, origin);
+                    if definition != null && definition.types == TYPE_NUMBER {
+                        rejected_argument = check_enum_initializer_type(checker, source, path, expressions, owner,
+                            argument.token, annotation, argument.left, TYPE_NUMBER, actual, -1, true, true, origin);
+                    }
+                }
                 if report && index == 1 && call.alternate == 2 && !rest_parameter && parameter_count == 2 &&
                    local_generic && local_signature && generic_count == 1 && !invalid_arrow_constraint &&
                    overload < 0 && !rejected_argument && actual == TYPE_UNKNOWN {
