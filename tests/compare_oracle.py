@@ -10658,6 +10658,39 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"signature_comparison_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),
+                "main.ts": "class A {x!:string} class B extends A {y!:number} class C {z!:string}\n"
+                           f"declare const a:{{{left}}}; declare const b:{{{right}}};\na < b; b !== a;\n",
+            },
+        )
+        for name, left, right, strict in [
+            ("method_construct", "fn():A", "new ():A", True),
+            ("distinct_names", "foo():A", "bar():A", True),
+            ("object_method", "toString():string", "bar():string", True),
+            ("construct_prototype", "toString():string", "new ():number", True),
+            ("method_inputs", "fn(x:number,y:string):void", "fn(x:string):void", True),
+            ("construct_inputs", "new (x:A,y:string):A", "new (x:B,y:A):A", True),
+            ("method_return", "fn():A", "fn():C", True),
+            ("construct_return", "new ():number", "new ():string", True),
+            ("method_rest", "fn(...x:A[]):void", "fn(...y:C[]):void", True),
+            ("construct_rest", "new (...x:A[]):A", "new (...y:C[]):A", True),
+            ("method_optional", "fn(x?:A):void", "fn(y?:C):void", True),
+            ("loose_optional", "fn(x?:A):void", "fn(y?:C):void", False),
+            ("mixed_optional", "fn(x?:A):void", "new (y?:C):void", True),
+            ("construct_variance", "new (x:A,y:B):A", "new (x:B,y:A):A", True),
+            ("loose_variance", "new (x:A,y:B):A", "new (x:B,y:A):A", False),
+            ("method_variance", "fn(x:A,y:B):A", "fn(x:B,y:A):A", True),
+            ("construct_result_variance", "new (x:A):A", "new (x:B):B", True),
+            ("construct_subtype", "new (x:A):B", "new (x:B):A", True),
+            ("shorter", "fn(x:string):A", "fn():A", True),
+            ("ignore_return", "fn():string", "fn():void", True),
+            ("generic", "fn<T>(x:T):T", "fn<T>(y:T[]):T", True),
+            ("any", "fn(x:any):A", "fn(y:number):A", True),
+        ]
+    },
+    **{
         f"index_comparison_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

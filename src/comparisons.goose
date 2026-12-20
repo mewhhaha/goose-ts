@@ -814,22 +814,28 @@ fn report_object_comparison(checker: Checker&, source: const u8[:], path: const 
     return true;
 }
 
+fn comparison_object_operand(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let index = ungroup(checker.expressions, input);
+    let operand .= checker.expressions[index];
+    if operand.kind != ExpressionKind.Leaf || operand.token.kind != TokenKind.Identifier { return empty; }
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, index);
+    if !uses_declared_operand_type(checker, slot, index) { return empty; }
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, index);
+    if start < 0 || start >= end { return empty; }
+    return Span { start: start, end: end };
+}
+
 // Numeric properties are covered by a string index as well. Compare the
 // values on those shared keys, preserving the operand's declared spelling.
 fn comparison_index_value(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> i64, u8, Span {
     let empty = Span { start: 0, end: 0 };
-    let index = ungroup(checker.expressions, input);
-    let operand .= checker.expressions[index];
-    if operand.kind != ExpressionKind.Leaf || operand.token.kind != TokenKind.Identifier { return -1, TYPE_UNKNOWN, empty; }
-    let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, index);
-    if !uses_declared_operand_type(checker, slot, index) { return -1, TYPE_UNKNOWN, empty; }
-    let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, index);
-    if start < 0 || start >= end { return -1, TYPE_UNKNOWN, empty; }
-    let span = contextual_type_span(checker, source, start, end);
+    let operand = comparison_object_operand(checker, source, owner, input);
+    let span = contextual_type_span(checker, source, operand.start, operand.end);
     if span.start < 0 || span.start >= span.end { return -1, TYPE_UNKNOWN, empty; }
     let value, key = assignment_index_value(checker, source, span);
     if key != TYPE_STRING && key != TYPE_NUMBER { return -1, TYPE_UNKNOWN, empty; }
-    return value, key, Span { start: start, end: end };
+    return value, key, operand;
 }
 
 fn append_index_operand(checker: Checker&, source: const u8[:], span: Span, key: u8, display: Diagnostics&) -> bool {
@@ -867,6 +873,113 @@ fn compare_indexed_objects(checker: Checker&, source: const u8[:], path: const u
     return report_object_comparison(checker, source, path, expression, equality, left.text, right.text);
 }
 
+// A single construct signature prints as a function type. A method
+// retains its name and the surrounding object type.
+fn comparison_signature(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> CallableAnnotation, i64 {
+    let span = comparison_object_operand(checker, source, owner, input);
+    let nodes = checker.type_members;
+    let first = span.start + 1;
+    if first >= span.end || nodes[span.start].kind != TypeSyntaxKind.Object ||
+       nodes[span.start].base_end != span.end || nodes[first].end != span.end { return CallableAnnotation {}, -1; }
+    let field .= nodes[first];
+    let method = field.kind == TypeSyntaxKind.ObjectProperty;
+    if method && (field.optional || field.token.kind != TokenKind.Identifier ||
+       !scan_spells(source, field.token.end, "(")) { return CallableAnnotation {}, -1; }
+    let start = if method { first + 1 } else { first };
+    if start >= span.end || nodes[start].kind != TypeSyntaxKind.Function { return CallableAnnotation {}, -1; }
+    let signature, construct, abstract_input = assignment_signature(checker, source, Span { start: start, end: span.end });
+    if construct == method || abstract_input || !signature_atom(checker, signature.returns) {
+        return CallableAnnotation {}, -1;
+    }
+    return signature, if method { first } else { -1 };
+}
+
+fn incompatible_signature_atom(checker: Checker&, source: const u8[:], a: i64, b: i64) -> bool {
+    let left = Span { start: a, end: a + 1 };
+    let right = Span { start: b, end: b + 1 };
+    let x = primitive_type(source, checker.type_members[a].token);
+    let y = primitive_type(source, checker.type_members[b].token);
+    if x == y && x != TYPE_UNKNOWN { return false; }
+    if ((x | y) & ~(TYPE_STRING | TYPE_NUMBER | TYPE_BOOLEAN | TYPE_BIGINT)) != 0 { return false; }
+    if x != TYPE_UNKNOWN { return y != TYPE_UNKNOWN || primitive_missing_class_field(checker, source, right, x); }
+    if y != TYPE_UNKNOWN { return primitive_missing_class_field(checker, source, left, y); }
+    // Rest parameters compare their element names. The full annotation
+    // extends past the atom to include the array suffix.
+    if !signature_atom(checker, left) || !signature_atom(checker, right) { return false; }
+    let actual, _ = named_annotation_origin(checker, source, a, checker.type_members[a]);
+    let required, _ = named_annotation_origin(checker, source, b, checker.type_members[b]);
+    return actual != required && comparison_class(checker, source, actual, left) >= 0 &&
+           comparison_class(checker, source, required, right) >= 0 && incompatible_instance(checker, source, actual, required);
+}
+
+// Check each direction separately. Methods are bivariant in each
+// parameter, while strict construct signatures reverse all parameters
+// together. Both optional inputs can share undefined under strict null checks.
+fn incompatible_signature(checker: Checker&, source: const u8[:], a: CallableAnnotation, b: CallableAnnotation,
+                          method: bool) -> bool {
+    let nodes = checker.type_members;
+    if incompatible_signature_atom(checker, source, a.returns.start, b.returns.start) { return true; }
+    var i = a.parameters.start;
+    var j = b.parameters.start;
+    while i < a.parameters.end && j < b.parameters.end {
+        let x .= nodes[i];
+        let y .= nodes[j];
+        if x.rest != y.rest || x.end != i + (if x.rest { 3 } else { 2 }) ||
+           y.end != j + (if y.rest { 3 } else { 2 }) { return false; }
+        if !(checker.strict_null_checks && x.optional && y.optional) &&
+           incompatible_signature_atom(checker, source, j + 1, i + 1) &&
+           ((!method && checker.strict_function_types) || incompatible_signature_atom(checker, source, i + 1, j + 1)) {
+            return true;
+        }
+        i = x.end;
+        j = y.end;
+    }
+    return false;
+}
+
+fn append_comparison_signature(checker: Checker&, source: const u8[:], signature: CallableAnnotation,
+                               method: i64, display: Diagnostics&) -> bool {
+    if method < 0 { display.text.append("new "); }
+    else {
+        display.text.append("{ ");
+        append_token(source, checker.type_members[method].token, display.text);
+    }
+    let _, size = append_simple_signature(checker, source, signature, display, method >= 0, true,
+                                           SignatureScope {}, false, false, true);
+    if method >= 0 { display.text.append("; }"); }
+    return size >= 0;
+}
+
+fn compare_object_signatures(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                             expression: const Expression&, equality: bool) -> bool {
+    if owner < 0 { return false; }
+    let a, first = comparison_signature(checker, source, owner, expression.left);
+    if a.returns.start >= a.returns.end { return false; }
+    let b, second = comparison_signature(checker, source, owner, expression.right);
+    if b.returns.start >= b.returns.end { return false; }
+    let method = first >= 0;
+    let same = if method { second >= 0 && spells(source, checker.type_members[first].token,
+                            object_member_name(source, checker.type_members[second].token)) } else { second < 0 };
+    // A differently named method can still be supplied by a prototype.
+    if !same {
+        if first >= 0 {
+            let name = object_member_name(source, checker.type_members[first].token);
+            if object_prototype_property(name) || (second < 0 && function_object_property(name)) { return false; }
+        }
+        if second >= 0 {
+            let name = object_member_name(source, checker.type_members[second].token);
+            if object_prototype_property(name) || (first < 0 && function_object_property(name)) { return false; }
+        }
+    }
+    if same && (!incompatible_signature(checker, source, a, b, method) ||
+                 !incompatible_signature(checker, source, b, a, method)) { return false; }
+    var left = Diagnostics {};
+    var right = Diagnostics {};
+    if !append_comparison_signature(checker, source, a, first, left) ||
+       !append_comparison_signature(checker, source, b, second, right) { return false; }
+    return report_object_comparison(checker, source, path, expression, equality, left.text, right.text);
+}
+
 fn compare_relational_values(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                              expression: const Expression&, left: u8, right: u8) -> bool {
     let operator = object_member_name(source, expression.token);
@@ -881,7 +994,8 @@ fn compare_relational_values(checker: Checker&, source: const u8[:], path: const
     let limit = checker.declaration_base + checker.declarations.len;
     if a < 0 && b < 0 && left == TYPE_UNKNOWN && right == TYPE_UNKNOWN {
         return compare_class_instances(checker, source, path, owner, expression, false) ||
-               compare_indexed_objects(checker, source, path, owner, expression, false);
+               compare_indexed_objects(checker, source, path, owner, expression, false) ||
+               compare_object_signatures(checker, source, path, owner, expression, false);
     }
     if (a >= 0 && (a < checker.declaration_base || a >= limit)) ||
        (b >= 0 && (b < checker.declaration_base || b >= limit)) { return false; }
@@ -973,7 +1087,8 @@ fn check_equality_overlap(checker: Checker&, source: const u8[:], path: const u8
         return;
     }
     if left == TYPE_UNKNOWN && right == TYPE_UNKNOWN {
-        if compare_indexed_objects(checker, source, path, owner, expression, true) { return; }
+        if compare_indexed_objects(checker, source, path, owner, expression, true) ||
+           compare_object_signatures(checker, source, path, owner, expression, true) { return; }
         if checker.has_class_binding && !compare_class_instances(checker, source, path, owner, expression, true) {
             compare_class_values(checker, source, path, owner, expression);
         }

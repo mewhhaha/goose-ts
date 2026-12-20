@@ -99,7 +99,7 @@ fn append_generic_record(checker: Checker&, source: const u8[:], signature: Call
 recursive fn append_simple_signature(checker: Checker&, source: const u8[:], signature: CallableAnnotation,
                                      display: Diagnostics&, declaration: bool = false, allow_rest: bool = false,
                                      scope: SignatureScope = SignatureScope {}, records: bool = false,
-                                     nested: bool = false) -> i64, i64 {
+                                     nested: bool = false, explicit_optional: bool = false) -> i64, i64 {
     let nodes = checker.type_members;
     var required = 0;
     var count = 0;
@@ -163,7 +163,9 @@ recursive fn append_simple_signature(checker: Checker&, source: const u8[:], sig
         if param.rest { display.text.append("[]"); }
         let types = annotation_member_type(source, nodes[bound].token);
         if param.optional && !param.initialized && checker.strict_null_checks &&
-           (substituted || nodes[bound].kind == TypeSyntaxKind.TypeParameter || types != TYPE_UNKNOWN) && types != TYPE_UNDEFINED {
+           (substituted || nodes[bound].kind == TypeSyntaxKind.TypeParameter || types != TYPE_UNKNOWN ||
+            (explicit_optional && !spells(source, nodes[bound].token, "any") &&
+             !spells(source, nodes[bound].token, "unknown"))) && types != TYPE_UNDEFINED {
             display.text.append(" | undefined");
         }
         count += 1;
