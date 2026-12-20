@@ -12894,6 +12894,35 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"constructor_overload_recovery_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "class A { constructor(x: string); "
+                           f"constructor(x: {other}); " + "constructor(x: any) {} " * bodies +
+                           "foo() {} }\nconst a = new A('a'); declare const b: A;\n"
+                           f"const c = new A({arg});\n",
+            },
+        )
+        for name, other, bodies, arg in [
+            ("instance", "number", 2, "a"),
+            ("typed", "number", 2, "b"),
+            ("constructed", "number", 2, "new A(1)"),
+            ("array", "number", 2, "[a, b]"),
+            ("empty", "number", 2, "[]"),
+            ("boolean", "number", 2, "true"),
+            ("object", "number", 2, "{}"),
+            ("string", "number", 2, "'s'"),
+            ("number", "number", 2, "1"),
+            ("class", "A", 2, "a"),
+            ("class_array", "A[]", 2, "[a, b]"),
+            ("array_overload_string", "A[]", 2, "'text'"),
+            ("any", "any", 2, "[a]"),
+            ("single_array", "number", 1, "[a, b]"),
+            ("single_empty", "number", 1, "[]"),
+            ("single_valid", "A[]", 1, "[a, b]"),
+        ]
+    },
+    **{
         f"parameter_pair_assignment_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),

@@ -20199,6 +20199,7 @@ struct OverloadMismatch {
     missing_raw: i64 = -1,
     class_origin: i64 = -1,
     constructor: bool = false,
+    array_literal: bool = false,
     actual: u8 = TYPE_UNKNOWN,
     expected: u8 = TYPE_UNKNOWN,
     callable: Span = Span { start: 0, end: 0 },
@@ -20719,6 +20720,13 @@ fn write_overload_mismatch(checker: Checker&, source: const u8[:], path: const u
             else { append_closed_index_object(checker, source, checker.expressions, mismatch.object_argument, false, checker.diagnostics, 8); }
         } else if side == 0 && mismatch.array_owner >= 0 && mismatch.actual == TYPE_UNKNOWN {
             checker.diagnostics.text.append("unknown");
+        } else if side == 0 && mismatch.array_literal {
+            if mismatch.class_origin < 0 {
+                checker.diagnostics.text.append(if checker.strict_null_checks { "never[]" } else { "undefined[]" });
+            } else {
+                checker.diagnostics.text.append(class_display_name(checker, mismatch.class_origin));
+                checker.diagnostics.text.append("[]");
+            }
         } else if side == 0 && mismatch.class_origin >= 0 {
             if mismatch.constructor { checker.diagnostics.text.append("typeof "); }
             checker.diagnostics.text.append(class_display_name(checker, mismatch.class_origin));
@@ -20932,6 +20940,42 @@ fn required_type_arguments(members: const TypeSyntax[:], parameters: Span) -> i6
     return required;
 }
 
+// Structural overloads require a shape comparison before we can select
+// the last failure. Recover only signatures decidable by primitive types.
+fn primitive_constructor_overloads(checker: Checker&, source: const u8[:], signatures: Span) -> bool {
+    for index in signatures.start..signatures.end {
+        let signature .= checker.declarations[index];
+        if signature.rest_parameter || signature.generic_count > 0 { return false; }
+        for &param in checker.parameters[signature.parameter_start..signature.parameter_end] {
+            if param.type_end != param.type_start + 1 { return false; }
+            let item .= checker.type_members[param.type_start];
+            if item.kind != TypeSyntaxKind.Name || item.keyof { return false; }
+            let types = primitive_type(source, item.token);
+            if types != TYPE_STRING && types != TYPE_NUMBER && types != TYPE_BOOLEAN && types != TYPE_BIGINT {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Against a primitive parameter the array itself is incompatible. Only
+// describe a class element type when every element has that same origin.
+fn constructor_array_mismatch(checker: Checker&, source: const u8[:], owner: i64, first: i64,
+                              offset: i64, expected: u8) -> OverloadMismatch {
+    var origin = -1;
+    var at = first;
+    while at >= 0 {
+        let element .= checker.expressions[at];
+        if element.left < 0 || spells(source, element.token, "...") { return OverloadMismatch {}; }
+        let instance, static = class_primitive_source(checker, source, owner, element.left, expected);
+        if static || instance < 0 || (origin >= 0 && instance != origin) { return OverloadMismatch {}; }
+        origin = instance;
+        at = element.right;
+    }
+    return OverloadMismatch { offset: offset, class_origin: origin, array_literal: true, expected: expected };
+}
+
 recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                     expressions: const Expression[:], owner: i64, call: const Expression&,
                                     implementation: i64, constructors: Span = Span { start: -1, end: -1 },
@@ -21070,6 +21114,12 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
                 if index + 1 < end && expressions[item].kind == ExpressionKind.Arrow &&
                    incompatible_callback_parameters(checker, source, expressions[item], target) { break; }
                 if expected != TYPE_UNKNOWN && actual == TYPE_UNKNOWN {
+                    if construct && expressions[item].kind == ExpressionKind.Array &&
+                       primitive_constructor_overloads(checker, source, constructors) {
+                        mismatch = constructor_array_mismatch(checker, source, owner, expressions[item].left,
+                                                              expression_start(expressions, input), expected);
+                        if mismatch.offset >= 0 { break; }
+                    }
                     let origin, static = class_primitive_source(checker, source, owner, item, expected);
                     if origin >= 0 {
                         mismatch = OverloadMismatch { offset: expression_start(expressions, input), expected: expected,
@@ -21193,6 +21243,13 @@ recursive fn local_constructor(checker: Checker&, source: const u8[:], declarati
             if member.static_member || !member.function_declaration ||
                member.accessor != 0 || !spells(source, member.name, "constructor") { continue; }
             if constructor >= 0 && (index != constructor + 1 || declarations[constructor].body >= 0) {
+                // Duplicate implementations are diagnosed separately. Calls
+                // still resolve against the preceding public overloads.
+                let signatures = Span { start: first, end: constructor };
+                if constructor >= first + 2 && declarations[constructor].body >= 0 && member.body >= 0 &&
+                   primitive_constructor_overloads(checker, source, signatures) {
+                    return -2, no_import, signatures;
+                }
                 return -2, no_import, none;
             }
             if first < 0 { first = index; }
