@@ -10658,6 +10658,27 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"object_callback_missing_{case}_{form}_{key}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "interface I{" + fields + key + ":(t:string)=>string;}\n"
+                           "declare function f(value:I):void;\n" + prefix + "{" + extra + key + ":" + fn + "}" + suffix,
+            },
+        )
+        for case, fields, extra, fn in [
+            ("identity", "value:string;", "", "s=>s"),
+            ("annotated", "value:string;", "", "(s:string)=>s"),
+            ("multiple", "name:string;id:number;", "", 's=>"ok"'),
+            ("invalid_body", "value:string;", "", "s=>s.invalid"),
+            ("return", "value:string;", "", "s=>1"),
+            ("optional", "value?:string;", "", "s=>s"),
+            ("present", "value:string;", 'value:"",', "s=>s"),
+            ("excess", "value:string;", "other:1,", "s=>s"),
+        ]
+        for form, prefix, suffix in [("argument", "f(", ");"), ("initializer", "const dest:I=", ";")]
+        for key in ["toString", "action"]
+    },
+    **{
         f"optional_record_call_{case}_{argument}_{form}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

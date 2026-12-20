@@ -179,6 +179,57 @@ fn append_index_target(checker: Checker&, source: const u8[:], field: const Type
     return true;
 }
 
+// The missing-property diagnostic describes the source callback. Keep
+// its parameter name even when the contextual signature supplies the type.
+fn append_record_callback(checker: Checker&, source: const u8[:], item: i64, context: Span, display: Diagnostics&) -> bool {
+    let expressions = checker.expressions;
+    let field .= expressions[item];
+    if field.left < 0 || context.start >= context.end { return false; }
+    let arrow .= expressions[ungroup(expressions, field.left)];
+    let returned = inferred_arrow_return(checker, arrow);
+    if returned < 0 || arrow.right < 0 || arrow.generic_start != arrow.generic_end { return false; }
+    let param .= expressions[arrow.right];
+    if param.right >= 0 || param.optional || param.rest || param.binding >= 0 || param.default_value >= 0 { return false; }
+    let start, end = own_property_annotation(checker, source, object_member_name(source, field.token), context.start, context.end);
+    if start >= end { return false; }
+    let signature = callable_annotation(checker, source, start, end);
+    let first = signature.parameters.start;
+    let nodes = checker.type_members;
+    if signature.generic_count != 0 || first >= signature.parameters.end || nodes[first].end != signature.parameters.end ||
+       nodes[first].optional || nodes[first].rest || first + 2 != signature.parameters.end ||
+       signature.returns.start + 1 != signature.returns.end { return false; }
+    let input = primitive_type(source, nodes[first + 1].token);
+    let output = primitive_type(source, nodes[signature.returns.start].token);
+    if (input & (TYPE_STRING | TYPE_NUMBER | TYPE_BOOLEAN)) == 0 || output == TYPE_UNKNOWN ||
+       (param.left < param.alternate && (param.left + 1 != param.alternate ||
+           primitive_type(source, nodes[param.left].token) != input)) { return false; }
+    let body .= expressions[ungroup(expressions, returned)];
+    let name = object_member_name(source, param.token);
+    var actual = TYPE_UNKNOWN;
+    if body.kind == ExpressionKind.Leaf {
+        actual = if spells(source, body.token, name) { input } else { literal_type(source, body.token) };
+        if actual == TYPE_UNKNOWN { return false; }
+    } else if body.kind == ExpressionKind.Property {
+        let receiver .= expressions[ungroup(expressions, body.left)];
+        let key = object_member_name(source, body.token);
+        let wrapper = if input == TYPE_STRING { "String" } else if input == TYPE_NUMBER { "Number" } else { "Boolean" };
+        if receiver.kind != ExpressionKind.Leaf || !spells(source, receiver.token, name) ||
+           global_binding(checker, wrapper).has_type || contains(checker.aliases, wrapper) ||
+           object_prototype_property(key) || contains_sorted_name(primitive_members(input), key) { return false; }
+        // An unresolved property is already diagnosed in the body and
+        // supplies the error type (displayed as any) for the return.
+    } else { return false; }
+    if actual != TYPE_UNKNOWN && actual != output && output != TYPE_VOID { return false; }
+    display.text.push('(');
+    append_token(source, param.token, display.text);
+    display.text.append(": ");
+    append_type(display, input);
+    display.text.append(") => ");
+    if actual == TYPE_UNKNOWN { display.text.append("any"); }
+    else { append_type(display, actual); }
+    return true;
+}
+
 fn append_assignment_record(checker: Checker&, source: const u8[:], record: AssignmentRecord,
                             display: Diagnostics&, context: Span = Span { start: 0, end: 0 },
                             nested: i64 = -1, nested_type: const u8[:] = "") -> bool {
@@ -201,7 +252,6 @@ fn append_assignment_record(checker: Checker&, source: const u8[:], record: Assi
     while item >= 0 {
         let field = assignment_field(checker, source, record, item);
         let show_nested = nested >= 0 && checker.expressions[item].left == nested;
-        if !show_nested && field.types == TYPE_UNKNOWN && !field.array { return false; }
         display.text.push(' ');
         if !append_index_property_name(source, checker.expressions[item].token, display) { return false; }
         display.text.append(": ");
@@ -212,6 +262,9 @@ fn append_assignment_record(checker: Checker&, source: const u8[:], record: Assi
             literal = discriminant_literals(checker, source, Span { start: first, end: last });
         }
         if show_nested { display.text.append(nested_type); }
+        else if field.types == TYPE_UNKNOWN && !field.array {
+            if !record.contextual_literal || !append_record_callback(checker, source, item, context, display) { return false; }
+        }
         else if record.contextual_literal && !field.array && literal {
             let value .= checker.expressions[ungroup(checker.expressions, checker.expressions[item].left)];
             if value.kind == ExpressionKind.Leaf {
@@ -2478,6 +2531,13 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
             }
             let expected = assignment_field(checker, source, wanted, start - 1);
             let actual = assignment_field(checker, source, supplied, index);
+            if checker.type_members[start].kind == TypeSyntaxKind.Function && item.left >= 0 &&
+               checker.expressions[ungroup(checker.expressions, item.left)].kind == ExpressionKind.Arrow {
+                // Validate the callback against its signature when rendering
+                // the supplied fields, once a missing property is known.
+                index = item.right;
+                continue;
+            }
             if expected.types == TYPE_UNKNOWN || actual.types == TYPE_UNKNOWN || actual.array != expected.array ||
                !assignable(actual.types, expected.types, checker.strict_null_checks) { return false; }
             index = item.right;
