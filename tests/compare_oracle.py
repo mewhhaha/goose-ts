@@ -10658,6 +10658,24 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"comma_generic_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "declare function noop():void;\n" + code + "\n",
+            },
+        )
+        for name, code in [
+            ("locals", "function f<A,B>(){var x:A;var y:B;var result:A=(x,y);}"),
+            ("nested", "function f<A,B>(x:A,y:B){let result:A=(x,(x,y));}"),
+            ("return", "function f<A,B>(x:A,y:B):A{return (noop(),y);}"),
+            ("assign", "function f<A,B>(x:A,y:B){x=(0,y);}"),
+            ("bounded", "function f<A,B extends string>(x:A,y:B):A{return (x,(y));}"),
+            ("subtype", "function f<A,B extends A>(x:A,y:B):A{return (noop(),y);}"),
+            ("last", "function f<A,B>(x:A,y:B){x=(x,y,x);}"),
+            ("literal", "function f<A,B>(x:A,y:B){x=(x,1);}"),
+        ]
+    },
+    **{
         f"contextual_pair_{name}_{kind}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

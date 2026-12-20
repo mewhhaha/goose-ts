@@ -14682,9 +14682,14 @@ fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: cons
     if !argument && !element && index >= 0 && checker.strict_null_checks && last == first + 1 &&
        node.kind == TypeSyntaxKind.Object && !node.keyof && node.end == last &&
        check_parameter_fallback(checker, source, path, owner, index, offset) { return true; }
-    if (!argument || parameter >= 0) && index >= 0 && checker.expressions[index].kind == ExpressionKind.Leaf &&
-       actual == TYPE_UNKNOWN && check_parameter_source(checker, source, path, owner, parameter, first, index, offset,
-                                                        last, argument) { return true; }
+    if (!argument || parameter >= 0) && index >= 0 && actual == TYPE_UNKNOWN {
+        // Earlier operands have already been checked for reads and side effects.
+        // Only the last operand supplies the type parameter of the value.
+        let result = sequence_result(source, checker.expressions, index);
+        if checker.expressions[result].kind == ExpressionKind.Leaf &&
+           check_parameter_source(checker, source, path, owner, parameter, first, result, offset,
+                                  last, argument) { return true; }
+    }
     if parameter < 0 || last != first + 1 { return false; }
     if !argument && index >= 0 && checker.this_class >= 0 &&
        check_this_parameter_input(checker, source, path, owner, parameter, first, index, offset) { return true; }

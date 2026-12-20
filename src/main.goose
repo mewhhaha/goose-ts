@@ -32679,7 +32679,7 @@ recursive fn delegated_member_result(checker: Checker&, source: const u8[:], exp
     return CallbackParameter {};
 }
 
-fn discarded_value(source: const u8[:], expressions: const Expression[:], index: i64) -> i64 {
+fn sequence_result(source: const u8[:], expressions: const Expression[:], index: i64) -> i64 {
     var value = ungroup(expressions, index);
     while expressions[value].kind == ExpressionKind.Binary && spells(source, expressions[value].token, ",") {
         value = ungroup(expressions, expressions[value].right);
@@ -41315,7 +41315,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
     let discarded = checker.discarded_result;
     if report && ((expression.kind == ExpressionKind.Unary && spells(source, token, "void")) ||
                   (expression.kind == ExpressionKind.Binary && spells(source, token, ","))) {
-        checker.discarded_result = discarded_value(source, expressions, expression.left);
+        checker.discarded_result = sequence_result(source, expressions, expression.left);
     }
     // Only the direct left operand is a private brand check. Parentheses
     // around the private name instead put it in expression position.
@@ -50548,7 +50548,7 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
         if statement.expression >= 0 {
             let previous = checker.discarded_result;
             if statement.kind == StatementKind.Expression {
-                checker.discarded_result = discarded_value(source, expressions, statement.expression);
+                checker.discarded_result = sequence_result(source, expressions, statement.expression);
             }
             check_expression(checker, source, path, declarations, expressions, owner, statement.expression, true);
             checker.discarded_result = previous;
