@@ -12984,6 +12984,36 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"merged_class_contract_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["index.ts"]}',
+                "index.ts": target + " class C " + clause + "\n",
+            },
+        )
+        for name, target, clause in [
+            ("both", "declare class B {x:number;} interface B {y:number;}", "implements B {}"),
+            ("reverse", "interface B {y:number;} declare class B {x:number;}", "implements B {}"),
+            ("interface", "declare class B {x:number;} interface B {y:number;}", "implements B {x!:number;}"),
+            ("class", "declare class B {x:number;} interface B {y:number;}", "implements B {y!:number;}"),
+            ("present", "declare class B {x:number;} interface B {y:number;}", "implements B {x!:number; y!:number;}"),
+            ("optional", "declare class B {x:number;} interface B {y?:number;}", "implements B {x!:number;}"),
+            ("wrong", "declare class B {x:number;} interface B {y:number;}", "implements B {y!:string;}"),
+            ("wrong_optional", "declare class B {} interface B {y?:number;}", "implements B {y!:string;}"),
+            ("method", "declare class B {} interface B {y():number;}", "implements B {y!:number;}"),
+            ("method_result", "declare class B {} interface B {y():number;}", "implements B {y(){return 's';}}"),
+            ("property", "declare class B {} interface B {y:number;}", "implements B {y(){return 1;}}"),
+            ("static", "declare class B {static x:number;} interface B {y:number;}", "implements B {static y:number;}"),
+            ("inherited", "class B {x=1;} interface B {y:number;}", "extends B implements B {}"),
+            ("repeated", "declare class B {x:number;} interface B {x:number;y:number;}", "implements B {}"),
+            ("several", "declare class B {x:number;} interface B {y:number;} interface B {z:boolean;}", "implements B {}"),
+            ("limit", "declare class B {x:number;} interface B {a:number;b:number;c:number;d:number;e:number;f:number;}",
+             "implements B {}"),
+            ("unrelated", "declare class B {x:number;} interface Other {y:number;}", "implements B {x!:number;}"),
+        ]
+    },
+    **{
         f"nested_namespace_variable_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

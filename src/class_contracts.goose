@@ -809,14 +809,89 @@ fn check_implemented_field(checker: Checker&, source: const u8[:], path: const u
     return false;
 }
 
+// A class and its interface declarations contribute to a single instance
+// contract. Keep the missing names in declaration order, even when the
+// interface precedes the class, and count a repeated property only once.
+fn check_merged_class_contract(checker: Checker&, source: const u8[:], path: const u8[:],
+                              owner: i64, base: i64, comparison: ClassFieldComparison&) -> bool {
+    let target .= checker.declarations[base];
+    if !checker.has_class_interface_merges || target.namespace_owner >= 0 || target.initializer >= 0 ||
+       target.anonymous || owner == base { return false; }
+    let heritage = get(checker.class_heritage, checker.declaration_base + base);
+    if heritage == null || heritage.merged_interface_base ||
+       heritage.interface_properties.start == heritage.interface_properties.end { return false; }
+    let origin = checker.declaration_base + owner;
+    let actual = get(checker.class_heritage, origin);
+    if actual == null || actual.interface_properties.start < actual.interface_properties.end { return false; }
+    collect_class_members(checker, origin, true);
+    if !checker.class_members_complete { return false; }
+    let supplied = checker.class_members_range;
+    var seen = HashTable<const u8[:], bool> {};
+    for i in base + 1..base + 1 + target.class_member_count {
+        let field .= checker.declarations[i];
+        if !field.static_member && field.computed_key < 0 {
+            insert(seen, object_member_name(source, field.name), true);
+        }
+    }
+    let nodes = checker.type_members;
+    let declaration .= checker.declarations[owner];
+    var incompatible = false;
+    for &part in checker.declarations {
+        if !part.interface_type || part.namespace_owner >= 0 || part.global_augmentation ||
+           part.generic_count != 0 || part.exported != target.exported ||
+           !spells(source, part.name, source[target.name.start..target.name.end]) { continue; }
+        let shape = declaration_type_shape(nodes, part);
+        var at = interface_heritage_end(nodes, shape.start, shape.end);
+        while at < shape.end {
+            let item .= nodes[at];
+            at = item.end;
+            if item.kind != TypeSyntaxKind.ObjectProperty { continue; }
+            let name = object_member_name(source, item.token);
+            if object_prototype_property(name) || contains(seen, name) { continue; }
+            insert(seen, name, true);
+            var found = false;
+            for &member in checker.class_members[supplied.start..supplied.end] {
+                if member.static_member || member.name != name { continue; }
+                found = true;
+                let slot = member.declaration;
+                if slot <= origin || slot > origin + declaration.class_member_count { break; }
+                var expected = ambient_primitive_type(source, nodes, item.base_end, item.end);
+                let method = item.base_end < item.end && nodes[item.base_end].kind == TypeSyntaxKind.Function;
+                if method {
+                    let signature = callable_annotation(checker, source, item.base_end, item.end);
+                    if signature.parameters.start != signature.parameters.end { break; }
+                    expected = ambient_primitive_type(source, nodes, signature.returns.start, signature.returns.end);
+                }
+                if check_contract_member(checker, source, path, declaration.name, target.name, slot, expected, method, item.optional) {
+                    incompatible = true;
+                }
+                break;
+            }
+            if found || item.optional { continue; }
+            let token = type_property_token(source, item);
+            var position = min(comparison.count, comparison.missing.len);
+            while position > 0 && comparison.missing[position - 1].start > token.start {
+                if position < comparison.missing.len { comparison.missing[position] = comparison.missing[position - 1]; }
+                position -= 1;
+            }
+            if position < comparison.missing.len {
+                comparison.missing[position] = Span { start: token.start, end: token.end };
+            }
+            comparison.count += 1;
+        }
+    }
+    return incompatible;
+}
+
 fn check_implemented_class(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64) {
     let origin = checker.declaration_base + owner;
     let parent = checker.declaration_base + base;
-    let comparison = compare_class_fields(checker, source, origin, parent);
+    var comparison = compare_class_fields(checker, source, origin, parent);
     let declaration .= checker.declarations[owner];
     let name = declaration.name;
     let target = checker.declarations[base].name;
-    if comparison.incompatible >= 0 && check_implemented_field(checker, source, path, owner, target, comparison) { return; }
+    let incompatible = comparison.incompatible >= 0 && check_implemented_field(checker, source, path, owner, target, comparison);
+    if check_merged_class_contract(checker, source, path, owner, base, comparison) || incompatible { return; }
     if comparison.count == 0 && comparison.restriction.supplied < 0 { return; }
     seek_diagnostic(checker, source, name.start);
     let message = checker.diagnostics;
