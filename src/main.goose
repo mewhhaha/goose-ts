@@ -43345,6 +43345,42 @@ fn report_declared_index_write(checker: Checker&, source: const u8[:], path: con
     }
 }
 
+// A numeric enum has a readonly number-to-string index. An any key
+// (including a failed name lookup) can also select that index.
+recursive fn enum_reverse_update(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                                 owner: i64, target: i64) -> i64 {
+    let member = enum_member_reference(checker, source, expressions, owner, target);
+    if member.origin < 0 || !enum_reverse_index(get(checker.enum_definitions, member.origin)) { return -1; }
+    if member.reverse { return member.origin; }
+    if member.found { return -1; }
+    let index = ungroup(expressions, expressions[target].right);
+    let key .= expressions[index];
+    let types = check_expression(checker, source, "", checker.declarations, expressions, owner, index, false);
+    if types == TYPE_NUMBER { return member.origin; }
+    if types != TYPE_UNKNOWN || key.kind != ExpressionKind.Leaf || key.token.kind != TokenKind.Identifier { return -1; }
+    if untyped_call_value(checker, source, checker.declarations, expressions, owner, index, 16, true) { return member.origin; }
+    let name = source[key.token.start..key.token.end];
+    if name == "this" || name == "super" || name == "arguments" || name == "globalThis" || name == "undefined" ||
+       local_reference(checker, index) >= 0 || arrow_parameter(checker, source, expressions, owner, name) >= 0 ||
+       find_parameter(checker, source, checker.declarations[owner], name) >= 0 ||
+       contains(checker.symbols, name) || contains(checker.imports, name) || global_binding(checker, name).has_value ||
+       standard_value(checker.libraries, name) || checker.declarations[owner].namespace_owner >= 0 { return -1; }
+    return member.origin;
+}
+
+// A key from the indexed enum itself is known to have a reverse mapping.
+fn known_enum_reverse_key(checker: Checker&, source: const u8[:], owner: i64, key: i64, origin: i64) -> bool {
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, key);
+    let value .= expressions[index];
+    if value.kind == ExpressionKind.Property || value.kind == ExpressionKind.Element {
+        let item = enum_member_reference(checker, source, expressions, owner, index);
+        return item.origin == origin && item.found && !item.reverse;
+    }
+    return value.kind == ExpressionKind.Leaf && value.token.kind == TokenKind.Identifier &&
+           assigned_enum_reference(checker, source, owner, index).origin == origin;
+}
+
 fn report_enum_index_write(checker: Checker&, path: const u8[:], member: EnumReference) {
     let definition = get(checker.enum_definitions, member.origin);
     var display: u8[>..] = [];
@@ -45426,6 +45462,11 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
     };
     let actual = assignment_result(if update { '-' } else { operator }, left, right);
     if !report { return actual; }
+    let reverse_update = if update && checker.has_enum_bindings && target_expression.kind == ExpressionKind.Element &&
+                            index_signature < 0 && (code == 0 || code == 2542) {
+        enum_reverse_update(checker, source, expressions, owner, target_index)
+    } else { -1 };
+    if reverse_update >= 0 { code = 2542; }
     if code == 2304 && !projected && !update && operator == '=' &&
        unshadowed_standard_value(checker, source, declarations[owner], expressions, owner, target_index, "Array") &&
        check_array_constructor_assignment(checker, source, path, owner, target_expression.token.start, statement.expression) {
@@ -45651,7 +45692,15 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
     }
     let left_nullish = left & TYPE_NULLISH;
     let right_nullish = right & TYPE_NULLISH;
-    if update && property && left == TYPE_UNKNOWN && checker.has_member_array_guards &&
+    if reverse_update >= 0 {
+        seek_diagnostic(checker, source, expression_start(expressions, statement.child));
+        report_arithmetic_operand(checker.diagnostics, path, checker.position, 2356);
+        if checker.no_unchecked_indexed_access && checker.strict_null_checks &&
+           !known_enum_reverse_key(checker, source, owner, target_expression.right, reverse_update) {
+            report_nullish_object(checker.diagnostics, path, checker.position, TYPE_UNDEFINED);
+        }
+        checker.failed = true;
+    } else if update && property && left == TYPE_UNKNOWN && checker.has_member_array_guards &&
               guarded_member_array(checker, source, declarations[owner], expressions, target_index) {
         seek_diagnostic(checker, source, expression_start(expressions, target_index));
         report_arithmetic_operand(checker.diagnostics, path, checker.position, 2356);
@@ -45705,6 +45754,9 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         seek_diagnostic(checker, source, offset);
         if code == 2542 && index_signature >= 0 {
             report_declared_index_write(checker, source, path, index_shape, index_signature, index_class, expected);
+        } else if code == 2542 && reverse_update >= 0 {
+            seek_diagnostic(checker, source, expression_start(expressions, target_index));
+            report_enum_index_write(checker, path, EnumReference { origin: reverse_update });
         } else if code == 2542 && checker.has_enum_bindings &&
                   enum_member_reference(checker, source, expressions, owner, target_index).reverse {
             let member = enum_member_reference(checker, source, expressions, owner, target_index);

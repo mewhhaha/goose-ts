@@ -12813,6 +12813,37 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"enum_reverse_update_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "es2015", "strict": True, "noUncheckedIndexedAccess": unchecked,
+                }, "files": ["main.ts"]}),
+                "main.ts": f"enum E {{ {members} }}\ndeclare let n: number, a: any, s: string;\n{expr};\n",
+            },
+        )
+        for name, members, expr, unchecked in [
+            ("missing", "A,B", "E[missing]--", False),
+            ("missing_checked", "A", "E[missing]++", True),
+            ("prefix", "A", "--E[n]", False),
+            ("postfix", "A", "E[0]++", False),
+            ("numeric_string", "A", 'E["0"]--', False),
+            ("named", "A", 'E["A"]++', False),
+            ("result", "A", "const x = ++E[0]", False),
+            ("dynamic", "A", "E[a]++", False),
+            ("grouped", "A", "(E[0])++", True),
+            ("checked", "A", "E[n]--", True),
+            ("same_enum", "A,B", "E[E.A]++", True),
+            ("same_enum_group", "A,B", "E[(E.B)]--", True),
+            ("other_enum", "A", "enum F { A } E[F.A]++", True),
+            ("string_key", "A", "E[s]++", False),
+            ("string_enum", 'A = "alpha"', "E[n]++", False),
+            ("heterogeneous", 'A, B = "beta"', "E[0]++", False),
+            ("empty", "", "E[n]--", False),
+            ("parameter", "A", "function f(k: any) { E[k]++; }", False),
+            ("read", "A", "const value = E[n]", True),
+        ]
+    },
+    **{
         f"implicit_base_arity_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
