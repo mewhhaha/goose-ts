@@ -20786,6 +20786,7 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
     var mismatch = OverloadMismatch {};
     var candidates = 0;
     var last_candidate = first;
+    var assignable_fallback = -1;
     var signatures = 0;
     var matching_types = 0;
     var type_candidate = first;
@@ -20832,6 +20833,7 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
             let tail .= checker.parameters[signature.parameter_end - 1];
             if never_rest_type(checker, source, tail.type_start, tail.type_end) { continue; }
         }
+        var requires_assignability = false;
         var argument = call.right;
         var parameter = start;
         while argument >= 0 {
@@ -20840,6 +20842,22 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
             let actual = check_expression(checker, source, "", declarations, expressions, owner,
                                           expressions[argument].left, false);
             let input = expressions[argument].left;
+            // Overload resolution tries subtypes before assignability. An any
+            // argument passes the subtype test for any, unknown or a direct
+            // type parameter inferred as any. Keep checking the other inputs.
+            if actual == TYPE_UNKNOWN && input >= 0 && count > 0 && !requires_assignability &&
+               (index + 1 < end || assignable_fallback >= 0) &&
+               untyped_call_value(checker, source, declarations, expressions, owner, input, 16) {
+                let param .= checker.parameters[min(parameter, signature.parameter_end - 1)];
+                let target = if rest { array_element_annotation(checker, source, param.type_start, param.type_end) }
+                             else { Span { start: param.type_start, end: param.type_end } };
+                if target.start < target.end &&
+                   (call.type_arguments > 0 || type_parameter_index(source, checker.type_members, generics, target) < 0) &&
+                   !untyped_annotation(checker, source, target.start, target.end, false) &&
+                   !annotation_is_unknown(checker, source, target) {
+                    requires_assignability = true;
+                }
+            }
             if !rest && input >= 0 {
                 let param .= checker.parameters[parameter];
                 var target = Span { start: param.type_start, end: param.type_end };
@@ -20937,8 +20955,12 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
             argument = expressions[argument].right;
             parameter += 1;
         }
-        if argument < 0 { return index, OverloadMismatch {}; }
+        if argument < 0 {
+            if !requires_assignability { return index, OverloadMismatch {}; }
+            if assignable_fallback < 0 { assignable_fallback = index; }
+        }
     }
+    if assignable_fallback >= 0 { return assignable_fallback, OverloadMismatch {}; }
     if candidates == 1 { return last_candidate, OverloadMismatch {}; }
     if construct { return -2, mismatch; }
     if candidates == 0 && call.type_arguments == 0 && !call.construct && first < end {

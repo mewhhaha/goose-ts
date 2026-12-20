@@ -12813,6 +12813,44 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"overload_any_argument_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "es2015", "strict": True,
+                }, "files": ["index.ts"]}),
+                "index.ts": "type B = any; declare let a: any, b: B, p: {q: any};\n"
+                            f"declare function f({first}): number;\n"
+                            f"declare function f{generic}({second}): string;\n"
+                            f"const v: {target} = f({args});\n",
+            },
+        )
+        for name, first, second, args, target, *parameters in [
+            ("any", "x: number", "x: any", "a", "string"),
+            ("generic_concrete", "x: number", "x: number", "a", "boolean", "<T>"),
+            ("generic_inferred", "x: number", "x: T", "a", "boolean", "<T extends number>"),
+            ("rest_concrete", "x: number", "...xs: string[]", "a", "boolean"),
+            ("rest_unknown", "x: number", "...xs: unknown[]", "a", "boolean"),
+            ("rest_any", "x: number", "...xs: any[]", "a", "boolean"),
+            ("unknown", "x: number", "x: unknown", "a", "number"),
+            ("alias", "x: number", "x: any", "b", "string"),
+            ("property", "x: string", "x: any", "p.q", "string"),
+            ("asserted", "x: number", "x: any", "1 as any", "string"),
+            ("record", "x: {bar: number}", "x: any", "a", "string"),
+            ("array", "x: number[]", "x: any", "a", "string"),
+            ("any_first", "x: any", "x: number", "a", "number"),
+            ("unknown_first", "x: unknown", "x: any", "a", "number"),
+            ("fallback", "x: number", "x: string", "a", "number"),
+            ("concrete", "x: number", "x: any", "1", "number"),
+            ("result", "x: number", "x: any", "a", "boolean"),
+            ("later_rejected", "x: number, y: number", "x: any, y: string", "a, 1", "number"),
+            ("later_accepted", "x: number, y: string", "x: any, y: string", "a, 'ok'", "string"),
+            ("mixed", "x: any, y: number", "x: number, y: any", "a, a", "number"),
+        ]
+        for generic in [parameters[0] if parameters else ""]
+    },
+    **{
         f"element_method_receiver_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
