@@ -12894,6 +12894,33 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"override_type_parameter_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "class Base<X> { value:X; }\n"
+                           f"class Child<{params}> extends Base<{base}> {{ value:{field}; }}\n",
+            },
+        )
+        for name, params, base, field in [
+            ("independent", "T,U", "T", "U"),
+            ("renamed", "L,R", "R", "L"),
+            ("same", "T,U", "T", "T"),
+            ("default", "T=string,U=string", "T", "U"),
+            ("extends", "T,U extends T", "T", "U"),
+            ("reverse", "T,U extends T", "U", "T"),
+            ("transitive", "T,U extends T,V extends U", "T", "V"),
+            ("reverse_chain", "T,U extends T,V extends U", "V", "T"),
+            ("unrelated", "T extends string,U extends number", "T", "U"),
+            ("shared", "T extends string,U extends string", "T", "U"),
+            ("object", "T extends object,U extends object", "T", "U"),
+            ("siblings", "T extends object,U extends T,V extends T", "V", "U"),
+            ("bounded_chain", "T extends number,U extends T", "U", "T"),
+            ("union", "T extends string|number,U extends number", "T", "U"),
+            ("unknown", "T extends unknown,U", "T", "U"),
+            ("never", "T,U extends never", "T", "U"),
+        ]
+    },
+    **{
         f"inherited_method_result_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

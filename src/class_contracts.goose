@@ -2204,8 +2204,24 @@ fn check_override_field(checker: Checker&, source: const u8[:], path: const u8[:
     if !append_override_type(before, actual) || !append_override_type(after, target) ||
        before.text[..] == after.text[..] || actual.types == TYPE_NEVER { return false; }
     var constraint = Diagnostics {};
-    if actual.parameter >= 0 || target.parameter >= 0 {
-        if actual.parameter >= 0 && target.parameter >= 0 { return false; }
+    if actual.parameter >= 0 && target.parameter >= 0 {
+        // U extends T (possibly transitively) proves assignability. Sharing
+        // a bound only explains the error: T and U can be different subtypes.
+        let from, reaches, known_from = assignment_constraint(checker, source, actual.parameter, target.parameter);
+        if reaches || from == "never" { return false; }
+        let to, _, known_to = assignment_constraint(checker, source, target.parameter, -1);
+        if known_from && known_to {
+            let supported = "bigint boolean never number object string symbol unknown";
+            if (from.len > 0 && !contains_sorted_name(supported, from)) ||
+               (to.len > 0 && !contains_sorted_name(supported, to)) { return false; }
+            if to == from || to == "unknown" { constraint.text.append(to); }
+        } else {
+            let supplied = override_type(checker, source, owner, parameter_constraint(checker, actual.parameter));
+            let required = override_type(checker, source, owner, parameter_constraint(checker, target.parameter));
+            if supplied.types == TYPE_UNKNOWN || required.types == TYPE_UNKNOWN || supplied.types == TYPE_NEVER { return false; }
+            if override_accepts(checker, supplied, required) { append_override_type(constraint, required); }
+        }
+    } else if actual.parameter >= 0 || target.parameter >= 0 {
         let parameter = if actual.parameter >= 0 { actual.parameter } else { target.parameter };
         let bound = parameter_constraint(checker, parameter);
         if bound.start < bound.end {
