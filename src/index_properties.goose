@@ -1,5 +1,60 @@
 import hash_table;
 
+// A numeric index shared with string is read-only. A narrowed class or
+// interface can still be writable, but an unassigned read uses the full
+// declared union even on the non-string side of a typeof guard.
+fn check_string_union_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            target: i64, annotation: Span) {
+    if !signature_atom(checker, annotation) { return; }
+    let members = checker.type_members;
+    let alias = object_member_name(source, members[annotation.start].token);
+    let entry = get(checker.aliases, alias);
+    if entry == null || !checker.declarations[entry].alias { return; }
+    let union = contextual_type_span(checker, source, annotation.start, annotation.end);
+    if union.start + 2 != union.end || members[union.start + 1].intersection ||
+       !signature_atom(checker, Span { start: union.start, end: union.start + 1 }) ||
+       !signature_atom(checker, Span { start: union.start + 1, end: union.end }) { return; }
+    var at = union.start;
+    if spells(source, members[at].token, "string") { at += 1; }
+    else if !spells(source, members[at + 1].token, "string") { return; }
+    let expressions = checker.expressions;
+    let root = ungroup(expressions, expressions[target].left);
+    if expressions[root].kind != ExpressionKind.Leaf { return; }
+    let binding = module_value_reference(checker, source, expressions, owner, root);
+    if binding >= 0 {
+        let scope .= checker.declarations[owner];
+        if binding >= owner || !scope.executable_statement || checker.arrow_scopes.len > 0 { return; }
+        let variable .= checker.declarations[binding];
+        // A module alias need not have a flow slot. Without a saved fact,
+        // only use the ambient type for a direct, unguarded assignment.
+        if variable.ambient {
+            let statement .= checker.statements[scope.body];
+            if statement.kind != StatementKind.Assignment || statement.child != target ||
+               !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, root) { return; }
+        } else if !checker.strict_null_checks ||
+                  !unassigned_module_read(checker, source, owner, binding, root, false, false, false) { return; }
+    } else {
+        let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, root);
+        if slot < checker.locals.len || slot >= checker.locals.len + checker.parameters.len ||
+           !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, root) { return; }
+    }
+    let origin, _ = class_annotation_origin(checker, source, at, at + 1);
+    if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len { return; }
+    let shape .= checker.all_declarations[origin];
+    if shape.generic_count != 0 { return; }
+    if shape.class_declaration {
+        let _, found, _ = class_index_signature(checker, source, origin, false, TYPE_NUMBER, "", true);
+        if !found { return; }
+    } else if shape.interface_type {
+        let selected = find_object_index(checker, source, checker.declarations, members, TYPE_NUMBER, false, "",
+                                         shape.type_start, shape.type_end);
+        if selected.priority != 2 { return; }
+    } else { return; }
+    seek_diagnostic(checker, source, expression_start(expressions, target));
+    report_readonly_index_signature(checker.diagnostics, path, checker.position, alias, "", TYPE_NUMBER, TYPE_UNKNOWN);
+    checker.failed = true;
+}
+
 // A simple computed class field with a broad key contributes an index type.
 // String indexes include named and numeric fields, while number indexes
 // include only numeric fields. Complex computed names are checked against

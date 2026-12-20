@@ -46114,6 +46114,9 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                               (access.token.kind == TokenKind.Number || access.token.kind == TokenKind.String));
         let name = if literal { object_member_name(source, access.token) } else { "" };
         if operator == '=' && !projected && !for_in && statement.expression >= 0 {
+            if !dot && (key == TYPE_NUMBER || (literal && key == TYPE_STRING && decimal_index_name(name))) {
+                check_string_union_write(checker, source, path, owner, target_index, Span { start: start, end: end });
+            }
             if literal { write_receiver = contextual_type_span(checker, source, start, end); }
             else if start >= 0 && start + 2 == end && access.kind == ExpressionKind.Leaf {
                 indexed_receiver = Span { start: start, end: end };

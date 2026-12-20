@@ -10658,6 +10658,33 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"string_union_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
+                "main.ts": (
+                    f"type T={union};\n"
+                    "class Base{[n:number]:T}class C extends Base{}interface I{[n:number]:T}\n"
+                    + body + "\n"
+                ),
+            },
+        )
+        for name, union, body in [
+            ("unassigned", "string|C", 'var x:T;if(typeof x!=="string"){x[0]="";x[0]=new C;}'),
+            ("reverse", "C|string", 'var x:T;x[0]="";'),
+            ("base", "string|Base", 'declare var x:T;x[0]="";'),
+            ("interface", "string|I", 'declare var x:T;x[0]="";'),
+            ("string_key", "string|C", 'declare var x:T;x["0"]="";'),
+            ("numeric_key", "string|C", 'declare var x:T;declare const n:number;x[n]="";'),
+            ("parameter", "string|C", 'function f(x:T){x[0]="";}'),
+            ("guard", "string|C", 'declare var x:T;if(typeof x!=="string")x[0]="";'),
+            ("assigned", "string|C", 'let x:T=new C();x[0]="";'),
+            ("parameter_guard", "string|C", 'function f(x:T){if(typeof x!=="string")x[0]=new C();}'),
+            ("interface_guard", "string|I", 'declare var x:T;if(typeof x!=="string")x[0]="";'),
+            ("read", "string|C", 'declare var x:T;const y=x[0];'),
+            ("class", "C", 'declare var x:T;x[0]=new C();'),
+        ]
+    },
+    **{
         f"fallback_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
