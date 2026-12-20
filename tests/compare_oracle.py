@@ -12813,6 +12813,38 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"conversion_nonprimitive_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "esnext", "strict": True,
+                }, "files": ["index.ts"]}),
+                "index.ts": "declare const a: any, s: symbol, u: unique symbol;\n"
+                            "const o = { x: 1 };\n" + code + ";\n",
+            },
+        )
+        for name, code in [
+            ("symbol", "BigInt(Symbol())"),
+            ("registry", "BigInt(Symbol.for('key'))"),
+            ("well_known", "BigInt(Symbol.iterator)"),
+            ("widened", "BigInt(s)"),
+            ("unique", "BigInt(u)"),
+            ("literal", "BigInt({ e: 1, m: 1 })"),
+            ("stored", "BigInt(o)"),
+            ("empty", "BigInt({})"),
+            ("array", "BigInt([1, 2])"),
+            ("global", "globalThis.BigInt(Symbol())"),
+            ("uri", "encodeURIComponent({ a: true, b: 'x' })"),
+            ("decode", "decodeURI(Symbol())"),
+            ("decode_well_known", "decodeURI(Symbol.iterator)"),
+            ("decode_unique", "decodeURI(u)"),
+            ("any", "BigInt(a)"),
+            ("primitive", "BigInt('123'); BigInt(true); BigInt(1); BigInt(1n)"),
+            ("shadow", "function f(BigInt: (v: any) => bigint) { BigInt(Symbol()); }"),
+        ]
+    },
+    **{
         f"catch_duplicate_binding_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

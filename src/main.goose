@@ -9270,6 +9270,56 @@ fn standard_primitive_conversion(checker: Checker&, source: const u8[:], express
     return parameter, result;
 }
 
+// Symbols and objects share TYPE_UNKNOWN with any. Diagnose a conversion
+// only when we can identify the argument as a symbol or object.
+fn check_conversion_argument(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                             value: i64, offset: i64, expected: u8) -> bool {
+    if owner < 0 || value < 0 { return false; }
+    let expressions = checker.expressions;
+    var index = ungroup(expressions, value);
+    let symbol = symbol_source(checker, source, owner, index);
+    var record = AssignmentRecord {};
+    if symbol == SymbolSource.None && expressions[index].kind == ExpressionKind.Leaf {
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+        if first < last {
+            if checker.type_members[first].kind != TypeSyntaxKind.Object ||
+               checker.type_members[first].base_end != last { return false; }
+            record = annotated_record(checker, source, owner, first, last);
+        } else {
+            index = prior_const_initializer(checker, source, expressions, owner, index, offset);
+            if index < 0 { return false; }
+            index = ungroup(expressions, index);
+        }
+    }
+    let input .= expressions[index];
+    var supplied = Diagnostics {};
+    if symbol != SymbolSource.None {
+        let unique = symbol == SymbolSource.Unique || symbol == SymbolSource.WellKnown;
+        if unique && expected == TYPE_STRING {
+            if input.kind != ExpressionKind.Leaf && input.kind != ExpressionKind.Property { return false; }
+            supplied.text.append("typeof ");
+            if symbol == SymbolSource.WellKnown { supplied.text.append("Symbol."); }
+            append_token(source, input.token, supplied.text);
+        } else { supplied.text.append(if unique { "unique symbol" } else { "symbol" }); }
+    } else if record.site >= 0 || input.kind == ExpressionKind.Object {
+        if input.kind == ExpressionKind.Object {
+            if input.object_spread { return false; }
+            record = AssignmentRecord { literal: input.left, empty_literal: input.left < 0 };
+        }
+        if !append_assignment_record(checker, source, record, supplied) { return false; }
+    } else if input.kind == ExpressionKind.Array {
+        if !append_argument_array(checker, source, index, supplied, 8) { return false; }
+    } else {
+        let name = standard_constructed_type(checker, source, owner, index);
+        if name.len == 0 { return false; }
+        supplied.text.append(name);
+    }
+    var wanted = Diagnostics {};
+    append_type(wanted, expected);
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, true);
+    return true;
+}
+
 fn collection_kind(name: const u8[:]) -> CollectionKind {
     if name == "Map" || name == "ReadonlyMap" { return CollectionKind.Map; }
     if name == "WeakMap" { return CollectionKind.WeakMap; }
@@ -28848,7 +28898,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                  check_literal_target(checker, source, path, owner, context, argument.left, actual, argument.token.start, true,
                                       allows_undefined || (local_signature && checker.parameters[slot].optional)));
             rejected_argument = literal_error;
-            if !literal_error && actual == TYPE_UNKNOWN && context.start + 1 == context.end &&
+            if !literal_error && actual == TYPE_UNKNOWN && conversion_parameter != TYPE_UNKNOWN {
+                rejected_argument = check_conversion_argument(checker, source, path, owner, argument.left,
+                                                               argument.token.start, conversion_parameter);
+            } else if !literal_error && actual == TYPE_UNKNOWN && context.start + 1 == context.end &&
                checker.type_members[context.start].kind == TypeSyntaxKind.Name &&
                primitive_type(source, checker.type_members[context.start].token) == (expected & ~TYPE_UNDEFINED) {
                 rejected_argument = check_class_primitive_target(checker, source, path, owner, argument.left,
