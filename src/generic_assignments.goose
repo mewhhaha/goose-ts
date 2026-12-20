@@ -5345,7 +5345,7 @@ fn method_annotation(checker: Checker&, source: const u8[:], generic: Span, argu
 }
 
 fn assignment_method(checker: Checker&, source: const u8[:], parent: i64, arguments: Span,
-                     index: i64, display: Diagnostics&, atoms: i64[>..]&) -> bool {
+                     index: i64, display: Diagnostics&, atoms: i64[>..]&, qualify: bool = false) -> bool {
     let class .= checker.all_declarations[parent];
     let method .= checker.all_declarations[index];
     if !method.function_declaration || method.static_member || method.accessor != 0 || method.computed_key >= 0 ||
@@ -5359,14 +5359,22 @@ fn assignment_method(checker: Checker&, source: const u8[:], parent: i64, argume
         let parameter .= checker.parameters[i];
         let annotation = method_annotation(checker, source, generic, arguments,
                                            Span { start: parameter.type_start, end: parameter.type_end });
-        if parameter.binding >= 0 || spells(source, parameter.name, "this") || !signature_atom(checker, annotation) { return false; }
-        let kind = annotation_member_type(source, checker.type_members[annotation.start].token);
-        if kind != TYPE_NUMBER && kind != TYPE_STRING && kind != TYPE_BOOLEAN { return false; }
+        if parameter.binding >= 0 || spells(source, parameter.name, "this") { return false; }
+        let origin = qualified_signature_enum(checker, source, annotation);
+        if origin < 0 {
+            if !signature_atom(checker, annotation) { return false; }
+            let kind = annotation_member_type(source, checker.type_members[annotation.start].token);
+            if kind != TYPE_NUMBER && kind != TYPE_STRING && kind != TYPE_BOOLEAN { return false; }
+        } else if parameter.optional || parameter.default_value >= 0 { return false; }
         atoms.push(annotation.start);
         if i > method.parameter_start { display.text.append(", "); }
         append_token(source, parameter.name, display.text);
         display.text.append(if parameter.optional || parameter.default_value >= 0 { "?: " } else { ": " });
-        if !append_signature_atom(checker, source, annotation, display) { return false; }
+        if origin >= 0 {
+            let definition = get(checker.enum_definitions, origin);
+            if definition == null { return false; }
+            append_enum_display(checker, definition, qualify, display.text, origin);
+        } else if !append_signature_atom(checker, source, annotation, display) { return false; }
         if parameter.optional && parameter.default_value < 0 && checker.strict_null_checks { display.text.append(" | undefined"); }
     }
     display.text.append(") => ");
@@ -5422,11 +5430,44 @@ fn method_parameter_difference(checker: Checker&, source: const u8[:], instance:
             if n >= b.len { break; }
             let input .= checker.parameters[actual.parameter_start + n];
             let output .= checker.parameters[required.parameter_start + n];
+            if checker.type_members[a[n]].kind == TypeSyntaxKind.Qualified ||
+               checker.type_members[b[n]].kind == TypeSyntaxKind.Qualified {
+                let from = qualified_signature_enum(checker, source, Span { start: b[n], end: checker.type_members[b[n]].end });
+                let to = qualified_signature_enum(checker, source, Span { start: a[n], end: checker.type_members[a[n]].end });
+                if from < 0 || to < 0 { return false; }
+                var reason = Diagnostics {};
+                if enum_signature_accepts(checker, to, from, false, reason) ||
+                   enum_signature_accepts(checker, from, to, true, reason) { continue; }
+                let x = get(checker.enum_definitions, from);
+                let y = get(checker.enum_definitions, to);
+                if x == null || y == null { return false; }
+                let qualify = checker.published_sources[x.name.start..x.name.end] == checker.published_sources[y.name.start..y.name.end];
+                append_parameter_conflict(source, input.name, output.name, explanation);
+                explanation.text.append("    Type '");
+                append_enum_display(checker, x, qualify, explanation.text, from);
+                explanation.text.append("' is not assignable to type '");
+                append_enum_display(checker, y, qualify, explanation.text, to);
+                explanation.text.append("'.\n");
+                if reason.text.len > 0 {
+                    explanation.text.append("    ");
+                    explanation.text.append(reason.text);
+                }
+                break;
+            }
             if signature_atom_difference(checker, source, b[n], a[n], output.optional, input.optional,
                                           true, explanation, true, input.name, output.name) { break; }
         }
     }
     if explanation.text.len == 0 { return false; }
+    // Disambiguate otherwise identical signatures by qualifying enum names.
+    if left.text[..] == right.text[..] && checker.has_enum_bindings {
+        left.text.clear();
+        right.text.clear();
+        a.clear();
+        b.clear();
+        if !assignment_method(checker, source, instance, inputs, supplied, left, a, true) ||
+           !assignment_method(checker, source, target, outputs, expected, right, b, true) { return false; }
+    }
     detail.text.append(left.text);
     detail.text.append("' is not assignable to type '");
     detail.text.append(right.text);

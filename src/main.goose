@@ -20902,6 +20902,36 @@ fn named_signature_accepts(checker: Checker&, source: const u8[:], actual: Span,
     return true;
 }
 
+// Resolve an entire namespace enum, excluding references to a single
+// member (whose type is a literal rather than the enum's full domain).
+fn qualified_signature_enum(checker: Checker&, source: const u8[:], span: Span) -> i64 {
+    if !checker.has_enum_bindings || span.start < 0 || span.start >= span.end { return -1; }
+    let node .= checker.type_members[span.start];
+    if node.kind != TypeSyntaxKind.Qualified || node.keyof || node.end != span.end || node.base_end != span.end { return -1; }
+    let index = local_qualified_member(checker, source, checker.type_members, node.token, span.start + 1, span.end, true);
+    if index < 0 || !checker.declarations[index].enum_declaration { return -1; }
+    let origin = checker.declaration_base + index;
+    return if contains(checker.enum_definitions, origin) { origin } else { -1 };
+}
+
+fn enum_signature_accepts(checker: Checker&, actual: i64, expected: i64, explain: bool, detail: Diagnostics&) -> bool {
+    if actual == expected { return true; }
+    let a = get(checker.enum_definitions, actual);
+    let b = get(checker.enum_definitions, expected);
+    if a == null || b == null { return true; }
+    if checker.published_sources[a.name.start..a.name.end] != checker.published_sources[b.name.start..b.name.end] {
+        return false;
+    }
+    // Single-member enums first compare as literals. A literal against a
+    // union can fail without a separate whole-enum diagnostic.
+    let single_a = a.members.start + 1 == a.members.end;
+    let single_b = b.members.start + 1 == b.members.end;
+    if single_a && single_b &&
+       !equal_enum_constants(checker, checker.enum_values[a.members.start].value,
+                             checker.enum_values[b.members.start].value) { return false; }
+    return related_enums(checker, a, b, expected, explain && single_a == single_b, detail);
+}
+
 // Compare the parameter and result types in the direction required by the
 // signature relation. An unresolved annotation cannot prove a mismatch.
 recursive fn signature_accepts(checker: Checker&, source: const u8[:], actual: Span, expected: Span,
@@ -20916,6 +20946,14 @@ recursive fn signature_accepts(checker: Checker&, source: const u8[:], actual: S
     let left .= nodes[actual.start];
     let right .= nodes[expected.start];
     if left.end != actual.end || right.end != expected.end || left.keyof || right.keyof { return true; }
+    if left.kind == TypeSyntaxKind.Qualified && right.kind == TypeSyntaxKind.Qualified && checker.has_enum_bindings {
+        let from = qualified_signature_enum(checker, source, actual);
+        let to = qualified_signature_enum(checker, source, expected);
+        if from >= 0 && to >= 0 {
+            var detail = Diagnostics {};
+            return enum_signature_accepts(checker, from, to, false, detail);
+        }
+    }
     if left.kind == TypeSyntaxKind.Name && right.kind == TypeSyntaxKind.Name &&
        left.end == left.base_end && right.end == right.base_end && plain_discriminant_literal(source, right.token) {
         return a == TYPE_UNKNOWN || a == TYPE_NEVER || (plain_discriminant_literal(source, left.token) &&

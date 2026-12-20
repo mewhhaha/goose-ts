@@ -10658,6 +10658,33 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"qualified_enum_contract_{name}_{strict}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True,
+                                            "strictFunctionTypes": strict}, "files": ["main.ts"]}),
+                "main.ts": (
+                    "namespace P{export enum E{" + left + "}} namespace Q{export enum E{" + right + "}}\n"
+                    "class Base{m(a:P.E){}} class Derived extends Base{override m(" + param + ":Q.E){}}\n"
+                    "function f(a:Q.E):void;function f(a:P.E){}\n"
+                    "function g():P.E;function g():Q.E{return Q.E.A;}\n"
+                ),
+            },
+        )
+        for strict in (True, False)
+        for name, left, right, param in [
+            ("same", "A=1", "A=1", "a"),
+            ("value", "A=1", "A=2", "a"),
+            ("renamed", "A=1", "A=2", "b"),
+            ("member", "A=1", "B=1", "a"),
+            ("different_literal", "A=1", "B=2", "a"),
+            ("union_literal", "A=1,C=4", "B=1", "a"),
+            ("more", "A=1", "A=1,B=3", "b"),
+            ("less", "A=1,B=3", "A=1", "a"),
+            ("multi_value", "A=1,B=3", "A=2,B=3", "a"),
+            ("multi_member", "A=1,B=3", "A=1,C=4", "b"),
+        ]
+    },
+    **{
         f"repeated_inference_{name}_{strict}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True,
