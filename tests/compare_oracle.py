@@ -10658,6 +10658,30 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"array_exclude_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"' + target + '","strict":' + strict + '},"files":["main.ts"]}',
+                "main.ts": f"declare let dest:{element}[];\n"
+                           f"declare let src:{{[K in keyof {element}[] as Exclude<K,{keys}>]:({element}[])[K]}};\n"
+                           + (f"const copy:{element}[]=src;" if init else "dest=src;"),
+            },
+        )
+        for name, element, target, strict, keys, init in [
+            ("length", "number", "es2020", "true", '"length"', False),
+            ("init", "string", "es2015", "true", '"length"', True),
+            ("at", "boolean", "es2022", "true", '"length"', False),
+            ("pop", "number", "es2017", "false", '"pop"', False),
+            ("push", "string", "es2023", "true", '"push"', True),
+            ("both", "number", "es2020", "false", '"map"|"length"', False),
+            ("order", "string", "es2023", "true", '"push"|"pop"', False),
+            ("last", "number", "es2023", "true", '"with"', False),
+            ("flat", "string", "es2020", "true", '"flat"', True),
+            ("unavailable", "string", "es2015", "true", '"flat"', True),
+            ("unknown", "number", "es2020", "true", '"other"', False),
+            ("object", "string", "es2020", "true", '"toString"', False),
+        ]
+    },
+    **{
         f"mapped_indexed_pair_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

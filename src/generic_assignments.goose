@@ -8441,6 +8441,89 @@ fn namespace_parameter_class(checker: Checker&, source: const u8[:], signature: 
     return required;
 }
 
+// Remapping keyof E[] through Exclude preserves the numeric index and the
+// projected element types, but can remove required members of the array.
+fn check_array_exclusions(checker: Checker&, source: const u8[:], path: const u8[:], input: Span,
+                          element: Token, wanted: Diagnostics&, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let at = input.start;
+    let libs = checker.libraries;
+    if at < 0 || at + 12 > input.end || nodes[at].kind != TypeSyntaxKind.Mapped ||
+       nodes[at].base_end != input.end || nodes[at].end != input.end || nodes[at].keyof ||
+       nodes[at+1].kind != TypeSyntaxKind.MappedKey || nodes[at+1].optional ||
+       nodes[at+2].kind != TypeSyntaxKind.Name || !nodes[at+2].keyof || nodes[at+2].end != at + 4 ||
+       nodes[at+3].kind != TypeSyntaxKind.ArraySuffix || (libs & LIB_ES2015) != LIB_ES2015 ||
+       contains(checker.aliases, "Exclude") || contains(checker.imports, "Exclude") ||
+       global_binding(checker, "Exclude").has_type { return false; }
+    let filter .= nodes[at+4];
+    let body = filter.end;
+    let parameter = object_member_name(source, nodes[at+1].token);
+    let primitive = object_member_name(source, element);
+    if filter.kind != TypeSyntaxKind.Generic || !spells(source, filter.token, "Exclude") || filter.arguments != 2 ||
+       filter.keyof || filter.base_end != body || body < at + 7 || body + 5 != input.end ||
+       nodes[at+5].kind != TypeSyntaxKind.Name || nodes[at+5].keyof || !spells(source, nodes[at+5].token, parameter) ||
+       !spells(source, nodes[at+2].token, primitive) || nodes[body].kind != TypeSyntaxKind.Group ||
+       nodes[body].base_end != body + 3 || nodes[body].end != input.end ||
+       nodes[body+1].kind != TypeSyntaxKind.Name || !spells(source, nodes[body+1].token, primitive) ||
+       nodes[body+2].kind != TypeSyntaxKind.ArraySuffix || nodes[body+3].kind != TypeSyntaxKind.IndexSuffix ||
+       nodes[body+4].kind != TypeSyntaxKind.Name || !spells(source, nodes[body+4].token, parameter) { return false; }
+    for i in at + 6..body {
+        let part .= nodes[i];
+        if part.kind != TypeSyntaxKind.Name || part.token.kind != TokenKind.String || part.intersection ||
+           part.keyof || part.end != i + 1 || object_prototype_property(object_member_name(source, part.token)) { return false; }
+    }
+    // Missing properties and the tail of a truncated display both follow
+    // library declaration order, independent of the order of the excluded keys.
+    var missing: Span[5] = default<Span[5]>();
+    var count = 0;
+    var length = true;
+    var last = Diagnostics {};
+    for name in ["length", "pop", "push", "concat", "join", "reverse", "shift", "slice", "sort", "splice",
+                 "unshift", "indexOf", "lastIndexOf", "every", "some", "forEach", "map", "filter", "reduce",
+                 "reduceRight", "find", "findIndex", "fill", "copyWithin", "entries", "keys", "values",
+                 "readonly [Symbol.unscopables]", "includes", "flatMap", "flat", "at", "findLast", "findLastIndex",
+                 "toReversed", "toSorted", "toSpliced", "with"] {
+        let library, _ = array_member_library(name);
+        if library != 0 && (libs & library) == 0 { continue; }
+        var excluded = false;
+        if contains_sorted_name(ARRAY_MEMBERS, name) {
+            for i in at + 6..body {
+                let token = nodes[i].token;
+                if object_member_name(source, token) != name { continue; }
+                if count == missing.len { return false; }
+                missing[count] = Span { start: token.start + 1, end: token.end - 1 };
+                count += 1;
+                excluded = true;
+                if name == "length" { length = false; }
+                break;
+            }
+        }
+        if !excluded {
+            last.text.resize(0);
+            last.text.append(name);
+        }
+    }
+    if count == 0 { return false; }
+    var display = Diagnostics {};
+    display.text.append("{ [x: number]: ");
+    display.text.append(primitive);
+    if length { display.text.append("; length: number"); }
+    display.text.append("; toString: () => string; toLocaleString: { (): string; (locales: string | string[], options?: ");
+    if checker.strict_null_checks { display.text.push('('); }
+    display.text.append("NumberFormatOptions & DateTimeFormatOptions");
+    if checker.strict_null_checks { display.text.append(") | undefined"); }
+    display.text.append("): string; }; ... ");
+    // The Object methods are already omitted by array_member_count.
+    format(display.text, array_member_count(libs, false) - count - (if length { 2 } else { 1 }));
+    display.text.append(" more ...; ");
+    display.text.append(last.text);
+    display.text.append(": ...; }");
+    seek_diagnostic(checker, source, offset);
+    report_missing_required_properties(checker.diagnostics, path, checker.position, display.text, wanted.text, source, missing[..count]);
+    checker.failed = true;
+    return true;
+}
+
 fn check_named_array_source(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                             context: Span, value: i64, offset: i64) -> bool {
     let nodes = checker.type_members;
@@ -8457,6 +8540,7 @@ fn check_named_array_source(checker: Checker&, source: const u8[:], path: const 
     if frozen { wanted.text.append("readonly "); }
     append_token(source, element, wanted.text);
     wanted.text.append("[]");
+    if !frozen && check_array_exclusions(checker, source, path, annotation, element, wanted, offset) { return true; }
     // A variable initialized from an object no longer undergoes the
     // excess-property check that applies to a fresh literal.
     if instance < 0 && annotation.start == annotation.end && checker.expressions[value].kind == ExpressionKind.Leaf {
