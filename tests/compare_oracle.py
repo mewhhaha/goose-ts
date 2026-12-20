@@ -10658,6 +10658,35 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"fallback_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": (
+                    "type A={a:string,b:number};interface I{a:string;b:number;}\n"
+                    + f"function f(x{annotation}){{{body}}}\n"
+                ),
+            },
+        )
+        for name, annotation, body in [
+            ("dot", "?:{a:string,b:number}", "(x||{}).a=1;"),
+            ("element", "?:{a:string,b:number}", '(x||{})["a"]=1;'),
+            ("read", "?:A", 'let a=(x||{}).a;let b=(x||{})["a"];'),
+            ("alias", "?:A", '(x||{}).a="ok";'),
+            ("interface", "?:I", '(x??{}).a="ok";'),
+            ("null", ":A|null", '(x??{})["a"]="ok";'),
+            ("undefined", ":A|undefined", "(x||{}).b=1;"),
+            ("guard", "?:A", 'if(x)(x||{}).a="ok";'),
+            ("narrow", "?:A", 'if(x)(x||{})["a"]=1;'),
+            ("absent", "?:A", 'if(!x)(x||{}).a="ok";'),
+            ("impossible", ":A", 'if(!x)(x||{}).a=1;'),
+            ("impossible_key", ":A", 'if(!x)(x||{})["a"]=1;'),
+            ("required", ":A", "(x||{}).a=1;"),
+            ("present", ":I", '(x??{})["a"]="ok";'),
+            ("any", ":any", "(x||{}).a=1;"),
+            ("filled", "?:A", '(x||{a:"yes"}).a="ok";'),
+        ]
+    },
+    **{
         f"symbol_binding_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

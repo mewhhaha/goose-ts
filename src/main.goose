@@ -45962,6 +45962,61 @@ fn check_arguments_write(checker: Checker&, source: const u8[:], path: const u8[
     checker.failed = true;
 }
 
+// Reads can treat a fresh {} as a partial record. A write widens the
+// receiver first, so the property must exist on each reachable branch.
+fn fallback_write_type(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                       target: i64, name: const u8[:]) -> u8 {
+    let expressions = checker.expressions;
+    let access .= expressions[target];
+    let choice .= expressions[ungroup(expressions, access.left)];
+    if choice.kind != ExpressionKind.Binary || !checker.strict_null_checks { return TYPE_UNKNOWN; }
+    let operator = logical_operator(source, choice.token);
+    if operator != LogicalOperator.Or && operator != LogicalOperator.Coalesce { return TYPE_UNKNOWN; }
+    let right .= expressions[ungroup(expressions, choice.right)];
+    let left = ungroup(expressions, choice.left);
+    if right.kind != ExpressionKind.Object || right.left >= 0 || expressions[left].kind != ExpressionKind.Leaf ||
+       object_prototype_property(name) { return TYPE_UNKNOWN; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, left);
+    if first >= last { return TYPE_UNKNOWN; }
+    var branch = Span { start: first, end: last };
+    if checker.type_members[first].end < last { branch = nonnull_union_constituent(checker, source, branch); }
+    if branch.start >= branch.end { return TYPE_UNKNOWN; }
+    let record = annotated_record(checker, source, owner, branch.start, branch.end);
+    let start, end = own_property_annotation(checker, source, name, record.fields.start, record.fields.end);
+    if start >= end { return TYPE_UNKNOWN; }
+    if expression_nullish_type(checker, source, checker.declarations, expressions, owner, left) == 0 {
+        // A falsy guard on a required record narrows the receiver to never.
+        if nullish_only_object(checker, source, owner, left) {
+            if access.kind == ExpressionKind.Element { return TYPE_NEVER; }
+            seek_diagnostic(checker, source, access.token.start);
+            report_missing_property(checker.diagnostics, path, checker.position, name, "never");
+            checker.failed = true;
+            return TYPE_UNKNOWN;
+        }
+        let field .= checker.type_members[start - 1];
+        if field.optional || field.readonly_property || field.object_accessor != 0 { return TYPE_UNKNOWN; }
+        return resolve_annotation(checker, source, checker.declarations, checker.type_members, start, end);
+    }
+    if access.kind == ExpressionKind.Element {
+        if checker.no_implicit_any {
+            seek_diagnostic(checker, source, expression_start(expressions, target));
+            report_missing_object_index(checker.diagnostics, path, checker.position, "{}", name, name, true, "");
+            checker.failed = true;
+        }
+    } else if nullish_only_object(checker, source, owner, left) {
+        seek_diagnostic(checker, source, access.token.start);
+        report_missing_property(checker.diagnostics, path, checker.position, name, "{}");
+        checker.failed = true;
+    } else {
+        var display = Diagnostics {};
+        if append_jsx_prop_annotation(checker, source, checker.declarations, branch, false, display) {
+            display.text.append(" | {}");
+            report_missing_union_member(checker, source, path, access.token, display.text, "{}");
+        }
+    }
+    return TYPE_UNKNOWN;
+}
+
 recursive fn check_assignment(checker: Checker&, source: const u8[:], path: const u8[:],
                     declarations: const Declaration[:], expressions: const Expression[:],
                     owner: i64, statement: const Statement&, report: bool = true,
@@ -46069,6 +46124,11 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
             record_types = types;
             record_target = found;
             if !found && operator == '=' && !projected && !for_in && statement.expression >= 0 &&
+               literal && (dot || access.token.kind == TokenKind.String) && start == end {
+                record_types = fallback_write_type(checker, source, path, owner, target_index, name);
+                record_target = record_types != TYPE_UNKNOWN;
+            }
+            if !record_target && operator == '=' && !projected && !for_in && statement.expression >= 0 &&
                checker.generic_start < checker.generic_end {
                 if !dot && start >= 0 && start + 1 == end {
                     let parameter = index_type_parameter(checker, source, start, end);
@@ -46350,6 +46410,11 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         } else if !projected && (collection.negative || collection.out_of_bounds) && operator == '=' &&
            value.kind == ExpressionKind.Leaf && literal_type(source, value.token) != TYPE_UNKNOWN {
             report_tuple_write_literal(checker.diagnostics, path, checker.position, source, value.token);
+        } else if record_target && target == TYPE_NEVER && !projected && !update && operator == '=' {
+            var input = Diagnostics {};
+            append_argument_literal(checker, source, owner, statement.expression, assigned, input);
+            if input.text.len == 0 { append_type(input, assigned); }
+            report_named_type_mismatch(checker.diagnostics, path, checker.position, input.text, "never");
         } else if mismatch && exact_optional && (assigned & TYPE_UNDEFINED) != 0 {
             report_exact_optional_write(checker.diagnostics, path, checker.position, assigned, target);
         } else if mismatch {
