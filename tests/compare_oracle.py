@@ -12894,6 +12894,32 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"fluent_class_receiver_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "class C { x() {} other(n: number) {} }\n"
+                           f"class B {{ x = ''; {method} }}\n"
+                           f"const b = new B(); declare const v: B; {call};\n",
+            },
+        )
+        for name, method, call in [
+            ("arity", "add(a: string): B { return this; }", "new B().add('a').add().add('c')"),
+            ("field", "add(a: string): B { return this; }", "new B().add('a').x().add('c')"),
+            ("argument", "add(a: string): B { return this; }", "b.add('a').add(1)"),
+            ("long", "add(a: string): this { return this; }", "v.add('a').add('b').add()"),
+            ("extra", "add(a: string): this { return this; }", "b.add('a').add('b', 'c')"),
+            ("this_field", "add(a: string): this { return this; }", "v.add('a').x()"),
+            ("inferred", "add(a: string) { return this; }", "new B().add('a').add()"),
+            ("inferred_field", "add(a: string) { return this; }", "b.add('a').add('b').x()"),
+            ("valid", "add(a: string) { return this; }", "v.add('a').add('b').add('c')"),
+            ("two", "add(a: string): this { return this; }", "b.add('a').add(true).x()"),
+            ("other", "add(a: string): C { return new C(); }", "b.add('a').other()"),
+            ("other_field", "add(a: string): C { return new C(); }", "b.add('a').x()"),
+            ("overload", "add(a: string): C; add(a: any): any { return this; }", "b.add('a').x()"),
+            ("dynamic", "add(a: string): any { return this; }", "b.add('a').add()"),
+        ]
+    },
+    **{
         f"factory_base_arity_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

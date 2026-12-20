@@ -25390,6 +25390,12 @@ fn local_method_target(checker: Checker&, source: const u8[:], expressions: cons
             }
         }
     }
+    return lookup_local_method(checker, source, origin, static, name, symbol, receiver_type, direct_arity_only);
+}
+
+fn lookup_local_method(checker: Checker&, source: const u8[:], initial: i64, static: bool,
+                       name: const u8[:], symbol: bool, receiver_type: DeclaredType, direct_arity_only: bool) -> i64 {
+    var origin = initial;
     var remaining = checker.declarations.len;
     while origin >= checker.declaration_base && origin - checker.declaration_base < checker.declarations.len && remaining > 0 {
         let class = origin - checker.declaration_base;
@@ -30305,9 +30311,9 @@ fn class_access_origin(checker: Checker&, source: const u8[:], expressions: cons
     return origin, arguments;
 }
 
-fn class_instance_origin(checker: Checker&, source: const u8[:], expressions: const Expression[:],
-                         owner: i64, receiver_index: i64, annotation: Span&, optional: bool = false,
-                         infer_field: bool = false) -> i64, Span {
+recursive fn class_instance_origin(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                                   owner: i64, receiver_index: i64, annotation: Span&, optional: bool = false,
+                                   infer_field: bool = false, remaining: i64 = 12) -> i64, Span {
     let empty = Span { start: 0, end: 0 };
     let receiver .= expressions[receiver_index];
     if receiver.kind == ExpressionKind.Property && spells(source, receiver.token, "prototype") {
@@ -30349,7 +30355,39 @@ fn class_instance_origin(checker: Checker&, source: const u8[:], expressions: co
         let instance = if narrowed.start < narrowed.end { narrowed } else { annotation };
         return class_annotation_origin(checker, source, instance.start, instance.end);
     }
-    if value.kind != ExpressionKind.Call || !value.construct { return -1, empty; }
+    if value.kind != ExpressionKind.Call { return -1, empty; }
+    if !value.construct {
+        // A fluent call retains the instance for later argument and member
+        // checks. Only follow direct methods with an unambiguous result.
+        if remaining == 0 || target != receiver_index || value.optional || value.type_arguments > 0 ||
+           !checker.has_class_binding { return -1, empty; }
+        let callee .= expressions[ungroup(expressions, value.left)];
+        if callee.kind != ExpressionKind.Property || callee.optional || spells(source, callee.token, "constructor") {
+            return -1, empty;
+        }
+        var prior = empty;
+        let origin, _ = class_instance_origin(checker, source, expressions, owner, ungroup(expressions, callee.left),
+                                              prior, false, true, remaining - 1);
+        if origin < checker.declaration_base || origin - checker.declaration_base >= checker.declarations.len ||
+           checker.all_declarations[origin].generic_count > 0 { return -1, empty; }
+        let name = object_member_name(source, callee.token);
+        let index = lookup_local_method(checker, source, origin, false, name, false, DeclaredType {}, true);
+        if index < 0 { return -1, empty; }
+        let method .= checker.declarations[index];
+        if method.async_function || method.generator || method.generic_count > 0 ||
+           runtime_parameters(source, checker.parameters, method) != method.parameter_start { return -1, empty; }
+        if method.type_start < method.type_end {
+            let result = contextual_type_span(checker, source, method.type_start, method.type_end);
+            if result.end == result.start + 1 && checker.type_members[result.start].kind == TypeSyntaxKind.Name &&
+               spells(source, checker.type_members[result.start].token, "this") { return origin, empty; }
+            return class_annotation_origin(checker, source, result.start, result.end);
+        }
+        let returned = if method.body >= 0 { sole_block_return(checker, method.body) } else { -1 };
+        if returned < 0 { return -1, empty; }
+        let result .= expressions[ungroup(expressions, returned)];
+        if result.kind == ExpressionKind.Leaf && spells(source, result.token, "this") { return origin, empty; }
+        return -1, empty;
+    }
     return class_value_origin(checker, source, expressions, owner, value.left),
            Span { start: value.type_start, end: value.type_end };
 }
