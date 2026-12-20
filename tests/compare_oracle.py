@@ -10658,6 +10658,33 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"conditional_arrow_union_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),
+                "main.ts": "class A {foo!:number} class B extends A {bar!:string} class C extends A {baz!:boolean}\n"
+                           "declare const flag:boolean;\n"
+                           f"const z:(p:{target})=>void=flag?{left}:{right};\n",
+            },
+        )
+        for name, strict, target, left, right in [
+            ("bivariant", False, "A", "(a:C)=>a.foo", "(b:number)=>{}"),
+            ("strict", True, "A", "(a:C)=>a.foo", "(b:number)=>{}"),
+            ("inherited", False, "A", "(a:B)=>a.foo", "(b:string)=>{}"),
+            ("class", False, "A", "(a:A)=>a.foo", "(b:string)=>{}"),
+            ("reverse", True, "A", "(a:number)=>1", "(b:C)=>{}"),
+            ("siblings", False, "A", "(a:C)=>a.foo", "(b:B)=>{}"),
+            ("siblings_strict", True, "A", "(a:C)=>a.foo", "(b:B)=>{}"),
+            ("primitives", True, "number", "(a:number)=>1", "(b:string)=>{}"),
+            ("identity", True, "string", "(a:string)=>a", "(b:boolean)=>b"),
+            ("both_wrong", False, "string", "(a:number)=>{}", "(b:boolean)=>{}"),
+            ("results", True, "A", "(a:A)=>1", "(b:string)=>true"),
+            ("void", False, "boolean", "(a:boolean)=>{}", "(b:number)=>{}"),
+            ("same", True, "A", "(a:A)=>a.foo", "(b:A)=>{}"),
+            ("unknown", True, "number", "(a:number)=>1", "(b:unknown)=>{}"),
+            ("any", False, "A", "(a:A)=>1", "(b:any)=>true"),
+        ]
+    },
+    **{
         f"intersection_comparison_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2020","strict":true},"files":["main.ts"]}',

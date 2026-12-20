@@ -4363,6 +4363,111 @@ fn check_declared_signature_assignment(checker: Checker&, source: const u8[:], p
     return true;
 }
 
+fn conditional_arrow_arm(checker: Checker&, source: const u8[:], index: i64) -> i64, u8 {
+    let expressions = checker.expressions;
+    let arrow .= expressions[index];
+    if arrow.kind != ExpressionKind.Arrow || arrow.right < 0 || arrow.async_function ||
+       arrow.generic_start != arrow.generic_end || arrow.type_start < arrow.type_end { return -1, TYPE_UNKNOWN; }
+    let input .= expressions[arrow.right];
+    let span = Span { start: input.left, end: input.alternate };
+    if input.right >= 0 || input.rest || input.optional || input.default_value >= 0 || input.binding >= 0 ||
+       !signature_atom(checker, span) { return -1, TYPE_UNKNOWN; }
+    if arrow.body >= 0 && checker.statements[arrow.body].child < 0 { return span.start, TYPE_VOID; }
+    let inferred = simple_arrow_result(checker, source, arrow);
+    if inferred != TYPE_UNKNOWN { return span.start, inferred; }
+    let returned = sole_return_expression(checker, arrow);
+    if returned < 0 { return -1, TYPE_UNKNOWN; }
+    let value .= expressions[ungroup(expressions, returned)];
+    if value.kind != ExpressionKind.Property || value.optional { return -1, TYPE_UNKNOWN; }
+    let root .= expressions[ungroup(expressions, value.left)];
+    if root.kind != ExpressionKind.Leaf || !spells(source, root.token, object_member_name(source, input.token)) {
+        return -1, TYPE_UNKNOWN;
+    }
+    let origin, _ = class_annotation_origin(checker, source, span.start, span.end);
+    if comparison_class(checker, source, origin, span) < 0 { return -1, TYPE_UNKNOWN; }
+    collect_class_members(checker, origin);
+    for &member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+        if member.static_member || !spells(source, value.token, member.name) { continue; }
+        let types = class_field_primitive(checker, source, member.declaration);
+        if types == TYPE_UNKNOWN || scan_spells(source, checker.all_declarations[member.declaration].name.end, "?") { break; }
+        return span.start, types;
+    }
+    return -1, TYPE_UNKNOWN;
+}
+
+// Disjoint input domains keep both signatures in the conditional's
+// union. A void target ignores return values for assignability but the
+// diagnostic still displays each arm's inferred return type.
+fn check_conditional_arrows(checker: Checker&, source: const u8[:], path: const u8[:], target: CallableAnnotation,
+                            value: const Expression&, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let at = target.parameters.start;
+    if value.kind != ExpressionKind.Conditional || target.generic_count != 0 ||
+       !signature_atom(checker, target.returns) || !spells(source, nodes[target.returns.start].token, "void") ||
+       at >= target.parameters.end || nodes[at].end != target.parameters.end || nodes[at].optional || nodes[at].rest ||
+       spells(source, nodes[at].token, "this") || !signature_atom(checker, Span { start: at + 1, end: target.parameters.end }) {
+        return false;
+    }
+    let expressions = checker.expressions;
+    let a = ungroup(expressions, value.right);
+    let b = ungroup(expressions, value.alternate);
+    let x, first = conditional_arrow_arm(checker, source, a);
+    if x < 0 { return false; }
+    let y, second = conditional_arrow_arm(checker, source, b);
+    if y < 0 || !incompatible_signature_atom(checker, source, x, y) ||
+       !incompatible_signature_atom(checker, source, y, x) { return false; }
+    let expected = at + 1;
+    let left = incompatible_signature_atom(checker, source, expected, x) &&
+                 (checker.strict_function_types || incompatible_signature_atom(checker, source, x, expected));
+    if !left && (!incompatible_signature_atom(checker, source, expected, y) ||
+       (!checker.strict_function_types && !incompatible_signature_atom(checker, source, y, expected))) { return false; }
+    let failed = if left { x } else { y };
+    var fields = ClassFieldComparison {};
+    if primitive_type(source, nodes[failed].token) == TYPE_UNKNOWN {
+        let from, _ = class_annotation_origin(checker, source, expected, expected + 1);
+        let to, _ = class_annotation_origin(checker, source, failed, failed + 1);
+        if from < 0 || to < 0 { return false; }
+        fields = compare_class_fields(checker, source, from, to);
+        if fields.count != 1 { return false; }
+    }
+    var lhs = Diagnostics {};
+    var rhs = Diagnostics {};
+    var wanted = Diagnostics {};
+    var supplied = Diagnostics {};
+    let _, size = append_simple_signature(checker, source, target, wanted);
+    let first_type = JsxAttributeType { part: -1, types: TYPE_UNKNOWN, result: first };
+    let second_type = JsxAttributeType { part: -1, types: TYPE_UNKNOWN, result: second };
+    if size != 1 || !append_jsx_inferred_arrow(checker, source, checker.declarations, expressions, a, first_type, lhs) ||
+       !append_jsx_inferred_arrow(checker, source, checker.declarations, expressions, b, second_type, rhs) { return false; }
+    supplied.text.push('(');
+    supplied.text.append(lhs.text);
+    supplied.text.append(") | (");
+    supplied.text.append(rhs.text);
+    supplied.text.push(')');
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, false);
+    checker.diagnostics.text.append("  Type '");
+    checker.diagnostics.text.append(if left { lhs.text[..] } else { rhs.text[..] });
+    checker.diagnostics.text.append("' is not assignable to type '");
+    checker.diagnostics.text.append(wanted.text);
+    checker.diagnostics.text.append("'.\n  ");
+    let input = expressions[if left { a } else { b }].right;
+    append_parameter_conflict(source, expressions[input].token, nodes[at].token, checker.diagnostics);
+    let actual_name = object_member_name(source, nodes[expected].token);
+    let required_name = object_member_name(source, nodes[failed].token);
+    if fields.count == 1 {
+        checker.diagnostics.text.append("    ");
+        report_missing_required_properties(checker.diagnostics, path, checker.position, actual_name, required_name,
+                                           source, fields.missing[..1], 0, true);
+    } else {
+        checker.diagnostics.text.append("      Type '");
+        checker.diagnostics.text.append(actual_name);
+        checker.diagnostics.text.append("' is not assignable to type '");
+        checker.diagnostics.text.append(required_name);
+        checker.diagnostics.text.append("'.\n");
+    }
+    return true;
+}
+
 fn check_signature_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                target: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                                element: Span = Span { start: 0, end: 0 }) -> bool {
@@ -4377,6 +4482,11 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
     if actual == TYPE_UNKNOWN && value >= 0 && owner >= 0 && element.start == element.end &&
        check_record_signature_target(checker, source, path, owner, target, value, offset, argument) { return true; }
     var expected, construct, abstract_target = assignment_signature(checker, source, target);
+    if !argument && !construct && actual == TYPE_UNKNOWN && owner >= 0 && value >= 0 && element.start == element.end &&
+       checker.type_members[target.start].kind == TypeSyntaxKind.Function &&
+       check_conditional_arrows(checker, source, path, expected, checker.expressions[ungroup(checker.expressions, value)], offset) {
+        return true;
+    }
     if !argument && actual == TYPE_UNKNOWN && owner >= 0 && value >= 0 && element.start == element.end &&
        checker.type_members[target.start].kind == TypeSyntaxKind.Function && !abstract_target &&
        checker.expressions[ungroup(checker.expressions, value)].kind == ExpressionKind.Leaf &&
