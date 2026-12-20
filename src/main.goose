@@ -2328,6 +2328,28 @@ fn this_function_scope(checker: Checker&, source: const u8[:], expressions: cons
     return -1;
 }
 
+fn file_this_scope(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
+                   expressions: const Expression[:], owner: i64) -> bool {
+    let enclosing .= declarations[owner];
+    return checker.class_key_scope < 0 && !enclosing.enum_declaration && enclosing.namespace_owner < 0 &&
+           !enclosing.class_member && !enclosing.function_declaration && checker.static_local_class < 0 &&
+           checker.local_receiver.class < 0 && this_function_scope(checker, source, expressions, owner) < 0;
+}
+
+// Heritage expressions run in the enclosing scope, before the class has a receiver.
+fn ambient_class_base(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
+                      expressions: const Expression[:], owner: i64, target: i64) -> const u8[:] {
+    let base .= expressions[target];
+    if base.kind != ExpressionKind.Leaf { return ""; }
+    if spells(source, base.token, "this") && file_this_scope(checker, source, declarations, expressions, owner) {
+        return if checker.is_module { "undefined" } else { "typeof globalThis" };
+    }
+    if spells(source, base.token, "globalThis") &&
+       standard_static_receiver(checker, source, declarations, expressions, owner, target, "globalThis") &&
+       lexical_namespace_member(checker, source, "globalThis", false) < 0 { return "typeof globalThis"; }
+    return "";
+}
+
 fn check_class_utility_constraint(checker: Checker&, source: const u8[:], path: const u8[:], index: i64,
                                  constructor: bool) {
     let utility .= checker.type_members[index];
@@ -41250,10 +41272,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             }
         }
         let script_this = receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "this") &&
-                          checker.class_key_scope < 0 && !declarations[owner].enum_declaration &&
-                          !checker.is_module && declarations[owner].namespace_owner < 0 && !declarations[owner].class_member &&
-                          !declarations[owner].function_declaration && checker.static_local_class < 0 && checker.local_receiver.class < 0 &&
-                          this_function_scope(checker, source, expressions, owner) < 0;
+                          !checker.is_module && file_this_scope(checker, source, declarations, expressions, owner);
         if script_this || (receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "globalThis") &&
            standard_static_receiver(checker, source, declarations, expressions, owner, expression.left, "globalThis")) {
             if script_this && report { check_this_expression(checker, source, path, declarations, expressions, owner, receiver.token, true); }
@@ -50429,6 +50448,12 @@ recursive fn check_local_class(checker: Checker&, source: const u8[:], path: con
             }
             if !handled && binding < 0 && base < 0 && (expressions[target].kind == ExpressionKind.Leaf ||
                (expressions[target].kind == ExpressionKind.Property && spells(source, expressions[expressions[target].left].token, "this"))) {
+                let ambient = ambient_class_base(checker, source, declarations, expressions, owner, target);
+                if ambient.len > 0 {
+                    seek_diagnostic(checker, source, expression_start(expressions, declaration.initializer));
+                    report_invalid_class_base(checker.diagnostics, path, checker.position, ambient);
+                    checker.failed = true;
+                }
                 checker.local_class_scopes.push(index);
                 check_expression(checker, source, path, declarations, expressions, owner, target, true);
                 checker.local_class_scopes.pop();
@@ -78853,7 +78878,11 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                                   declaration.base_call_type_arguments, start);
                 var display = Diagnostics {};
                 var invalid = types != TYPE_UNKNOWN && types != TYPE_NULL && types != TYPE_NEVER;
-                if base.kind == ExpressionKind.Object {
+                let ambient = ambient_class_base(checker, source, declarations, expressions, index, ungroup(expressions, heritage));
+                if ambient.len > 0 {
+                    invalid = true;
+                    display.text.append(ambient);
+                } else if base.kind == ExpressionKind.Object {
                     let record = AssignmentRecord { literal: base.left, empty_literal: base.left < 0 };
                     invalid = append_assignment_record(checker, source, record, display);
                 } else if invalid && (base.kind != ExpressionKind.Leaf || !append_assignment_literal(source, base.token, display)) {

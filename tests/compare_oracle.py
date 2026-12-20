@@ -10658,6 +10658,30 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"this_class_base_{case}_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "module": "esnext", "strict": True}, "files": ["main.ts"]}),
+                "main.ts": scope.replace("BODY", definition.replace("BASE", base)),
+            },
+        )
+        for kind, definition in [("declaration", "class C extends BASE {}"), ("expression", "const C=class extends BASE {};")]
+        for case, scope, base in [
+            ("script", "BODY", "this"),
+            ("grouped", "BODY", "(this)"),
+            ("module", "export {};BODY", "this"),
+            ("namespace", "namespace M{BODY}", "this"),
+            ("global", "BODY", "globalThis"),
+            ("module_global", "export {};BODY", "(globalThis)"),
+            ("namespace_global", "namespace M{BODY}", "globalThis"),
+            ("function_global", "function f(){BODY}", "globalThis"),
+            ("shadow_parameter", "function f(globalThis:any){BODY}", "globalThis"),
+            ("shadow_class", "export {};class globalThis{} BODY", "globalThis"),
+            ("receiver", "function f(this:new()=>{}){BODY}", "this"),
+            ("asserted", "BODY", "(this as any)"),
+            ("arrow", "const m=()=>{BODY};", "this"),
+        ]
+    },
+    **{
         f"inherited_missing_field_guard_{case}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
