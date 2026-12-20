@@ -10658,6 +10658,29 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"intrinsic_keyword_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": code,
+            },
+        )
+        for case, code in [
+            ("bare", "type A=intrinsic;"), ("parameter", "type A<intrinsic>=intrinsic;"),
+            ("constraint", "type A<intrinsic extends intrinsic>=intrinsic;"),
+            ("bound", "type A<T extends intrinsic>=intrinsic;"),
+            ("shadow", "type intrinsic=string;type A=intrinsic;"), ("self", "type intrinsic=intrinsic;"),
+            ("group", "type A<intrinsic>=(intrinsic);"), ("nested", "type A={x:intrinsic};"),
+            ("qualified", "type A=intrinsic.prop;"), ("later", "type A=string|intrinsic;"),
+            ("local", "function f(){type A=intrinsic;}"), ("namespace", "namespace N{type A=intrinsic;}"),
+            ("array", "type A=intrinsic[];"), ("union", "type A=intrinsic | number;"),
+            ("intersection", "type A=intrinsic & {};"), ("newline", "type A=intrinsic\n| string;"),
+            ("no_parameter", "export type Uppercase=intrinsic;"),
+            ("two_parameters", "export type NoInfer<T,U>=intrinsic;"),
+            *[(name, "export type " + name + "<T>=intrinsic;")
+              for name in ["Uppercase", "Lowercase", "Capitalize", "Uncapitalize", "NoInfer"]],
+        ]
+    },
+    **{
         f"mapped_selector_arity_{kind}_{result}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

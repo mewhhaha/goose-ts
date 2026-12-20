@@ -197,6 +197,7 @@ struct TypeSyntaxKindValues {
     AmbientEnumMember: TypeSyntaxKind = 46,
     InvalidImport: TypeSyntaxKind = 47,
     WidenedLiteral: TypeSyntaxKind = 48,
+    Intrinsic: TypeSyntaxKind = 49,
 }
 let TypeSyntaxKind = TypeSyntaxKindValues {};
 
@@ -3488,6 +3489,26 @@ fn recover_bare_callable(parser: Parser&, start: i64, separator: u8, constructor
     parser.recovered.push(ParseIssue { start: start, message: message });
 }
 
+// Only an unqualified intrinsic at the start of an alias RHS is a
+// keyword. Parentheses and nested references use ordinary name lookup.
+recursive fn parse_alias_rhs(parser: Parser&, source: const u8[:]) -> bool {
+    let first = parser.type_members.len;
+    let keyword = spells(source, parser.current, "intrinsic");
+    if keyword {
+        let next = scan(source, parser.current.end);
+        if spells(source, next, "|") || spells(source, next, "&") ||
+           (!next.line_break && (spells(source, next, "[") || spells(source, next, "extends"))) {
+            parser.recovered.push(ParseIssue { start: next.start,
+                message: if next.line_break { "TS1109: Expression expected." } else { "TS1005: ';' expected." } });
+        }
+    }
+    if !parse_type_members(parser, source, true, TypeContext.Alias) { return false; }
+    if keyword && parser.type_members.len == first + 1 && parser.type_members[first].kind == TypeSyntaxKind.Name {
+        parser.type_members[first].kind = TypeSyntaxKind.Intrinsic;
+    }
+    return true;
+}
+
 recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_conditional: bool = true,
                                context: TypeContext = TypeContext.Other, heritage: bool = false,
                                tuple_element: bool = false) -> bool {
@@ -5852,7 +5873,7 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
             }
             advance(parser, source);
             let start = parser.type_members.len;
-            if !parse_type_members(parser, source, true, TypeContext.Alias) || !finish_statement(parser, source) { return -1; }
+            if !parse_alias_rhs(parser, source) || !finish_statement(parser, source) { return -1; }
             let alias = parser.local_type_aliases.len;
             parser.local_type_aliases.push(LocalTypeAlias {
                 name: name, type_start: start, type_end: parser.type_members.len, generic_start: generic_start,
@@ -9545,7 +9566,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         } else {
             if missing_equal { recover_syntax(parser, "TS1005: '=' expected."); }
             if spells(source, parser.current, ";") { recover_syntax(parser, "TS1110: Type expected."); }
-            else if !parse_type_members(parser, source, true, TypeContext.Alias) { return declaration, false; }
+            else if !parse_alias_rhs(parser, source) { return declaration, false; }
         }
         declaration.type_end = parser.type_members.len;
         if parser.recovered.len > 0 && spells(source, parser.current, "[") { return declaration, true; }

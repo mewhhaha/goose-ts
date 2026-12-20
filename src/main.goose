@@ -50929,6 +50929,8 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
                 checker.local_alias_generics = Span { start: alias.generic_start, end: alias.type_start };
                 check_type_names(checker, source, path, alias.generic_start, alias.type_start);
             }
+            let unary = generics && checker.type_members[alias.generic_start].end == alias.type_start;
+            check_intrinsic_alias(checker, source, path, name, alias.type_start, alias.type_end, unary, false);
             check_type_names(checker, source, path, alias.type_start, alias.type_end);
             checker.local_alias_generics = previous;
         }
@@ -54988,6 +54990,25 @@ fn mapped_property_keys(checker: Checker&, source: const u8[:], input: Span) -> 
         if object_member_name(source, token) != object_member_name(source, head.token) { distinct = true; }
     }
     return kinds == 3 || (!broad && distinct);
+}
+
+fn check_intrinsic_alias(checker: Checker&, source: const u8[:], path: const u8[:], name: Token,
+                         first: i64, last: i64, unary: bool, global: bool) {
+    if first + 1 != last || checker.type_members[first].kind != TypeSyntaxKind.Intrinsic { return; }
+    let text = source[name.start..name.end];
+    let builtin = text == "Uppercase" || text == "Lowercase" || text == "Capitalize" ||
+                  text == "Uncapitalize" || text == "NoInfer";
+    if builtin && global && (checker.libraries & LIB_ES5) != 0 {
+        seek_diagnostic(checker, source, name.start);
+        report_name_error(checker.diagnostics, path, checker.position, text, 2300);
+        checker.failed = true;
+    }
+    if !builtin || !unary {
+        seek_diagnostic(checker, source, checker.type_members[first].token.start);
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append("TS2795: The 'intrinsic' keyword can only be used to declare compiler provided intrinsic types.\n");
+        checker.failed = true;
+    }
 }
 
 fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
@@ -78948,8 +78969,10 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         if declaration.exported && !declaration.function_declaration && !declaration.default_export {
             check_declared_export(checker, source, input_path, declaration.name);
         }
-        if declaration.alias && declaration.generic_count > 0 {
-            check_conditional_return_cycle(checker, source, input_path, declaration);
+        if declaration.alias {
+            check_intrinsic_alias(checker, source, input_path, declaration.name, declaration.type_start, declaration.type_end,
+                                  declaration.generic_count == 1, !is_module && declaration.namespace_owner < 0);
+            if declaration.generic_count > 0 { check_conditional_return_cycle(checker, source, input_path, declaration); }
         }
         let query_cycle = declaration.alias && check_alias_query_cycle(checker, source, input_path, declaration);
         if (query_cycle || checker.alias_states[index].circular) && !keyword_type(source, declaration.name) {
