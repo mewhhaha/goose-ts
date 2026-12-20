@@ -39232,7 +39232,20 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
     if report { check_strict_identifier(checker, source, path, owner, token); }
     if spells(source, token, "this") {
         if report && before_super(checker, source, owner, index) { grammar_error_at(checker, source, path, token.start, 17009); }
-        return check_this_expression(checker, source, path, declarations, expressions, owner, token, report);
+        let declared = check_this_expression(checker, source, path, declarations, expressions, owner, token, report);
+        // A bare read of an explicit receiver uses the same branch facts as
+        // other parameters. A nested function can introduce its own receiver.
+        if declared != TYPE_UNKNOWN {
+            let scope = this_function_scope(checker, source, expressions, owner);
+            if scope < 0 || checker.arrow_scopes[scope].receiver_parameter >= 0 {
+                let slot = flow_slot(checker, source, declarations[owner], expressions, index);
+                if slot >= 0 {
+                    let fact = flow_at(checker, slot, index);
+                    if fact.value >= 0 { return flow_type(checker, source, declarations, expressions, owner, slot, fact.value); }
+                }
+            }
+        }
+        return declared;
     }
     if spells(source, token, "super") {
         if report { check_super_expression(checker, source, path, owner, index, token); }

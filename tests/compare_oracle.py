@@ -12813,6 +12813,34 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"explicit_this_guard_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "es2015", "strict": True,
+                }, "files": ["index.ts"]}),
+                "index.ts": f"function f(this: {receiver}) {{ {body} }}\n",
+            },
+        )
+        for name, receiver, body in [
+            ("string", "string | number", 'if (typeof this === "string") { const x: string = this; }'),
+            ("wrong", "string | number", 'if (typeof this === "string") { const x: number = this; }'),
+            ("number", "string | number", 'if (typeof this === "number") { const x: number = this; }'),
+            ("negative", "string | number", 'if (typeof this !== "string") { const x: number = this; }'),
+            ("both", "string | number", 'if (typeof this === "number") { const x: number = this; } '
+                                        'else { const y: string = this; }'),
+            ("return", "string | number", 'if (typeof this === "number") return; const x: string = this;'),
+            ("after", "string | number", 'if (typeof this === "string") {} const x: number = this;'),
+            ("unguarded", "string | number", "const x: string = this;"),
+            ("boolean", "string | boolean", 'if (typeof this === "string") { const x: string = this; }'),
+            ("null", "string | null", "if (this !== null) { const x: string = this; }"),
+            ("undefined", "string | undefined", "if (this !== undefined) { const x: string = this; }"),
+            ("nested", "string | number", 'if (typeof this === "string") { '
+                                         'function g(this: number) { const x: string = this; } }'),
+        ]
+    },
+    **{
         f"nullish_binding_widening_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
