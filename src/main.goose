@@ -50072,30 +50072,121 @@ fn check_commonjs_class_name(checker: Checker&, source: const u8[:], path: const
 }
 
 // Only a directly referenced parameter of this function is handled here.
-fn has_abstract_mixin_parameter(checker: Checker&, source: const u8[:],
-                                function: const Declaration&, name: Token) -> bool {
+fn mixin_base_signature(checker: Checker&, source: const u8[:], owner: i64, name: Token) -> ConstructSignature {
+    let function .= checker.declarations[owner];
+    let none = ConstructSignature {};
     if !function.function_declaration || function.generic_count == 0 ||
        checker.arrow_scopes.len != 0 || checker.local_class_scopes.len != 0 ||
-       name.kind != TokenKind.Identifier { return false; }
+       name.kind != TokenKind.Identifier { return none; }
     let slot = find_parameter(checker, source, function, source[name.start..name.end]);
-    if slot < 0 { return false; }
+    if slot < 0 { return none; }
     let parameter .= checker.parameters[slot];
-    if parameter.binding >= 0 || parameter.type_start + 1 != parameter.type_end { return false; }
-    let annotation .= checker.type_members[parameter.type_start];
+    if parameter.binding >= 0 || parameter.type_start + 1 != parameter.type_end { return none; }
+    let nodes = checker.type_members;
+    let annotation .= nodes[parameter.type_start];
     if annotation.kind != TypeSyntaxKind.Name || annotation.keyof ||
-       annotation.base_end != parameter.type_end { return false; }
+       annotation.base_end != parameter.type_end { return none; }
     let type_name = source[annotation.token.start..annotation.token.end];
-    var index = function.generic_start;
-    while index < function.generic_end {
-        let item .= checker.type_members[index];
-        if spells(source, item.token, type_name) {
-            if index + 1 >= item.base_end { return false; }
-            let signature = construct_signature_at(checker, source, index + 1);
-            return signature.marker >= 0 && signature.abstract && signature.returned.end == item.base_end;
-        }
-        index = item.end;
+    let index = find_type_parameter(nodes, source, type_name, function.generic_start, function.generic_end);
+    if index < 0 { return none; }
+    var bound = parameter_constraint(checker, index);
+    if bound.start >= bound.end { return none; }
+    let head .= nodes[bound.start];
+    if head.end != bound.end || head.keyof || head.base_end != bound.end { return none; }
+    if head.kind == TypeSyntaxKind.Name || head.kind == TypeSyntaxKind.Generic {
+        let target = type_view_target(checker, source, owner, object_member_name(source, head.token));
+        if target < 0 { return none; }
+        let declaration .= checker.declarations[target];
+        if declaration.alias {
+            bound = Span { start: declaration.type_start, end: declaration.type_end };
+        } else if declaration.interface_type && declaration.generic_count == 0 {
+            bound = declaration_type_shape(nodes, declaration);
+        } else { return none; }
+        if bound.start >= bound.end { return none; }
     }
-    return false;
+    let signature = construct_signature_at(checker, source, bound.start);
+    if signature.marker < 0 || signature.returned.end != bound.end { return none; }
+    return signature;
+}
+
+// An optional rest array includes undefined under strict null checking.
+// Bare any absorbs that union, so it remains a valid rest type.
+fn invalid_mixin_rest(checker: Checker&, source: const u8[:], first: i64, last: i64, optional: bool) -> bool {
+    if first >= last { return false; }
+    let nodes = checker.type_members;
+    if first + 1 == last && spells(source, nodes[first].token, "any") { return false; }
+    // A single spread normalizes to the array itself. Keep fixed and
+    // partially variadic tuples distinct from an unrestricted rest.
+    var start = first;
+    while start < last && nodes[start].kind == TypeSyntaxKind.Tuple && nodes[start].base_end == last {
+        if start + 1 >= last || !nodes[start + 1].rest || nodes[start + 1].end != last { return true; }
+        start += 2;
+    }
+    let shape = inference_projection(checker, source, nodes, start, last);
+    if shape.kind != InferenceShapeKind.Array && shape.kind != InferenceShapeKind.ReadonlyArray { return false; }
+    if optional && checker.strict_null_checks { return true; }
+    if shape.start + 1 != shape.end { return true; }
+    let element = nodes[shape.start].token;
+    return primitive_type(source, element) != TYPE_UNKNOWN || spells(source, element, "unknown");
+}
+
+fn check_mixin_constructor(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: const Expression&,
+                           declaration: const Declaration&, members: const Declaration[:]) {
+    let signature = mixin_base_signature(checker, source, owner, base.token);
+    if signature.marker < 0 { return; }
+    let nodes = checker.type_members;
+    var count = 0;
+    var at = base.type_start;
+    while at < base.type_end {
+        if nodes[at].argument_end <= at || nodes[at].argument_end > base.type_end { return; }
+        at = nodes[at].argument_end;
+        count += 1;
+    }
+    // Resolve the heritage clause before checking the class's constructor.
+    if count < signature.minimum_types || count > signature.generic_count {
+        report_base_signature_error(checker, source, path, base.token.start, true);
+        return;
+    }
+    let result = signature.returned;
+    if result.start + 1 == result.end && nodes[result.start].kind == TypeSyntaxKind.Name {
+        let token = nodes[result.start].token;
+        if primitive_type(source, token) != TYPE_UNKNOWN || spells(source, token, "unknown") || spells(source, token, "symbol") {
+            seek_diagnostic(checker, source, base.token.start);
+            let message = checker.diagnostics;
+            append_diagnostic_position(message, path, checker.position);
+            message.text.append("TS2509: Base constructor return type '");
+            append_token(source, token, message.text);
+            message.text.append("' is not an object type or intersection of object types with statically known members.\n");
+            checker.failed = true;
+            return;
+        }
+    }
+    let params = signature.parameters;
+    var invalid = signature.generic_count != 0 || signature.maximum >= 0;
+    if !invalid {
+        let rest .= checker.type_members[params.start];
+        invalid = !rest.rest || rest.end != params.end ||
+                  invalid_mixin_rest(checker, source, params.start + 1, params.end, rest.optional);
+    }
+    for &member in members {
+        if !is_constructor(source, member) || member.body < 0 { continue; }
+        if member.parameter_start + 1 != member.parameter_end || !member.rest_parameter {
+            invalid = true;
+        } else {
+            let rest .= checker.parameters[member.parameter_start];
+            invalid = invalid || invalid_mixin_rest(checker, source, rest.type_start, rest.type_end, rest.optional);
+        }
+    }
+    if !invalid && (!signature.abstract || declaration.abstract_start >= 0) { return; }
+    let offset = if declaration.anonymous { declaration.keyword.start } else { declaration.name.start };
+    seek_diagnostic(checker, source, offset);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    if invalid {
+        checker.diagnostics.text.append("TS2545: A mixin class must have a constructor with a single rest parameter of type 'any[]'.\n");
+    } else {
+        checker.diagnostics.text.append("TS2797: A mixin class that extends from a type variable containing an abstract construct signature must also be declared 'abstract'.\n");
+    }
+    checker.failed = true;
 }
 
 recursive fn check_local_class(checker: Checker&, source: const u8[:], path: const u8[:],
@@ -50187,16 +50278,10 @@ recursive fn check_local_class(checker: Checker&, source: const u8[:], path: con
                 checker.failed = true;
             }
         }
+        if binding < 0 && owner >= 0 && expressions[target].kind == ExpressionKind.Leaf {
+            check_mixin_constructor(checker, source, path, owner, expressions[target], declaration, members);
+        }
         if declaration.abstract_start < 0 {
-            if binding < 0 && owner >= 0 && expressions[target].kind == ExpressionKind.Leaf &&
-               has_abstract_mixin_parameter(checker, source, declarations[owner], expressions[target].token) {
-                let offset = if declaration.anonymous { declaration.keyword.start }
-                             else { declaration.name.start };
-                seek_diagnostic(checker, source, offset);
-                append_diagnostic_position(checker.diagnostics, path, checker.position);
-                checker.diagnostics.text.append("TS2797: A mixin class that extends from a type variable containing an abstract construct signature must also be declared 'abstract'.\n");
-                checker.failed = true;
-            }
             check_missing_abstract_members(checker, source, path, declaration, members, base, class_expression);
         }
     }

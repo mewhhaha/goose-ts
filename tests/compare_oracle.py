@@ -10658,6 +10658,37 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"mixin_constructor_{case}_{strict}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":' + strict + '},"files":["main.ts"]}',
+                "main.ts": prefix + "function extend<C extends " + bound + ">(Base:C) { " + body + " }",
+            },
+        )
+        for case, prefix, bound, body in [
+            ("empty", "", "new()=>object", "return class extends Base {};"),
+            ("fixed", "", "new(n:number)=>object", "class Child extends Base {} return Child;"),
+            ("variadic", "", "new(...a:any[])=>object", "return class extends Base {};"),
+            ("spread", "", "new(...a:[...any[]])=>object", "return class extends Base {};"),
+            ("spread_tail", "", "new(...a:[...any[],number])=>object", "return class extends Base {};"),
+            ("generic", "", "new<T>(...a:any[])=>object", "return class extends Base {};"),
+            ("default", "", "new<T=object>(...a:any[])=>object", "return class extends Base {};"),
+            ("primitive", "", "new()=>number", "return class extends Base {};"),
+            ("unknown_return", "", "new(...a:any[])=>unknown", "return class extends Base {};"),
+            ("string", "", "new(...a:string[])=>object", "return class extends Base {};"),
+            ("unknown", "", "new(...a:unknown[])=>object", "abstract class Child extends Base {} return Child;"),
+            ("optional", "type Maker<T={}> = new(...a?:any[])=>T;\n", "Maker", "return class extends Base {};"),
+            ("alias", "type Maker<T> = new(...a:Array<any>)=>T;\n", "Maker<object>", "return class extends Base {};"),
+            ("interface", "interface Factory { new(...a:[any]):object }\n", "Factory", "return class extends Base {};"),
+            ("abstract", "type Maker=abstract new(...a:any[])=>object;\n", "Maker", "return class extends Base {};"),
+            ("bad_abstract", "", "abstract new()=>object", "return class extends Base {};"),
+            ("explicit", "", "abstract new(...a:any[])=>object", "return class extends Base { constructor(){super();} };"),
+            ("readonly", "", "new(...a:any[])=>object", "return class extends Base { constructor(...a:readonly any[]){super();} };"),
+            ("any", "", "new(...a:any)=>object", "return class extends Base {};"),
+            ("mixed", "", "new(n:number,...a:any[])=>object", "return class extends Base {};"),
+        ]
+        for strict in ["true", "false"]
+    },
+    **{
         f"generic_implements_method_{case}_{strict}_{form}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strictFunctionTypes":' + strict + '},"files":["main.ts"]}',
