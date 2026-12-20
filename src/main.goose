@@ -57127,6 +57127,7 @@ root struct Program {
     top_level_await_options: bool = true,
     import_options: bool = false,
     libraries: i64 = LIB_ES2022 | LIB_DOM | LIB_SCRIPT_HOST,
+    library_globals: i64 = 0,
     disposable_library: bool = false,
     atomics_pause: bool = false,
     symbol_weak_keys: bool = true,
@@ -57863,6 +57864,12 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
         let span = reference.span;
         let name = source[span.start..span.end];
         if reference.library {
+            if !program.no_lib && (program.libraries & (LIB_ES5 | LIB_WORKER)) == 0 {
+                var lower: u8[>..] = [];
+                for byte in name { lower.push(if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }); }
+                program.libraries |= library_option(lower);
+                program.library_globals |= component_global_types(lower);
+            }
             if !program.no_lib && (ascii_equal_folded(name, "esnext.disposable") || ascii_equal_folded(name, "esnext")) {
                 program.disposable_library = true;
             }
@@ -58430,12 +58437,15 @@ fn report_generator_global_types(program: Program&) {
     }
 }
 
-// With noLib the input files supply the core global types. These diagnostics
-// are part of the options phase and precede diagnostics with a file location.
+// Without a full base library, declarations in the input files can supply
+// missing globals. Report the rest before diagnostics with a file location.
 fn report_missing_global_types(program: Program&) -> bool {
     let names: const u8[:][10] = ["Array", "Boolean", "CallableFunction", "Function", "IArguments",
                                  "NewableFunction", "Number", "Object", "RegExp", "String"];
+    let components: i64[10] = [GLOBAL_ARRAY, 0, 0, GLOBAL_FUNCTION, GLOBAL_ARGUMENTS, 0,
+                               GLOBAL_NUMBER, 0, GLOBAL_REGEXP, GLOBAL_STRING];
     var defined: bool[10] = [false; 10];
+    for i in names.len { defined[i] = (program.library_globals & components[i]) != 0; }
     for &parsed in program.parsed {
         if parsed.is_module && !parsed.has_global_augmentation { continue; }
         let source = program.sources[parsed.source.start..parsed.source.end];
@@ -78993,6 +79003,7 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
     program.libraries = if program.no_lib { 0 }
                         else if config.options.has_libraries { config.options.libraries }
                         else { library_for_target(target) | LIB_DOM | LIB_SCRIPT_HOST };
+    if !program.no_lib { program.library_globals = config.options.library_globals; }
     let block_emit = if command.no_emit_on_error >= 0 { command.no_emit_on_error } else { config.options.no_emit_on_error };
     return no_emit, block_emit != 1;
 }
@@ -79246,7 +79257,8 @@ fn main() {
     }
     // The reference reports only the first failing diagnostic phase. Skip
     // publication and checking when there is no output left to generate.
-    let missing_globals = program.no_lib && program.syntax_errors.len == 0 && report_missing_global_types(program);
+    let missing_globals = (program.libraries & (LIB_ES5 | LIB_WORKER)) == 0 &&
+                          program.syntax_errors.len == 0 && report_missing_global_types(program);
     let early_errors = program.syntax_errors.len > 0 || program.option_errors.len > 0 || missing_globals;
     if early_errors {
         if program.syntax_errors.len > 0 && program.reports.len > 0 { write_file_reports(program); }

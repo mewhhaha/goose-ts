@@ -12894,6 +12894,35 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"partial_library_globals_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "lib": libs, **options}, "files": ["main.ts"]}),
+                "main.ts": source + "\n",
+            },
+        )
+        for name, libs, options, source in [
+            ("core", ["es2015.core"], {}, "function f(){ return Array.from(arguments); }"),
+            ("removed_target", ["es2015.core"], {"target": "es5"}, "const x=1;"),
+            ("loose", ["es2015.core"], {"strict": False}, "const x=1;"),
+            ("bind", ["es2015.core"], {"strictBindCallApply": False}, "const x=1;"),
+            ("partial", ["ES2015.Core"], {}, "interface Boolean{} interface Object{}"),
+            ("empty", [], {}, "const x=1;"),
+            ("promise", ["es2015.promise"], {}, "const x=1;"),
+            ("iterable", ["es2015.iterable"], {}, "const x=1;"),
+            ("mixed", ["es2015.core", "es2015.iterable", "es2020.number"], {}, "const x=1;"),
+            ("array", ["es2022.array"], {}, "const x=1;"),
+            ("string", ["es2019.string"], {}, "const x=1;"),
+            ("regexp", ["es2018.regexp"], {}, "const x=1;"),
+            ("well_known", ["es2020.symbol.wellknown"], {}, "const x=1;"),
+            ("decorators", ["esnext.decorators"], {}, "const x=1;"),
+            ("reference", [], {}, '/// <reference lib="es2015.core" />\ninterface Object{}'),
+            ("full_reference", ["es2015.core"], {}, '/// <reference lib="es5" />\nconst x:number="bad";'),
+            ("full", ["es5", "es2015.core"], {}, "const x:number='bad';"),
+            ("worker", ["webworker"], {}, "const x:number='bad';"),
+            ("dom", ["dom"], {}, "const x:number='bad';"),
+        ]
+    },
+    **{
         f"mutable_union_tag_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

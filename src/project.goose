@@ -94,6 +94,7 @@ struct ProjectOptions {
     // Every bit of the library mask can be set, including the sign bit.
     has_libraries: bool = false,
     libraries: i64 = 0,
+    library_globals: i64 = 0,
     disposable_library: i64 = -1,
     atomics_pause: bool = false,
     symbol_weak_keys: bool = false,
@@ -795,6 +796,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
     let no_unchecked_indexed_access = read_config_bool(config, json::member(compiler, "noUncheckedIndexedAccess"), path);
     var has_libraries = false;
     var library_mask: i64 = 0;
+    var library_globals: i64 = 0;
     var disposable_library = -1;
     var atomics_pause = false;
     var symbol_weak_keys = false;
@@ -812,6 +814,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
                         var lower: u8[>..] = [];
                         for byte in name { lower.push(if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }); }
                         selected |= library_option(lower);
+                        library_globals |= component_global_types(lower);
                         if lower[..] == "esnext.disposable" || lower[..] == "esnext" { disposable_library = 1; }
                         if lower[..] == "esnext.sharedmemory" || lower[..] == "esnext" { atomics_pause = true; }
                         if provides_symbol_weak_keys(lower) { symbol_weak_keys = true; }
@@ -867,6 +870,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
             erasable_syntax_only: read_config_bool(config, json::member(compiler, "erasableSyntaxOnly"), path),
             force_modules: force_modules,
             has_libraries: has_libraries, libraries: library_mask, disposable_library: disposable_library, no_lib: no_lib,
+            library_globals: library_globals,
             atomics_pause: atomics_pause,
             symbol_weak_keys: symbol_weak_keys,
             skip_lib_check: read_config_bool(config, json::member(compiler, "skipLibCheck"), path),
@@ -951,6 +955,7 @@ fn merge_config(base: ProjectOptions&, override: ProjectOptions) {
     if override.has_libraries {
         base.has_libraries = true;
         base.libraries = override.libraries;
+        base.library_globals = override.library_globals;
         base.atomics_pause = override.atomics_pause;
         base.symbol_weak_keys = override.symbol_weak_keys;
     }

@@ -104,6 +104,34 @@ fn library_for_target(year: i64) -> i64 {
     return LIB_ES5;
 }
 
+// A component library may declare a core interface without defining its
+// constructor value. Track these types separately from the API feature mask.
+let GLOBAL_ARRAY: i64 = 1;
+let GLOBAL_FUNCTION: i64 = 2;
+let GLOBAL_ARGUMENTS: i64 = 4;
+let GLOBAL_NUMBER: i64 = 8;
+let GLOBAL_REGEXP: i64 = 16;
+let GLOBAL_STRING: i64 = 32;
+
+fn component_global_types(name: const u8[:]) -> i64 {
+    // Include transitive reference libraries, e.g. es2015.symbol.wellknown
+    // from es2021.weakref and es2015.iterable from es2020.string.
+    let iterable = GLOBAL_ARRAY | GLOBAL_ARGUMENTS | GLOBAL_STRING;
+    if contains_sorted_name("es2015.core es2015.symbol.wellknown es2017.sharedmemory es2021.weakref esnext.date esnext.intl esnext.modulesource esnext.temporal", name) {
+        return GLOBAL_ARRAY | GLOBAL_FUNCTION | GLOBAL_REGEXP | GLOBAL_STRING;
+    }
+    if contains_sorted_name("es2015.generator es2015.iterable es2018.asyncgenerator es2018.asynciterable es2019.object es2025.float16 es2025.iterator es2026.iterator es2026.math esnext.disposable esnext.iterator", name) {
+        return iterable;
+    }
+    if name == "es2020.string" || name == "es2020.symbol.wellknown" { return iterable | GLOBAL_REGEXP; }
+    if contains_sorted_name("es2016.array.include es2019.array es2022.array es2023.array", name) { return GLOBAL_ARRAY; }
+    if contains_sorted_name("es2017.string es2019.string es2021.string es2022.string es2024.string", name) { return GLOBAL_STRING; }
+    if contains_sorted_name("es2018.regexp es2022.regexp es2024.regexp", name) { return GLOBAL_REGEXP; }
+    if name == "es2020.number" { return GLOBAL_NUMBER; }
+    if name == "esnext.decorators" { return GLOBAL_FUNCTION; }
+    return 0;
+}
+
 fn library_option(name: const u8[:]) -> i64 {
     if name == "dom" { return LIB_DOM | LIB_ES2015; }
     if name == "webworker" { return LIB_WORKER; }
