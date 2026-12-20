@@ -29098,8 +29098,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                             nullable = check_nullable_object_assignment(checker, source, path, owner, context, argument.left,
                                 offset, parameter.optional || parameter.default_value >= 0, true);
                         }
+                        let input_kind = expressions[ungroup(expressions, argument.left)].kind;
                         if !nullable && !signature_error && !rejected_argument && generic_count == 0 &&
-                           expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Leaf {
+                           (input_kind == ExpressionKind.Leaf || input_kind == ExpressionKind.Call) {
                             check_record_assignment(checker, source, path, owner, -1, argument.left, offset,
                                                     context.start, context.end, true);
                         }

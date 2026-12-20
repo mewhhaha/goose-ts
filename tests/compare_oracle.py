@@ -10658,6 +10658,28 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"annotated_record_result_{kind}_{result}_{site}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
+                "main.ts": declaration.replace("RESULT", shape) + "\n" + use,
+            },
+        )
+        for kind, declaration in [
+            ("function", "function get(a:string):RESULT{throw 0;}"),
+            ("arrow", "const get=(a:string):RESULT=>{throw 0;};"),
+        ]
+        for result, shape in [
+            ("incompatible", "{x:number,y:string}"), ("missing", "{x:string}"),
+            ("extra", "{x:string,y:number,z:string}"),
+        ]
+        for site, use in [
+            ("initial", 'let z:{x:string;y:number}=get("");'),
+            ("write", 'let z:{x:string;y:number};z=get("");'),
+            ("return", 'function wrap():{x:string;y:number}{return get("");}'),
+            ("argument", 'declare function take(p:{x:string;y:number}):void;take(get(""));'),
+        ]
+    },
+    **{
         f"optional_callback_assignment_{kind}_{input_name}_{mode}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":' + strict + '},"files":["main.ts"]}',

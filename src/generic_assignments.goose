@@ -2373,6 +2373,32 @@ fn check_mapped_tag_keys(checker: Checker&, source: const u8[:], path: const u8[
     return true;
 }
 
+// A direct call exposes its annotated return type, not a fresh object
+// literal. Overloads and generic functions need a resolved call signature.
+fn annotated_call_record(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&) -> AssignmentRecord {
+    if owner < 0 || call.construct || call.optional || call.type_arguments > 0 { return AssignmentRecord {}; }
+    let expressions = checker.expressions;
+    let origin = module_value_reference(checker, source, expressions, owner, call.left);
+    if origin < 0 { return AssignmentRecord {}; }
+    let binding .= checker.declarations[origin];
+    var first = binding.type_start;
+    var last = binding.type_end;
+    if binding.function_declaration {
+        if binding.async_function || binding.generator || binding.generic_count != 0 ||
+           checker.values[origin].first_overload >= 0 { return AssignmentRecord {}; }
+    } else {
+        if !spells(source, binding.keyword, "const") || binding.binding_leaf || binding.initializer < 0 ||
+           first < last { return AssignmentRecord {}; }
+        let arrow .= expressions[ungroup(expressions, binding.initializer)];
+        if arrow.kind != ExpressionKind.Arrow || arrow.async_function || arrow.generator ||
+           arrow.generic_start < arrow.generic_end { return AssignmentRecord {}; }
+        first = arrow.type_start;
+        last = arrow.type_end;
+    }
+    if first >= last || checker.type_members[first].kind != TypeSyntaxKind.Object { return AssignmentRecord {}; }
+    return annotated_record(checker, source, origin, first, last);
+}
+
 fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                            target: i64, value: i64, offset: i64, first: i64 = 0, last: i64 = 0, argument: bool = false) -> bool {
     if target >= 0 {
@@ -2457,6 +2483,10 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
             index = item.right;
         }
         return check_missing_record_fields(checker, source, path, supplied, wanted, offset, union, argument);
+    } else if expression.kind == ExpressionKind.Call {
+        if wanted.parameters.start < wanted.parameters.end { return false; }
+        supplied = annotated_call_record(checker, source, owner, expression);
+        if supplied.site < 0 { return false; }
     } else {
         if argument {
             if wanted.parameters.start < wanted.parameters.end { return false; }
@@ -13084,7 +13114,7 @@ fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: cons
             return check_tuple_literal(checker, source, path, Span { start: first, end: last }, expression.left, offset);
         }
         if (expression.kind == ExpressionKind.Leaf || expression.kind == ExpressionKind.Property ||
-           expression.kind == ExpressionKind.Object) &&
+           expression.kind == ExpressionKind.Object || expression.kind == ExpressionKind.Call) &&
            check_record_assignment(checker, source, path, owner, -1, value, offset, first, last) { return true; }
     }
     if actual == TYPE_UNKNOWN && check_nullable_object_assignment(checker, source, path, owner,
