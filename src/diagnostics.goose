@@ -856,7 +856,8 @@ fn report_missing_property(message: Diagnostics&, path: const u8[:], position: D
 }
 
 fn report_instance_access_to_static(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                                    name: const u8[:], type_name: const u8[:], class_name: const u8[:]) {
+                                    name: const u8[:], type_name: const u8[:], class_name: const u8[:],
+                                    index: const u8[:] = "") {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2576: Property '");
     message.text.append(name);
@@ -864,8 +865,14 @@ fn report_instance_access_to_static(message: Diagnostics&, path: const u8[:], po
     message.text.append(type_name);
     message.text.append("'. Did you mean to access the static member '");
     message.text.append(class_name);
-    message.text.push('.');
-    message.text.append(name);
+    if index.len > 0 {
+        message.text.push('[');
+        message.text.append(index);
+        message.text.push(']');
+    } else {
+        message.text.push('.');
+        message.text.append(name);
+    }
     message.text.append("' instead?\n");
 }
 

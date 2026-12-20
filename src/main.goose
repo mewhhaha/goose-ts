@@ -6235,9 +6235,69 @@ fn index_parameter_binding(checker: Checker&, source: const u8[:], name: const u
     return find_type_parameter(checker.type_members, source, name, checker.generic_start, checker.generic_end);
 }
 
+// Use the decoded key for lookup, but preserve the written index in the
+// suggestion. A matching instance member or index signature takes precedence.
+fn check_indexed_static_member(checker: Checker&, source: const u8[:], path: const u8[:],
+                               expressions: const Expression[:], owner: i64, access: i64, types: u8) -> bool {
+    let element .= expressions[access];
+    let root = ungroup(expressions, element.left);
+    let receiver = class_property_receiver(checker, source, expressions, owner, root);
+    let origin = receiver.origin;
+    if origin < 0 || receiver.static { return false; }
+    let key, _, _ = const_literal_source(checker, source, expressions, owner, element.right);
+    let literal .= expressions[key];
+    var decoded: u8[>..] = [];
+    if literal.kind == ExpressionKind.Template && literal.left < 0 && literal.right < 0 {
+        let token = presence_key(literal);
+        if !append_escaped_export_name(object_member_name(source, token), decoded, true) { return false; }
+    } else if !diagnostic_literal_key(source, expressions, key, types, decoded) { return false; }
+    let name = decoded[..];
+    if name.len == 0 || name[0] == '#' || object_prototype_property(name) { return false; }
+    collect_class_members(checker, origin);
+    if !checker.class_members_complete { return false; }
+    var found = false;
+    for member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+        if member.name != name && !escaped_member_match(member.name, name) { continue; }
+        if !member.static_member { return false; }
+        found = true;
+    }
+    if !found { return false; }
+    if checker.has_class_indexes {
+        let _, covered = class_index_type(checker, source, origin, false, types, name);
+        if covered { return false; }
+    }
+    let label = class_display_name(checker, origin);
+    if label.len == 0 { return false; }
+    var display: u8[>..] = [];
+    display.append(label);
+    let args = receiver.arguments;
+    if checker.all_declarations[origin].generic_count != args.end - args.start { return false; }
+    for i in args.start..args.end {
+        let part .= checker.type_members[i];
+        if part.kind != TypeSyntaxKind.Name || part.end != i + 1 || part.keyof { return false; }
+        display.append(if i == args.start { "<" } else { ", " });
+        append_token(source, part.token, display);
+    }
+    if args.start < args.end { display.push('>'); }
+    let first = expression_start(expressions, element.right);
+    var token = scan(source, first);
+    var end = first;
+    while token.kind != TokenKind.End && !spells(source, token, "]") {
+        if token.end <= end || spells(source, token, "[") { return false; }
+        end = token.end;
+        token = scan(source, end);
+    }
+    if end == first || token.kind == TokenKind.End { return false; }
+    seek_diagnostic(checker, source, expression_start(expressions, access));
+    report_instance_access_to_static(checker.diagnostics, path, checker.position, name, display, display, source[first..end]);
+    checker.failed = true;
+    return true;
+}
+
 fn check_named_literal_index(checker: Checker&, source: const u8[:], path: const u8[:],
                              expressions: const Expression[:], owner: i64, access: i64, types: u8) {
     let element .= expressions[access];
+    if checker.has_class_binding && check_indexed_static_member(checker, source, path, expressions, owner, access, types) { return; }
     let input .= expressions[ungroup(expressions, element.right)];
     if input.kind != ExpressionKind.Leaf && input.kind != ExpressionKind.Unary { return; }
     let base = ungroup(expressions, element.left);

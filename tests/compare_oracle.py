@@ -22164,6 +22164,38 @@ custom.map(value => value);
                 'type ViaAlias = StringBox["absent"];\n',
         },
     ),
+    **{
+        f"indexed_static_member_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strict": True, "noImplicitAny": implicit,
+                }, "files": ["index.ts"]}),
+                "index.ts": source + "\n",
+            },
+        )
+        for name, implicit, source in (
+            ("quoted", True, r'class A { static "\""(){} } const a = new A(); a["\""];'),
+            ("single", True, "class A { static y = 1 } const a = new A(); a['y'];"),
+            ("escaped", True, r'class A { static x = 1 } const a = new A(); a["\x78"];'),
+            ("number", True, "class A { static 1 = 1 } new A()[1];"),
+            ("private", True, 'class A { private static x = 1 } new A()["x"];'),
+            ("method", True, 'class A { static m(){} } const a = new A(); a["m"]();'),
+            ("inherit", True, 'class A { static x = 1 } class B extends A {} new B()["x"];'),
+            ("typed", True, 'class A { static x = 1 } declare let a: A; a["x"];'),
+            ("grouped", True, 'class A { static x = 1 } const a = new A(); (a)[ "x" ];'),
+            ("optional", True, 'class A { static x = 1 } const a = new A(); a?.["x"];'),
+            ("write", True, 'class A { static x = 1 } const a = new A(); a["x"] = 2;'),
+            ("instance", True, 'class A { static x = 1; x = 2 } new A()["x"];'),
+            ("index", True, 'class A { static x = 1; [s: string]: unknown } new A()["x"];'),
+            ("number_index", True, 'class A { static x = 1; [n: number]: string } new A()["x"];'),
+            ("merged", True, 'class A { static x = 1 } interface A { x: number } new A()["x"];'),
+            ("constructor", True, 'class A { static x = 1 } A["x"];'),
+            ("implicit", False, 'class A { static x = 1 } const a = new A(); a["x"];'),
+            ("dot", False, 'class A { static x = 1 } const a = new A(); a.x;'),
+        )
+    },
     "class_static_property_access": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
