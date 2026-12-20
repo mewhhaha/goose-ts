@@ -10658,6 +10658,41 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"nullish_discriminant_shared_{kind}_{key}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": (
+                    "type A={err:undefined;ok:true};type B={" + field + ";bad:true};type R=A|B;\n"
+                    "declare const r:R;if(r.err!==undefined){r." + key + ";}\n"
+                ),
+            },
+        )
+        for kind, field in [("optional", "err?:never"), ("same", "err:undefined"), ("unknown", "err:unknown")]
+        for key in ("ok", "bad", "other")
+    },
+    **{
+        f"nullish_discriminant_{name}_{tag}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": (
+                    "type A={err:" + tag + ";ok:true};type B={err:" + other + ";bad:true};type R=A|B;\n"
+                    + body.replace("TAG", tag) + "\n"
+                ),
+            },
+        )
+        for tag in ("null", "undefined")
+        for name, other, body in [
+            ("template", "`${string} failed`", "const r:R={} as R;if(r.err===TAG){r.ok;}"),
+            ("opposite", "`${number}`", "declare const r:R;if(r.err===TAG){r.bad;}"),
+            ("else", "number", "function f(r:R){if(r.err===TAG){r.ok;}else{r.bad;}}"),
+            ("reverse", "string", "function f(r:R){if(TAG===r.err){r.bad;}}"),
+            ("typo", "string", "declare const r:R;if(r.err!==TAG){r.other;}"),
+            ("literal", '"wrong"', "function f(r:R){if(r.err===TAG){r.other;}}"),
+            ("overlap", "string|undefined", "declare const r:R;if(r.err===TAG){r.ok;}"),
+            ("unknown", "unknown", "declare const r:R;if(r.err===TAG){r.ok;}"),
+        ]
+    },
+    **{
         f"generic_constructor_value_{name}_{strict}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict},

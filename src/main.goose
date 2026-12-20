@@ -7672,6 +7672,15 @@ fn matches_discriminant(checker: Checker&, source: const u8[:], tags: Span, filt
     return if filter.literal.kind == TokenKind.End { all } else { overlap };
 }
 
+fn nullish_discriminant(checker: Checker&, source: const u8[:], filter: const DiscriminantFilter&) -> u8 {
+    if !checker.strict_null_checks || filter.literal.kind == TokenKind.End || filter.property_presence ||
+       filter.previous_exclusion >= 0 || filter.previous_alternative >= 0 ||
+       filter.alternative.kind != TokenKind.End { return TYPE_UNKNOWN; }
+    if spells(source, filter.literal, "undefined") { return TYPE_UNDEFINED; }
+    if spells(source, filter.literal, "null") { return TYPE_NULL; }
+    return TYPE_UNKNOWN;
+}
+
 recursive fn filtered_object_property(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                         annotation: Span, filters_start: i64, property: const u8[:],
                                         depth: i64) -> FilteredProperty {
@@ -7718,11 +7727,34 @@ recursive fn filtered_object_property(checker: Checker&, source: const u8[:], de
                 if syntax.kind == TypeSyntaxKind.Object && !filter.exclude { return FilteredProperty {}; }
                 return uncertain;
             }
-            if checker.type_members[tag_start - 1].optional {
+            let nullish = nullish_discriminant(checker, source, filter);
+            if nullish == TYPE_UNKNOWN && checker.type_members[tag_start - 1].optional {
                 if !filter.exclude && filter.literal.kind == TokenKind.End { return FilteredProperty {}; }
                 if filter.exclude { continue; }
             }
             let tags = contextual_type_span(checker, source, tag_start, tag_end);
+            if nullish != TYPE_UNKNOWN {
+                var possible = if checker.type_members[tag_start - 1].optional { TYPE_UNDEFINED } else { TYPE_UNKNOWN };
+                var at = tags.start;
+                while at < tags.end {
+                    let part .= checker.type_members[at];
+                    if part.end <= at || part.end > tags.end || part.base_end != part.end ||
+                       part.intersection || part.keyof { return uncertain; }
+                    if part.kind == TypeSyntaxKind.Template { possible |= TYPE_STRING; }
+                    else if part.kind == TypeSyntaxKind.Name {
+                        let kind = annotation_member_type(source, part.token);
+                        if spells(source, part.token, "any") || spells(source, part.token, "unknown") {
+                            possible |= TYPE_ALL;
+                        } else if kind == TYPE_UNKNOWN || kind == TYPE_VOID { return uncertain; }
+                        else { possible |= kind & ~TYPE_NEVER; }
+                    } else { return uncertain; }
+                    at = part.end;
+                }
+                if (if filter.exclude { possible & ~nullish } else { possible & nullish }) == 0 {
+                    return FilteredProperty {};
+                }
+                continue;
+            }
             if !discriminant_literals(checker, source, tags) { return uncertain; }
             if !matches_discriminant(checker, source, tags, filter) { return FilteredProperty {}; }
         }
@@ -8744,6 +8776,15 @@ fn check_named_object_property(checker: Checker&, source: const u8[:], path: con
                 checker.discriminant_filters.pop();
                 if selected.variant.start < selected.variant.end {
                     check_composite_object_property(checker, source, path, declarations, selected.variant, token, false);
+                    return;
+                }
+                let filter .= checker.flow_discriminants[discriminant];
+                if nullish_discriminant(checker, source, filter) != TYPE_UNKNOWN &&
+                   filter.previous_conjunction < 0 && checker.type_members[resolved.end].end == span.end {
+                    // A shared tag (including two undefined-only tags) cannot
+                    // distinguish either alternative. Keep the union's name.
+                    check_composite_object_property(checker, source, path, declarations,
+                                                    Span { start: start, end: end }, token, false);
                     return;
                 }
             }
@@ -15352,7 +15393,8 @@ fn discriminant_member_key(expressions: const Expression[:], index: i64) -> Toke
 fn narrow_discriminant(checker: Checker&, source: const u8[:], function: const Declaration&,
                        expressions: const Expression[:], index: i64, compared: i64, exclude: bool, aliased: bool = false) {
     let literal .= expressions[compared];
-    if literal.kind != ExpressionKind.Leaf || !plain_discriminant_literal(source, literal.token) { return; }
+    if literal.kind != ExpressionKind.Leaf || (!plain_discriminant_literal(source, literal.token) &&
+       !(checker.strict_null_checks && undefined_guard(checker, source, function, expressions, compared))) { return; }
     let access .= expressions[index];
     let key = discriminant_member_key(expressions, index);
     if key.kind == TokenKind.End || (access.kind == ExpressionKind.Element && !plain_discriminant_literal(source, key)) { return; }
