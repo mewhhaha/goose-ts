@@ -1,6 +1,6 @@
 // Declaration diagnostics run only after the project has passed semantic
 // checking. They inspect source syntax even when --noEmit is in effect.
-struct IsolatedIssue { offset: i64, code: i64 }
+struct IsolatedIssue { offset: i64, code: i64, key_identifier: i64 = -1 }
 
 fn isolated_function_result(statements: const Statement[:], body: i64) -> i64 {
     if body < 0 { return -1; }
@@ -24,23 +24,44 @@ fn isolated_function_result(statements: const Statement[:], body: i64) -> i64 {
     return result;
 }
 
-recursive fn isolated_inference(expressions: const Expression[:], classes: const Declaration[:],
+fn isolated_literal_key(source: const u8[:], expressions: const Expression[:], index: i64) -> bool {
+    // The emitter can copy literal syntax, but cannot resolve a name even
+    // when the checker has narrowed it to a single literal.
+    let node .= expressions[index];
+    if node.kind == ExpressionKind.Leaf {
+        return node.token.kind == TokenKind.Number || node.token.kind == TokenKind.String;
+    }
+    if node.kind == ExpressionKind.Template { return node.left < 0 && node.right < 0; }
+    if node.kind != ExpressionKind.Unary || (!spells(source, node.token, "-") && !spells(source, node.token, "+")) {
+        return false;
+    }
+    let operand .= expressions[node.left];
+    return operand.kind == ExpressionKind.Leaf && operand.token.kind == TokenKind.Number;
+}
+
+recursive fn isolated_inference(source: const u8[:], expressions: const Expression[:], classes: const Declaration[:],
                                 value: i64, issues: IsolatedIssue[>..]&,
                                 parameter: bool = false, constant: bool = false) {
     let node .= expressions[ungroup(expressions, value)];
     if node.kind == ExpressionKind.Class {
         issues.push(IsolatedIssue { offset: classes[node.alternate].name.start, code: 9022 });
     } else if node.kind == ExpressionKind.ConstAssertion {
-        isolated_inference(expressions, classes, node.left, issues, parameter, true);
+        isolated_inference(source, expressions, classes, node.left, issues, parameter, true);
     } else if node.kind == ExpressionKind.Array && !constant {
         issues.push(IsolatedIssue { offset: node.token.start, code: 9017 });
     } else if node.kind == ExpressionKind.Object || node.kind == ExpressionKind.Array {
         var index = node.left;
         while index >= 0 {
             let member .= expressions[index];
-            if (member.kind == ExpressionKind.ObjectMember || member.kind == ExpressionKind.ArrayElement) &&
-               member.left >= 0 && !member.object_spread {
-                isolated_inference(expressions, classes, member.left, issues, false, constant);
+            if member.kind == ExpressionKind.ObjectMember && member.alternate >= 0 &&
+               !isolated_literal_key(source, expressions, member.alternate) {
+                let key .= expressions[member.alternate];
+                let direct = key.kind == ExpressionKind.Leaf && key.token.kind == TokenKind.Identifier;
+                issues.push(IsolatedIssue { offset: member.token.start, code: 9038,
+                                             key_identifier: if direct { member.alternate } else { -1 } });
+            } else if (member.kind == ExpressionKind.ObjectMember || member.kind == ExpressionKind.ArrayElement) &&
+                      member.left >= 0 && !member.object_spread {
+                isolated_inference(source, expressions, classes, member.left, issues, false, constant);
             }
             index = member.right;
         }
@@ -73,12 +94,12 @@ fn isolated_function_issues(source: const u8[:], statements: const Statement[:],
     if !annotated {
         if body >= 0 { result = isolated_function_result(statements, body); }
         if result == -1 { issues.push(IsolatedIssue { offset: name, code: 9007 }); }
-        else if result >= 0 { isolated_inference(expressions, classes, result, issues); }
+        else if result >= 0 { isolated_inference(source, expressions, classes, result, issues); }
     }
     if arrow < 0 {
         for &parameter in parameters[item.parameter_start..item.parameter_end] {
             if parameter.type_start < parameter.type_end { continue; }
-            if parameter.default_value >= 0 { isolated_inference(expressions, classes, parameter.default_value, issues, true); }
+            if parameter.default_value >= 0 { isolated_inference(source, expressions, classes, parameter.default_value, issues, true); }
             else {
                 let offset = if parameter.rest_start >= 0 { parameter.rest_start } else { parameter.name.start };
                 issues.push(IsolatedIssue { offset: offset, code: 9011 });
@@ -206,11 +227,30 @@ fn isolated_file_issues(program: Program&, parsed: const ParsedFile&, source: co
             let kind = expressions[value].kind;
             if kind == ExpressionKind.Class || kind == ExpressionKind.Array || kind == ExpressionKind.Object ||
                kind == ExpressionKind.ConstAssertion {
-                isolated_inference(expressions, classes, value, issues);
+                isolated_inference(source, expressions, classes, value, issues);
             }
             if kind != ExpressionKind.Arrow { continue; }
             isolated_function_issues(source, statements, expressions, parameters, classes, item, value, issues);
             if spells(source, item.keyword, "const") { insert(functions, name, index); }
+        }
+    }
+    // A direct computed name can pull a private variable into the declaration.
+    // Check each such variable once, independent of the order of its uses.
+    for issue in issues {
+        if issue.key_identifier >= 0 {
+            let key = expressions[issue.key_identifier].token;
+            insert(exports, object_member_name(source, key), issue.key_identifier);
+        }
+    }
+    for &item in declarations {
+        if item.namespace_owner >= 0 || item.class_member || item.executable_statement || item.initializer < 0 ||
+           item.type_start != item.type_end || item.binding_leaf || item.binding_pattern >= 0 { continue; }
+        if !spells(source, item.keyword, "const") && !spells(source, item.keyword, "let") &&
+           !spells(source, item.keyword, "var") { continue; }
+        if parsed.is_module && !item.exported && !contains(exports, object_member_name(source, item.name)) { continue; }
+        let value .= expressions[ungroup(expressions, item.initializer)];
+        if value.kind == ExpressionKind.Binary || value.kind == ExpressionKind.Call {
+            issues.push(IsolatedIssue { offset: item.name.start, code: 9010 });
         }
     }
     if functions.count == 0 { return; }
@@ -264,6 +304,8 @@ fn check_isolated_declarations(program: Program&) {
             append_diagnostic_position(message, path, position);
             if issue.code == 9007 {
                 message.text.append("TS9007: Function must have an explicit return type annotation with --isolatedDeclarations.\n");
+            } else if issue.code == 9010 {
+                message.text.append("TS9010: Variable must have an explicit type annotation with --isolatedDeclarations.\n");
             } else if issue.code == 9011 {
                 message.text.append("TS9011: Parameter must have an explicit type annotation with --isolatedDeclarations.\n");
             } else if issue.code == 9013 {
@@ -276,6 +318,8 @@ fn check_isolated_declarations(program: Program&) {
                 message.text.append("TS9021: Extends clause can't contain an expression with --isolatedDeclarations.\n");
             } else if issue.code == 9022 {
                 message.text.append("TS9022: Inference from class expressions is not supported with --isolatedDeclarations.\n");
+            } else if issue.code == 9038 {
+                message.text.append("TS9038: Computed property names on class or object literals cannot be inferred with --isolatedDeclarations.\n");
             } else {
                 message.text.append("TS9023: Assigning properties to functions without declaring them is not supported with --isolatedDeclarations. Add an explicit declaration for the properties assigned to this function.\n");
             }

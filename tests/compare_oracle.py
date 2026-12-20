@@ -10658,6 +10658,37 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"isolated_key_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"esnext","strict":true,"declaration":true,'
+                                 '"isolatedDeclarations":true},"files":["main.ts"]}',
+                "main.ts": "declare function fn():number;const a=fn();\n" + code + "\n",
+            },
+        )
+        for name, code in [
+            ("numeric", "export const x={[1]:1,[-2]:2,[+3]:3};"),
+            ("string", 'export const x={["s"]:1,[`key`]:2};'),
+            ("grouped", "export const x={[(1)]:1};"),
+            ("expression", "export const x={[1+1]:1};"),
+            ("literal_type", "const k:1=1;export const x={[k]:1};"),
+            ("unique", "const k:unique symbol=Symbol();export let x={[k]:1};"),
+            ("symbol", "let k=Symbol();export let x={[k]:1};"),
+            ("qualified", "export let x={[Symbol.iterator]:1};"),
+            ("inferred", "export const x={[a]:1};"),
+            ("private", "export {};const x={[a]:1};"),
+            ("annotated", "export const x:{[key:number]:number}={[a]:1};"),
+            ("repeated", "export let x={[a]:1};export let y={[a]:2};"),
+            ("grouped_name", "export const x={[(a)]:1};"),
+            ("nested", "export const x={inner:{[a]:1}};"),
+            ("array", "export const x=[{[a]:1}] as const;"),
+            ("return", "export function f(){return {[a]:1};}"),
+            ("parameter", "export function f(p={[a]:1}):void{}"),
+            ("value", "export const x={[a]:fn()};"),
+            ("constant", "const k=1+1;export const x={[k]:1};"),
+            ("declared", "export const k=fn();export const x={[k]:1};"),
+        ]
+    },
+    **{
         f"isolated_enum_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"esnext","strict":true,"declaration":true,'
