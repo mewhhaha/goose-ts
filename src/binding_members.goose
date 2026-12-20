@@ -594,6 +594,31 @@ fn binding_key_is_any(checker: Checker&, source: const u8[:], owner: i64, input:
            !object_prototype_property(name) && !contains_sorted_name(primitive_members(receiver), name);
 }
 
+fn check_symbol_binding(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                        annotation: Span, key: i64) -> bool {
+    let input = ungroup(checker.expressions, key);
+    let symbol = symbol_source(checker, source, owner, input);
+    if symbol == SymbolSource.None { return false; }
+    let view = resolve_declared_type(checker, DeclaredType {
+        file: checker.file_id, syntax: annotation, owner: checker.declaration_base + owner,
+    });
+    if view.file < 0 || view.syntax.start >= view.syntax.end { return false; }
+    if view.nominal {
+        if !checker.all_declarations[view.owner].interface_type { return false; }
+    } else {
+        let head .= declared_type_members(checker, view.file)[view.syntax.start];
+        if head.kind != TypeSyntaxKind.Object || head.base_end != view.syntax.end { return false; }
+    }
+    // Neither a number nor a string index accepts a symbol. Look up the
+    // specific symbol property and inherited symbol indexes first.
+    let name = object_member_name(source, checker.expressions[input].token);
+    if contextual_symbol_member(checker, view, symbol, name).file < 0 {
+        invalid_index_key(checker, source, path, expression_start(checker.expressions, key),
+                          if unique_symbol_source(symbol) { "unique symbol" } else { "symbol" });
+    }
+    return true;
+}
+
 fn check_computed_binding(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           item: const Expression&, annotation: Span, value: i64, frozen: bool = false,
                           catch_receiver: const u8[:] = "") {
@@ -610,6 +635,7 @@ fn check_computed_binding(checker: Checker&, source: const u8[:], path: const u8
     if types == TYPE_UNKNOWN {
         let fields = checker.type_members;
         if annotation.start < annotation.end {
+            if check_symbol_binding(checker, source, path, owner, annotation, item.alternate) { return; }
             if fields[annotation.start].kind != TypeSyntaxKind.Object || fields[annotation.start].end != annotation.end ||
                select_object_index(checker, source, checker.declarations, fields, TYPE_STRING, false, "",
                                    annotation.start + 1, annotation.end) >= 0 { return; }

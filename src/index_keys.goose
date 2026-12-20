@@ -427,6 +427,9 @@ fn check_binding_key(checker: Checker&, source: const u8[:], path: const u8[:], 
         if first + 1 == last && (spells(source, checker.type_members[first].token, "symbol") ||
            spells(source, checker.type_members[first].token, "any")) {
             let token = checker.type_members[first].token;
+            // Typed records check symbol keys against their members in check_computed_binding.
+            if !circular && annotated && checker.type_members[annotation.start].kind == TypeSyntaxKind.Object &&
+               checker.type_members[annotation.start].base_end == annotation.end && spells(source, token, "symbol") { return; }
             invalid_index_key(checker, source, path, key.token.start,
                               if checker.type_members[first].unique_symbol { "unique symbol" } else { source[token.start..token.end] });
         }

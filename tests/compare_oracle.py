@@ -10658,6 +10658,36 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"symbol_binding_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": (
+                    "const id=Symbol();let other=Symbol();declare const key:unique symbol;declare let sym:symbol;\n"
+                    "interface I{[n:number]:string}\n"
+                    + (f"function f({{[{key}]:value}}:{target}){{}}" if parameter else
+                       f"declare const obj:{target};\nconst {{[{key}]:value}}=obj;") + "\n"
+                ),
+            },
+        )
+        for name, key, target, parameter in [
+            ("unique", "id", "{[i:number]:number}", False),
+            ("widened", "other", "{[i:string]:number}", False),
+            ("well_known", "Symbol.iterator", "{[i:string]:string}", False),
+            ("fresh", "Symbol()", "{[i:number]:string}", False),
+            ("registered", 'Symbol.for("key")', "{[i:string]:number}", False),
+            ("interface", "key", "I", False),
+            ("record", "sym", "{a:string}", False),
+            ("missing", "id", "{[key]:string}", False),
+            ("own", "id", "{[id]:string}", False),
+            ("declared", "key", "{[key]:string}", False),
+            ("indexed", "other", "{[i:symbol]:number}", False),
+            ("any", "id", "any", False),
+            ("parameter", "id", "{[i:number]:number}", True),
+            ("parameter_unique", "key", "{[i:symbol]:string}", True),
+            ("parameter_wide", "sym", "{[i:symbol]:number}", True),
+        ]
+    },
+    **{
         f"sequence_index_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
