@@ -614,8 +614,10 @@ fn report_union_assignment(checker: Checker&, source: const u8[:], path: const u
     while index < union.end {
         let part .= checker.type_members[index];
         if index > union.start { outer.text.append(if part.intersection { " & " } else { " | " }); }
-        if part.kind == TypeSyntaxKind.Name && part.end == index + 1 { append_token(source, part.token, outer.text); }
-        else if part.kind == TypeSyntaxKind.Object && part.end == part.base_end {
+        // An element alias in U[] shares its syntax node with the array.
+        if part.kind == TypeSyntaxKind.Name && (part.end == index + 1 || signature_atom(checker, union)) {
+            append_token(source, part.token, outer.text);
+        } else if part.kind == TypeSyntaxKind.Object && part.end == part.base_end {
             let fields = Span { start: index + 1, end: part.end };
             if !append_jsx_object_annotation(checker, source, checker.declarations, fields, outer, 8) { return false; }
         } else { return false; }

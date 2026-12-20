@@ -20534,6 +20534,35 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"tagged_array_fields_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": strict}, "files": ["index.ts"]}),
+                "index.ts": 'interface A { type: "A"; param: string } interface B { type: "B"; param: string }\n'
+                            'type U = A | B; interface W { values: U[] }\n' + source + '\n',
+            },
+        )
+        for name, strict, source in (
+            ("nested", False, 'const f: W[] = []; f.push({values: [{type: "A"}]});'),
+            ("property", True, 'const w: W = {values: [{type: "B"}]};'),
+            ("direct", True, 'const f: U[] = [{type: "A"}];'),
+            ("alias", True, 'type V = U; const f: V[] = [{type: "A"}];'),
+            ("alias_empty", False, 'type V = U; const f: V[] = [{}];'),
+            ("argument", True, 'declare function f(input: U[]): void; f([{type: "B"}]);'),
+            ("generic", True, 'const f: Array<U> = [{type: "A"}];'),
+            ("readonly", True, 'const f: readonly U[] = [{type: "B"}];'),
+            ("empty", False, 'const f: U[] = [{}];'),
+            ("both", True, 'const f: U[] = [{type: "A"}, {type: "B"}];'),
+            ("second", True, 'const f: U[] = [{type: "A", param: "x"}, {type: "B"}];'),
+            ("complete", True, 'const f: W[] = [{values: [{type: "A", param: "x"}]}];'),
+            ("asserted", True, 'const f = [{type: "A"}] as U[];'),
+            ("extra", True, 'const f: U[] = [{type: "A", typo: 1}];'),
+            ("wrong", True, 'const f: U[] = [{type: "A", param: 1}];'),
+            ("bad_tag", True, 'const f: U[] = [{type: "C"}];'),
+        )
+    },
+    **{
         f"record_array_union_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

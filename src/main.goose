@@ -2504,7 +2504,7 @@ inline fn contextual_type_span(checker: Checker&, source: const u8[:], start: i6
     return resolve_contextual_aliases(checker, source, annotation);
 }
 
-fn resolve_contextual_aliases(checker: Checker&, source: const u8[:], annotation: Span) -> Span {
+fn resolve_contextual_aliases(checker: Checker&, source: const u8[:], annotation: Span, keep_union_name: bool = false) -> Span {
     let members = checker.type_members;
     var span = annotation;
     var followed_alias = false;
@@ -2536,11 +2536,14 @@ fn resolve_contextual_aliases(checker: Checker&, source: const u8[:], annotation
         }
         if contains(checker.imports, name) { break; }
         if declared_type_parameter(checker, source, name) { return span; }
+        // For diagnostics, keep the alias that defines the union, even if
+        // the element annotation names another alias pointing to it.
+        if keep_union_name && target.start < target.end && members[target.start].end < target.end { return span; }
         followed_alias = true;
         span = target;
         aliases_left -= 1;
     }
-    if checker.contextual_alias_spans.len > 0 {
+    if !keep_union_name && checker.contextual_alias_spans.len > 0 {
         checker.contextual_alias_spans[annotation.start] = if followed_alias { span } else { Span { start: span.start, end: -1 } };
     }
     return span;
@@ -35985,8 +35988,23 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                                             object_annotation, property_context, context, site, actual, expected) {
                     incompatible = true;
                 } else if nested_literal {
-                    if check_nested_literal_element(checker, source, path, item, property_context, expected,
-                                                    item_offset, element.start < element.end) { incompatible = true; }
+                    var mismatch = false;
+                    if expected == TYPE_UNKNOWN && item.kind == ExpressionKind.Object && signature_atom(checker, property_context) &&
+                       !contextual_types.overload_context && !contextual_types.local_overload {
+                        let span = contextual_type_span(checker, source, property_context.start, property_context.end);
+                        if span.start < span.end && checker.type_members[span.start].end < span.end &&
+                           !checker.type_members[checker.type_members[span.start].end].intersection {
+                            // Select the branch from this element's discriminant.
+                            // Its assignment site must not leak into the next element.
+                            let outer = checker.union_site;
+                            let named_union = resolve_contextual_aliases(checker, source, property_context, true);
+                            mismatch = check_record_assignment(checker, source, path, owner, -1, item_index,
+                                                               item_offset, named_union.start, named_union.end);
+                            checker.union_site = outer;
+                        }
+                    }
+                    if mismatch || check_nested_literal_element(checker, source, path, item, property_context, expected,
+                                                                item_offset, element.start < element.end) { incompatible = true; }
                 } else if unknown_element && expected != TYPE_UNKNOWN {
                     incompatible = true;
                     seek_diagnostic(checker, source, item_offset);
