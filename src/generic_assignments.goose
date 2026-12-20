@@ -92,6 +92,7 @@ struct AssignmentRecord {
     empty_literal: bool = false,
     object_keyword: bool = false,
     contextual_literal: bool = false,
+    compare_inherited: bool = false,
     interface_index: i64 = -1,
 }
 
@@ -775,6 +776,53 @@ fn append_record_container(checker: Checker&, source: const u8[:], container: Re
     }
 }
 
+// Missing properties are listed after the interface's own members, in
+// depth-first base order. Overrides, overloads and diamonds contribute once.
+fn inherited_requirements(checker: Checker&, source: const u8[:], owner: i64, shape: Span, fields: i64[>..<]&) -> bool {
+    let nodes = checker.type_members;
+    let first = interface_heritage_end(nodes, shape.start, shape.end);
+    var pending: Span[>..<] = [];
+    var seen: i64[>..<] = [];
+    enqueue_interface_bases(nodes, shape.start, first, pending);
+    if pending.len != first - shape.start { return false; }
+    while pending.len > 0 {
+        let input = pending.pop();
+        let base = local_record_declaration(checker, source, input, owner);
+        if base < 0 || base == owner { return false; }
+        var visited = false;
+        for index in seen { if index == base { visited = true; break; } }
+        if visited { continue; }
+        seen.push(base);
+        let declaration .= checker.declarations[base];
+        if !declaration.interface_type || declaration.generic_count != 0 ||
+           declaration.namespace_owner != checker.declarations[owner].namespace_owner { return false; }
+        let members = declaration_type_shape(nodes, declaration);
+        var at = interface_heritage_end(nodes, members.start, members.end);
+        let prior = pending.len;
+        enqueue_interface_bases(nodes, members.start, at, pending);
+        if pending.len - prior != at - members.start { return false; }
+        while at < members.end {
+            let current = at;
+            let field .= nodes[current];
+            if field.kind != TypeSyntaxKind.ObjectProperty || field.end <= current ||
+               field.token.kind != TokenKind.Identifier { return false; }
+            at = field.end;
+            let name = object_member_name(source, field.token);
+            if object_prototype_property(name) { continue; }
+            let start, end = own_property_annotation(checker, source, name, first, shape.end);
+            if start < end { continue; }
+            var repeated = false;
+            for other in fields {
+                if object_member_name(source, nodes[other].token) == name { repeated = true; break; }
+            }
+            if !repeated { fields.push(current); }
+        }
+    }
+    // TS-Rust instead lists the inherited portion in source order.
+    if !checker.typescript { sort(fields) { a, b => nodes[a].token.start < nodes[b].token.start } }
+    return true;
+}
+
 fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: const u8[:],
                                supplied: AssignmentRecord, wanted: AssignmentRecord, offset: i64,
                                union: Span = Span { start: 0, end: 0 }, argument: bool = false,
@@ -803,6 +851,7 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
     var item = if wanted.literal >= 0 { wanted.literal } else { wanted.fields.start };
     var limit = wanted.fields.end;
     var inherited = Span { start: 0, end: 0 };
+    var requirements: i64[>..<] = [];
     // For an empty source every required field is missing. Visit the
     // derived interface first, then the fields it did not redeclare.
     if supplied.empty_literal && wanted.literal < 0 && item < limit && members[item].kind == TypeSyntaxKind.Name {
@@ -810,6 +859,11 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
         inherited.start, inherited.end = object_member_span(checker, source, checker.declarations, item, item + 1);
         if inherited.start >= inherited.end { return false; }
         item += 1;
+    } else if wanted.compare_inherited && supplied.interface_index >= 0 && wanted.interface_index >= 0 &&
+              supplied.parameters.start == supplied.parameters.end && wanted.parameters.start == wanted.parameters.end &&
+              item < limit && members[item].kind == TypeSyntaxKind.Name {
+        if !inherited_requirements(checker, source, wanted.interface_index, wanted.fields, requirements) { return false; }
+        item = interface_heritage_end(members, item, limit);
     }
     var base = false;
     var group = wanted.fields.start;
@@ -876,6 +930,15 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
             }
         }
         if position < missing.len { missing[position] = Span { start: token.start, end: token.end }; }
+        count += 1;
+    }
+    for requirement in requirements {
+        let field .= members[requirement];
+        if field.optional { continue; }
+        let name = object_member_name(source, field.token);
+        let start, end = own_property_annotation(checker, source, name, supplied.fields.start, supplied.fields.end);
+        if start < end { continue; }
+        if count < missing.len { missing[count] = Span { start: field.token.start, end: field.token.end }; }
         count += 1;
     }
     if count == 0 || (signature >= 0 && !paired) { return false; }
@@ -2594,8 +2657,13 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
            check_record_presence(checker, source, path, target, supplied, wanted, offset) { return true; }
         if !argument && supplied.interface_index >= 0 && wanted.interface_index >= 0 &&
            direct_record_assignment(checker, source, owner, from, expression.token.start) {
-            let own = interface_assignment_fields(checker, source, supplied, wanted);
-            if own.fields.start != wanted.fields.start {
+            var own = interface_assignment_fields(checker, source, supplied, wanted);
+            // Only a direct assignment can use the declaration as the
+            // source shape. A predicate may have refined a nested use.
+            if own.fields.start < own.fields.end && checker.type_members[own.fields.start].kind == TypeSyntaxKind.Name {
+                own.compare_inherited = true;
+            }
+            if own.compare_inherited || own.fields.start != wanted.fields.start {
                 return check_missing_record_fields(checker, source, path, supplied, own, offset);
             }
         }

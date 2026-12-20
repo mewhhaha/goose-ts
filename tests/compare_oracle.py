@@ -10658,6 +10658,49 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"inherited_missing_field_guard_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
+                "main.ts": 'interface Base{kind:string}interface T extends Base{kind:"a";x:number;}'
+                           'interface D extends Base{kind:"b";y:number;}interface C{kind:string;}'
+                           'declare function isT(x:Base):x is T;declare function both(x:Base):x is T|D;'
+                           'declare let v:C;declare let w:T;' + body,
+            },
+        )
+        for case, body in [
+            ("assignment", "if(isT(v)){w=v;}"),
+            ("binding", "if(isT(v)){const z:T=v;}"),
+            ("switch", 'if(both(v)){switch(v.kind){case "a":const z:T=v;break;}}'),
+        ]
+    },
+    **{
+        f"inherited_missing_field_{case}_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
+                "main.ts": "interface B{" + base + "}interface D{y:string;}interface F extends B{z:boolean;}"
+                           "interface T extends " + parents + "{" + own + "}" +
+                           ("declare class C implements T{" + members + "}" if kind == "implements" else
+                            "interface C{" + members + "}declare let v:C;declare let w:T;w=v;"),
+            },
+        )
+        for kind in ("implements", "assignment")
+        for case, base, parents, own, members in [
+            ("pair", "a:number;b():void;", "B", "x:string;", "x:string;"),
+            ("method", "a:number;b():void;", "B", "x:string;", "x:string;a:number;"),
+            ("optional", "a?:number;b():void;", "B", "x:string;", "x:string;"),
+            ("provided", "a:number;b():void;", "B", "x:string;", "x:string;a:number;b():void;"),
+            ("empty", "a:number;b():void;", "B", "x:string;", ""),
+            ("multiple", "a:number;b():void;", "B,D", "x:string;", "x:string;"),
+            ("nested", "a:number;b():void;", "F,D", "x:string;", "x:string;"),
+            ("reverse", "a:number;b():void;", "D,B", "x:string;", "x:string;"),
+            ("override", "a:number;b():void;", "F,D", "x:string;b():void;", "x:string;"),
+            ("incompatible", "a:number;b?:boolean;", "B", "", "x:string;b():void;"),
+            ("overload", "b():void;b(a:string):void;", "B", "", "x:string;"),
+            ("inherited_only", "a:number;", "B", "", "x:string;"),
+            ("many", "a:number;b:boolean;c:number;d:string;e:string;f:object;", "B", "x:string;", "x:string;"),
+        ]
+    },
+    **{
         f"jsx_namespace_attribute_{case}_{tag.replace(':', '_')}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "jsx": "preserve", "strict": True}, "files": ["main.tsx"]}),

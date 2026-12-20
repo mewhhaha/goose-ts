@@ -647,6 +647,35 @@ fn check_implemented_interface(checker: Checker&, source: const u8[:], path: con
         checker.failed = true;
         return;
     }
+    if heritage_end > shape.start && !incompatible {
+        var requirements: i64[>..<] = [];
+        if inherited_requirements(checker, source, base, shape, requirements) {
+            collect_class_members(checker, origin);
+            if checker.class_members_complete {
+                for requirement in requirements {
+                    let field .= members[requirement];
+                    let name = object_member_name(source, field.token);
+                    var found = false;
+                    for &member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+                        if member.static_member || member.name != name { continue; }
+                        found = true;
+                        let supplied = member.declaration;
+                        if supplied > origin && supplied <= origin + declaration.class_member_count {
+                            var expected = ambient_primitive_type(source, members, field.base_end, field.end);
+                            if expected != TYPE_UNKNOWN && field.optional && checker.strict_null_checks &&
+                               !checker.exact_optional_property_types { expected |= TYPE_UNDEFINED; }
+                            if check_contract_member(checker, source, path, declaration.name, parent.name, supplied,
+                                                     expected, false, field.optional) { incompatible = true; }
+                        }
+                        break;
+                    }
+                    if found || field.optional { continue; }
+                    if count < missing.len { missing[count] = Span { start: field.token.start, end: field.token.end }; }
+                    count += 1;
+                }
+            }
+        }
+    }
     // A class used as an interface base contributes its instance side,
     // including the original identity of private and protected members.
     var conflict = -1;
