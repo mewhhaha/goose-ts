@@ -12894,6 +12894,33 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"parameter_fallback_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),
+                "main.ts": f"function f<{params}>(t: T, u: U) {{ {body} }}\n",
+            },
+        )
+        for name, params, body, strict in [
+            ("or", "T, U", "var x: {} = t || u;", True),
+            ("nullish", "T, U", "const x: {} = t ?? u;", True),
+            ("reverse", "T, U", "const x: {} = u || t;", True),
+            ("grouped", "T, U", "const x: {} = (t) || (u);", True),
+            ("same", "T, U", "const x: {} = t || t;", True),
+            ("same_nullish", "T, U", "const x: {} = (u) ?? (u);", True),
+            ("same_bound", "T, U extends {}", "const x: {} = u ?? u;", True),
+            ("unknown", "T, U extends unknown", "const x: {} = t || u;", True),
+            ("any", "T, U extends any", "const x: {} = t ?? u;", True),
+            ("subtype", "T extends U, U", "const x: {} = t || u;", True),
+            ("constraint", "T, U extends T", "const x: {} = t || u;", True),
+            ("same_constraint", "T, U extends T", "const x: {} = u ?? u;", True),
+            ("object", "T, U extends {}", "const x: {} = t || u;", True),
+            ("field", "T, U extends { a: string }", "const x: {} = t ?? u;", True),
+            ("guard", "T, U", "if (u != null) { const x: {} = t ?? u; }", True),
+            ("truthy", "T, U", "if (u) { const x: {} = t || u; }", True),
+            ("loose", "T, U", "const x: {} = t || u;", False),
+        ]
+    },
+    **{
         f"enum_destination_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),

@@ -12867,6 +12867,48 @@ fn check_parameter_object_literal(checker: Checker&, source: const u8[:], path: 
     return true;
 }
 
+// The left branch of a fallback is non-nullable. A bare type parameter
+// on the right can still supply null or undefined to the empty object type.
+fn check_parameter_fallback(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            index: i64, offset: i64) -> bool {
+    let node .= checker.expressions[index];
+    if node.kind != ExpressionKind.Binary || (!spells(source, node.token, "||") && !spells(source, node.token, "??")) {
+        return false;
+    }
+    let left = operand_type_parameter(checker, source, owner, node.left);
+    if left < 0 { return false; }
+    // In x ?? x the second read is narrowed to the nullish branch,
+    // but the expression as a whole still has the original type of x.
+    let right = if same_key_reference(source, checker.expressions, node.left, node.right) { left }
+                else { operand_type_parameter(checker, source, owner, node.right) };
+    if right < 0 { return false; }
+    let constraint, _, known = assignment_constraint(checker, source, right, -1);
+    if !known || (constraint.len > 0 && constraint != "unknown") { return false; }
+    let bound, covered, resolved = assignment_constraint(checker, source, left, right);
+    if !resolved || (!covered && bound.len > 0 && bound != "unknown") { return false; }
+    let nodes = checker.type_members;
+    let name = object_member_name(source, nodes[right].token);
+    let end = nodes[right].base_end;
+    let parent = assignment_type_parameter(checker, source, right + 1, end);
+    if parent >= 0 && nodes[parent].base_end != parent + 1 { return false; }
+    if covered {
+        report_assignment_difference(checker, source, path, offset, name, "{}", false);
+    } else {
+        var display = Diagnostics {};
+        display.text.append(name);
+        display.text.append(" | NonNullable<");
+        append_token(source, nodes[left].token, display.text);
+        display.text.push('>');
+        report_assignment_difference(checker, source, path, offset, display.text, "{}", false);
+        append_assignment_detail(checker.diagnostics, name, "{}");
+    }
+    if parent >= 0 {
+        if !covered { checker.diagnostics.text.append("  "); }
+        append_assignment_detail(checker.diagnostics, object_member_name(source, nodes[parent].token), "{}");
+    }
+    return true;
+}
+
 // A concrete value assignable to a constraint need not be assignable to every
 // instantiation of its type parameter. Keep these diagnostics distinct from
 // ordinary primitive assignments and preserve the type parameter's name.
@@ -12882,6 +12924,9 @@ fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: cons
         index_parameter_binding(checker, source, source[node.token.start..node.token.end])
     } else { assignment_type_parameter(checker, source, first, last) };
     let index = if value < 0 { -1 } else { ungroup(checker.expressions, value) };
+    if !argument && !element && index >= 0 && checker.strict_null_checks && last == first + 1 &&
+       node.kind == TypeSyntaxKind.Object && !node.keyof && node.end == last &&
+       check_parameter_fallback(checker, source, path, owner, index, offset) { return true; }
     if (!argument || parameter >= 0) && index >= 0 && checker.expressions[index].kind == ExpressionKind.Leaf &&
        actual == TYPE_UNKNOWN && check_parameter_source(checker, source, path, owner, parameter, first, index, offset,
                                                         last, argument) { return true; }
