@@ -12813,6 +12813,35 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"implicit_base_arity_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
+                "main.ts": f"declare class A{params} {{ {base} }}\n"
+                           f"{derived} extends A{args} {{ {ctor} }}\n{call};\n",
+            },
+        )
+        for name, params, args, base, derived, ctor, call in [
+            ("missing", "<T>", "", "", "declare class B", "", "new B()"),
+            ("extra", "<T>", "<number,string>", "", "class B", "", "new B(0)"),
+            ("partial", "<T,U>", "<string>", "", "class B", "", "new B"),
+            ("nongeneric", "", "<string>", "", "class B", "", "new B()"),
+            ("default", "<T=string>", "", "", "class B", "", "new B()"),
+            ("optional", "<T,U=string>", "<number>", "", "class B", "", "new B()"),
+            ("inherited", "<T>", "", "constructor(x:T);", "class B", "", "new B()"),
+            ("overloaded", "<T>", "", "constructor(); constructor(x:T);", "class B", "", "new B(1)"),
+            ("explicit", "<T>", "", "", "declare class B", "constructor();", "new B()"),
+            ("explicit_arity", "<T>", "", "", "declare class B", "constructor(x:number);", "new B()"),
+            ("abstract", "<T>", "", "", "abstract class B", "", "new B()"),
+            ("generic", "<T>", "", "", "class B<U>", "", "new B<number>()"),
+            ("argument", "<T>", "", "", "class B", "", "new B(missing)"),
+            ("type_argument", "<T>", "", "", "class B", "", "new B<Unknown>()"),
+            ("grouped", "<T>", "", "", "class B", "", "new (B)()"),
+            ("shadow", "<T>", "", "", "class B", "", "function f(B:any){new B();}"),
+            ("chain", "<T>", "<U>", "", "declare class B<U>", "", "class C extends B {} new C()"),
+            ("chain_explicit", "<T>", "", "", "declare class B<U>", "constructor();", "class C extends B {} new C()"),
+        ]
+    },
+    **{
         f"jsx_factory_option_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {

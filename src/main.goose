@@ -26432,8 +26432,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
        effect_abort_controller(checker, source, expressions, owner, callee_index) {
         checker.effect_call_sites.push(EffectCallSite { offset: call.token.start, api: EffectApi.AbortController });
     }
+    let invalid_class = if report && call.construct && checker.has_class_binding {
+        invalid_implicit_constructor(checker, source, owner, callee_index)
+    } else { -1 };
     var abstract_construct = false;
-    if report && call.construct && checker.has_abstract_classes {
+    if report && call.construct && invalid_class < 0 && checker.has_abstract_classes {
         abstract_construct = abstract_class_reference(checker, source, expressions, owner, callee_index);
         if !abstract_construct && owner >= 0 {
             let base, mixin = abstract_mixin_base(checker, source, owner, callee_index);
@@ -26442,9 +26445,17 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 abstract_array_map_constructor(checker, source, expressions, owner, callee_index);
         }
     }
-    if abstract_construct {
-        seek_diagnostic(checker, source, call.token.start);
-        report_abstract_construction(checker.diagnostics, path, checker.position);
+    if invalid_class >= 0 || abstract_construct {
+        if invalid_class >= 0 {
+            var display = Diagnostics {};
+            display.text.append("typeof ");
+            append_token(source, declarations[invalid_class].name, display.text);
+            seek_diagnostic(checker, source, expression_start(expressions, call.left));
+            report_not_constructable(checker.diagnostics, path, checker.position, display.text);
+        } else {
+            seek_diagnostic(checker, source, call.token.start);
+            report_abstract_construction(checker.diagnostics, path, checker.position);
+        }
         checker.failed = true;
         check_expression(checker, source, path, declarations, expressions, owner, call.left, true);
         if call.type_arguments > 0 { check_type_names(checker, source, path, call.type_start, call.type_end); }

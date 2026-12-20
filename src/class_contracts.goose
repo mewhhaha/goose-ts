@@ -1130,6 +1130,47 @@ fn check_overload_modifiers(checker: Checker&, source: const u8[:], path: const 
     }
 }
 
+// An implicit constructor inherits signatures from the instantiated base.
+// If the base arguments have the wrong arity there are no signatures to inherit.
+fn invalid_implicit_base(checker: Checker&, source: const u8[:], local: i64) -> i64 {
+    let expressions = checker.expressions;
+    let derived .= checker.declarations[local];
+    if derived.initializer < 0 || derived.anonymous || derived.namespace_owner >= 0 { return -1; }
+    let base .= expressions[ungroup(expressions, derived.initializer)];
+    if base.kind != ExpressionKind.Leaf { return -1; }
+    let parent = direct_class_base(checker, checker.declaration_base + local, false) - checker.declaration_base;
+    if parent < 0 || parent >= checker.declarations.len || parent == local { return -1; }
+    let class_decl .= checker.declarations[parent];
+    if !class_decl.class_declaration || class_decl.namespace_owner >= 0 { return -1; }
+    var count = 0;
+    var at = base.type_start;
+    while at < base.type_end {
+        let next = checker.type_members[at].argument_end;
+        if next <= at || next > base.type_end { return -1; }
+        count += 1;
+        at = next;
+    }
+    let params = Span { start: class_decl.generic_start, end: class_decl.generic_end };
+    if count <= class_decl.generic_count && count >= required_type_arguments(checker.type_members, params) { return -1; }
+    if merged_class_declaration(checker, source, parent, false) { return -1; }
+    for member in checker.declarations[local + 1..local + 1 + derived.class_member_count] {
+        if is_constructor(source, member) { return -1; }
+    }
+    return parent;
+}
+
+fn invalid_implicit_constructor(checker: Checker&, source: const u8[:], owner: i64, callee: i64) -> i64 {
+    if checker.javascript || owner < 0 || checker.expressions[callee].kind != ExpressionKind.Leaf { return -1; }
+    let origin = class_value_origin(checker, source, checker.expressions, owner, callee);
+    let local = origin - checker.declaration_base;
+    if local < 0 || local >= checker.declarations.len { return -1; }
+    let parent = invalid_implicit_base(checker, source, local);
+    // A base without construct signatures is itself an invalid heritage
+    // expression. Its type arguments cannot invalidate this constructor.
+    if parent < 0 || invalid_implicit_base(checker, source, parent) >= 0 { return -1; }
+    return local;
+}
+
 // Imported and inherited constructors need their own visibility metadata.
 // A direct overload set has one access level only when its signatures agree.
 fn check_direct_constructor_access(checker: Checker&, source: const u8[:], path: const u8[:],
