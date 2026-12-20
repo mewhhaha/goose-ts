@@ -156,6 +156,10 @@ root struct ProjectConfig {
     metadata_key: i64 = -1,
     declaration_key: i64 = -1,
     declaration_map_key: i64 = -1,
+    factory_key: i64 = -1,
+    factory_value: i64 = -1,
+    fragment_key: i64 = -1,
+    fragment_value: i64 = -1,
     root_source: u8[>..] = [],
     loaded: HashTable<const u8[:], i64>&,
     options: ProjectOptions = ProjectOptions {},
@@ -191,9 +195,38 @@ fn append_target_error(message: Diagnostics&, code: i64) {
     message.text.append("'esnext'.\n");
 }
 
+fn valid_factory_name(name: const u8[:]) -> bool {
+    var part = scan(name, 0);
+    while part.kind == TokenKind.Identifier {
+        let next = scan(name, part.end);
+        if next.kind == TokenKind.End { return true; }
+        if !spells(name, next, ".") { return false; }
+        part = scan(name, next.end);
+    }
+    return false;
+}
+
 fn collect_option_errors(config: ProjectConfig&, output: u8[>..]&) {
     let options .= config.options;
     var errors: OptionDiagnostic[>..] = [];
+    let factory = options.jsx_factory;
+    for index in 0..2 {
+        let fragment = index == 1;
+        let span = if fragment { options.jsx_fragment_factory } else { factory };
+        if span.end <= span.start { continue; }
+        let name = if fragment { "jsxFragmentFactory" } else { "jsxFactory" };
+        let key = if fragment { config.fragment_key } else { config.factory_key };
+        if fragment && factory.end <= factory.start {
+            errors.push(OptionDiagnostic { offset: dependency_offset(config.factory_key, key), code: 5052, option: name });
+        }
+        if options.jsx_mode == 2 || options.jsx_mode == 3 {
+            errors.push(OptionDiagnostic { offset: key, code: 5089, option: name });
+        }
+        if !valid_factory_name(config.text[span.start..span.end]) {
+            errors.push(OptionDiagnostic { offset: if fragment { config.fragment_value } else { config.factory_value },
+                                           code: if fragment { 18035 } else { 5067 }, option: name });
+        }
+    }
     if options.no_lib == 1 && options.has_libraries {
         errors.push(OptionDiagnostic { offset: config.library_key, code: 5053, option: "lib" });
     }
@@ -270,6 +303,20 @@ fn collect_option_errors(config: ProjectConfig&, output: u8[>..]&) {
         } else { message.text.append("error "); }
         if issue.code == 6046 || issue.code == 5024 {
             append_target_error(message, issue.code);
+        } else if issue.code == 5067 || issue.code == 18035 {
+            let span = if issue.code == 5067 { options.jsx_factory } else { options.jsx_fragment_factory };
+            message.text.append(if issue.code == 5067 { "TS5067" } else { "TS18035" });
+            message.text.append(": Invalid value for '");
+            message.text.append(issue.option);
+            message.text.append("'. '");
+            message.text.append(config.text[span.start..span.end]);
+            message.text.append("' is not a valid identifier or qualified-name.\n");
+        } else if issue.code == 5089 {
+            message.text.append("TS5089: Option '");
+            message.text.append(issue.option);
+            message.text.append("' cannot be specified when option 'jsx' is '");
+            message.text.append(if options.jsx_mode == 3 { "react-jsxdev" } else { "react-jsx" });
+            message.text.append("'.\n");
         } else if issue.code == 5091 {
             message.text.append("TS5091: Option 'preserveConstEnums' cannot be disabled when '");
             message.text.append(issue.option);
@@ -278,7 +325,8 @@ fn collect_option_errors(config: ProjectConfig&, output: u8[>..]&) {
             message.text.append("TS5052: Option '");
             message.text.append(issue.option);
             message.text.append("' cannot be specified without specifying option '");
-            message.text.append(if issue.option == "emitDecoratorMetadata" { "experimentalDecorators" } else { "strictNullChecks" });
+            message.text.append(if issue.option == "emitDecoratorMetadata" { "experimentalDecorators" }
+                                else if issue.option == "jsxFragmentFactory" { "jsxFactory" } else { "strictNullChecks" });
             message.text.append("'.\n");
         } else if issue.code == 5053 {
             message.text.append("TS5053: Option 'lib' cannot be specified with option 'noLib'.\n");
@@ -714,10 +762,14 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
     let removed_target = valid_target && ascii_equal_folded(target, "es5");
     if config.layers.len == 0 && (parents.start >= 0 || target_error != 0 || removed_target || removed_module.len > 0 ||
                                   removed_resolution.len > 0 || iteration != null || preserve_enums != null ||
-                                  initialization != null || exact_optional != null || metadata != null ||
+                                  initialization != null || exact_optional != null || metadata != null || has_factory || has_fragment ||
                                   declaration != null || declaration_map != null || json::member(compiler, "noLib") != null) {
         config.root_source.append(raw);
         config.compiler_key = option_offset(text, compiler, false);
+        config.factory_key = option_offset(text, json::member(compiler, "jsxFactory"), false);
+        config.factory_value = option_offset(text, json::member(compiler, "jsxFactory"));
+        config.fragment_key = option_offset(text, json::member(compiler, "jsxFragmentFactory"), false);
+        config.fragment_value = option_offset(text, json::member(compiler, "jsxFragmentFactory"));
         config.library_key = dependency_offset(option_offset(text, json::member(compiler, "lib"), false),
                                                 option_offset(text, json::member(compiler, "noLib"), false));
         config.target_value = option_offset(text, target_node);

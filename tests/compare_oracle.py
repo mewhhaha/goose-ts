@@ -12813,6 +12813,36 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"jsx_factory_option_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "es2015", "jsx": mode,
+                    **({"jsxFactory": factory} if factory is not None else {}),
+                    "jsxFragmentFactory": fragment,
+                }, "files": ["main.tsx"]}, ensure_ascii=False),
+                "main.tsx": "declare var h: any;\n" + source,
+            },
+        )
+        for name, mode, factory, fragment, source in [
+            ("invalid", "react", "h", "234", "<><span /></>;"),
+            ("null", "react", "h", "null", "<><span /></>;"),
+            ("undefined", "react", "h", "undefined", "<></>;"),
+            ("this", "react", "h", "this", "<></>;"),
+            ("global", "react", "h", "Object", "<></>;"),
+            ("qualified", "react", "h", " h . Ω ", "<></>;"),
+            ("missing", "react", "h", "UI.Frag", "<></>;"),
+            ("invalid_component", "react", "a-b", "h", "const n: number = true;"),
+            ("invalid_both", "react", "a.", "h..f", "<></>;"),
+            ("unicode", "react", "h", "💡", "<></>;"),
+            ("preserve", "preserve", "h", "h.1", "<></>;"),
+            ("dependency", "react", None, "h", "<></>;"),
+            ("empty", "react", "h", "", "<></>;"),
+            ("runtime", "react-jsx", "h", "h.f", "<></>;"),
+            ("runtime_dev", "react-jsxdev", "h", "234", "<></>;"),
+            ("syntax", "react", "h", "234", "const x = ;"),
+        ]
+    },
+    **{
         f"restricted_parameter_index_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

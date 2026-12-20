@@ -38511,7 +38511,8 @@ fn report_bare_capture(checker: Checker&, source: const u8[:], path: const u8[:]
 }
 
 fn jsx_factory_in_scope(checker: Checker&, source: const u8[:], owner: i64, name: const u8[:]) -> bool {
-    return name == "this" || contains(checker.symbols, name) || contains(checker.imports, name) ||
+    return name == "undefined" || name == "globalThis" || standard_value(checker.libraries, name) ||
+           contains(checker.symbols, name) || contains(checker.imports, name) ||
            global_binding(checker, name).has_value || visible_local(checker, name) >= 0 ||
            arrow_parameter(checker, source, checker.expressions, owner, name) >= 0 ||
            find_parameter(checker, source, checker.declarations[owner], name) >= 0;
@@ -38542,7 +38543,7 @@ fn check_jsx_factory(checker: Checker&, source: const u8[:], path: const u8[:], 
     let type_only = space != null && !declared_namespace_has_value(checker, source, space) &&
                     !contains(checker.symbols, factory);
     let missing = space == null && !jsx_factory_in_scope(checker, source, owner, factory);
-    let missing_fragment = fragment && !contains(checker.namespace_declarations, fragment_name) &&
+    let missing_fragment = fragment && fragment_name != "null" && !contains(checker.namespace_declarations, fragment_name) &&
                            !jsx_factory_in_scope(checker, source, owner, fragment_name);
     let needs_option = fragment && checker.jsx_factory.len > 0 && checker.jsx_fragment_factory.len == 0;
     if !missing && !missing_fragment && !needs_option && !type_only { return; }
@@ -78263,8 +78264,14 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
     if jsx_mode == 0 {
         let factory = config.options.jsx_factory;
         let fragment = config.options.jsx_fragment_factory;
-        if factory.start >= 0 { program.jsx_factory.append(config.text[factory.start..scan(config.text[..factory.end], factory.start).end]); }
-        if fragment.start >= 0 { program.jsx_fragment_factory.append(config.text[fragment.start..scan(config.text[..fragment.end], fragment.start).end]); }
+        if factory.start >= 0 {
+            let token = scan(config.text[..factory.end], factory.start);
+            append_escaped_export_name(config.text[token.start..token.end], program.jsx_factory);
+        }
+        if fragment.start >= 0 {
+            let token = scan(config.text[..fragment.end], fragment.start);
+            append_escaped_export_name(config.text[token.start..token.end], program.jsx_fragment_factory);
+        }
     }
     if jsx_mode == 2 || jsx_mode == 3 {
         let package = config.options.jsx_import_source;
