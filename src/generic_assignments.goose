@@ -9155,12 +9155,167 @@ fn check_keyof_array(checker: Checker&, source: const u8[:], path: const u8[:], 
     return reported;
 }
 
+fn predicate_base(checker: Checker&, source: const u8[:], origin: i64) -> i64 {
+    if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len { return -1; }
+    let declaration .= checker.all_declarations[origin];
+    if declaration.class_declaration { return direct_class_base(checker, origin, false); }
+    if !declaration.interface_type { return -1; }
+    let fields = declaration_type_shape(checker.type_members, declaration);
+    if interface_heritage_end(checker.type_members, fields.start, fields.end) != fields.start + 1 { return -1; }
+    let parent, _ = class_annotation_origin(checker, source, fields.start, fields.start + 1);
+    return parent;
+}
+
+// Require a distinguishing instance property on each side. In particular
+// an empty interface accepts false, and structurally identical alternatives
+// can both survive a successful predicate.
+fn distinct_predicate_field(checker: Checker&, source: const u8[:], origin: i64, other: i64) -> bool {
+    let declaration .= checker.all_declarations[origin];
+    let name = object_member_name(source, checker.all_declarations[other].name);
+    if declaration.class_declaration {
+        for &member in checker.all_declarations[origin + 1..origin + 1 + declaration.class_member_count] {
+            if member.static_member || member.static_block || member.function_declaration ||
+               member.computed_key >= 0 || member.name.kind != TokenKind.Identifier ||
+               scan_spells(source, member.name.end, "?") { continue; }
+            let key = object_member_name(source, member.name);
+            if !object_prototype_property(key) && !type_has_instance_member(checker, source, name, key) { return true; }
+        }
+    } else if declaration.interface_type {
+        let fields = declaration_type_shape(checker.type_members, declaration);
+        var index = fields.start;
+        while index < fields.end {
+            let field .= checker.type_members[index];
+            if field.end <= index { return false; }
+            index = field.end;
+            if field.kind != TypeSyntaxKind.ObjectProperty || field.optional || field.token.kind != TokenKind.Identifier { continue; }
+            let key = object_member_name(source, field.token);
+            if !object_prototype_property(key) && !type_has_instance_member(checker, source, name, key) { return true; }
+        }
+    }
+    return false;
+}
+
+// For isA(v) && v, the false arm is a value, not just a control-flow
+// edge. A surviving derived member retains its more specific name.
+fn check_guard_and_result(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                          context: Span, value: const Expression&, offset: i64) -> bool {
+    if owner < 0 || !spells(source, value.token, "&&") { return false; }
+    let expressions = checker.expressions;
+    let call .= expressions[ungroup(expressions, value.left)];
+    if call.kind != ExpressionKind.Call || call.construct || call.optional || call.spread_arguments ||
+       call.type_arguments != 0 || call.alternate != 1 { return false; }
+    let callee = result_function_target(checker, source, expressions, owner, call.left);
+    if callee < 0 || checker.values[callee].first_overload >= 0 || checker.declarations[callee].generic_count != 0 { return false; }
+    let predicate = get(checker.published_predicates, checker.declaration_base + callee);
+    if predicate == null || predicate.assertion || predicate.parameter != 0 { return false; }
+    let asserted = if predicate.interface_origin >= 0 { predicate.interface_origin as i64 } else { predicate.class_origin as i64 };
+    let limit = checker.declaration_base + checker.declarations.len;
+    if asserted < checker.declaration_base || asserted >= limit || checker.all_declarations[asserted].generic_count != 0 { return false; }
+    let right = ungroup(expressions, value.right);
+    let result .= expressions[right];
+    let property = result.kind == ExpressionKind.Property;
+    let root = if property { result.left } else { right };
+    let subject = module_value_reference(checker, source, expressions, owner, root);
+    if subject < 0 || subject != module_value_reference(checker, source, expressions, owner, expressions[call.right].left) {
+        return false;
+    }
+    let variable .= checker.declarations[subject];
+    let first = variable.type_start;
+    if variable.initializer >= 0 || first + 2 != variable.type_end || subject >= owner ||
+       checker.declarations[owner].function_declaration || checker.arrow_scopes.len > 0 { return false; }
+    // A previous write may have narrowed v to a different intersection.
+    for &prior in checker.declarations[subject + 1..owner] {
+        if !prior.executable_statement { continue; }
+        if prior.body < 0 { return false; }
+        let statement .= checker.statements[prior.body];
+        if statement.kind != StatementKind.Assignment || statement.child < 0 { return false; }
+        let written .= expressions[ungroup(expressions, statement.child)];
+        if written.kind != ExpressionKind.Leaf ||
+           spells(source, written.token, object_member_name(source, variable.name)) { return false; }
+    }
+    let nodes = checker.type_members;
+    var narrowed = -1;
+    var a = -1;
+    var b = -1;
+    for at in first..variable.type_end {
+        let origin, _ = class_annotation_origin(checker, source, at, at + 1);
+        if origin < checker.declaration_base || origin >= limit || checker.all_declarations[origin].generic_count != 0 ||
+           (!checker.all_declarations[origin].interface_type && !checker.all_declarations[origin].class_declaration) { return false; }
+        if at == first { a = origin; } else { b = origin; }
+        var arm = -1;
+        if origin == asserted || predicate_base(checker, source, origin) == asserted { arm = origin; }
+        else if predicate_base(checker, source, asserted) == origin { arm = asserted; }
+        if arm >= 0 {
+            if narrowed >= 0 { return false; }
+            narrowed = arm;
+        }
+    }
+    if narrowed < 0 || a == b || !distinct_predicate_field(checker, source, a, b) ||
+       !distinct_predicate_field(checker, source, b, a) { return false; }
+    var actual = Diagnostics {};
+    var expected = Diagnostics {};
+    if property {
+        if result.optional || !signature_atom(checker, context) { return false; }
+        let wanted = primitive_type(source, nodes[context.start].token);
+        if wanted != TYPE_NUMBER && wanted != TYPE_STRING { return false; }
+        let name = object_member_name(source, result.token);
+        var current = narrowed;
+        var types = TYPE_UNKNOWN;
+        for _ in 24 {
+            if current < checker.declaration_base || current >= limit { break; }
+            let declaration .= checker.all_declarations[current];
+            if declaration.class_declaration {
+                collect_class_members(checker, current);
+                for &key in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+                    if !key.static_member && key.name == name {
+                        if key.declaration < 0 || scan_spells(source, checker.all_declarations[key.declaration].name.end, "?") {
+                            return false;
+                        }
+                        types = class_field_primitive(checker, source, key.declaration);
+                        break;
+                    }
+                }
+                break;
+            }
+            let fields = declaration_type_shape(nodes, declaration);
+            let start, end = own_property_annotation(checker, source, name, fields.start, fields.end);
+            if start < end {
+                if nodes[start - 1].optional || !signature_atom(checker, Span { start: start, end: end }) { return false; }
+                types = primitive_type(source, nodes[start].token);
+                break;
+            }
+            current = predicate_base(checker, source, current);
+        }
+        if types != wanted { return false; }
+        append_type(actual, types);
+        actual.text.append(" | false");
+        append_type(expected, wanted);
+    } else {
+        if context.start + 2 != context.end { return false; }
+        let left, _ = class_annotation_origin(checker, source, context.start, context.start + 1);
+        let right_arm, _ = class_annotation_origin(checker, source, context.start + 1, context.end);
+        if !((left == a && right_arm == b) || (left == b && right_arm == a)) { return false; }
+        actual.text.append("false | ");
+        append_token(source, checker.all_declarations[narrowed].name, actual.text);
+        append_token(source, checker.all_declarations[if a < b { a } else { b }].name, expected.text);
+        expected.text.append(" | ");
+        append_token(source, checker.all_declarations[if a < b { b } else { a }].name, expected.text);
+    }
+    report_assignment_difference(checker, source, path, offset, actual.text, expected.text, false);
+    checker.diagnostics.text.append("  Type 'boolean' is not assignable to type '");
+    checker.diagnostics.text.append(expected.text);
+    checker.diagnostics.text.append("'.\n");
+    return true;
+}
+
 fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           context: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                           inferred_element: Span = Span { start: 0, end: 0 }, signature: i64 = -1) -> bool {
     if value < 0 || actual == TYPE_NEVER || context.start >= context.end { return false; }
     let index = ungroup(checker.expressions, value);
     let array .= checker.expressions[index];
+    if !argument && actual == TYPE_UNKNOWN && array.kind == ExpressionKind.Binary &&
+       check_guard_and_result(checker, source, path, owner, context, array, offset) { return true; }
     if !argument && array.kind == ExpressionKind.Array && inferred_element.start == inferred_element.end &&
        check_keyof_array(checker, source, path, owner, context, array.left) { return true; }
     if array.kind == ExpressionKind.Leaf && inferred_element.start == inferred_element.end &&

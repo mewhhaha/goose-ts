@@ -10658,6 +10658,39 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"guard_and_result_control_{case}_{site}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
+                "main.ts": "interface A{}interface B{y:number;}declare var v:A|B;declare var w:B;\n"
+                           "function is(x:any):x is A{return true;}\n" + write + use,
+            },
+        )
+        for case, write in [("initial", ""), ("assigned", "v=w;")]
+        for site, use in [("value", "var z:A|B=is(v)&&v;"), ("boolean", "var z:boolean|A|B=is(v)&&v;")]
+    },
+    **{
+        f"guard_and_result_{kind}_{case}_{site}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
+                "main.ts": (
+                    kind + " A{x:string;}" + kind + " B{y:number;}" + kind + " C extends A{z:number;}\n"
+                    "function is(v:any):v is " + guard + "{return true;}\n"
+                    "var v:" + union + ";\n" + use.replace("U", union).replace("V", primitive).replace("F", field)
+                ),
+            },
+        )
+        for kind in ["class", "interface"]
+        for case, union, guard, field, primitive in [
+            ("exact", "A|B", "A", "x", "string"),
+            ("derived", "A|B", "C", "z", "number"),
+            ("base", "B|C", "A", "x", "string"),
+        ]
+        for site, use in [
+            ("init", "var z:U=is(v)&&v;"), ("write", "var z:U;z=is(v)&&v;"),
+            ("field", "var z:V=is(v)&&v.F;"), ("field_write", "var z:V;z=is(v)&&v.F;"),
+        ]
+    },
+    **{
         f"class_return_contract_literal_{kind}_{result}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
