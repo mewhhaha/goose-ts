@@ -21379,6 +21379,9 @@ recursive fn local_constructor(checker: Checker&, source: const u8[:], declarati
     var current = class_index;
     var remaining = declarations.len;
     while remaining > 0 {
+        // A base cycle with no constructor contributes no parameters.
+        // Keep the implicit zero-argument signature for call checking.
+        if current == class_index && remaining < declarations.len { return -1, no_import, none; }
         let declaration = declarations[current];
         var constructor = -1;
         var first = -1;
@@ -33582,7 +33585,9 @@ fn append_constructed_arguments(checker: Checker&, source: const u8[:], local: i
         display.text.append(if ordinal == 0 { "<" } else { ", " });
         var inferred = false;
         var argument = call.right;
-        for i in call.alternate {
+        // Excess arguments have an arity diagnostic but no corresponding
+        // parameter from which to infer the constructed instance type.
+        for i in min(call.alternate, parameters.end - parameters.start) {
             let formal .= checker.parameters[parameters.start + i];
             let span = Span { start: formal.type_start, end: formal.type_end };
             let value = checker.expressions[argument].left;
@@ -34122,8 +34127,7 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
     if construction >= 0 && expressions[construction].alternate > 0 {
         let call .= expressions[construction];
         let signature, known = class_constructor_signature(checker, source, origin - checker.declaration_base);
-        if !known || signature.rest || call.spread_arguments ||
-           signature.parameters.end - signature.parameters.start < call.alternate { return; }
+        if !known || signature.rest || call.spread_arguments { return; }
         parameters = signature.parameters;
     }
     var type_name: u8[>..] = [];

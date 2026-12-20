@@ -10658,6 +10658,30 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"constructor_recovery_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
+                "main.ts": declaration + "\n" + use + "\n",
+            },
+        )
+        for name, declaration, use in [
+            ("cycle", "class C extends C{}", "new C(123);"),
+            ("generic_cycle", "class C<T> extends C<T[]>{}", "(new C(123)).p=0;"),
+            ("pair", "class C<T,U> extends C<U,T>{}", "(new C(123,456)).x;"),
+            ("own", "class C<T> extends C<T>{p=1}", "(new C(123)).p=0;"),
+            ("own_empty", "class C<T> extends C<T>{p=1}", "(new C()).p=0;"),
+            ("explicit", "class C<T> extends C<T>{constructor(a:T){super(a)}}", "new C(123);"),
+            ("explicit_extra", "class C<T> extends C<T>{constructor(a:T){super(a)}}", 'new C(123,"x").p;'),
+            ("implicit", "class C<T>{}", "new C(123).x;"),
+            ("default", "class C<T=boolean>{}", "new C(123).p;"),
+            ("constraint", "class C<T extends string>{}", "new C(123).p;"),
+            ("infer", "class C<T>{constructor(a:T){}}", 'new C(123,"x").p;'),
+            ("infer_string", "class C<T>{constructor(a:T,b:string){}}", 'new C("x","y",false).p;'),
+            ("inherit", "class P<T>{constructor(a:T){}}class C<T> extends P<T>{}", 'new C(123,"x").p;'),
+            ("ordinary", "class C<T>{constructor(a:T){}p=1}", "new C(123).p;"),
+        ]
+    },
+    **{
         f"string_union_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
