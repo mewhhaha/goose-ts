@@ -165,6 +165,65 @@ fn check_mapped_value_bound(checker: Checker&, source: const u8[:], path: const 
     return true;
 }
 
+// For a homomorphic map, M<primitive> preserves the primitive. Resolve
+// the selected field of M<Input>[key] with both the key and the original
+// type arguments in scope, including a recursive application of M.
+fn mapped_record_read(checker: Checker&, source: const u8[:], owner: i64, receiver: i64, field: const u8[:]) -> u8 {
+    let access .= checker.expressions[receiver];
+    if owner < 0 || access.kind != ExpressionKind.Property || access.optional { return TYPE_UNKNOWN; }
+    let input = declared_collection_receiver(checker, source, checker.expressions, owner, access.left);
+    let nodes = checker.type_members;
+    if input.start >= input.end || nodes[input.start].kind != TypeSyntaxKind.Generic ||
+       nodes[input.start].base_end != input.end || nodes[input.start].keyof { return TYPE_UNKNOWN; }
+    let target = local_record_declaration(checker, source, input, owner);
+    if target < 0 { return TYPE_UNKNOWN; }
+    let alias .= checker.declarations[target];
+    let at = alias.type_start;
+    if !alias.alias || alias.generic_count != nodes[input.start].arguments || at + 4 >= alias.type_end ||
+       nodes[at].kind != TypeSyntaxKind.Mapped || nodes[at].base_end != alias.type_end ||
+       nodes[at + 1].kind != TypeSyntaxKind.MappedKey || nodes[at + 1].optional ||
+       nodes[at + 2].kind != TypeSyntaxKind.Name || !nodes[at + 2].keyof || nodes[at + 2].end != at + 3 ||
+       nodes[at + 3].kind != TypeSyntaxKind.Object || nodes[at + 3].base_end != alias.type_end { return TYPE_UNKNOWN; }
+    let close = scan(source, nodes[at + 2].token.end);
+    let colon = scan(source, close.end);
+    if !spells(source, close, "]") || !spells(source, colon, ":") { return TYPE_UNKNOWN; }
+    let object = object_member_name(source, nodes[at + 2].token);
+    let key = object_member_name(source, nodes[at + 1].token);
+    var param = alias.generic_start;
+    var slot = 0;
+    while param < alias.generic_end && !spells(source, nodes[param].token, object) {
+        param = nodes[param].end;
+        slot += 1;
+    }
+    if param >= alias.generic_end || object == key { return TYPE_UNKNOWN; }
+    let args = TypeView { syntax: input, owner: owner };
+    let record = type_argument_view(checker, args, slot).syntax;
+    let start, end = object_member_span(checker, source, checker.declarations, record.start, record.end);
+    let first, last = own_property_annotation(checker, source, object_member_name(source, access.token), start, end);
+    if first >= last || nodes[first - 1].optional { return TYPE_UNKNOWN; }
+    let a, b = own_property_annotation(checker, source, field, at + 4, alias.type_end);
+    if a >= b || nodes[a - 1].optional { return TYPE_UNKNOWN; }
+    let parameters = Span { start: alias.generic_start, end: alias.generic_end };
+    var result = TypeView { syntax: Span { start: a, end: b }, owner: target };
+    if nodes[a].kind == TypeSyntaxKind.Generic && !nodes[a].keyof && nodes[a].base_end == b &&
+       nodes[a].arguments == alias.generic_count && local_record_declaration(checker, source, result.syntax, target) == target {
+        // A bare parameter in the homomorphic slot passes through the
+        // recursive alias's mapper once before the outer substitution.
+        let nested = type_argument_view(checker, result, slot);
+        let inner = type_parameter_index(source, nodes, parameters, nested.syntax);
+        if inner >= 0 && spells(source, nodes[nested.syntax.start].token, key) { return TYPE_UNKNOWN; }
+        result = if inner >= 0 { type_argument_view(checker, result, inner) } else { nested };
+    }
+    if mapped_source_property(checker, source, result, object, key) {
+        return ambient_primitive_type(source, nodes, first, last);
+    }
+    let ordinal = type_parameter_index(source, nodes, parameters, result.syntax);
+    if ordinal < 0 { return ambient_primitive_type(source, nodes, result.syntax.start, result.syntax.end); }
+    if spells(source, nodes[result.syntax.start].token, key) { return TYPE_UNKNOWN; }
+    let argument = type_argument_view(checker, args, ordinal).syntax;
+    return ambient_primitive_type(source, nodes, argument.start, argument.end);
+}
+
 // Reverse mapping cannot infer T[K] from a non-function. Keep the
 // surrounding signature and instantiate that indexed access with unknown.
 fn append_mapped_callback_atom(checker: Checker&, source: const u8[:], syntax: Span, map: i64,

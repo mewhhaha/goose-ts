@@ -42096,6 +42096,13 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             property = member_value_after_narrowing(checker, source, expressions, owner, index, property, true);
         }
         if property == TYPE_UNKNOWN && receiver == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property &&
+           expressions[expression.left].kind == ExpressionKind.Property {
+            let read = mapped_record_read(checker, source, owner, expression.left, source[token.start..token.end]);
+            if read != TYPE_UNKNOWN {
+                property = member_value_after_narrowing(checker, source, expressions, owner, index, read, true);
+            }
+        }
+        if property == TYPE_UNKNOWN && receiver == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property &&
            receiver_annotation.start == receiver_annotation.end {
             property = check_literal_member(checker, source, path, owner, expression.left, token, report);
         }

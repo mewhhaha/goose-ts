@@ -12894,6 +12894,53 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"mapped_record_read_composed_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"strict": True}, "files": ["main.ts"]}),
+                "main.ts": f"type M<{params}> = {{ [K in keyof T]: {{ child:M<{nested}> }} }};\n"
+                           f"interface Input {{ key:number }} declare const data:M<{args}>;\n"
+                           f"const result:{target} = data.key.child;\n",
+            },
+        )
+        for name, params, args, nested, target in [
+            ("swap", "T,A", "Input,boolean", "A,T[K]", "boolean"),
+            ("swap_ok", "T,A", "Input,boolean", "A,T[K]", "number"),
+            ("second", "A,T", "boolean,Input", "A,T[K]", "string"),
+            ("primitive", "T,A", "Input,boolean", "string,T[K]", "number"),
+            ("forward", "T,A", "Input,boolean", "A,A", "number"),
+            ("three", "T,A,B", "Input,boolean,string", "A,B,T[K]", "boolean"),
+            ("three_ok", "T,A,B", "Input,boolean,string", "A,B,T[K]", "string"),
+        ]
+    },
+    **{
+        f"mapped_record_read_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict},
+                                            "files": ["main.ts"]}),
+                "main.ts": "type M<T,A> = { readonly [K in keyof T]: "
+                           "{ value:T[K]; also:A; readonly children:M<T[K],A> } };\n"
+                           f"interface Input {{ x:{value}; y:number }}\n"
+                           "declare const data:M<Input,boolean>;\n"
+                           f"const result:{target} = data.{path};\n",
+            },
+        )
+        for name, strict, value, path, target in [
+            ("record", False, "string", "x.children", "{ important:boolean }"),
+            ("string", True, "string", "x.children", "number"),
+            ("number", True, "string", "y.children", "string"),
+            ("bool", True, "boolean", "x.children", "string"),
+            ("literal", True, "'ok'", "x.children", "number"),
+            ("null", True, "null", "x.children", "string"),
+            ("undefined", True, "undefined", "x.children", "number"),
+            ("direct", True, "string", "x.value", "boolean"),
+            ("parameter", True, "string", "x.also", "string"),
+            ("primitive_ok", True, "string", "x.children", "string"),
+            ("parameter_ok", True, "string", "x.also", "boolean"),
+            ("nested", True, "{a:string}", "x.children", "object"),
+            ("array", True, "string[]", "x.children", "object"),
+        ]
+    },
+    **{
         f"mapped_callback_input_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict,
