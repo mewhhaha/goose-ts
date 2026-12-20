@@ -10658,6 +10658,25 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"switch_true_fallthrough_{kind}_{case}_{start}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": 'interface A{kind:"a";x:string;}interface B{kind:"b";y:number;}'
+                           'interface C{kind:"c";z:boolean;}type U=A|B|C;\n'
+                           'function check(v:' + union + '){switch(true){' + default +
+                           'case v.kind==="a":v.x;' + after_a + 'case v.kind==="b":' + read + after_b +
+                           'case v.kind==="c":v.z;}}',
+            },
+        )
+        for kind, union in [("alias", "U"), ("direct", "A|B|C")]
+        for case, after_a, read, after_b in [
+            ("all", "", "v.y;", ""), ("first", "", "v.x;", "break;"),
+            ("last", "break;", "v.y;", ""), ("breaks", "break;", "v.y;", "break;"),
+            ("shared", "", "v.kind;", "break;"),
+        ]
+        for start, default in [("plain", ""), ("default", "default:const n:never=v;"), ("break", "default:break;")]
+    },
+    **{
         f"union_member_visibility_{kind}_{case}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',

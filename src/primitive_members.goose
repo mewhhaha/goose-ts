@@ -1507,7 +1507,12 @@ fn check_structural_member(checker: Checker&, source: const u8[:], path: const u
     if !composite || missing.end == 0 || (named && filter_index < 0 && count < 2) { return false; }
     // A presence test on an optional member can leave several variants.
     // A subsequent instanceof or predicate can still select among them.
-    if filter_index >= 0 && count > 1 && present { return false; }
+    if filter_index >= 0 && count > 1 && present {
+        if checker.flow_discriminants[filter_index].previous_alternative < 0 { return false; }
+        let root = ungroup(checker.expressions, receiver);
+        let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, root);
+        if slot < 0 || !union_shape_preserved(checker, flow_at(checker, slot, root).value) { return false; }
+    }
     // A member path may have its own guard independently of the root binding.
     if present && checker.expressions[ungroup(checker.expressions, receiver)].kind != ExpressionKind.Leaf { return false; }
     seek_diagnostic(checker, source, token.start);

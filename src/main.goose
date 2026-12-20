@@ -8687,8 +8687,8 @@ fn check_tagged_input_property(checker: Checker&, source: const u8[:], path: con
 // projected property alone loses both the survivors and the first one
 // that lacks the requested member.
 fn check_filtered_union_property(checker: Checker&, source: const u8[:], path: const u8[:],
-                                declarations: const Declaration[:], span: Span, base: i64, token: Token) {
-    if span.end - span.start < 3 || checker.discriminant_filters[base].property_presence { return; }
+                                declarations: const Declaration[:], span: Span, base: i64, token: Token, alias: Token) {
+    if span.end - span.start < 2 || checker.discriminant_filters[base].property_presence { return; }
     let name = object_member_name(source, token);
     var selected: Token[>..<] = [];
     var missing = Token { kind: TokenKind.End, start: 0, end: 0, line_break: false };
@@ -8710,7 +8710,14 @@ fn check_filtered_union_property(checker: Checker&, source: const u8[:], path: c
             missing = part.token;
         }
     }
-    if missing.kind == TokenKind.End || selected.len < 2 || selected.len == span.end - span.start { return; }
+    if missing.kind == TokenKind.End || selected.len < 2 { return; }
+    if selected.len == span.end - span.start {
+        if checker.discriminant_filters[base].previous_alternative >= 0 {
+            report_missing_union_member(checker, source, path, token, object_member_name(source, alias),
+                                        object_member_name(source, missing));
+        }
+        return;
+    }
     sort(selected) { a, b => compare(object_member_name(source, a), object_member_name(source, b)) < 0 }
     var display: u8[>..<] = [];
     for member in selected {
@@ -8782,7 +8789,7 @@ fn check_named_object_property(checker: Checker&, source: const u8[:], path: con
                     let slot = saved_flow_slot(checker, source, declarations[owner], expressions, root);
                     if narrowed.start == narrowed.end && slot >= 0 &&
                        union_shape_preserved(checker, flow_at(checker, slot, root).value) {
-                        check_filtered_union_property(checker, source, path, declarations, span, base, token);
+                        check_filtered_union_property(checker, source, path, declarations, span, base, token, syntax.token);
                     }
                 }
                 checker.discriminant_filters.pop();
@@ -48031,6 +48038,47 @@ fn narrow_exhausted_bindings(checker: Checker&, source: const u8[:], function: c
     }
 }
 
+// In switch (true), repeated comparisons of a single discriminant have
+// distinct key tokens. Give them one identity for fallthrough joins. A
+// leading default contributes no path if all literal values are covered.
+fn switch_true_discriminant(checker: Checker&, source: const u8[:], function: const Declaration&,
+                            expressions: const Expression[:], first: i64) -> i64, i64, bool {
+    var selected = -1;
+    var access = -1;
+    var count = 0;
+    var clause = first;
+    while clause >= 0 {
+        let branch .= checker.statements[clause];
+        if branch.expression >= 0 {
+            let slot, member, key, _ = discriminant_alternative(checker, source, function, expressions,
+                                                                branch.expression, true, false);
+            if slot < 0 || key.kind == TokenKind.End || expressions[member].kind != ExpressionKind.Property ||
+               expressions[ungroup(expressions, expressions[member].left)].kind != ExpressionKind.Leaf { return -1, -1, false; }
+            if selected >= 0 && (slot != selected ||
+               object_member_name(source, key) != object_member_name(source, expressions[access].token)) { return -1, -1, false; }
+            selected = slot;
+            access = member;
+            count += 1;
+        }
+        clause = branch.next;
+    }
+    if count < 2 { return -1, -1, false; }
+    if checker.statements[first].expression >= 0 { return selected, access, false; }
+    var cases: Token[>..<] = [];
+    clause = checker.statements[first].next;
+    while clause >= 0 {
+        let branch .= checker.statements[clause];
+        if branch.expression < 0 { return -1, -1, false; }
+        let comparison .= expressions[ungroup(expressions, branch.expression)];
+        let left .= expressions[ungroup(expressions, comparison.left)];
+        cases.push(if left.kind == ExpressionKind.Leaf { left.token } else { expressions[ungroup(expressions, comparison.right)].token });
+        clause = branch.next;
+    }
+    var remaining = 48;
+    let covered = switch_covers_expression(checker, source, function, expressions, access, cases, SwitchNullish.Include, remaining);
+    return selected, access, covered;
+}
+
 recursive fn prepare_switch(checker: Checker&, source: const u8[:], function: const Declaration&,
                             expressions: const Expression[:], index: i64, reachable: bool) -> ControlFlow {
     let statement .= checker.statements[index];
@@ -48043,6 +48091,15 @@ recursive fn prepare_switch(checker: Checker&, source: const u8[:], function: co
     let optional_receiver = optional_chain_receiver(expressions, statement.expression);
     let subject = expressions[ungroup(expressions, statement.expression)];
     let switch_true = subject.kind == ExpressionKind.Leaf && spells(source, subject.token, "true");
+    var test_slot = -1;
+    var key_access = -1;
+    var exhausted_default = false;
+    if switch_true {
+        let slot, access, covered = switch_true_discriminant(checker, source, function, expressions, statement.child);
+        test_slot = slot;
+        key_access = access;
+        exhausted_default = covered;
+    }
     let remaining, nullish = remaining_enum_cases(checker, source, expressions, statement);
     var clause = statement.child;
     var first_label = -1;
@@ -48056,7 +48113,14 @@ recursive fn prepare_switch(checker: Checker&, source: const u8[:], function: co
             save_expression_flow(checker, source, function, expressions, branch.expression);
             let expression = ungroup(expressions, branch.expression);
             let test = expressions[expression];
-            if switch_true { narrow_condition(checker, source, function, expressions, expression, true); }
+            if switch_true {
+                let before = checker.flow_discriminants.len;
+                narrow_condition(checker, source, function, expressions, expression, true);
+                if test_slot >= 0 {
+                    let filter = checker.flow_facts[test_slot].discriminant;
+                    if filter >= before { checker.flow_discriminants[filter].key = expressions[key_access].token; }
+                }
+            }
             if optional_receiver >= 0 && nonundefined_comparison(checker, source, function, expressions, expression, true) {
                 narrow_reference(checker, source, function, expressions, optional_receiver, TYPE_ALL & ~(TYPE_NULLISH | TYPE_VOID));
             }
@@ -48115,6 +48179,7 @@ recursive fn prepare_switch(checker: Checker&, source: const u8[:], function: co
             }
             child = checker.statements[child].next;
         }
+        if exhausted_default && clause == statement.child { fallthrough = false; }
         checker.controls[clause].falls_through = reachable && fallthrough;
         clause = branch.next;
     }
