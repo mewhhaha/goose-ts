@@ -10658,6 +10658,54 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"unassigned_class_union_{case}_{binding}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
+                "main.ts": "class A{x!:string;}class B{y!:number;}class C extends A{z!:string;}class D{w!:boolean;}\n"
+                           + prefix + " v:" + union + initial + ";\n" + use,
+            },
+        )
+        for case, union, use in [
+            ("negative", "A|B", "if(v instanceof A){}else v.y;"),
+            ("inverted", "B|A", "if(!(v instanceof A))v.y;"),
+            ("derived", "A|C|B", "if(v instanceof A){}else v.y;"),
+            ("or", "A|B|D", "if(v instanceof A||v instanceof B){}else v.w;"),
+            ("nested", "A|B|D", "if(v instanceof A){}else if(v instanceof B){}else v.w;"),
+            ("positive", "A|B", "if(v instanceof A)v.x;"),
+            ("direct", "B|A", "v.y;"),
+            ("write", "A|B", "v=new B();v.y;"),
+        ]
+        for binding, prefix, initial in [
+            ("var", "var", ""), ("let", "let", ""), ("initialized", "var", "=new B()"),
+        ]
+    },
+    **{
+        f"unassigned_class_union_write_{case}_{guard}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
+                "main.ts": "class A{x!:string;}class B{y!:number;}class D{w!:string;}\n"
+                           "var v:A|B|D=new B();" + write + "\n" + use,
+            },
+        )
+        for case, write in [("none", ""), ("replace", "v=new D();"), ("reset", "v=new B();")]
+        for guard, use in [
+            ("single", "if(v instanceof A){}else v.w;"),
+            ("exclude", "if(v instanceof B){}else v.y;"),
+            ("both", "if(v instanceof A||v instanceof B){}else v.w;"),
+        ]
+    },
+    **{
+        f"unassigned_class_union_alternatives_{case}_{binding}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
+                "main.ts": "class A{x!:string;common!:boolean;} class B{y!:number;common!:boolean;} class D{w!:string;}\n"
+                           + prefix + " v:A|B|D;\nif(v instanceof A||v instanceof B)v." + key + ";",
+            },
+        )
+        for case, key in [("excluded", "w"), ("shared", "common"), ("left", "x"), ("right", "y")]
+        for binding, prefix in [("var", "var"), ("let", "let")]
+    },
+    **{
         f"instanceof_result_{kind}_{case}_{binding}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',

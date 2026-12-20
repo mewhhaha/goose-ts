@@ -1144,6 +1144,138 @@ fn report_missing_union_member(checker: Checker&, source: const u8[:], path: con
     checker.failed = true;
 }
 
+// A constructor write selects a constituent until the next assignment.
+// If an enclosing guard excludes that constituent, the receiver is never.
+fn check_excluded_class_instance(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                 receiver: i64, target: i64, token: Token, annotation: Span) {
+    if !checker.values[target].tracked_union || receiver >= checker.saved_facts.len { return; }
+    let saved = checker.saved_facts[receiver];
+    if saved.slot < 0 || saved.slot != checker.values[target].module_flow_slot { return; }
+    var index = saved.fact.value;
+    while index >= 0 {
+        let flow .= checker.flow_values[index];
+        if flow.kind != FlowValueKind.Narrow || flow.instance_constructor >= -1 { break; }
+        index = flow.left;
+    }
+    if index == saved.fact.value { return; }
+    var input = checker.declarations[target].initializer;
+    if index >= 0 {
+        let write .= checker.flow_values[index];
+        if write.kind != FlowValueKind.Assignment || write.operator != '=' || write.left < 0 { return; }
+        input = write.left;
+    }
+    let expressions = checker.expressions;
+    let value .= expressions[ungroup(expressions, input)];
+    if !value.construct || value.kind != ExpressionKind.Call { return; }
+    let instance = class_value_origin(checker, source, expressions, owner, value.left);
+    if instance < 0 || !checker.all_declarations[instance].class_declaration { return; }
+    var selected = -1;
+    var member = -1;
+    for at in annotation.start..annotation.end {
+        let part .= checker.type_members[at];
+        if part.kind != TypeSyntaxKind.Name || part.intersection || part.end != at + 1 || part.keyof { return; }
+        let origin, _ = class_annotation_origin(checker, source, at, at + 1);
+        if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len ||
+           !checker.all_declarations[origin].class_declaration || checker.all_declarations[origin].generic_count != 0 { return; }
+        if origin == instance || derives_from_class(checker, instance, origin) {
+            if selected >= 0 { return; }
+            selected = origin;
+            member = at;
+        }
+    }
+    if selected < 0 { return; }
+    let name = object_member_name(source, token);
+    var current = saved.fact.value;
+    while current != index {
+        let flow .= checker.flow_values[current];
+        let excluded = class_value_origin(checker, source, expressions, owner, -2 - flow.instance_constructor);
+        if excluded < 0 { return; }
+        if selected == excluded || derives_from_class(checker, selected, excluded) {
+            seek_diagnostic(checker, source, token.start);
+            report_missing_property(checker.diagnostics, path, checker.position, name, "never");
+            checker.failed = true;
+            return;
+        }
+        current = flow.left;
+    }
+    let presence, suggestion, _ = named_union_property(checker, source, Span { start: member, end: member + 1 }, name);
+    if presence == PropertyPresence.Missing && !object_prototype_property(name) {
+        seek_diagnostic(checker, source, token.start);
+        report_missing_property(checker.diagnostics, path, checker.position, name,
+                                object_member_name(source, checker.all_declarations[selected].name), suggestion);
+        checker.failed = true;
+    }
+}
+
+// A negative instanceof test still admits undefined for a variable
+// without an initializer. On that path the missing-member diagnostic
+// uses the declared union in class declaration order.
+fn check_unassigned_class_union(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                receiver: i64, token: Token, annotation: Span) {
+    if !checker.strict_null_checks || !checker.has_class_binding || annotation.start < 0 ||
+       annotation.start + 1 >= annotation.end || checker.declarations[owner].function_declaration ||
+       checker.arrow_scopes.len > 0 { return; }
+    let target = module_value_reference(checker, source, checker.expressions, owner, receiver);
+    if target < 0 || target >= owner { return; }
+    let variable .= checker.declarations[target];
+    if variable.type_start != annotation.start || variable.type_end != annotation.end { return; }
+    if variable.initializer >= 0 {
+        check_excluded_class_instance(checker, source, path, owner, receiver, target, token, annotation);
+        return;
+    }
+    var left = -1;
+    var right = -1;
+    if !unassigned_module_read(checker, source, owner, target, receiver, false, false, false) {
+        if receiver >= checker.saved_facts.len { return; }
+        let value = checker.saved_facts[receiver].fact.value;
+        if value < 0 { return; }
+        let join .= checker.flow_values[value];
+        if join.kind != FlowValueKind.Join || join.left < 0 || join.right < 0 { return; }
+        let a .= checker.flow_values[join.left];
+        let b .= checker.flow_values[join.right];
+        if a.kind != FlowValueKind.Narrow || b.kind != FlowValueKind.Narrow || a.left != b.left ||
+           a.instance_constructor < 0 || b.instance_constructor < 0 { return; }
+        left = class_value_origin(checker, source, checker.expressions, owner, a.instance_constructor);
+        right = class_value_origin(checker, source, checker.expressions, owner, b.instance_constructor);
+        if left < 0 || right < 0 || left == right { return; }
+    }
+    let key = object_member_name(source, token);
+    if object_prototype_property(key) { return; }
+    let nodes = checker.type_members;
+    var origins: i64[>..<] = [];
+    var missing = -1;
+    for at in annotation.start..annotation.end {
+        let part .= nodes[at];
+        if part.kind != TypeSyntaxKind.Name || part.intersection || part.end != at + 1 || part.keyof { return; }
+        let origin, _ = class_annotation_origin(checker, source, at, at + 1);
+        if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len ||
+           !checker.all_declarations[origin].class_declaration { return; }
+        if left >= 0 && origin != left && origin != right {
+            if derives_from_class(checker, origin, left) || derives_from_class(checker, origin, right) { return; }
+            continue;
+        }
+        let presence, _, _ = named_union_property(checker, source, Span { start: at, end: at + 1 }, key);
+        if presence == PropertyPresence.Unknown { return; }
+        if presence == PropertyPresence.Missing && (missing < 0 || origin < missing) { missing = origin; }
+        var index = origins.len;
+        origins.push(origin);
+        while index > 0 && origins[index - 1] > origin {
+            origins[index] = origins[index - 1];
+            index -= 1;
+        }
+        if index > 0 && origins[index - 1] == origin { return; }
+        origins[index] = origin;
+    }
+    if missing < 0 || (left >= 0 && origins.len != 2) { return; }
+    var display = Diagnostics {};
+    for origin in origins {
+        if display.text.len > 0 { display.text.append(" | "); }
+        append_token(source, checker.all_declarations[origin].name, display.text);
+    }
+    report_missing_union_member(checker, source, path, token, display.text,
+                                object_member_name(source, checker.all_declarations[missing].name));
+}
+
 // An unassigned read falls back to the declared union, even after a
 // negative typeof guard. Resolve the array base without expanding its
 // element type, which may be the union itself.

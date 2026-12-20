@@ -15588,6 +15588,26 @@ fn narrow_discriminant_alternatives(checker: Checker&, source: const u8[:], func
     let operator = if truthy { LogicalOperator.Or } else { LogicalOperator.And };
     let left .= expressions[ungroup(expressions, expression.left)];
     let right .= expressions[ungroup(expressions, expression.right)];
+    // Both successful tests exclude undefined. Preserve each constructor
+    // separately so a later member read sees the union of the two branches.
+    if truthy && !aliased && left.kind == ExpressionKind.Binary && right.kind == ExpressionKind.Binary &&
+       spells(source, left.token, "instanceof") && spells(source, right.token, "instanceof") {
+        let slot = flow_slot(checker, source, function, expressions, ungroup(expressions, left.left));
+        if slot >= 0 && is_module_flow_slot(checker, slot) &&
+           slot == flow_slot(checker, source, function, expressions, ungroup(expressions, right.left)) {
+            var fact = checker.flow_facts[slot];
+            let first = checker.flow_values.len;
+            checker.flow_values.push(FlowValue { kind: FlowValueKind.Narrow, left: fact.value,
+                                                 instance_constructor: ungroup(expressions, left.right) as i32, structural: true });
+            checker.flow_values.push(FlowValue { kind: FlowValueKind.Narrow, left: fact.value,
+                                                 instance_constructor: ungroup(expressions, right.right) as i32, structural: true });
+            fact.assigned = true;
+            fact.value = checker.flow_values.len;
+            checker.flow_values.push(FlowValue { kind: FlowValueKind.Join, left: first, right: first + 1 });
+            write_flow(checker, slot, fact);
+            return;
+        }
+    }
     if !aliased && ((left.kind == ExpressionKind.Binary && logical_operator(source, left.token) == operator) ||
                     (right.kind == ExpressionKind.Binary && logical_operator(source, right.token) == operator)) {
         // Every possible outcome must test the same reference. A condition
@@ -16825,7 +16845,12 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
             let constructor = ungroup(expressions, expression.right);
             let key = expressions[constructor].token;
             if truthy { narrow_optional_chain(checker, source, function, expressions, expression.left); }
-            else if !spells(source, key, "ArrayBuffer") && !spells(source, key, "SharedArrayBuffer") { return; }
+            else if !spells(source, key, "ArrayBuffer") && !spells(source, key, "SharedArrayBuffer") {
+                let slot = flow_slot(checker, source, function, expressions, ungroup(expressions, expression.left));
+                if slot < 0 || !is_module_flow_slot(checker, slot) || evolving_module_slot(checker, slot) { return; }
+                let binding = checker.module_flow_declarations[slot - checker.module_flow_slots.start];
+                if binding < 0 || !checker.values[binding].tracked_union || checker.declarations[binding].initializer < 0 { return; }
+            }
             narrow_reference(checker, source, function, expressions, expression.left, TYPE_ALL, truthy,
                              -1, false, -1, -1, -1, (if truthy { constructor } else { -2 - constructor }) as i32);
             return;
@@ -42290,6 +42315,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             if report { check_global_receiver(checker, source, path, receiver_annotation, token, index, false); }
             if report && expressions[expression.left].kind == ExpressionKind.Leaf {
                 check_unassigned_array_union(checker, source, path, owner, expression.left, token, receiver_annotation);
+                check_unassigned_class_union(checker, source, path, owner, expression.left, token, receiver_annotation);
             }
             if report && start < end && mutable_array_method(name) && standard_readonly_array(checker, source, receiver_annotation) &&
                !array_narrowed_by_guard(checker, source, expressions, owner, expression.left) {
@@ -77587,6 +77613,15 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     let member, _ = class_primitive_pair(checker, source, annotation);
                     if member < 0 { continue; }
                 } else if instance {
+                    if checker.strict_null_checks && checker.has_class_binding && declaration.initializer >= 0 &&
+                       annotation.start + 1 < annotation.end && expressions[ungroup(expressions, declaration.initializer)].construct &&
+                       (spells(source, declaration.keyword, "var") || spells(source, declaration.keyword, "let")) &&
+                       direct_object_union(checker, source, annotation) {
+                        checker.values[symbol].tracked_union = true;
+                        checker.values[symbol].guarded_receiver = true;
+                        receiver_flow = true;
+                        continue;
+                    }
                     if annotation.start + 1 != annotation.end { continue; }
                     let type_token = type_members[annotation.start].token;
                     if spells(source, type_token, "any") || spells(source, type_token, "unknown") {
