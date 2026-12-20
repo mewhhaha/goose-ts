@@ -12894,6 +12894,36 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"factory_base_arity_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": f"{factory}\nclass C extends make{call} {{}}\n",
+            },
+        )
+        for name, factory, call in [
+            ("plain", "function make(){ return class D {}; }", "()<number, string>"),
+            ("anonymous", "function make(){ return class {}; }", "()<string>"),
+            ("missing", "function make(){ return class D<T> {}; }", "()"),
+            ("anonymous_generic", "function make(){ return class<T> {}; }", "()"),
+            ("extra", "function make(){ return class D<T> {}; }", "()<number, string>"),
+            ("default", "function make(){ return class D<T = string> {}; }", "()"),
+            ("partial", "function make(){ return class D<T, U = number> {}; }", "()"),
+            ("optional", "function make(){ return class D<T, U = number> {}; }", "()<number>"),
+            ("arrow", "const make = () => class D {};", "()<number>"),
+            ("module", "class D<T> {} function make(){ return D; }", "()"),
+            ("module_generic", "class D {} function make<T>(){ return D; }", "<string>()<number>"),
+            ("instantiated", "function make<T>(){ return class D {}; }", "<string>()<number>"),
+            ("instantiated_arrow", "const make = <T>() => class D<U> {};", "()"),
+            ("instantiated_valid", "function make<T>(){ return class D<U> {}; }", "<string>()<number>"),
+            ("missing_argument", "function make(a: number){ return class D {}; }", "()<string>"),
+            ("missing_both", "function make(a: number){ return class D<T> {}; }", "()"),
+            ("missing_generic", "function make<T>(a: number){ return class D {}; }", "()<number>"),
+            ("typed_call", "function make(a: number){ return class D {}; }", "<string>()<number>"),
+            ("annotated", "function make(): any { return class D {}; }", "()<string>"),
+            ("overloaded", "function make(): any; function make(){ return class D {}; }", "()<string>"),
+        ]
+    },
+    **{
         f"implicit_base_arity_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',

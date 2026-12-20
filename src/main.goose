@@ -67313,7 +67313,7 @@ fn inferred_arrow_return(checker: Checker&, arrow: const Expression&) -> i64 {
 
 // The body supplies an inferred return type only when no annotation or overload
 // provides one. The arrow index keeps parameter names in their declaration scope.
-fn inferred_factory_return(checker: Checker&, source: const u8[:], index: i64) -> i64, i64 {
+fn sole_factory_result(checker: Checker&, source: const u8[:], index: i64) -> i64, i64 {
     if index < 0 { return -1, -1; }
     let declaration .= checker.declarations[index];
     if declaration.type_start != declaration.type_end || declaration.binding_leaf { return -1, -1; }
@@ -67330,8 +67330,13 @@ fn inferred_factory_return(checker: Checker&, source: const u8[:], index: i64) -
         returned = inferred_arrow_return(checker, expressions[arrow]);
     }
     if returned < 0 { return -1, -1; }
-    let value = ungroup(expressions, returned);
-    let kind = expressions[value].kind;
+    return arrow, ungroup(expressions, returned);
+}
+
+fn inferred_factory_return(checker: Checker&, source: const u8[:], index: i64) -> i64, i64 {
+    let arrow, value = sole_factory_result(checker, source, index);
+    if value < 0 { return -1, -1; }
+    let kind = checker.expressions[value].kind;
     if kind != ExpressionKind.Call && kind != ExpressionKind.Leaf && kind != ExpressionKind.Property { return -1, -1; }
     return arrow, value;
 }

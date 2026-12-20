@@ -3773,7 +3773,8 @@ fn inherited_view(checker: Checker&, source: const u8[:], property: InheritedPro
 // that introduced a private or protected member. An explicit override only
 // needs to be assignable to each inherited property.
 fn append_declared_generic_name(checker: Checker&, source: const u8[:], derived: const Declaration&, label: Diagnostics&) {
-    append_token(source, derived.name, label.text);
+    if derived.local_class && derived.anonymous { label.text.append("(Anonymous class)"); }
+    else { append_token(source, derived.name, label.text); }
     var parameter = derived.generic_start;
     for ordinal in derived.generic_count {
         label.text.append(if ordinal == 0 { "<" } else { ", " });

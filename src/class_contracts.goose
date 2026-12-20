@@ -1053,6 +1053,50 @@ fn different_base_result_fields(checker: Checker&, source: const u8[:], left: Sp
     return false;
 }
 
+fn report_base_signature_error(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64, arity: bool) {
+    seek_diagnostic(checker, source, offset);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append(if arity {
+        "TS2508: No base constructor has the specified number of type arguments.\n"
+    } else {
+        "TS2510: Base constructors must all have the same return type.\n"
+    });
+    checker.failed = true;
+}
+
+fn check_factory_class_arity(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                             base: const Expression&, count: i64, offset: i64) {
+    let expressions = checker.expressions;
+    let factory = module_value_reference(checker, source, expressions, owner, base.left);
+    let arrow, value = sole_factory_result(checker, source, factory);
+    if value < 0 { return; }
+    let result .= expressions[value];
+    let local = result.kind == ExpressionKind.Class;
+    if !local && (result.kind != ExpressionKind.Leaf || (arrow >= 0 && expressions[arrow].right >= 0)) { return; }
+    let index = if local { result.alternate } else { module_value_reference(checker, source, expressions, factory, value) };
+    if index < 0 || (!local && !checker.declarations[index].class_declaration) { return; }
+    let target = if local { checker.local_classes[index] } else { checker.declarations[index] };
+    let minimum, maximum = type_argument_limits(checker, target.generic_start, target.generic_end, -1);
+    if count >= minimum && count <= maximum { return; }
+    // A class expression inside a generic factory has an instantiated
+    // constructor signature. Returning a module class preserves its identity.
+    if local && (checker.declarations[factory].generic_count > 0 ||
+                 (arrow >= 0 && expressions[arrow].generic_start != expressions[arrow].generic_end)) {
+        report_base_signature_error(checker, source, path, offset, true);
+    } else {
+        var label = Diagnostics {};
+        append_declared_generic_name(checker, source, target, label);
+        seek_diagnostic(checker, source, offset);
+        report_alias_argument_count(checker.diagnostics, path, checker.position, label.text, minimum, maximum);
+        checker.failed = true;
+    }
+    // The base spans the whole factory call. An argument count error
+    // on just the callee sorts first when both start at the same offset.
+    if checker.diagnostics.track_entries {
+        checker.diagnostics.entries[checker.diagnostics.entries.len - 1].extended_span = true;
+    }
+}
+
 // Type arguments after a factory call instantiate the returned constructors,
 // not the factory. Check known own signatures without assuming missing bases
 // or merged interface declarations have no other overloads.
@@ -1063,7 +1107,10 @@ fn check_base_constructor_type_arity(checker: Checker&, source: const u8[:], pat
     let first, last, _ = expression_annotation(checker, source, declarations, checker.expressions,
                                                 owner, declarations[owner].initializer);
     let annotation = contextual_type_span(checker, source, first, last);
-    if annotation.start >= annotation.end { return; }
+    if annotation.start >= annotation.end {
+        check_factory_class_arity(checker, source, path, owner, base, count, offset);
+        return;
+    }
     let syntax .= checker.type_members[annotation.start];
     if syntax.kind != TypeSyntaxKind.Object && syntax.kind != TypeSyntaxKind.Name { return; }
     if syntax.kind == TypeSyntaxKind.Name {
@@ -1105,14 +1152,7 @@ fn check_base_constructor_type_arity(checker: Checker&, source: const u8[:], pat
         index = checker.type_members[index].end;
     }
     if signatures == 0 || (count == 0 && !different_result) { return; }
-    seek_diagnostic(checker, source, offset);
-    append_diagnostic_position(checker.diagnostics, path, checker.position);
-    checker.diagnostics.text.append(if count > 0 {
-        "TS2508: No base constructor has the specified number of type arguments.\n"
-    } else {
-        "TS2510: Base constructors must all have the same return type.\n"
-    });
-    checker.failed = true;
+    report_base_signature_error(checker, source, path, offset, count > 0);
 }
 
 // The type arguments of a factory call are evaluated in the base
