@@ -12894,6 +12894,32 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"parameter_pair_assignment_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),
+                "main.ts": f"function f<{params}>(t: T, u: U, z: T & U){body}\n",
+            },
+        )
+        for name, params, body, strict in [
+            ("left", "T, U", " { z = t; }", True),
+            ("right", "T, U", " { z = u; }", True),
+            ("reverse", "T, U", " { const x: U & T = t; }", True),
+            ("const", "T, U", " { const x: T & U = u; }", True),
+            ("narrow", "T, U extends T", " { z = u; }", True),
+            ("wide", "T, U extends T", " { z = t; }", True),
+            ("valid", "T, U", " { t = z; u = z; }", True),
+            ("identical", "T, U", " { const x: T & T = t; }", True),
+            ("return", "T, U", ": T & U { return t; }", False),
+            ("null", "T, U", ": T & U { return null; }", True),
+            ("undefined", "T, U", ": T & U { return undefined; }", True),
+            ("union", "T, U", ": T | U { return undefined; }", True),
+            ("union_reverse", "T, U", ": U | T { return null; }", True),
+            ("union_const", "T, U", " { const x: T | U = null; }", True),
+            ("union_valid", "T, U", ": T | U { return t; }", True),
+            ("union_loose", "T, U", ": T | U { return undefined; }", False),
+        ]
+    },
+    **{
         f"parameter_fallback_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),

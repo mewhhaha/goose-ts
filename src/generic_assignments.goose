@@ -12909,6 +12909,51 @@ fn check_parameter_fallback(checker: Checker&, source: const u8[:], path: const 
     return true;
 }
 
+fn check_parameter_pair(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                        first: i64, index: i64, actual: u8, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let intersection = nodes[first + 1].intersection;
+    let nullish = actual == TYPE_NULL || actual == TYPE_UNDEFINED;
+    if nullish {
+        if !checker.strict_null_checks { return false; }
+    } else if !intersection || actual != TYPE_UNKNOWN { return false; }
+    let left = assignment_type_parameter(checker, source, first, first + 1);
+    let right = assignment_type_parameter(checker, source, first + 1, first + 2);
+    if left < 0 || right < 0 || left == right { return false; }
+    let input = if nullish { -1 } else { operand_type_parameter(checker, source, owner, index) };
+    var required = left;
+    if !nullish {
+        // A value of type T already satisfies the T part of T & U.
+        // A constrained source needs a separate comparison of its bound.
+        if input != left && input != right { return false; }
+        required = if input == left { right } else { left };
+        if nodes[input].base_end != input + 1 { return false; }
+    }
+    if intersection && nodes[required].base_end > required + 1 {
+        if nullish || assignment_type_parameter(checker, source, required + 1, nodes[required].base_end) != input {
+            return false;
+        }
+    }
+    let supplied = if nullish { if actual == TYPE_NULL { "null" } else { "undefined" } }
+                   else { object_member_name(source, nodes[input].token) };
+    var expected = Diagnostics {};
+    if intersection {
+        append_token(source, nodes[first].token, expected.text);
+        expected.text.append(" & ");
+        append_token(source, nodes[first + 1].token, expected.text);
+    } else {
+        append_parameter_union(checker, source, Span { start: first, end: first + 2 }, expected);
+    }
+    report_assignment_difference(checker, source, path, offset, supplied, expected.text, false);
+    if intersection {
+        let name = object_member_name(source, nodes[required].token);
+        append_assignment_detail(checker.diagnostics, supplied, name);
+        checker.diagnostics.text.append("  ");
+        append_parameter_mismatch(checker.diagnostics, supplied, name, "");
+    }
+    return true;
+}
+
 // A concrete value assignable to a constraint need not be assignable to every
 // instantiation of its type parameter. Keep these diagnostics distinct from
 // ordinary primitive assignments and preserve the type parameter's name.
@@ -12924,6 +12969,8 @@ fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: cons
         index_parameter_binding(checker, source, source[node.token.start..node.token.end])
     } else { assignment_type_parameter(checker, source, first, last) };
     let index = if value < 0 { -1 } else { ungroup(checker.expressions, value) };
+    if !argument && !element && index >= 0 && last == first + 2 && node.kind == TypeSyntaxKind.Name &&
+       check_parameter_pair(checker, source, path, owner, first, index, actual, offset) { return true; }
     if !argument && !element && index >= 0 && checker.strict_null_checks && last == first + 1 &&
        node.kind == TypeSyntaxKind.Object && !node.keyof && node.end == last &&
        check_parameter_fallback(checker, source, path, owner, index, offset) { return true; }
