@@ -12665,6 +12665,134 @@ fn check_typed_member_write(checker: Checker&, source: const u8[:], path: const 
     return check_array_assignment(checker, source, path, owner, context, value, actual, offset);
 }
 
+fn required_object_field(checker: Checker&, source: const u8[:], input: Span) -> Span {
+    let part = nonnull_union_constituent(checker, source, input);
+    let base = if part.start < part.end { part } else { input };
+    let empty = Span { start: 0, end: 0 };
+    if base.start + 2 >= base.end { return empty; }
+    let head .= checker.type_members[base.start];
+    let field .= checker.type_members[base.start + 1];
+    if head.kind != TypeSyntaxKind.Object || head.keyof || head.base_end != base.end || head.end != base.end ||
+       field.kind != TypeSyntaxKind.ObjectProperty || field.end != base.end || field.optional ||
+       field.token.kind != TokenKind.Identifier { return empty; }
+    return Span { start: base.start + 2, end: field.end };
+}
+
+fn nullable_field_primitive(checker: Checker&, source: const u8[:], field: Span) -> u8 {
+    var types = TYPE_UNKNOWN;
+    for i in field.start..field.end {
+        let part .= checker.type_members[i];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.end != i + 1 { return TYPE_UNKNOWN; }
+        let kind = primitive_type(source, part.token);
+        if kind == TYPE_UNKNOWN || kind == TYPE_VOID || kind == TYPE_NEVER { return TYPE_UNKNOWN; }
+        types |= kind;
+    }
+    let base = types & ~TYPE_NULLISH;
+    return if base != TYPE_UNKNOWN && (base & (base - 1)) == 0 { types } else { TYPE_UNKNOWN };
+}
+
+// An incompatible write cannot establish the non-null branch of the
+// declared union. Check the previous source before using that assignment.
+fn invalid_nested_write(checker: Checker&, source: const u8[:], owner: i64, index: i64, field: Span,
+                        key: const u8[:], inner: const u8[:], expected: u8) -> bool {
+    let expressions = checker.expressions;
+    let slot = flow_slot(checker, source, checker.declarations[owner], expressions, index);
+    if slot < 0 { return false; }
+    let fact = flow_at(checker, slot, index);
+    if fact.value < 0 { return false; }
+    let flow .= checker.flow_values[fact.value];
+    if flow.kind != FlowValueKind.Assignment || flow.operator != '=' || flow.left < 0 { return false; }
+    let previous = ungroup(expressions, flow.left);
+    if expressions[previous].kind != ExpressionKind.Leaf { return false; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, previous);
+    let from = required_object_field(checker, source, Span { start: first, end: last });
+    let value = required_object_field(checker, source, from);
+    if value.start >= value.end || !spells(source, checker.type_members[from.start - 1].token, key) ||
+       !spells(source, checker.type_members[value.start - 1].token, inner) { return false; }
+    let actual = nullable_field_primitive(checker, source, value);
+    if actual == TYPE_UNKNOWN { return false; }
+    return !assignable(actual, expected) || (annotation_nullish_type(checker, source, from.start, from.end) &
+                                           ~annotation_nullish_type(checker, source, field.start, field.end)) != 0;
+}
+
+// For inline records, report the first failing level. A nullable source may
+// fail before either property is compared, unless control flow narrowed it.
+fn check_nested_object_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                             target: Span, value: i64, offset: i64) -> bool {
+    if !checker.strict_null_checks || target.start + 4 >= target.end { return false; }
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, value);
+    if expressions[index].kind != ExpressionKind.Leaf { return false; }
+    let to = required_object_field(checker, source, target);
+    let right = required_object_field(checker, source, to);
+    if right.start >= right.end { return false; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+    let input = Span { start: first, end: last };
+    let from = required_object_field(checker, source, input);
+    let left = required_object_field(checker, source, from);
+    if left.start >= left.end { return false; }
+    let nodes = checker.type_members;
+    let key = object_member_name(source, nodes[to.start - 1].token);
+    let inner = object_member_name(source, nodes[right.start - 1].token);
+    if !spells(source, nodes[from.start - 1].token, key) || !spells(source, nodes[left.start - 1].token, inner) { return false; }
+    let actual = nullable_field_primitive(checker, source, left);
+    let expected = nullable_field_primitive(checker, source, right);
+    if actual == TYPE_UNKNOWN || expected == TYPE_UNKNOWN { return false; }
+    var nullish = expression_nullish_type(checker, source, checker.declarations, expressions, owner, index);
+    let declared = annotation_nullish_type(checker, source, first, last);
+    if nullish != declared && invalid_nested_write(checker, source, owner, index, from, key, inner, actual) {
+        nullish = declared;
+    }
+    let outer = nullish & ~annotation_nullish_type(checker, source, target.start, target.end);
+    let rejected = annotation_nullish_type(checker, source, from.start, from.end) &
+                   ~annotation_nullish_type(checker, source, to.start, to.end);
+    if outer == 0 && rejected == 0 && assignable(actual, expected) { return false; }
+    let origin = Span { start: from.start - 2, end: from.end };
+    let goal = Span { start: to.start - 2, end: to.end };
+    var supplied = Diagnostics {};
+    var wanted = Diagnostics {};
+    if !append_jsx_prop_annotation(checker, source, checker.declarations, origin, false, supplied) ||
+       !append_jsx_prop_annotation(checker, source, checker.declarations, goal, false, wanted) { return false; }
+    if nullish != 0 {
+        supplied.text.append(" | ");
+        append_type(supplied, nullish);
+    }
+    var detail = Diagnostics {};
+    if outer != 0 {
+        detail.text.append("  Type '");
+        append_type(detail, if (outer & TYPE_UNDEFINED) != 0 { TYPE_UNDEFINED } else { TYPE_NULL });
+        detail.text.append("' is not assignable to type '");
+        detail.text.append(wanted.text);
+        detail.text.append("'.\n");
+    } else if rejected != 0 {
+        detail.text.append("  Types of property '");
+        detail.text.append(key);
+        detail.text.append("' are incompatible.\n    Type '");
+        if !append_jsx_prop_annotation(checker, source, checker.declarations, from, false, detail) { return false; }
+        detail.text.append("' is not assignable to type '");
+        if !append_jsx_prop_annotation(checker, source, checker.declarations, to, false, detail) { return false; }
+        detail.text.append("'.\n      Type '");
+        append_type(detail, if (rejected & TYPE_UNDEFINED) != 0 { TYPE_UNDEFINED } else { TYPE_NULL });
+        detail.text.append("' is not assignable to type '");
+        if !append_jsx_prop_annotation(checker, source, checker.declarations, to, false, detail) { return false; }
+        detail.text.append("'.\n");
+    } else {
+        detail.text.append("  The types of '");
+        detail.text.append(key);
+        detail.text.push('.');
+        detail.text.append(inner);
+        detail.text.append("' are incompatible between these types.\n    Type '");
+        append_type(detail, actual);
+        detail.text.append("' is not assignable to type '");
+        append_type(detail, argument_target(actual, expected));
+        detail.text.append("'.\n");
+        append_union_mismatch(detail, actual, expected, false, "", "    ");
+    }
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, false);
+    checker.diagnostics.text.append(detail.text);
+    return true;
+}
+
 fn check_nullable_object_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                     target: Span, value: i64, offset: i64, optional: bool = false,
                                     argument: bool = false, exact_optional: bool = false) -> bool {

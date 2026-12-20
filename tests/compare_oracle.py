@@ -12894,6 +12894,31 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"nested_nullable_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": f"export declare let a:{{node:{{value:{left}}}{inner}}}{outer};\n"
+                           f"export declare let b:{{node:{{value:{right}}}}};\n{body}\n",
+            },
+        )
+        for name, left, right, inner, outer, body in [
+            ("both_ways", "string|null", "number|undefined", "|undefined", "|null|undefined", "a=b; b=a;"),
+            ("valid_write", "number|null", "number", "|undefined", "|null|undefined", "a=b; b=a;"),
+            ("invalid_write", "string", "number", "", "|null", "a=b; b=a;"),
+            ("inner", "string", "number", "|undefined", "", "b=a;"),
+            ("top", "string", "number", "|undefined", "|null", "b=a;"),
+            ("plain", "string", "number", "", "", "a=b;"),
+            ("shared", "string|null", "number|null", "", "", "a=b;"),
+            ("leaf", "boolean|undefined", "boolean|null", "", "", "a=b;"),
+            ("reversed", "null|string", "undefined|number", "", "", "b=a;"),
+            ("target", "string|undefined", "number", "|undefined", "|null", "a=b;"),
+            ("guard", "string", "number", "|undefined", "|null|undefined", "if(a)b=a;"),
+            ("nested_guard", "string", "number", "|undefined", "|null", "if(a && a.node)b=a;"),
+            ("compatible", "number|null", "number", "|undefined", "|null|undefined", "a=b;"),
+            ("same", "number", "number", "", "", "a=b; b=a;"),
+        ]
+    },
+    **{
         f"array_every_contract_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),

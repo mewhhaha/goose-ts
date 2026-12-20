@@ -46060,6 +46060,10 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         let optional = slot >= 0 && slot < checker.parameters.len && checker.parameters[slot].optional;
         annotation_error = check_nullable_object_assignment(checker, source, path, owner, Span { start: first, end: last },
                                                              statement.expression, target_expression.token.start, optional);
+        if !annotation_error && operator == '=' && !optional && statement.expression >= 0 {
+            annotation_error = check_nested_object_write(checker, source, path, owner, Span { start: first, end: last },
+                                                         statement.expression, target_expression.token.start);
+        }
         if !annotation_error && operator == '=' && statement.expression >= 0 && first < last {
             annotation_error = check_index_assignment(checker, source, path, owner, Span { start: first, end: last },
                                                        statement.expression, target_expression.token.start);
