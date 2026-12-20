@@ -26957,6 +26957,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 }
                 if report && !call.construct && local >= 0 && !checker.javascript {
                     check_declared_union_call(checker, source, path, owner, call, declarations[local], token.start, union_arity);
+                    if declarations[local].initializer >= 0 && call.alternate == 1 && !call.spread_arguments &&
+                       call.type_arguments == 0 && checker.aliases.count > 0 {
+                        check_indexed_union_call(checker, source, path, owner, call, local, callee_index);
+                    }
                 }
                 if report && call.construct && scoped >= 0 && declarations[scoped].class_declaration {
                     constructed_class = scoped;
@@ -76711,8 +76715,16 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 let indexed = checker.strict_null_checks && checker.no_unchecked_indexed_access &&
                               declaration.type_start == declaration.type_end && declaration.initializer >= 0 &&
                               expressions[ungroup(expressions, declaration.initializer)].kind == ExpressionKind.Element;
+                let factory = if checker.strict_null_checks && checker.aliases.count > 0 {
+                    indexed_callable_factory(checker, source, index)
+                } else { -1 };
+                var indexed_callable = false;
+                if factory >= 0 {
+                    let rebuild, preserve = rebuilt_callable(checker, source, factory);
+                    indexed_callable = rebuild && preserve;
+                }
                 if empty || nullable || indexed || null_literal || (types & TYPE_NULLISH) != 0 || checker.values[index].annotation_unknown || types == TYPE_BOOLEAN ||
-                   callable_variable(checker, source, declaration) ||
+                   indexed_callable || callable_variable(checker, source, declaration) ||
                    (types != TYPE_UNKNOWN && (types & (types - 1)) != 0) {
                     checker.values[index].tracked_union = true;
                     checker.module_const_unions = true;

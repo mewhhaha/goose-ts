@@ -10658,6 +10658,35 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"indexed_union_call_{order}_{use}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "declare class Left<T=any>{left:string;size:number;value:T;}\n"
+                           "declare class Right<T=any>{right:boolean;value:T;}\n"
+                           "declare class Both extends Left {right:boolean;}\n"
+                           "interface A{read?:((this:{},arg:Left)=>void)|null;}\n"
+                           "interface B{read?:((this:{},arg:Right)=>void)|null;}\n"
+                           f"type Config={union};\n"
+                           "type Strip<T>=T extends (...args:any)=>any ? (...args:Parameters<T>)=>ReturnType<T> : T;\n"
+                           "declare function get<T=any>(field:string):Strip<T>;\n"
+                           'const read=get<Config["read"]>("read");\n'
+                           "declare const a:Left<string>, b:Right<any>, both:Both;\n"
+                           + statement + "\n",
+            },
+        )
+        for order, union in [
+            ("forward", "A|B"), ("reverse", "B|A"), ("repeated", "A|B|A"),
+            ("left_only", "A|A"), ("right_only", "B|B"),
+        ]
+        for use, statement in [
+            ("guard", "if(read){read(b);}"),
+            ("optional", "read?.(a);"),
+            ("unsafe", "read(b);"),
+            ("valid", "if(read)read(both);"),
+            ("nullable", "read(both);"),
+        ]
+    },
+    **{
         f"queried_record_{name}_{use}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

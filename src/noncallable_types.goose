@@ -570,6 +570,181 @@ fn homogeneous_union_arity(checker: Checker&, source: const u8[:], binding: cons
     return result;
 }
 
+// Recognize a distributive wrapper rebuilding each callable from Parameters
+// and ReturnType. Its false branch determines whether nullish members survive.
+fn rebuilt_callable(checker: Checker&, source: const u8[:], factory: i64) -> bool, bool {
+    let fn_decl .= checker.declarations[factory];
+    let nodes = checker.type_members;
+    if !fn_decl.function_declaration || fn_decl.generic_count != 1 || fn_decl.type_start + 2 != fn_decl.type_end ||
+       !spells(source, nodes[fn_decl.type_start+1].token, object_member_name(source, nodes[fn_decl.generic_start].token)) {
+        return false, false;
+    }
+    let target = generic_callable_target(checker, source, Span { start: fn_decl.type_start, end: fn_decl.type_end });
+    if target < 0 { return false, false; }
+    let alias .= checker.declarations[target];
+    let at = alias.type_start;
+    if !alias.alias || alias.generic_count != 1 || alias.generic_start + 1 != alias.generic_end || at + 13 != alias.type_end {
+        return false, false;
+    }
+    let parameter = object_member_name(source, nodes[alias.generic_start].token);
+    let condition .= nodes[at+1];
+    if nodes[at].keyof || !spells(source, nodes[at].token, parameter) ||
+       condition.kind != TypeSyntaxKind.Conditional || condition.base_end != at + 6 ||
+       condition.arguments != at + 12 || condition.end != alias.type_end { return false, false; }
+    let test = callable_annotation(checker, source, at + 2, at + 6);
+    let yes = callable_annotation(checker, source, at + 6, at + 12);
+    if test.parameters.start != at + 3 || test.parameters.end != at + 5 || !nodes[at+3].rest ||
+       !spells(source, nodes[at+4].token, "any") || !spells(source, nodes[at+5].token, "any") ||
+       yes.parameters.start != at + 7 || yes.parameters.end != at + 10 || !nodes[at+7].rest ||
+       !builtin_parameters(checker, source, nodes[at+8]) || !spells(source, nodes[at+9].token, parameter) ||
+       nodes[at+10].kind != TypeSyntaxKind.Generic || !spells(source, nodes[at+10].token, "ReturnType") ||
+       !unshadowed_standard_type(checker, source, nodes[at+10].token) || !spells(source, nodes[at+11].token, parameter) {
+        return false, false;
+    }
+    let preserve = spells(source, nodes[at+12].token, parameter);
+    return preserve || spells(source, nodes[at+12].token, "never"), preserve;
+}
+
+fn indexed_union_parameter(checker: Checker&, source: const u8[:], origin: i64, key: const u8[:]) -> i64, u8 {
+    let nodes = checker.type_members;
+    let shape .= checker.declarations[origin];
+    if !shape.interface_type { return -1, 0; }
+    var field = shape.type_start;
+    while field < shape.type_end {
+        let part .= nodes[field];
+        if part.end <= field || part.kind != TypeSyntaxKind.ObjectProperty { return -1, 0; }
+        if !spells(source, part.token, key) { field = part.end; continue; }
+        var nullish = if part.optional { TYPE_UNDEFINED } else { TYPE_UNKNOWN };
+        var start = field + 1;
+        var parameter = -1;
+        while start < part.end {
+            let member .= nodes[start];
+            if member.end <= start || member.intersection { return -1, 0; }
+            if spells(source, member.token, "null") { nullish |= TYPE_NULL; }
+            else if spells(source, member.token, "undefined") { nullish |= TYPE_UNDEFINED; }
+            else {
+                let signature = callable_annotation(checker, source, start, member.end);
+                var input = signature.parameters.start;
+                let end = signature.parameters.end;
+                if input < end && spells(source, nodes[input].token, "this") { input = nodes[input].end; }
+                if parameter >= 0 || signature.generic_count != 0 || input + 2 != end || nodes[input].rest ||
+                   nodes[input].optional || nodes[input].end != end || nodes[input+1].kind != TypeSyntaxKind.Name { return -1, 0; }
+                let class, _ = class_annotation_origin(checker, source, input+1, end);
+                if class < checker.declaration_base || class >= checker.declaration_base + checker.declarations.len ||
+                   !checker.all_declarations[class].class_declaration { return -1, 0; }
+                parameter = class;
+            }
+            start = member.end;
+        }
+        return parameter, nullish;
+    }
+    return -1, 0;
+}
+
+fn append_default_class(checker: Checker&, source: const u8[:], origin: i64, label: Diagnostics&) -> bool {
+    let class .= checker.all_declarations[origin];
+    var args = Span { start: 0, end: 0 };
+    if class.generic_count > 0 {
+        let start = class.generic_start;
+        if class.generic_count != 1 || start + 2 != class.generic_end || checker.type_members[start].base_end != start+1 ||
+           !spells(source, checker.type_members[start+1].token, "any") { return false; }
+        args = Span { start: start+1, end: start+2 };
+    }
+    return assignment_class_label(checker, source, origin, args, label);
+}
+
+fn indexed_callable_factory(checker: Checker&, source: const u8[:], binding: i64) -> i64 {
+    let decl .= checker.declarations[binding];
+    if decl.initializer < 0 || !spells(source, decl.keyword, "const") || decl.type_start < decl.type_end ||
+       decl.binding_leaf { return -1; }
+    let expressions = checker.expressions;
+    let init .= expressions[ungroup(expressions, decl.initializer)];
+    let nodes = checker.type_members;
+    let at = init.type_start;
+    if init.kind != ExpressionKind.Call || init.construct || init.optional || init.type_arguments != 1 ||
+       at + 3 != init.type_end || nodes[at].kind != TypeSyntaxKind.Name || nodes[at].keyof ||
+       nodes[at+1].kind != TypeSyntaxKind.IndexSuffix || nodes[at+2].token.kind != TokenKind.String { return -1; }
+    return module_value_reference(checker, source, expressions, binding, init.left);
+}
+
+fn check_indexed_union_call(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           call: const Expression&, binding: i64, callee: i64) {
+    if binding >= owner || call.right < 0 { return; }
+    let factory = indexed_callable_factory(checker, source, binding);
+    if factory < 0 { return; }
+    let rebuild, preserve = rebuilt_callable(checker, source, factory);
+    if !rebuild { return; }
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    let at = expressions[ungroup(expressions, checker.declarations[binding].initializer)].type_start;
+    let target = local_record_declaration(checker, source, Span { start: at, end: at + 1 }, binding);
+    if target < 0 { return; }
+    let config .= checker.declarations[target];
+    if !config.alias || config.generic_count != 0 || config.type_start + 2 > config.type_end { return; }
+    var possible: u8 = 0;
+    if preserve && checker.strict_null_checks && !call.optional {
+        let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, callee);
+        possible = if slot < 0 { TYPE_NULLISH }
+                   else { narrow_nullish_type(checker, source, owner, flow_at(checker, slot, callee).value, TYPE_NULLISH) };
+    }
+    let key = object_member_name(source, nodes[at+2].token);
+    // Resolve the union in declaration order before combining signatures.
+    var interfaces: i64[>..<] = [];
+    for i in config.type_start..config.type_end {
+        if nodes[i].kind != TypeSyntaxKind.Name || nodes[i].keyof || nodes[i].intersection ||
+           nodes[i].end != i + 1 { return; }
+        let shape = local_record_declaration(checker, source, Span { start: i, end: i+1 }, target);
+        if shape < 0 { return; }
+        interfaces.push(shape);
+    }
+    sort(interfaces) { a, b => a < b }
+    var parameters: i64[>..<] = [];
+    var nullish: u8 = 0;
+    var expected = Diagnostics {};
+    for shape in interfaces {
+        let origin, mask = indexed_union_parameter(checker, source, shape, key);
+        if origin < 0 { return; }
+        nullish |= mask & possible;
+        var duplicate = false;
+        for item in parameters { if item == origin { duplicate = true; break; } }
+        if duplicate { continue; }
+        if parameters.len > 0 { expected.text.append(" & "); }
+        if !append_default_class(checker, source, origin, expected) { return; }
+        parameters.push(origin);
+    }
+    if nullish != 0 {
+        seek_diagnostic(checker, source, expressions[callee].token.start);
+        report_nullish_invocation(checker.diagnostics, path, checker.position, nullish);
+        checker.failed = true;
+    }
+    if expressions[call.right].left < 0 { return; }
+    let value = ungroup(expressions, expressions[call.right].left);
+    let input = module_value_reference(checker, source, expressions, owner, value);
+    if input < 0 || !checker.declarations[input].ambient ||
+       !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, value) { return; }
+    let actual .= checker.declarations[input];
+    let instance, args = class_annotation_origin(checker, source, actual.type_start, actual.type_end);
+    var supplied = Diagnostics {};
+    if !assignment_class_label(checker, source, instance, args, supplied) { return; }
+    for required in parameters {
+        let comparison = compare_class_fields(checker, source, instance, required);
+        if comparison.count == 0 { continue; }
+        var member = Diagnostics {};
+        if !append_default_class(checker, source, required, member) { return; }
+        let nested = parameters.len > 1;
+        if nested {
+            report_assignment_difference(checker, source, path, expressions[value].token.start, supplied.text, expected.text, true);
+        } else {
+            seek_diagnostic(checker, source, expressions[value].token.start);
+            checker.failed = true;
+        }
+        let count = min(comparison.count, comparison.missing.len);
+        report_missing_required_properties(checker.diagnostics, path, checker.position, supplied.text, member.text,
+                                           source, comparison.missing[..count], comparison.count - count, nested);
+        return;
+    }
+}
+
 fn check_declared_union_call(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                              call: const Expression&, binding: const Declaration&, offset: i64, arity: CallableArity&) {
     if !binding.ambient || binding.type_start >= binding.type_end { return; }
