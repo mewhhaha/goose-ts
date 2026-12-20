@@ -45580,8 +45580,13 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
             callback, initial = inferred_write_callback(checker, source, owner, target_index, rhs);
             types.declared_callback = callback.start >= 0;
         }
+        // Assigning a function to a member of an any-typed object provides
+        // an any receiver, even when the function is parenthesized. Arrows
+        // still capture the enclosing receiver.
+        let any_receiver = property && rhs.kind == ExpressionKind.Arrow && spells(source, rhs.token, "function") &&
+                           untyped_call_value(checker, source, declarations, expressions, owner, target_expression.left, 16);
         check_expression(checker, source, path, declarations, expressions, owner, statement.expression, true, context,
-                         EMPTY_ARRAY_CALLBACK_CONTEXT, callback, Span { start: 0, end: 0 }, types);
+                         EMPTY_ARRAY_CALLBACK_CONTEXT, callback, Span { start: 0, end: 0 }, types, any_receiver);
         if initial >= 0 {
             check_inferred_write_result(checker, source, path, ungroup(expressions, statement.expression), initial,
                                          expression_start(expressions, statement.child), callback);

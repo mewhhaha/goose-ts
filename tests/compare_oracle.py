@@ -12813,6 +12813,32 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"assigned_any_receiver_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "es2015", "strict": True,
+                }, "files": ["index.ts"]}),
+                "index.ts": "type A = any; const a: A = {}; let b: any;\n" + code + "\n",
+            },
+        )
+        for name, code in [
+            ("alias", "a.f = function () { const self: A = this; };"),
+            ("alias_grouped", "a.f = (function () { const self: A = this; });"),
+            ("direct", "b.f = function () { return this; };"),
+            ("member", "b.f = function () { this.invalid; };"),
+            ("element", 'b["f"] = function () { return this; };'),
+            ("logical_or", "b.f ||= function () { this.invalid; };"),
+            ("logical_and", "b.f &&= function () { this.invalid; };"),
+            ("nullish", "b.f ??= function () { this.invalid; };"),
+            ("nested", "a.f = function () { function g() { return this; } return this; };"),
+            ("arrow", "a.f = () => this;"),
+            ("plain_variable", "b = function () { return this; };"),
+            ("explicit", "a.f = function (this: string) { const n: number = this; };"),
+        ]
+    },
+    **{
         f"explicit_this_guard_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
