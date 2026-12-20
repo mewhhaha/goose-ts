@@ -12794,6 +12794,77 @@ fn check_string_choices(checker: Checker&, source: const u8[:], path: const u8[:
     return true;
 }
 
+// An interpolated value stored without a contextual type can widen to
+// string. A later template context does not retype its initializer.
+recursive fn widened_string_source(checker: Checker&, source: const u8[:], owner: i64, value: i64, depth: i64) -> bool {
+    if depth <= 0 || value < 0 { return false; }
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, value);
+    let node .= expressions[index];
+    if node.kind == ExpressionKind.Conditional {
+        return widened_string_source(checker, source, owner, node.right, depth - 1) ||
+               widened_string_source(checker, source, owner, node.alternate, depth - 1);
+    }
+    if node.kind == ExpressionKind.Template {
+        var part = index;
+        while part >= 0 && expressions[part].left >= 0 {
+            let hole = ungroup(expressions, expressions[part].left);
+            let input .= expressions[hole];
+            if input.kind == ExpressionKind.Leaf && input.token.kind == TokenKind.Identifier {
+                let annotation = literal_reference_annotation(checker, source, owner, hole);
+                let kind = instance_primitive_argument(checker, source, annotation);
+                if kind == TYPE_STRING || kind == TYPE_NUMBER { return true; }
+            }
+            part = expressions[part].right;
+        }
+        return false;
+    }
+    if node.kind != ExpressionKind.Leaf || node.token.kind != TokenKind.Identifier { return false; }
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, index);
+    if slot >= 0 {
+        let fact = flow_at(checker, slot, index);
+        if fact.literal_start < fact.literal_end ||
+           (fact.value >= 0 && checker.flow_values[fact.value].kind == FlowValueKind.Narrow) { return false; }
+    }
+    let annotation = literal_reference_annotation(checker, source, owner, index);
+    if annotation.start < annotation.end { return instance_primitive_argument(checker, source, annotation) == TYPE_STRING; }
+    let initial = prior_variable_initializer(checker, source, expressions, owner, index, node.token.start, false);
+    return widened_string_source(checker, source, owner, initial, depth - 1);
+}
+
+fn check_widened_template(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                          target: Span, value: i64, offset: i64, argument: bool) -> bool {
+    let index = ungroup(checker.expressions, value);
+    if checker.expressions[index].kind != ExpressionKind.Leaf ||
+       !widened_string_source(checker, source, owner, index, 10) { return false; }
+    let nodes = checker.type_members;
+    var labels: Span[>..<] = [];
+    var text: u8[>..] = [];
+    var at = target.start;
+    while at < target.end {
+        let item .= nodes[at];
+        if item.kind != TypeSyntaxKind.Template || item.intersection || item.end <= at + 1 || item.end > target.end {
+            return false;
+        }
+        var label = Diagnostics {};
+        if !template_receiver_display(checker, source, owner, index, Span { start: at, end: item.end }, label) { return false; }
+        let start = text.len;
+        text.append(label.text);
+        labels.push(Span { start: start, end: text.len });
+        at = item.end;
+    }
+    sort(labels) { a, b => compare(text[a.start..a.end], text[b.start..b.end]) < 0 }
+    var wanted = Diagnostics {};
+    for label, i in labels {
+        let name = text[label.start..label.end];
+        if i > 0 && name == text[labels[i - 1].start..labels[i - 1].end] { continue; }
+        if i > 0 { wanted.text.append(" | "); }
+        wanted.text.append(name);
+    }
+    report_assignment_difference(checker, source, path, offset, "string", wanted.text, argument);
+    return true;
+}
+
 fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                         target: Span, value: i64, actual: u8, offset: i64, argument: bool = false, optional: bool = false) -> bool {
     if value < 0 || target.start < 0 || target.start >= target.end || actual == TYPE_NEVER { return false; }
@@ -12804,6 +12875,8 @@ fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:
          resolve_annotation(checker, source, checker.declarations, nodes, target.start, target.end) == TYPE_NEVER)) &&
        check_object_union_against_never(checker, source, path, owner, value, offset) { return true; }
     if actual == TYPE_STRING && !optional {
+        if owner >= 0 && nodes[target.start].kind == TypeSyntaxKind.Template &&
+           check_widened_template(checker, source, path, owner, target, value, offset, argument) { return true; }
         let query .= checker.expressions[ungroup(checker.expressions, value)];
         if query.kind == ExpressionKind.Leaf && query.token.kind == TokenKind.String {
             let pattern = contextual_type_span(checker, source, target.start, target.end);

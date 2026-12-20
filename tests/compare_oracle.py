@@ -10658,6 +10658,30 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"template_widened_reference_{case}_{use}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
+                "main.ts": "declare function take(x:" + target + "):void; function f(s:string,b:boolean){"
+                           "const a=`foo${s}`;const p:`foo${string}`=`foo${s}`;" + setup +
+                           ("{take(v);}" if use == "argument" else "{const x:" + target + "=v;}") + "}",
+            },
+        )
+        for use in ("assignment", "argument")
+        for case, setup, target in [
+            ("prefix", "const v=`foo${s}`;", "`foo${string}`"),
+            ("suffix", "let v=`${s}px`;", "`${string}px`"),
+            ("plain", "const v=a;", "`${string}`"),
+            ("number", "const v=s;", "`id${number}`"),
+            ("union", "const v=b?`foo${s}`:`bar${s}`;", "`foo${string}`|`bar${string}`"),
+            ("chain", "const u=b?a:p;const v=b?u:`baz${s}`;", "`foo${string}`|`bar${string}`|`baz${string}`"),
+            ("duplicate", "const v=a;", "`foo${string}`|`bar${string}`|`foo${string}`"),
+            ("typed", "const v=p;", "`foo${string}`"),
+            ("constant", "const v=`foo${s}` as const;", "`foo${string}`"),
+            ("literal", "const v=`foo${'x'}`;", "`foo${string}`"),
+            ("narrow", "const v=a;if(v==='foo')", "`foo${string}`"),
+        ]
+    },
+    **{
         f"base_subclass_assertion_{case}_{cast}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015"}, "files": ["main.ts"]}),
