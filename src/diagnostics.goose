@@ -1248,6 +1248,16 @@ fn report_namespace_as_value(message: Diagnostics&, path: const u8[:], position:
     message.text.append("' as a value.\n");
 }
 
+fn report_default_export_merge(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                               name: const u8[:]) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS2652: Merged declaration '");
+    message.text.append(name);
+    message.text.append("' cannot include a default export declaration. Consider adding a separate 'export default ");
+    message.text.append(name);
+    message.text.append("' declaration instead.\n");
+}
+
 fn report_namespace_merge_export(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                                  name: const u8[:]) {
     append_diagnostic_position(message, path, position);

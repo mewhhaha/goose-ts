@@ -12813,6 +12813,38 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"named_default_merge_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "es2015", "strict": False, "module": "commonjs",
+                }, "files": ["index.ts"]}),
+                "index.ts": code + "\n",
+            },
+        )
+        for name, code in [
+            ("function", "export default function F() {} namespace F { export var x: number; }"),
+            ("class", "export default class F {} namespace F { export var x: number; }"),
+            ("exported", "export default function F() {} export namespace F { export var x: number; }"),
+            ("first", "namespace F { export var x: number; } export default function F() {}"),
+            ("exported_first", "export namespace F { export var x: number; } export default function F() {}"),
+            ("type_only", "export default function F() {} namespace F { export interface X {} }"),
+            ("empty", "export default class F {} namespace F {}"),
+            ("interface", "export default interface F {} interface F {}"),
+            ("class_type", "export default class F {} interface F {}"),
+            ("value_only", "export default interface F {} namespace F { export var x: number; }"),
+            ("unrelated", "export default function F() {} namespace G { export var F: number; }"),
+            ("distinct", "export default function F() {} export interface F {}"),
+            ("mixed", "export default function F() {} interface F {} export interface F {}"),
+            ("both", "export default function F() {} namespace F { export var x: number; } "
+                     "interface F {} export interface F {}"),
+            ("multiple", "export default function F() {} namespace F { export var x: number; } "
+                         "export namespace F { export var y: number; }"),
+            ("ordinary", "export function F() {} namespace F { export var x: number; }"),
+        ]
+    },
+    **{
         f"conversion_nonprimitive_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

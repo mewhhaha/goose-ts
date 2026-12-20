@@ -55834,6 +55834,73 @@ fn check_namespace_export_specifier(checker: Checker&, source: const u8[:], path
     if conflict { export_error(checker, source, path, spec.start, name, 2484); }
 }
 
+struct DefaultMerge {
+    index: i64 = -1,
+    default_conflict: u8 = 0,
+    mixed_export: u8 = 0,
+}
+
+let MERGE_VALUE: u8 = 1;
+let MERGE_TYPE: u8 = 2;
+let MERGE_NAMESPACE: u8 = 4;
+
+fn declaration_spaces(checker: Checker&, source: const u8[:], index: i64) -> u8 {
+    let part .= checker.declarations[index];
+    if part.class_declaration { return MERGE_VALUE | MERGE_TYPE; }
+    if part.function_declaration { return MERGE_VALUE; }
+    if part.interface_type { return MERGE_TYPE; }
+    if part.namespace_declaration {
+        if ambient_namespace_has_value(checker, source, index) { return MERGE_NAMESPACE | MERGE_VALUE; }
+        return MERGE_NAMESPACE;
+    }
+    return 0;
+}
+
+// A named default declaration can merge with namespaces and interfaces in
+// different declaration spaces. Determine conflicts across the whole group.
+fn default_merge_group(checker: Checker&, source: const u8[:], index: i64) -> DefaultMerge {
+    if index < 0 { return DefaultMerge {}; }
+    let token = checker.declarations[index].name;
+    let name = source[token.start..token.end];
+    var exported: u8 = 0;
+    var local: u8 = 0;
+    for &part, at in checker.declarations {
+        if at == index || part.namespace_owner >= 0 || part.class_member || part.executable_statement ||
+           part.anonymous || part.export_list || !spells(source, part.name, name) { continue; }
+        if part.default_export || (!part.namespace_declaration && !part.interface_type) ||
+           checker.alias_states[at].duplicate_name { return DefaultMerge {}; }
+        let spaces = declaration_spaces(checker, source, at);
+        if part.exported { exported |= spaces; } else { local |= spaces; }
+    }
+    if (exported | local) == 0 { return DefaultMerge {}; }
+    return DefaultMerge {
+        index: index,
+        default_conflict: declaration_spaces(checker, source, index) & (exported | local),
+        mixed_export: exported & local,
+    };
+}
+
+fn check_default_merge(checker: Checker&, source: const u8[:], path: const u8[:],
+                       index: i64, group: DefaultMerge) {
+    let part .= checker.declarations[index];
+    let token = part.name;
+    let name = source[token.start..token.end];
+    let spaces = declaration_spaces(checker, source, index);
+    if part.namespace_declaration && !part.ambient && !part.exported && index < group.index &&
+       (group.default_conflict & MERGE_VALUE) != 0 && namespace_has_runtime(checker.declarations, index, false) {
+        export_error(checker, source, path, token.start, name, 2434);
+    }
+    if (spaces & group.default_conflict) != 0 {
+        seek_diagnostic(checker, source, token.start);
+        report_default_export_merge(checker.diagnostics, path, checker.position, name);
+        checker.failed = true;
+    } else if (spaces & group.mixed_export) != 0 {
+        seek_diagnostic(checker, source, token.start);
+        report_namespace_merge_export(checker.diagnostics, path, checker.position, name);
+        checker.failed = true;
+    }
+}
+
 fn check_namespace_export_merge(checker: Checker&, source: const u8[:], path: const u8[:],
                                  index: i64) {
     let declaration .= checker.declarations[index];
@@ -75065,6 +75132,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     var default_expression = -1;
     var default_classes = 0;
     var default_functions = 0;
+    var named_default = -1;
     var default_alias = -1;
     checker.arrow_return_types.resize(expressions.len, ArrowReturnType {});
     checker.alias_states.resize(declarations.len, AliasState {});
@@ -75113,6 +75181,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             continue;
         }
         if declaration.default_export && !declaration.overload_signature {
+            if !declaration.anonymous && (declaration.class_declaration ||
+               declaration.function_declaration || declaration.interface_type) { named_default = index; }
             if declaration.interface_type { default_interface = default_interface || default_exports == 0; }
             else {
                 default_exports += 1;
@@ -76235,6 +76305,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         check_unreachable_declarations(checker, source, input_path, 0, declarations.len);
     }
     var ambient_statement_reported = false;
+    let default_group = if parsed.check_diagnostics && default_exports <= 1 {
+        default_merge_group(checker, source, named_default)
+    } else { DefaultMerge {} };
     for index in declarations.len {
         var declaration = declarations[index];
         // Star exports still publish module members, and ambient module bodies bind imports.
@@ -76321,9 +76394,14 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 export_error(checker, source, input_path, name.start, source[name.start..name.end], 2384);
             }
         }
-        if declaration.namespace_owner < 0 && checker.namespace_declarations.count > 0 &&
-           !declaration.class_member && !declaration.export_list && !declaration.module_import {
-            check_namespace_export_merge(checker, source, input_path, index);
+        if declaration.namespace_owner < 0 && !declaration.class_member && !declaration.export_list && !declaration.module_import {
+            if default_group.index >= 0 && (index == default_group.index || declaration.namespace_declaration ||
+               declaration.interface_type) && spells(source, declaration.name,
+                   object_member_name(source, declarations[default_group.index].name)) {
+                check_default_merge(checker, source, input_path, index, default_group);
+            } else if checker.namespace_declarations.count > 0 {
+                check_namespace_export_merge(checker, source, input_path, index);
+            }
         }
         if declaration.namespace_declaration && spells(source, declaration.keyword, "global") {
             seek_diagnostic(checker, source, declaration.name.start);
