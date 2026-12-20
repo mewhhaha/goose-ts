@@ -8020,10 +8020,36 @@ fn inferred_tuple_source(checker: Checker&, source: const u8[:], owner: i64, inp
     return AssignmentTuple { unbounded: true, rest: inferred.types };
 }
 
+// Unlike a trailing array rest, each variadic parameter contributes one
+// position to the target's minimum length. A single spread simplifies to T.
+fn variadic_tuple_target(checker: Checker&, source: const u8[:], context: Span) -> AssignmentTuple {
+    let nodes = checker.type_members;
+    let start = context.start;
+    let head .= nodes[start];
+    if start + 5 > context.end || head.kind != TypeSyntaxKind.Tuple || head.keyof ||
+       head.base_end != context.end || head.end != context.end { return AssignmentTuple {}; }
+    var at = start + 1;
+    var count = 0;
+    while at < context.end {
+        let item .= nodes[at];
+        if !item.rest || item.end != at + 2 || item.end > context.end ||
+           assignment_type_parameter(checker, source, at + 1, item.end) < 0 ||
+           tuple_spread(checker, source, at + 1, item.end) != TupleSpread.Variadic { return AssignmentTuple {}; }
+        count += 1;
+        at = item.end;
+    }
+    return AssignmentTuple { syntax: context, required: count, fixed: count, unbounded: true,
+                             frozen: spells(source, head.token, "readonly") };
+}
+
 fn check_tuple_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, context: Span,
                           array: AssignmentArray, input: i64, offset: i64, argument: bool) -> bool {
-    let to = assignment_tuple(checker, source, context, array);
-    if to.syntax.start >= to.syntax.end { return false; }
+    var to = assignment_tuple(checker, source, context, array);
+    let variadic = to.syntax.start >= to.syntax.end;
+    if variadic {
+        to = variadic_tuple_target(checker, source, context);
+        if to.syntax.start >= to.syntax.end { return false; }
+    }
     let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, input);
     var from = AssignmentTuple {};
     let tuple_target = checker.type_members[to.syntax.start].kind == TypeSyntaxKind.Tuple;
@@ -8052,7 +8078,11 @@ fn check_tuple_assignment(checker: Checker&, source: const u8[:], path: const u8
     }
     let immutable = from.frozen && !to.frozen;
     var detail = Diagnostics {};
-    if !immutable && !tuple_assignment_difference(checker, source, from, to, detail) { return false; }
+    if !immutable {
+        if variadic && (from.unbounded || from.fixed >= to.required) {
+            detail.text.append("  Source provides no match for variadic element at position 0 in target.\n");
+        } else if !tuple_assignment_difference(checker, source, from, to, detail) { return false; }
+    }
     var supplied = Diagnostics {};
     var target = Diagnostics {};
     if !append_assignment_tuple(checker, source, from, supplied) || !append_assignment_tuple(checker, source, to, target) { return false; }

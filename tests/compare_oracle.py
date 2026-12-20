@@ -10658,6 +10658,33 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"variadic_target_{name}_{use}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": (
+                    f"function f<A extends any[], B extends any[]>(input:{shape}):{target} {{return input;}}\n"
+                    if use == "return" else
+                    f"function f<A extends any[], B extends any[]>(input:{shape}) {{const x:{target}=input;}}\n"
+                ),
+            },
+        )
+        for name, shape, target in [
+            ("array", "any[]", "[...A,...B]"),
+            ("pair", "[any,any]", "[...A,...B]"),
+            ("triple", "[any,any,any]", "[...A,...B]"),
+            ("short", "[number]", "[...A,...B]"),
+            ("empty", "[]", "[...A,...B]"),
+            ("optional", "[string,number?]", "[...A,...B]"),
+            ("rest", "[string,...number[]]", "[...A,...B]"),
+            ("readonly", "readonly [number]", "[...A,...B]"),
+            ("frozen", "readonly string[]", "readonly [...A,...B]"),
+            ("repeated", "number[]", "[...A,...A]"),
+            ("longer", "[number,string]", "[...A,...B,...A]"),
+            ("same", "[...A,...B]", "[...A,...B]"),
+        ]
+        for use in ("return", "initialize")
+    },
+    **{
         f"repeated_parameter_{name}_{mode}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":false},"files":["main.ts"]}',
