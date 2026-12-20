@@ -7243,7 +7243,16 @@ fn check_contextual_literal(checker: Checker&, source: const u8[:], path: const 
 fn check_primitive_structure(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                              context: Span, value: i64, actual: u8, offset: i64, argument: bool, element: bool = false,
                              optional: bool = false, array_element: Span = Span { start: 0, end: 0 }) -> bool {
-    if value < 0 || actual == TYPE_UNKNOWN || actual == TYPE_NEVER || (actual & (actual - 1)) != 0 { return false; }
+    if value < 0 { return false; }
+    return check_primitive_result(checker, source, path, owner, context, value, actual, offset, argument,
+                                  element, optional, array_element);
+}
+
+// A computed result has no source literal or enum member of its own.
+fn check_primitive_result(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                          context: Span, value: i64, actual: u8, offset: i64, argument: bool, element: bool = false,
+                          optional: bool = false, array_element: Span = Span { start: 0, end: 0 }) -> bool {
+    if actual == TYPE_UNKNOWN || actual == TYPE_NEVER || (actual & (actual - 1)) != 0 { return false; }
     let nullish = (actual & TYPE_NULLISH) != 0;
     if nullish && !checker.strict_null_checks { return false; }
     let nodes = checker.type_members;
@@ -7328,14 +7337,14 @@ fn check_primitive_structure(checker: Checker&, source: const u8[:], path: const
               !append_jsx_prop_annotation(checker, source, checker.declarations, target, false, expected) { return false; }
     if optional && nullish && (allowed & TYPE_UNDEFINED) == 0 { expected.text.append(" | undefined"); }
     var supplied = Diagnostics {};
-    if checker.has_enum_bindings && (actual == TYPE_NUMBER || actual == TYPE_STRING) {
+    if value >= 0 && checker.has_enum_bindings && (actual == TYPE_NUMBER || actual == TYPE_STRING) {
         let input = ungroup(checker.expressions, value);
         let annotation = if checker.expressions[input].kind == ExpressionKind.Leaf {
             literal_reference_annotation(checker, source, owner, input)
         } else { Span { start: 0, end: 0 } };
         primitive_enum_display(checker, source, owner, input, annotation, supplied, true);
     }
-    if supplied.text.len == 0 && (weak || (alias && nullable)) && (!element || actual == TYPE_BOOLEAN) {
+    if value >= 0 && supplied.text.len == 0 && (weak || (alias && nullable)) && (!element || actual == TYPE_BOOLEAN) {
         append_argument_literal(checker, source, owner, value, actual, supplied);
     }
     if supplied.text.len == 0 { append_type(supplied, actual); }

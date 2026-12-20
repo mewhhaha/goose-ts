@@ -10658,6 +10658,34 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"plus_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": (
+                    'enum E{a,b,c} enum S{one="one",two="two"}\n'
+                    'type Box={a:string};interface I{b:number;}\n'
+                    'declare var s:string;\n' + code + "\n"
+                ),
+            },
+        )
+        for name, code in [
+            ("numeric", 'declare var x:E;x+="";'),
+            ("member", "declare var x:E.b;x+=s;"),
+            ("string", 'declare var x:S;x+="";'),
+            ("parameter", 'function f(x:S){x+="a";}'),
+            ("record", 'declare var x:{a:string};x+="";'),
+            ("alias", "declare var x:Box;x+=s;"),
+            ("interface", 'function f(x:I){x+="a";}'),
+            ("weak", 'declare var x:{a?:string};x+="";'),
+            ("length", 'declare var x:{length:number};x+="";'),
+            ("empty", "declare var x:{};x+=s;"),
+            ("array", "declare var x:number[];x+=s;"),
+            ("const", 'declare const x:E;x+="a";'),
+            ("number", "declare var x:E;x+=1;"),
+            ("plain", 'declare var x:E;x="a";'),
+        ]
+    },
+    **{
         f"comma_generic_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

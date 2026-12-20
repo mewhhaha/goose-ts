@@ -46116,6 +46116,29 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         annotation_error = check_typed_member_write(checker, source, path, owner, target_index, statement.expression,
                                                     assigned, expression_start(expressions, statement.child), target);
     }
+    if operator == '+' && !update && !projected && code == 0 && target_expression.kind == ExpressionKind.Leaf &&
+       (right == TYPE_STRING || actual == TYPE_STRING) {
+        let start, end, _ = expression_annotation(checker, source, declarations, expressions, owner, target_index);
+        if start >= 0 && start < end {
+            // Concatenation writes a widened string, even when the operand is a literal.
+            let context = Span { start: start, end: end };
+            let offset = target_expression.token.start;
+            if checker.has_enum_bindings {
+                let reference = enum_annotation_reference(checker, source, context);
+                let definition = get(checker.enum_definitions, reference.origin);
+                if definition != null {
+                    var name = Diagnostics {};
+                    append_enum_display(checker, definition, true, name.text, reference.origin);
+                    report_assignment_difference(checker, source, path, offset, "string", name.text, false);
+                    annotation_error = true;
+                }
+            }
+            if !annotation_error && target == TYPE_UNKNOWN {
+                annotation_error = check_primitive_result(checker, source, path, owner, context, -1,
+                                                          TYPE_STRING, offset, false);
+            }
+        }
+    }
     if operator == '=' && !projected && !for_in && code == 0 && target_expression.kind == ExpressionKind.Leaf {
         let start, end, _ = expression_annotation(checker, source, declarations, expressions, owner, target_index);
         let slot = if assigned == TYPE_UNDEFINED {
