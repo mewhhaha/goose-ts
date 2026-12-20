@@ -745,6 +745,142 @@ fn check_indexed_union_call(checker: Checker&, source: const u8[:], path: const 
     }
 }
 
+fn rest_tuple_parameters(checker: Checker&, source: const u8[:], start: i64, end: i64, types: u8[>..<]&) -> bool {
+    let signature = callable_annotation(checker, source, start, end);
+    let nodes = checker.type_members;
+    let first = signature.parameters.start;
+    let last = signature.parameters.end;
+    if signature.generic_count != 0 || first + 2 >= last || !nodes[first].rest || nodes[first].end != last ||
+       nodes[first+1].kind != TypeSyntaxKind.Tuple || nodes[first+1].base_end != last { return false; }
+    var at = first + 2;
+    while at < last {
+        let item .= nodes[at];
+        if item.optional || item.rest || item.end <= at + 1 || item.end > last { return false; }
+        let input = callback_parameter_types(checker, source, at + 1, item.end);
+        if input == TYPE_UNKNOWN || (input & (TYPE_VOID | TYPE_NEVER | TYPE_NULLISH)) != 0 { return false; }
+        types.push(input);
+        at = item.end;
+    }
+    return true;
+}
+
+// Each argument must be accepted by every signature in the union. For
+// equal-length fixed tuples this is the intersection at each position.
+fn check_rest_intersection(checker: Checker&, source: const u8[:], path: const u8[:], call: const Expression&,
+                          left: const u8[:], right: const u8[:]) {
+    if left.len != right.len || left.len == 0 { return; }
+    let expressions = checker.expressions;
+    // Identical signatures retain the tuple's required count. Combining
+    // distinct rest signatures leaves no fixed leading parameters.
+    var minimum = left.len;
+    for i in left.len {
+        if left[i] != right[i] { minimum = 0; break; }
+    }
+    if call.alternate < minimum || call.alternate > left.len {
+        let at = if call.alternate < left.len { call.left } else { pipeline_argument(expressions, call, left.len as i32) };
+        seek_diagnostic(checker, source, expression_start(expressions, at));
+        report_argument_count(checker.diagnostics, path, checker.position, minimum, left.len, call.alternate);
+        checker.failed = true;
+        return;
+    }
+    var argument = call.right;
+    for i in call.alternate {
+        if argument < 0 || expressions[argument].left < 0 { return; }
+        let value = ungroup(expressions, expressions[argument].left);
+        let input .= expressions[value];
+        let common = left[i] & right[i];
+        let expected = if common == 0 { TYPE_NEVER } else { common };
+        var actual = Diagnostics {};
+        if input.kind == ExpressionKind.Array {
+            let elements = if input.left < 0 { TYPE_NEVER } else { frozen_array_elements(source, expressions, value) };
+            if elements == TYPE_UNKNOWN { return; }
+            let group = (elements & (elements - 1)) != 0;
+            if group { actual.text.push('('); }
+            append_type(actual, elements);
+            if group { actual.text.push(')'); }
+            actual.text.append("[]");
+        } else if input.kind == ExpressionKind.Leaf {
+            let types = if spells(source, input.token, "undefined") { TYPE_UNDEFINED } else { literal_type(source, input.token) };
+            if types == TYPE_UNKNOWN { return; }
+            if assignable(types, expected, checker.strict_null_checks) {
+                argument = expressions[argument].right;
+                continue;
+            }
+            if expected != TYPE_NEVER || (types & TYPE_NULLISH) != 0 { append_type(actual, types); }
+            else if !assignment_literal_text(source, input.token, actual) { return; }
+        } else { return; }
+        var target = Diagnostics {};
+        append_type(target, expected);
+        report_assignment_difference(checker, source, path, expression_start(expressions, value), actual.text, target.text, true);
+        return;
+    }
+}
+
+fn inferred_rest_parameters(checker: Checker&, source: const u8[:], outer: const Expression&, factory: i64,
+                           position: i32, types: u8[>..<]&) -> bool {
+    let decl .= checker.declarations[factory];
+    let formal .= checker.parameters[decl.parameter_start + position];
+    let signature = callable_annotation(checker, source, formal.type_start, formal.type_end);
+    let at = signature.parameters.start;
+    let nodes = checker.type_members;
+    if signature.generic_count != 0 || at + 2 != signature.parameters.end || !nodes[at].rest ||
+       type_parameter_index(source, nodes, Span { start: decl.generic_start, end: decl.generic_end },
+                            Span { start: at + 1, end: at + 2 }) != position { return false; }
+    let arrow .= checker.expressions[pipeline_argument(checker.expressions, outer, position)];
+    if arrow.kind != ExpressionKind.Arrow || arrow.generic_start < arrow.generic_end { return false; }
+    var index = arrow.right;
+    while index >= 0 {
+        let item .= checker.expressions[index];
+        if item.rest || item.optional || item.left < 0 || item.left >= item.alternate { return false; }
+        let input = callback_parameter_types(checker, source, item.left, item.alternate);
+        if input == TYPE_UNKNOWN || (input & (TYPE_VOID | TYPE_NEVER | TYPE_NULLISH)) != 0 { return false; }
+        types.push(input);
+        index = item.right;
+    }
+    return true;
+}
+
+// A callback accepting typeof a | typeof b sees the tuples inferred from
+// the corresponding rest parameters at the enclosing call site.
+fn check_inferred_rest_union(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            call: const Expression&, callee: i64) {
+    let context .= checker.declarations[owner];
+    let frame .= checker.arrow_scopes[checker.arrow_scopes.len-1];
+    if frame.owner != owner || frame.first_parameter < 0 || !context.executable_statement || context.body < 0 ||
+       checker.statements[context.body].kind != StatementKind.Expression { return; }
+    let expressions = checker.expressions;
+    let input .= expressions[frame.first_parameter];
+    if input.kind != ExpressionKind.ArrowParameter || input.right >= 0 || input.binding >= 0 || input.left != input.alternate ||
+       !spells(source, expressions[callee].token, object_member_name(source, input.token)) || local_reference(checker, callee) >= 0 {
+        return;
+    }
+    let root = checker.statements[context.body].expression;
+    if root < 0 { return; }
+    let outer .= expressions[ungroup(expressions, root)];
+    if outer.kind != ExpressionKind.Call || outer.construct || outer.alternate != 3 || outer.spread_arguments ||
+       outer.type_arguments != 0 || pipeline_argument(expressions, outer, 2) != frame.expression { return; }
+    let factory = module_value_reference(checker, source, expressions, owner, outer.left);
+    if factory < 0 { return; }
+    let decl .= checker.declarations[factory];
+    if !decl.function_declaration || decl.generic_count != 2 || decl.parameter_start + 3 != decl.parameter_end { return; }
+    let callback .= checker.parameters[decl.parameter_start+2];
+    let signature = callable_annotation(checker, source, callback.type_start, callback.type_end);
+    let at = signature.parameters.start;
+    let nodes = checker.type_members;
+    if at + 3 != signature.parameters.end || nodes[at].end != at + 3 || nodes[at].rest { return; }
+    for i in 2 {
+        let query .= nodes[at+1+i];
+        if query.kind != TypeSyntaxKind.Query || query.keyof || query.intersection || query.end != at+2+i ||
+           !spells(source, query.token, object_member_name(source, checker.parameters[decl.parameter_start+i].name)) { return; }
+    }
+    var left: u8[>..<] = [];
+    var right: u8[>..<] = [];
+    if inferred_rest_parameters(checker, source, outer, factory, 0, left) &&
+       inferred_rest_parameters(checker, source, outer, factory, 1, right) {
+        check_rest_intersection(checker, source, path, call, left[..], right[..]);
+    }
+}
+
 fn check_declared_union_call(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                              call: const Expression&, binding: const Declaration&, offset: i64, arity: CallableArity&) {
     if !binding.ambient || binding.type_start >= binding.type_end { return; }
@@ -759,6 +895,15 @@ fn check_declared_union_call(checker: Checker&, source: const u8[:], path: const
         checker.statements[context.body].expression
     } else { context.initializer };
     if root < 0 || checker.expressions[ungroup(checker.expressions, root)].token.start != call.token.start { return; }
+    if constant && !call.spread_arguments && call.type_arguments == 0 && checker.type_members[middle].end == binding.type_end {
+        var left: u8[>..<] = [];
+        var right: u8[>..<] = [];
+        if rest_tuple_parameters(checker, source, binding.type_start, middle, left) &&
+           rest_tuple_parameters(checker, source, middle, binding.type_end, right) {
+            check_rest_intersection(checker, source, path, call, left[..], right[..]);
+            return;
+        }
+    }
     if !call.spread_arguments && call.type_arguments == 0 && checker.type_members[binding.type_start].kind == TypeSyntaxKind.Name {
         arity = homogeneous_union_arity(checker, source, binding);
     }

@@ -26709,6 +26709,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         checker.failed = true;
     } else if report && callee.kind == ExpressionKind.Leaf && callee.token.kind == TokenKind.Identifier {
         check_parameter_invocation(checker, source, path, owner, call, callee_index);
+        if owner >= 0 && checker.arrow_scopes.len > 0 && !call.construct && !call.spread_arguments && call.type_arguments == 0 {
+            check_inferred_rest_union(checker, source, path, owner, call, callee_index);
+        }
     }
     if report && checker.track_reads {
         if callee.kind == ExpressionKind.Leaf {

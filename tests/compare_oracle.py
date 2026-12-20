@@ -10658,6 +10658,36 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"rest_intersection_{kind}_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": (
+                    f"declare const f: ((...a:[{left}])=>void) | ((...b:[{right}])=>void);\nf({args});\n"
+                    if kind == "declared" else
+                    "declare function combine<A extends readonly unknown[],B extends readonly unknown[]>("
+                    "a:(...x:A)=>void,b:(...y:B)=>void,c:(f:typeof a|typeof b)=>void):void;\n"
+                    f"combine(({left})=>{{}},({right})=>{{}},(f)=>{{f({args});}});\n"
+                ),
+            },
+        )
+        for kind in ("declared", "inferred")
+        for name, left, right, args in [
+            ("valid", "x:string|number,y:number|boolean", "a:boolean|number,b:boolean|string", "1,true"),
+            ("array", "x:string|number,y:number|boolean", "a:boolean|number,b:boolean|string", "1,[true]"),
+            ("first", "x:string|number,y:boolean", "a:boolean|number,b:boolean", "false,1"),
+            ("empty", "x:boolean", "a:boolean", "[]"),
+            ("union", "x:string|number", "a:number|string", "[true,'x']"),
+            ("never", "x:string", "a:number", "42"),
+            ("null", "x:string", "a:string", "null"),
+            ("short", "x:boolean,y:number", "a:boolean,b:number", "true"),
+            ("extra", "x:number", "a:number", "1,2"),
+            ("combined_empty", "x:string|number", "y:number|boolean", ""),
+            ("combined_extra", "x:string|number", "y:number|boolean", "1,2"),
+            ("combined_short", "x:string|number,y:boolean", "a:boolean|number,b:boolean", "false"),
+            ("same_empty", "x:string|number", "y:number|string", ""),
+        ]
+    },
+    **{
         f"indexed_union_call_{order}_{use}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
