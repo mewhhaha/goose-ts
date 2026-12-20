@@ -4369,6 +4369,120 @@ fn conditional_record_test(checker: Checker&, source: const u8[:], signature: Ca
     return append_assignment_literal(source, nodes[end - 1].token, display);
 }
 
+// Recognize a single parameter constrained by repeated applications of the
+// same interface. Each layer must expose its argument in a covariant field.
+fn signature_wrapper_depth(checker: Checker&, source: const u8[:], signature: CallableAnnotation,
+                           wrapper: const u8[:]) -> i64 {
+    let nodes = checker.type_members;
+    let first = signature.parameters.start;
+    let last = signature.parameters.end;
+    if first + 2 != last || nodes[first].end != last || nodes[first].rest || nodes[first].optional ||
+       nodes[first].token.kind != TokenKind.Identifier || spells(source, nodes[first].token, "this") ||
+       type_parameter_index(source, nodes, signature.generics, Span { start: first + 1, end: last }) != 0 ||
+       !signature_atom(checker, signature.returns) || !spells(source, nodes[signature.returns.start].token, "void") { return 0; }
+    let bound = parameter_constraint(checker, signature.generics.start);
+    if bound.end != signature.generics.end || bound.start + 1 >= bound.end { return 0; }
+    for i in bound.start..bound.end - 1 {
+        let item .= nodes[i];
+        if item.kind != TypeSyntaxKind.Generic || item.arguments != 1 || item.keyof ||
+           item.base_end != bound.end || item.end != bound.end || !spells(source, item.token, wrapper) { return 0; }
+    }
+    let leaf = Span { start: bound.end - 1, end: bound.end };
+    if type_parameter_index(source, nodes, signature.generics, leaf) != 0 { return 0; }
+    return bound.end - bound.start - 1;
+}
+
+fn covariant_wrapper_fields(checker: Checker&, source: const u8[:], owner: i64, wrapper: const u8[:]) -> bool {
+    let target = type_view_target(checker, source, owner, wrapper);
+    if target < 0 || multiple_named_interfaces(checker, wrapper) { return false; }
+    let declaration .= checker.declarations[target];
+    if !declaration.interface_type || declaration.generic_count != 1 { return false; }
+    let nodes = checker.type_members;
+    let parameter = object_member_name(source, nodes[declaration.generic_start].token);
+    let fields = declaration_type_shape(nodes, declaration);
+    var found = false;
+    var i = fields.start;
+    while i < fields.end {
+        let field .= nodes[i];
+        if field.kind != TypeSyntaxKind.ObjectProperty || i + 1 >= field.end || field.object_accessor != 0 { return false; }
+        let annotation .= nodes[i + 1];
+        if annotation.kind != TypeSyntaxKind.Name || annotation.keyof || annotation.end != field.end ||
+           (field.end != i + 2 && (field.end != i + 3 || nodes[i + 2].kind != TypeSyntaxKind.ArraySuffix)) { return false; }
+        if spells(source, annotation.token, parameter) { found = true; }
+        else if primitive_type(source, annotation.token) == TYPE_UNKNOWN { return false; }
+        i = field.end;
+    }
+    return found;
+}
+
+fn append_wrapper_layers(display: Diagnostics&, wrapper: const u8[:], name: const u8[:], depth: i64) {
+    for _ in depth {
+        display.text.append(wrapper);
+        display.text.push('<');
+    }
+    display.text.append(name);
+    for _ in depth { display.text.push('>'); }
+}
+
+fn append_wrapper_signature(checker: Checker&, source: const u8[:], signature: CallableAnnotation,
+                             wrapper: const u8[:], depth: i64, display: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    let generic = nodes[signature.generics.start].token;
+    var bound = Diagnostics {};
+    append_wrapper_layers(bound, wrapper, object_member_name(source, generic), depth);
+    if !append_signature_generics(checker, source, signature.generics, display, bound.text) { return false; }
+    display.text.push('(');
+    append_token(source, nodes[signature.parameters.start].token, display.text);
+    display.text.append(": ");
+    append_token(source, generic, display.text);
+    display.text.append(") => void");
+    return display.text.len <= 160;
+}
+
+fn check_recursive_signature(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, offset: i64,
+                             signature: CallableAnnotation, expected: CallableAnnotation) -> bool {
+    let nodes = checker.type_members;
+    let start = expected.generics.start + 1;
+    if start >= expected.generics.end || nodes[start].kind != TypeSyntaxKind.Generic { return false; }
+    let wrapper = object_member_name(source, nodes[start].token);
+    let left = signature_wrapper_depth(checker, source, signature, wrapper);
+    let right = signature_wrapper_depth(checker, source, expected, wrapper);
+    // At each occurrence of T on the target side, expand its bound again.
+    // Whole repetitions end in T versus T. A remainder leaves a wrapper
+    // facing the unexpanded parameter, which can be a narrower subtype.
+    if left == 0 || right == 0 || left % right == 0 || !covariant_wrapper_fields(checker, source, owner, wrapper) {
+        return false;
+    }
+    var actual = Diagnostics {};
+    var wanted = Diagnostics {};
+    if !append_wrapper_signature(checker, source, signature, wrapper, left, actual) ||
+       !append_wrapper_signature(checker, source, expected, wrapper, right, wanted) { return false; }
+    report_assignment_difference(checker, source, path, offset, actual.text, wanted.text, false);
+    let message = checker.diagnostics;
+    append_parameter_conflict(source, nodes[signature.parameters.start].token, nodes[expected.parameters.start].token, message);
+    let name = object_member_name(source, nodes[expected.generics.start].token);
+    var from = 0;
+    var to = left;
+    var indent = 4;
+    while true {
+        for _ in indent { message.text.push(' '); }
+        message.text.append("Type '");
+        append_wrapper_layers(message, wrapper, name, from);
+        message.text.append("' is not assignable to type '");
+        append_wrapper_layers(message, wrapper, name, to);
+        message.text.append("'.\n");
+        if to == 0 { break; }
+        if from == 0 { from = right; }
+        else { from -= 1; to -= 1; }
+        indent += 2;
+    }
+    var remainder = Diagnostics {};
+    append_wrapper_layers(remainder, wrapper, name, from);
+    for _ in indent { message.text.push(' '); }
+    append_parameter_mismatch(message, remainder.text, name, "");
+    return true;
+}
+
 fn check_conditional_signature(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
                                signature: CallableAnnotation, expected: CallableAnnotation) -> bool {
     if !checker.strict_null_checks || signature.returns.start + 5 > signature.returns.end ||
@@ -5398,7 +5512,8 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
         if !argument && !construct && !constructor && signature.generic_count == 1 && expected.generic_count == 1 &&
            checker.type_members[input.start].kind == TypeSyntaxKind.GenericFunction &&
            checker.type_members[target.start].kind == TypeSyntaxKind.GenericFunction &&
-           check_conditional_signature(checker, source, path, offset, signature, expected) { return true; }
+           (check_recursive_signature(checker, source, path, owner, offset, signature, expected) ||
+            check_conditional_signature(checker, source, path, offset, signature, expected)) { return true; }
         if !construct && !constructor && signature.generic_count == 1 && expected.generic_count == 1 &&
            (check_generic_rest_assignment(checker, source, path, offset, argument, input, target, signature, expected) ||
             check_mapped_signature_assignment(checker, source, path, offset, argument, input, target, signature, expected)) {

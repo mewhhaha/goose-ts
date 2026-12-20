@@ -10658,6 +10658,24 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"nested_signature_constraint_{case}_{target}_{source}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
+                "main.ts": (
+                    "interface Box<T> {" + fields + "}\n"
+                    "declare var x:<T extends " + "Box<" * target + "T" + ">" * target + ">(a:T)=>void;\n"
+                    "declare var y:<U extends " + "Box<" * source + "U" + ">" * source + ">(b:U)=>void;\n"
+                    "x=y;"
+                ),
+            },
+        )
+        for case, fields in [
+            ("field", "p:T"), ("array", "p:T[]"), ("optional", "p?:T"), ("pair", "x:T;y:T"),
+            ("constant", "p:number"), ("empty", ""),
+        ]
+        for target, source in [(1, 2), (2, 1), (2, 3), (2, 4), (4, 2)]
+    },
+    **{
         f"generic_class_base_{case}_{form}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
