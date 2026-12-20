@@ -58,6 +58,89 @@ fn indexed_key_pair(checker: Checker&, source: const u8[:], generic: Span) -> bo
            spells(source, nodes[constraint.start].token, source[name.start..name.end]);
 }
 
+// A structural constraint on T does not close its key set. Comparing
+// T[keyof T] to a concrete type considers every property key domain.
+fn check_indexed_constraint(checker: Checker&, source: const u8[:], path: const u8[:], start: i64,
+                             target: i64, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let root .= nodes[start];
+    let key .= nodes[start + 2];
+    if root.kind != TypeSyntaxKind.Name || root.keyof || root.base_end != start + 1 || root.end != start + 3 ||
+       nodes[start+1].kind != TypeSyntaxKind.IndexSuffix || key.kind != TypeSyntaxKind.Name ||
+       !signature_atom(checker, Span { start: target, end: target + 1 }) { return false; }
+    let name = object_member_name(source, root.token);
+    let parameter = index_parameter_binding(checker, source, name);
+    if parameter < 0 { return false; }
+    if key.keyof {
+        if !spells(source, key.token, name) { return false; }
+    } else {
+        let index = index_parameter_binding(checker, source, object_member_name(source, key.token));
+        if index < 0 { return false; }
+        let keys = parameter_constraint(checker, index);
+        if keys.start + 1 != keys.end || nodes[keys.start].kind != TypeSyntaxKind.Name ||
+           !nodes[keys.start].keyof || !spells(source, nodes[keys.start].token, name) { return false; }
+    }
+    let expected = object_member_name(source, nodes[target].token);
+    if expected != "object" && expected != "string" && expected != "number" && expected != "boolean" { return false; }
+    let constraint = parameter_constraint(checker, parameter);
+    var indexed = TYPE_UNKNOWN;
+    if constraint.start < constraint.end {
+        let at = constraint.start;
+        let bound .= nodes[at];
+        if bound.end != constraint.end || bound.base_end != constraint.end || bound.keyof { return false; }
+        if bound.kind == TypeSyntaxKind.Object {
+            var field = at + 1;
+            while field < constraint.end {
+                if nodes[field].kind != TypeSyntaxKind.ObjectProperty || nodes[field].end <= field { return false; }
+                field = nodes[field].end;
+            }
+        } else if bound.kind == TypeSyntaxKind.Name {
+            if !spells(source, bound.token, "object") && !spells(source, bound.token, "unknown") { return false; }
+        } else if at + 3 == constraint.end && builtin_record(checker, source, bound) &&
+                  spells(source, nodes[at + 1].token, "string") && !nodes[at+1].keyof && !nodes[at+2].keyof {
+            indexed = primitive_type(source, nodes[at + 2].token);
+            if indexed == primitive_type(source, nodes[target].token) ||
+               (indexed != TYPE_NUMBER && indexed != TYPE_STRING && indexed != TYPE_BOOLEAN) { return false; }
+        } else { return false; }
+    }
+    var projection = Diagnostics {};
+    projection.text.append(name);
+    projection.text.append("[keyof ");
+    projection.text.append(name);
+    projection.text.push(']');
+    var union = Diagnostics {};
+    var first = 0;
+    for domain in ["string", "number", "symbol"] {
+        if union.text.len > 0 { union.text.append(" | "); }
+        union.text.append(name);
+        union.text.push('[');
+        union.text.append(domain);
+        union.text.push(']');
+        if first == 0 { first = union.text.len; }
+    }
+    let message = checker.diagnostics;
+    if key.keyof {
+        report_assignment_difference(checker, source, path, offset, projection.text, expected, false);
+    } else {
+        var actual = Diagnostics {};
+        actual.text.append(name);
+        actual.text.push('[');
+        append_token(source, key.token, actual.text);
+        actual.text.push(']');
+        report_assignment_difference(checker, source, path, offset, actual.text, expected, false);
+        append_assignment_detail(message, projection.text, expected);
+        message.text.append("  ");
+    }
+    append_assignment_detail(message, union.text, expected);
+    message.text.append(if key.keyof { "  " } else { "    " });
+    append_assignment_detail(message, union.text[..first], expected);
+    if indexed != TYPE_UNKNOWN {
+        message.text.append(if key.keyof { "    " } else { "      " });
+        append_assignment_detail(message, primitive_name(indexed), expected);
+    }
+    return true;
+}
+
 // Extract<K, string> filters a key after inference, whereas a constraint
 // of Extract<keyof T, string> filters the candidates before inference.
 // In either case the return type is T[K], including on a rejected call.

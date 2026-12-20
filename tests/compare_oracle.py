@@ -10658,6 +10658,28 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"indexed_constraint_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": f"function f<{generic}>(x:{access}){{\n{body}\n}}\n",
+            },
+        )
+        for name, generic, access, body in [
+            ("object", "T extends object", "T[keyof T]", "let y:number=x;"),
+            ("empty", "T extends {}", "T[keyof T]", "let y:boolean=x;"),
+            ("any", "T", "T[keyof T]", "let y:any=x;"),
+            ("unknown", "T", "T[keyof T]", "let y:unknown=x;"),
+            ("open", "T", "T[keyof T]", "let y:string=x;"),
+            ("declared", "T extends {a:string}", "T[keyof T]", "let y:string=x;"),
+            ("key", "T extends object,K extends keyof T", "T[K]", "let y:string=x;"),
+            ("assignment", "T extends object", "T[keyof T]", "let y:number; y=x;"),
+            ("record", "T extends Record<string,number>", "T[keyof T]", "let y:string=x;"),
+            ("record_valid", "T extends Record<string,number>", "T[keyof T]", "let y:number=x;"),
+            ("renamed", "Data extends unknown", "Data[keyof Data]", "let y:object=x;"),
+            ("narrowed", "T extends object", "T[keyof T]", 'if(typeof x==="number"){let y:number=x;}'),
+        ]
+    },
+    **{
         f"extract_key_{name}_{mode}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

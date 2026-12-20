@@ -14016,6 +14016,8 @@ fn check_parameter_source(checker: Checker&, source: const u8[:], path: const u8
         if fact >= 0 && checker.flow_values[fact].kind != FlowValueKind.Assignment { return false; }
     }
     let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, index);
+    if !argument && target < 0 && first >= 0 && first + 1 == last && start >= 0 && start + 3 == end &&
+       check_indexed_constraint(checker, source, path, start, first, offset) { return true; }
     if !argument && first >= 0 && last == first + 1 &&
        check_intersection_source(checker, source, path, target, first, Span { start: start, end: end }, offset) { return true; }
     if !argument && last > first && (target >= 0 || first + 1 < last) &&
