@@ -4019,6 +4019,57 @@ fn check_tuple_widening(checker: Checker&, source: const u8[:], path: const u8[:
     checker.failed = true;
 }
 
+// A spread in the last position contributes its fixed elements and then
+// its rest type. Only the fixed elements can satisfy required positions.
+fn check_trailing_tuple_spread(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                               first: i64, spread: i64, span: Span, offset: i64,
+                               actual: Diagnostics&, expected: Diagnostics&) -> bool {
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, expressions[spread].left);
+    if expressions[index].kind != ExpressionKind.Leaf || expressions[index].token.kind != TokenKind.Identifier { return false; }
+    let annotation = literal_reference_annotation(checker, source, owner, index);
+    if annotation.start < 0 || annotation.start >= annotation.end { return false; }
+    let row = assignment_tuple(checker, source, annotation, AssignmentArray {});
+    let nodes = checker.type_members;
+    if row.syntax.start >= row.syntax.end || nodes[row.syntax.start].kind != TypeSyntaxKind.Tuple ||
+       row.required != row.fixed || row.fixed == 0 { return false; }
+    let target = tuple_shape(checker, source, span, -1, false);
+    if target.syntax.start >= target.syntax.end || target.fixed != target.required { return false; }
+    var elements: u8[>..] = [];
+    var item = first;
+    while item != spread {
+        let value .= expressions[ungroup(expressions, expressions[item].left)];
+        let kind = literal_type(source, value.token);
+        if kind == TYPE_UNKNOWN || (kind & TYPE_NULLISH) != 0 { return false; }
+        elements.push(kind);
+        item = expressions[item].right;
+    }
+    var at = row.syntax.start + 1;
+    while at < row.syntax.end {
+        let part .= nodes[at];
+        let field = assignment_field_type(checker, source, Span { start: at + 1, end: part.end });
+        if field.types == TYPE_UNKNOWN || part.rest != field.array { return false; }
+        if elements.len > 0 { actual.text.append(", "); }
+        if part.rest { actual.text.append("..."); }
+        else { elements.push(field.types); }
+        append_assignment_field(actual, field);
+        at = part.end;
+    }
+    actual.text.push(']');
+    // Incompatible fixed elements are diagnosed at the element itself.
+    at = span.start + 1;
+    for pos in target.fixed {
+        if pos >= elements.len { break; }
+        let kind = primitive_type(source, nodes[at + 1].token);
+        if !assignable(elements[pos], kind, checker.strict_null_checks) { return false; }
+        at = nodes[at].end;
+    }
+    let from = AssignmentTuple { required: elements.len, fixed: elements.len, unbounded: row.unbounded, rest: row.rest };
+    var detail = Diagnostics {};
+    if !tuple_assignment_difference(checker, source, from, target, detail, elements) { return false; }
+    return report_tuple_difference(checker, source, path, offset, actual, expected, detail, false, false);
+}
+
 fn check_tuple_literal(checker: Checker&, source: const u8[:], path: const u8[:], context: Span,
                        first: i64, offset: i64, owner: i64 = -1, right: i64 = -1) -> bool {
     let span = contextual_array_type_span(checker, source, context.start, context.end);
@@ -4026,7 +4077,7 @@ fn check_tuple_literal(checker: Checker&, source: const u8[:], path: const u8[:]
     let members = checker.type_members;
     let tuple .= members[span.start];
     if tuple.kind != TypeSyntaxKind.Tuple || tuple.base_end != span.end || tuple.keyof { return false; }
-    if owner >= 0 && checker.no_implicit_any && !checker.strict_null_checks {
+    if owner >= 0 && right >= 0 && checker.no_implicit_any && !checker.strict_null_checks {
         check_tuple_widening(checker, source, path, owner, right, first);
     }
     var required = 0;
@@ -4071,7 +4122,11 @@ fn check_tuple_literal(checker: Checker&, source: const u8[:], path: const u8[:]
     at = span.start + 1;
     while item >= 0 {
         let entry .= checker.expressions[item];
-        if entry.left < 0 || spells(source, entry.token, "...") { return false; }
+        if entry.left < 0 { return false; }
+        if spells(source, entry.token, "...") {
+            return owner >= 0 && entry.right < 0 && mismatch == TYPE_UNKNOWN &&
+                   check_trailing_tuple_spread(checker, source, path, owner, first, item, span, offset, actual, expected);
+        }
         let value .= checker.expressions[ungroup(checker.expressions, entry.left)];
         if value.kind != ExpressionKind.Leaf { return false; }
         let types = if spells(source, value.token, "undefined") { TYPE_UNDEFINED } else { literal_type(source, value.token) };
@@ -13603,7 +13658,7 @@ fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: cons
             }
         }
         if expression.kind == ExpressionKind.Array {
-            return check_tuple_literal(checker, source, path, Span { start: first, end: last }, expression.left, offset);
+            return check_tuple_literal(checker, source, path, Span { start: first, end: last }, expression.left, offset, owner);
         }
         if (expression.kind == ExpressionKind.Leaf || expression.kind == ExpressionKind.Property ||
            expression.kind == ExpressionKind.Object || expression.kind == ExpressionKind.Call) &&

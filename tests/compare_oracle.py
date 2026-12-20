@@ -10658,6 +10658,28 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"tuple_trailing_spread_{case}_{form}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
+                "main.ts": "declare const tail:" + row + ";\n" + declaration + target + assignment + value + ";",
+            },
+        )
+        for case, row, target, value in [
+            ("required", "[string,...boolean[]]", "[number,string,boolean,...boolean[]]", "[1,...tail]"),
+            ("bare", "[string,...boolean[]]", "[string,boolean,...boolean[]]", "[...tail]"),
+            ("boolean", "[string,...boolean[]]", "[boolean,string,boolean,...boolean[]]", "[true,...tail]"),
+            ("prefix", "[string,...boolean[]]", "[string,number,string,boolean,...boolean[]]", '["a",2,...tail]'),
+            ("readonly", "readonly [string,...number[]]", "[number,string,boolean,...boolean[]]", "[1,...tail]"),
+            ("enough", "[string,boolean,...boolean[]]", "[number,string,boolean,...boolean[]]", "[1,...tail]"),
+            ("fixed", "[string,boolean]", "[number,string,boolean,boolean,...boolean[]]", "[1,...tail]"),
+            ("rest_type", "[string,...boolean[]]", "[number,string,...number[]]", "[1,...tail]"),
+            ("bounded", "[string,...boolean[]]", "[number,string,boolean]", "[1,...tail]"),
+            ("extra", "[string,boolean,...boolean[]]", "[number,string,boolean]", "[1,...tail]"),
+            ("bad_prefix", "[string,...boolean[]]", "[number,string,boolean,...boolean[]]", '["a",...tail]'),
+        ]
+        for form, declaration, assignment in [("init", "const dest:", "="), ("assign", "let dest:", ";dest=")]
+    },
+    **{
         f"nested_signature_constraint_{case}_{target}_{source}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
