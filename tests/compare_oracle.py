@@ -10658,6 +10658,42 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"destructuring_default_type_guard_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
+                "main.ts": "function f(obj:{a?:number,b?:string}) { " + body + " }",
+            },
+        )
+        for case, body in [
+            ("pair", "if(obj.a && obj.b){let {a,b}=obj; ({a,b}=obj);}"),
+            ("partial", "let a:number,b:string; if(obj.a){({a,b}=obj);}"),
+            ("default", "let a:number; if(obj.a!==undefined){({a=undefined}=obj);}"),
+            ("bracket", "let a:number; if(obj['a']){({a:a}=obj);}"),
+            ("computed", "let a:number; if(obj.a){({['a']:a}=obj);}"),
+            ("absent", "let a:number; if(obj.a===undefined){({a}=obj);}"),
+        ]
+    },
+    **{
+        f"destructuring_default_type_{case}_{binding}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "lib": ["es2015"], "strictNullChecks": True}, "files": ["main.ts"]}),
+                "main.ts": f"declare const a:{{x{field}}}, maybe:number|undefined; let x:{target}; ({{{key}{default}}}=a);",
+            },
+        )
+        for binding, key in [("shorthand", "x"), ("renamed", "x:x"), ("computed", "['x']:x")]
+        for case, field, target, default in [
+            ("optional", "?:number", "number", ""),
+            ("undefined", "?:number", "number", " = undefined"),
+            ("union", ":number|undefined", "number", " = void 0"),
+            ("defined", "?:number", "number", " = 1"),
+            ("required", ":number", "number", " = undefined"),
+            ("distinct", "?:string", "number", " = null"),
+            ("nullable", "?:string", "string", " = maybe"),
+            ("duplicate", "?:number", "string", " = maybe"),
+            ("accept", "?:number", "number|undefined", " = undefined"),
+        ]
+    },
+    **{
         f"optional_spread_read_{case}_{exact}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strictNullChecks": True, "exactOptionalPropertyTypes": exact}, "files": ["main.ts"]}),

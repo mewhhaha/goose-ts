@@ -46223,12 +46223,45 @@ fn check_instanceof_operand(checker: Checker&, source: const u8[:], path: const 
     checker.failed = true;
 }
 
+// A projected read in an assignment pattern observes the same guards as
+// a direct property read on the right-hand side.
+fn assignment_pattern_field(checker: Checker&, source: const u8[:], owner: i64, input: i64, field: Span) -> u8 {
+    let nodes = checker.type_members;
+    if input < 0 || field.start <= 0 || field.start >= field.end ||
+       nodes[field.start - 1].kind != TypeSyntaxKind.ObjectProperty { return TYPE_UNKNOWN; }
+    let member .= nodes[field.start - 1];
+    var types = resolve_annotation(checker, source, checker.declarations, nodes, field.start, field.end);
+    if types == TYPE_UNKNOWN { return types; }
+    if member.optional { types |= TYPE_UNDEFINED; }
+    if (types & TYPE_NULLISH) == 0 || checker.flow_facts.len == 0 { return types; }
+    let expressions = checker.expressions;
+    let root = ungroup(expressions, input);
+    if expressions[root].kind != ExpressionKind.Leaf { return types; }
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, root);
+    if slot < 0 { return types; }
+    let fact = flow_at(checker, slot, root);
+    var next = fact.value;
+    while next >= 0 {
+        let flow .= checker.flow_values[next];
+        if flow.kind == FlowValueKind.Assignment || flow.kind == FlowValueKind.Loop || flow.kind == FlowValueKind.Join { break; }
+        if flow.kind == FlowValueKind.MemberNarrow || flow.kind == FlowValueKind.MemberWrite {
+            let key = member_key(expressions, flow.right);
+            if key.kind != TokenKind.End && expressions[ungroup(expressions, expressions[flow.right].left)].kind == ExpressionKind.Leaf &&
+               object_member_name(source, key) == object_member_name(source, member.token) {
+                return narrow_member_nullish_type(checker, source, expressions, flow.right, fact.value, types, 32, false, true);
+            }
+        }
+        next = flow.left;
+    }
+    return types;
+}
+
 recursive fn check_assignment_pattern(checker: Checker&, source: const u8[:], path: const u8[:],
                                       declarations: const Declaration[:], expressions: const Expression[:],
                                       owner: i64, destination: i64, value: i64, annotation: Span,
                                       fallback: i64 = -1, iterable: i64 = -1, pattern: i64 = -1,
                                       element_type: u8 = TYPE_UNKNOWN, exact: bool = false,
-                                      rest_element: u8 = TYPE_UNKNOWN) {
+                                      rest_element: u8 = TYPE_UNKNOWN, shorthand_default: bool = false) {
     let target .= expressions[assignment_operand(expressions, destination)];
     if assignment_default(source, target) {
         // A default object literal is checked against the write target even
@@ -46242,7 +46275,8 @@ recursive fn check_assignment_pattern(checker: Checker&, source: const u8[:], pa
         }
         check_expression(checker, source, path, declarations, expressions, owner, target.right, true, context);
         check_assignment_pattern(checker, source, path, declarations, expressions, owner, target.left,
-                                 value, annotation, target.right, iterable, pattern, element_type, exact);
+                                 value, annotation, target.right, iterable, pattern, element_type, exact,
+                                 TYPE_UNKNOWN, target.kind == ExpressionKind.BindingDefault);
         return;
     }
     if assignment_pattern(target.kind) {
@@ -46354,9 +46388,13 @@ recursive fn check_assignment_pattern(checker: Checker&, source: const u8[:], pa
                     if array.array { array_element = array.types; }
                 }
                 let numeric = rest_element != TYPE_UNKNOWN && numeric_index_property(source, binding_key_token(expressions, member));
+                var projected_type = if rest { TYPE_UNKNOWN } else if numeric { rest_element } else { element_type };
+                if checker.strict_null_checks && target.kind == ExpressionKind.Object && !rest && item < 0 &&
+                   projected_type == TYPE_UNKNOWN && context.start < context.end {
+                    projected_type = assignment_pattern_field(checker, source, owner, initializer, context);
+                }
                 check_assignment_pattern(checker, source, path, declarations, expressions, owner, member.left, item, context,
-                                         -1, iterable, pattern, if rest { TYPE_UNKNOWN } else if numeric { rest_element } else { element_type },
-                                         frozen, array_element);
+                                         -1, iterable, pattern, projected_type, frozen, array_element);
                 // Check the projected instance only after validating the write (e.g. const).
                 if rest && member.right < 0 && target.kind == ExpressionKind.Object && target.trailing_comma_offset < 0 &&
                    checker.diagnostics.text.len == before {
@@ -46391,10 +46429,17 @@ recursive fn check_assignment_pattern(checker: Checker&, source: const u8[:], pa
             name: target.token, type_start: 0, type_end: 0, iteration_source: iterable, binding_root: pattern,
         }, true)
     } else { TYPE_UNKNOWN };
-    let default_type = if fallback >= 0 {
+    var default_type = if fallback >= 0 {
         check_expression(checker, source, path, declarations, expressions, owner, fallback, false)
     } else { TYPE_UNKNOWN };
-    let assigned = if fallback >= 0 { actual & ~TYPE_UNDEFINED } else { actual };
+    if !checker.strict_null_checks && (default_type & ~TYPE_NULLISH) != 0 { default_type &= ~TYPE_NULLISH; }
+    // A shorthand binding keeps the source's undefined constituent when
+    // its default can itself be undefined. A renamed target checks the
+    // defined source and its initializer separately.
+    var assigned = actual;
+    if fallback >= 0 && (!shorthand_default || (default_type & TYPE_UNDEFINED) == 0) {
+        assigned &= ~TYPE_UNDEFINED;
+    }
     let statement = Statement { kind: StatementKind.Assignment, token: target.token, child: destination, assignment_operator: '=' };
     let literal = if value >= 0 && expressions[ungroup(expressions, value)].kind == ExpressionKind.ConstAssertion {
         expressions[ungroup(expressions, value)].left
@@ -46890,6 +46935,16 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         let value = if update || projected { target_expression } else { expressions[ungroup(expressions, statement.expression)] };
         let literal_target = projected && (target == TYPE_UNDEFINED || target == TYPE_NULL || target == TYPE_NEVER);
         let first_mismatch = checker.diagnostics.entries.len;
+        let default_target = if defined != 0 && (default_type & TYPE_NULLISH) == 0 { defined } else { target };
+        var default_first = false;
+        if projected && !literal_target && mismatch && default_mismatch && assigned != default_type {
+            var input = Diagnostics {};
+            var other = Diagnostics {};
+            append_type(input, assigned);
+            append_type(other, default_type);
+            default_first = compare(input.text, other.text) > 0;
+            if default_first { report_type_mismatch(checker.diagnostics, path, checker.position, default_type, default_target); }
+        }
         if literal_target {
             // Both diagnostics point at the binding. TypeScript orders equal
             // codes by message and emits identical messages only once.
@@ -46927,11 +46982,8 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                 report_expression_mismatch(checker, source, path, owner, statement.expression, assigned, displayed, false, label);
             } else { report_type_mismatch(checker.diagnostics, path, checker.position, assigned, displayed); }
         }
-        if !literal_target && default_mismatch && (!mismatch || default_type != assigned) {
-            let expected = if defined != 0 && (default_type & TYPE_NULLISH) == 0 {
-                defined
-            } else { target };
-            report_type_mismatch(checker.diagnostics, path, checker.position, default_type, expected);
+        if !literal_target && !default_first && default_mismatch && (!mismatch || default_type != assigned) {
+            report_type_mismatch(checker.diagnostics, path, checker.position, default_type, default_target);
         }
         if projected && property && checker.diagnostics.track_entries {
             for entry in first_mismatch..checker.diagnostics.entries.len {
