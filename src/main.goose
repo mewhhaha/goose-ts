@@ -41757,6 +41757,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 if object { display.text.append("object"); }
                 if object || (literal && append_assignment_literal(source, head.token, display)) ||
                    (expected != TYPE_UNKNOWN && expected != TYPE_NEVER && !assignable(left, expected)) ||
+                   (expected == TYPE_UNKNOWN && append_nullish_library_target(checker, source, asserted_context, left, display)) ||
                    (expected == TYPE_UNKNOWN && structural_target(checker, source, asserted_context) &&
                     (append_assertion_target(checker, source, owner, asserted_context, display) ||
                      append_jsx_prop_annotation(checker, source, declarations, asserted_context, false, display))) {

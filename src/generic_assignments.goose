@@ -2979,6 +2979,28 @@ fn named_constraint_source(checker: Checker&, source: const u8[:], owner: i64, t
     return false;
 }
 
+// A nullable structural bound accepts only the nullish constituents it
+// explicitly includes. Do not infer this from an unresolved type parameter.
+fn disjoint_structural_bound(checker: Checker&, source: const u8[:], constraint: Span, value: u8) -> bool {
+    if !checker.strict_null_checks || (value != TYPE_NULL && value != TYPE_UNDEFINED) { return false; }
+    let nodes = checker.type_members;
+    var at = constraint.start;
+    var structural = false;
+    while at < constraint.end {
+        let part .= nodes[at];
+        if part.end <= at || part.end > constraint.end || part.intersection { return false; }
+        let span = Span { start: at, end: part.end };
+        if structural_target(checker, source, span) { structural = true; }
+        else {
+            if !signature_atom(checker, span) { return false; }
+            let mask = primitive_type(source, part.token);
+            if (mask & TYPE_NULLISH) == 0 || mask == value { return false; }
+        }
+        at = part.end;
+    }
+    return structural;
+}
+
 fn check_parameter_assertion(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                              operand: i64, left: u8, target: i64, offset: i64) {
     let nodes = checker.type_members;
@@ -2991,6 +3013,15 @@ fn check_parameter_assertion(checker: Checker&, source: const u8[:], path: const
     let bound, related, simple = assignment_constraint(checker, source, target, parameter);
     if related || bound == "never" { return; }
     let constraint = Span { start: target + 1, end: nodes[target].base_end };
+    if parameter < 0 && disjoint_structural_bound(checker, source, constraint, left) {
+        let token = nodes[target].token;
+        let name = source[token.start..token.end];
+        seek_diagnostic(checker, source, offset);
+        report_unrelated_assertion(checker.diagnostics, path, checker.position, left, TYPE_UNKNOWN, "", name);
+        append_parameter_mismatch(checker.diagnostics, if left == TYPE_NULL { "null" } else { "undefined" }, name, "");
+        checker.failed = true;
+        return;
+    }
     let primitive = scalar_assertion_type(source, nodes, constraint);
     if !simple && primitive == TYPE_UNKNOWN { return; }
     var actual = Diagnostics {};
@@ -3826,6 +3857,32 @@ fn structural_target(checker: Checker&, source: const u8[:], span: Span) -> bool
     return name == "object" || ((name == "Date" || name == "RegExp" || name == "Error" || name == "Function" ||
            name == "Object" || name == "String" || name == "Number" || name == "Boolean") &&
            standard_type(checker.libraries, name));
+}
+
+fn append_nullish_library_target(checker: Checker&, source: const u8[:], syntax: Span, value: u8,
+                                 display: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    let first = syntax.start;
+    if first >= syntax.end { return false; }
+    var library = -1;
+    var nullable = TYPE_UNKNOWN;
+    // Keep a single library type and its nullish constituents. A second
+    // distinct object type requires full union ordering and reduction.
+    for at in first..syntax.end {
+        let part .= nodes[at];
+        let span = Span { start: at, end: at + 1 };
+        if part.intersection || !signature_atom(checker, span) { return false; }
+        let primitive = primitive_type(source, part.token);
+        if primitive == TYPE_NEVER { continue; }
+        if (primitive & TYPE_NULLISH) != 0 { nullable |= primitive; continue; }
+        if !unshadowed_standard_type(checker, source, part.token) || !structural_target(checker, source, span) ||
+           (library >= 0 && !spells(source, part.token, object_member_name(source, nodes[library].token))) { return false; }
+        library = at;
+    }
+    if library < 0 || (nullable & value) != 0 { return false; }
+    append_token(source, nodes[library].token, display.text);
+    if nullable != TYPE_UNKNOWN { display.text.append(" | "); append_type(display, nullable); }
+    return true;
 }
 
 fn append_assertion_target(checker: Checker&, source: const u8[:], owner: i64, syntax: Span, display: Diagnostics&) -> bool {

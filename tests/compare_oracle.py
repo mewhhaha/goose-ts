@@ -10658,6 +10658,38 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"constraint_null_assertion_library_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
+                "main.ts": "const x=<" + target + ">null;const y=undefined as " + target + ";",
+            },
+        )
+        for kind, target in [
+            ("duplicate", "Object|Object"), ("wrapper", "String|String"), ("never", "Object|never"),
+            ("nullable", "null|Object"), ("optional", "undefined|Object"), ("both", "Object|null|undefined"),
+        ]
+    },
+    **{
+        f"constraint_null_assertion_{kind}_{mode}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":' + strict + '},"files":["main.ts"]}',
+                "main.ts": (
+                    "class Base{x!:number}interface Box{x:number}interface Wrap<T>{x:T}\n"
+                    "const f=<T extends " + bound + ">(x:T)=>(b:T)=><T>null;\n"
+                    "function g<T extends " + bound + ">(x:T){return undefined as T;}\n"
+                    "const a=<Object>null;const b=undefined as Object|null;"
+                ),
+            },
+        )
+        for kind, bound in [
+            ("class", "Base"), ("interface", "Box"), ("record", "{x:number}"),
+            ("array", "Array<Base>"), ("suffix", "Base[]"), ("generic", "Wrap<Base>"),
+            ("object", "Object"), ("unknown", "unknown"), ("any", "any"),
+            ("nullable", "Base|null"), ("optional", "Base|undefined"), ("never", "never"),
+        ]
+        for mode, strict in [("strict", "true"), ("loose", "false")]
+    },
+    **{
         f"annotated_record_result_{kind}_{result}_{site}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
