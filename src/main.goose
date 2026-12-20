@@ -1494,6 +1494,12 @@ fn hash(span: Span) -> u64 {
     return hash_combine(hash(span.start), hash(span.end));
 }
 
+struct InferenceDiagnostic { code: i64, slot: i64 }
+
+fn hash(key: InferenceDiagnostic) -> u64 {
+    return hash_combine(hash(key.code), hash(key.slot));
+}
+
 struct ScopedMemberName { owner: i64, name: const u8[:] }
 struct ScopedMembers { value_index: i64 = -1, type_index: i64 = -1, namespace_index: i64 = -1 }
 
@@ -1675,7 +1681,7 @@ root struct Checker {
     arrow_return_types: ArrowReturnType[>..] = [],
     captured_arrow_spans: HashTable<i64, Span>&,
     bare_last_writes: HashTable<i64, i64>&,
-    reported_bare_variables: HashTable<i64, bool>&,
+    reported_inferences: HashTable<InferenceDiagnostic, bool>&,
     scope_names: HashTable<const u8[:], i64>&,
     file_variables: HashTable<const u8[:], FileVariable>&,
     guard_binding_writes: HashTable<i64, i64>&,
@@ -29370,6 +29376,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
        !local_overload && checker.diagnostics.text.len == before_arguments {
         check_recursive_call_bound(checker, source, path, owner, call, callee_index);
     }
+    if report && owner >= MERGE_DEPTH_LIMIT - 1 && checker.aliases.count > 0 && !call.construct && !call.optional &&
+       !call.spread_arguments && call.type_arguments == 0 && call.alternate == 1 &&
+       callee.kind == ExpressionKind.Property && !callee.optional && expressions[callee.left].kind == ExpressionKind.Leaf {
+        check_record_merge(checker, source, path, owner, callee_index, callee.token, true);
+    }
     if receiver >= 0 { checker.call_pipeline_depth -= 1; }
     if report && call.construct && call.alternate == 1 && !call.spread_arguments && spells(source, token, "Map") {
         check_map_entries(checker, source, path, owner, call);
@@ -39039,8 +39050,9 @@ fn check_condition(checker: Checker&, source: const u8[:], path: const u8[:],
 fn report_bare_capture(checker: Checker&, source: const u8[:], path: const u8[:],
                        slot: i64, declaration: Token, reference: Token, array: bool = false) {
     let name = source[declaration.start..declaration.end];
-    if !contains(checker.reported_bare_variables, slot) {
-        insert(checker.reported_bare_variables, slot, true);
+    let site = InferenceDiagnostic { code: 7034, slot: slot };
+    if !contains(checker.reported_inferences, site) {
+        insert(checker.reported_inferences, site, true);
         seek_diagnostic(checker, source, declaration.start);
         report_implicit_any_variable(checker.diagnostics, path, checker.position, name, true, array);
     }
@@ -41970,6 +41982,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
            expressions[expression.left].kind == ExpressionKind.Leaf {
             property = literal_pick_member(checker, source, path, owner, expression.left, token, report);
         }
+        if report && property == TYPE_UNKNOWN && receiver == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property &&
+           checker.aliases.count > 0 && owner >= 0 && !expression.optional &&
+           check_record_merge(checker, source, path, owner, expression.left, token, false) { return TYPE_UNKNOWN; }
         if report && property == TYPE_UNKNOWN && receiver == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property &&
            (checker.has_generic_object_result || checker.namespace_declarations.count > 0) &&
            unrefined_object_receiver(checker, source, declarations, expressions, owner, expression.left) {
@@ -75621,7 +75636,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     var merged_parameters = HashTable<i64, MergedParameter> {};
     var checker_captured_arrow_spans = HashTable<i64, Span> {};
     var bare_last_writes = HashTable<i64, i64> {};
-    var reported_bare_variables = HashTable<i64, bool> {};
+    var reported_inferences = HashTable<InferenceDiagnostic, bool> {};
     var local_property_calls = HashTable<i64, i32> {};
     var local_callable_names = HashTable<const u8[:], bool> {};
     var named_property_calls = HashTable<Span, i32> {};
@@ -75704,7 +75719,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         extracted_values: extracted_values, derived_type_slots: derived_type_slots,
         merged_parameters: merged_parameters,
         captured_arrow_spans: checker_captured_arrow_spans,
-        bare_last_writes: bare_last_writes, reported_bare_variables: reported_bare_variables,
+        bare_last_writes: bare_last_writes, reported_inferences: reported_inferences,
         scope_names: checker_scope_names,
         file_variables: file_variables,
         guard_binding_writes: guard_binding_writes,

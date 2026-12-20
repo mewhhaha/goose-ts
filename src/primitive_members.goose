@@ -485,6 +485,219 @@ fn check_namespace_factory_member(checker: Checker&, source: const u8[:], path: 
     checker.failed = true;
 }
 
+// A two-argument merge replaces overlapping fields of the left operand.
+// Check the projection before treating an arbitrary generic function as a
+// merge, including when a fluent method wraps the result for its next call.
+fn merge_projection(checker: Checker&, source: const u8[:], scope: i64, result: Span,
+                    left: const u8[:], right: const u8[:]) -> i64 {
+    let nodes = checker.type_members;
+    let at = result.start;
+    if at + 3 != result.end || nodes[at].kind != TypeSyntaxKind.Generic || nodes[at].arguments != 2 ||
+       nodes[at].base_end != result.end || nodes[at].keyof || nodes[at+1].keyof || nodes[at+2].keyof ||
+       !spells(source, nodes[at+1].token, left) || !spells(source, nodes[at+2].token, right) { return -1; }
+    let alias = local_record_declaration(checker, source, result, scope);
+    if alias < 0 { return -1; }
+    let decl .= checker.declarations[alias];
+    let start = decl.type_start;
+    let last = decl.type_end - 1;
+    if !decl.alias || decl.generic_count != 2 || decl.generic_start + 2 != decl.generic_end ||
+       (last != start + 3 && last != start + 4) || nodes[start].kind != TypeSyntaxKind.Generic ||
+       !spells(source, nodes[start].token, "Omit") || !unshadowed_standard_type(checker, source, nodes[start].token) ||
+       nodes[start].arguments != 2 || nodes[start].keyof || nodes[start].end != last ||
+       nodes[start+1].keyof || !nodes[start+2].keyof || !nodes[last].intersection || nodes[last].keyof { return -1; }
+    let base = object_member_name(source, nodes[decl.generic_start].token);
+    let added = object_member_name(source, nodes[decl.generic_start+1].token);
+    if !spells(source, nodes[start+1].token, base) || !spells(source, nodes[start+2].token, added) ||
+       !spells(source, nodes[last].token, added) || (last == start + 4 &&
+       (!nodes[start+3].intersection || !nodes[start+3].keyof || !spells(source, nodes[start+3].token, base))) { return -1; }
+    return alias;
+}
+
+fn merge_signature(checker: Checker&, source: const u8[:], scope: i64, span: Span, wrapped: bool) -> i64 {
+    let nodes = checker.type_members;
+    let signature = callable_annotation(checker, source, span.start, span.end);
+    let arity = if wrapped { 1 } else { 2 };
+    if signature.generic_count != arity || signature.generics.start + arity != signature.generics.end ||
+       signature.parameters.start + 2 * arity != signature.parameters.end { return -1; }
+    for i in arity {
+        let at = signature.parameters.start + 2 * i;
+        if nodes[at].end != at + 2 || nodes[at].rest || nodes[at].optional ||
+           type_parameter_index(source, nodes, signature.generics, Span { start: at + 1, end: at + 2 }) != i { return -1; }
+    }
+    var result = signature.returns;
+    var parameter = signature.generics.start;
+    if wrapped {
+        let head .= nodes[result.start];
+        if result.start + 4 != result.end || head.kind != TypeSyntaxKind.Generic || head.arguments != 1 ||
+           head.base_end != result.end || local_record_declaration(checker, source, result, scope) != scope { return -1; }
+        parameter = checker.declarations[scope].generic_start;
+        result.start += 1;
+    }
+    return merge_projection(checker, source, scope, result, object_member_name(source, nodes[parameter].token),
+                            object_member_name(source, nodes[signature.generics.end-1].token));
+}
+
+let MERGE_DEPTH_LIMIT: i64 = 100 / 2;
+
+fn report_merge_depth(checker: Checker&, source: const u8[:], path: const u8[:], receiver: i64) {
+    seek_diagnostic(checker, source, expression_start(checker.expressions, receiver));
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append("TS2589: Type instantiation is excessively deep and possibly infinite.\n");
+    checker.failed = true;
+}
+
+fn check_record_merge(checker: Checker&, source: const u8[:], path: const u8[:],
+                      owner: i64, receiver: i64, token: Token, checking_call: bool) -> bool {
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    let access .= expressions[receiver];
+    let wrapped = access.kind == ExpressionKind.Property && !access.optional;
+    if owner < 0 || (!wrapped && access.kind != ExpressionKind.Leaf) || checker.module_property_guard_count > 0 ||
+       object_prototype_property(object_member_name(source, token)) { return false; }
+    var current = if wrapped { access.left } else { receiver };
+    var scope = owner;
+    var function = -1;
+    var method = if checking_call { receiver } else { -1 };
+    var alias = -1;
+    var seed = -1;
+    var records: i64[>..<] = [];
+    // Follow earlier immutable bindings only. Each step consumes an actual
+    // argument, so even long chains need no recursive type instantiation.
+    while true {
+        let binding = module_const_reference(checker, source, expressions, scope, current);
+        if binding < 0 || binding >= scope { return false; }
+        scope = binding;
+        let decl .= checker.declarations[binding];
+        if decl.binding_leaf { return false; }
+        if decl.type_start < decl.type_end {
+            if !wrapped || method < 0 { return false; }
+            let start = decl.type_start;
+            if start + 4 != decl.type_end || nodes[start].kind != TypeSyntaxKind.Generic ||
+               nodes[start].arguments != 1 || nodes[start].base_end != decl.type_end ||
+               nodes[start+1].kind != TypeSyntaxKind.Object || nodes[start+2].kind != TypeSyntaxKind.ObjectProperty ||
+               nodes[start+2].optional || nodes[start+2].readonly_property ||
+               !plain_discriminant_literal(source, nodes[start+3].token) { return false; }
+            let origin = local_record_declaration(checker, source, Span { start: start, end: decl.type_end }, scope);
+            if origin < 0 { return false; }
+            let box .= checker.declarations[origin];
+            let at = box.type_start;
+            if !box.alias || box.generic_count != 1 || box.generic_start + 1 != box.generic_end ||
+               at + 4 >= box.type_end || nodes[at].kind != TypeSyntaxKind.Object ||
+               nodes[at+1].kind != TypeSyntaxKind.ObjectProperty || nodes[at+1].end != at + 3 ||
+               (!checking_call && !spells(source, nodes[at+1].token, object_member_name(source, access.token))) ||
+               !spells(source, nodes[at+2].token, object_member_name(source, nodes[box.generic_start].token)) ||
+               nodes[at+3].kind != TypeSyntaxKind.ObjectProperty || nodes[at+3].end != box.type_end ||
+               !spells(source, nodes[at+3].token, object_member_name(source, expressions[method].token)) { return false; }
+            alias = merge_signature(checker, source, origin, Span { start: at + 4, end: box.type_end }, true);
+            seed = start + 2;
+            break;
+        }
+        if decl.initializer < 0 { return false; }
+        let index = ungroup(expressions, decl.initializer);
+        let call .= expressions[index];
+        if !wrapped && alias >= 0 && call.kind == ExpressionKind.Object { records.push(index); break; }
+        if call.kind != ExpressionKind.Call || call.construct || call.spread_arguments || call.optional ||
+           call.type_arguments != 0 || call.right < 0 || call.alternate != (if wrapped { 1 } else { 2 }) { return false; }
+        let first .= expressions[call.right];
+        if first.left < 0 { return false; }
+        if wrapped {
+            let member .= expressions[call.left];
+            if member.kind != ExpressionKind.Property || member.optional ||
+               (method >= 0 && !spells(source, member.token, object_member_name(source, expressions[method].token))) { return false; }
+            method = call.left;
+            records.push(ungroup(expressions, first.left));
+            current = member.left;
+        } else {
+            if first.right < 0 || expressions[first.right].left < 0 { return false; }
+            let origin = module_const_reference(checker, source, expressions, scope, call.left);
+            if origin < 0 || (function >= 0 && function != origin) { return false; }
+            if function < 0 {
+                function = origin;
+                let signature .= checker.declarations[origin];
+                if signature.type_start >= signature.type_end { return false; }
+                alias = merge_signature(checker, source, origin, Span { start: signature.type_start, end: signature.type_end }, false);
+                if alias < 0 { return false; }
+            }
+            records.push(ungroup(expressions, expressions[first.right].left));
+            current = ungroup(expressions, first.left);
+            if expressions[current].kind == ExpressionKind.Object { records.push(current); break; }
+        }
+    }
+    if alias < 0 { return false; }
+    // Each fluent step instantiates both the wrapper and its merge. At the
+    // 100-level limit the call fails and the innermost result displays as any.
+    let limit = MERGE_DEPTH_LIMIT;
+    if checking_call {
+        if records.len + 1 < limit { return false; }
+        report_merge_depth(checker, source, path, receiver);
+        return true;
+    }
+    let name = object_member_name(source, token);
+    let label = object_member_name(source, checker.declarations[alias].name);
+    let overflow = wrapped && records.len >= limit;
+    let depth = if overflow { limit - 1 } else if wrapped { records.len } else { records.len - 1 };
+    var found = -1;
+    var display = Diagnostics {};
+    for i in depth { display.text.append(label); display.text.push('<'); }
+    // Type arguments are visited inside out. Count separators on descent,
+    // then property names and types, then the enclosing alias on ascent.
+    var width = depth * 2;
+    for i in depth + 1 {
+        if i > 0 { display.text.append(", "); width += 2; }
+        if i == 0 && overflow {
+            if spells(source, nodes[seed].token, name) { return false; }
+            for j in records.len - depth {
+                let object .= expressions[records[depth+j]];
+                if object.kind != ExpressionKind.Object || object.left < 0 || expressions[object.left].right >= 0 ||
+                   spells(source, expressions[object.left].token, name) { return false; }
+            }
+            display.text.append("any");
+            width += 3;
+        } else if i == 0 && wrapped {
+            let key = object_member_name(source, nodes[seed].token);
+            var value = Diagnostics {};
+            if key == name || !assignment_literal_text(source, nodes[seed+1].token, value) { return false; }
+            if width > 160 { display.text.append("..."); }
+            else { append_literal_record(display, key, value.text); }
+            width += key.len + value.text.len + 3;
+        } else {
+            let object .= expressions[records[depth-i]];
+            if object.kind != ExpressionKind.Object || object.left < 0 { return false; }
+            let field .= expressions[object.left];
+            if field.left < 0 || field.right >= 0 || field.alternate >= 0 || field.token.kind != TokenKind.Identifier { return false; }
+            let key = object_member_name(source, field.token);
+            let value .= expressions[ungroup(expressions, field.left)];
+            let kind = literal_type(source, value.token);
+            if key == name { found = i; }
+            if value.kind != ExpressionKind.Leaf ||
+               (kind != TYPE_STRING && kind != TYPE_BOOLEAN && kind != TYPE_NUMBER) { return false; }
+            if width > 160 { display.text.append("..."); }
+            else { append_literal_record(display, key, primitive_name(kind)); }
+            width += key.len + primitive_name(kind).len + 3;
+        }
+        if i > 0 { display.text.push('>'); width += 2 * (label.len + 1); }
+    }
+    if found >= 0 {
+        // Direct calls defer the mapped type until a retained field is read.
+        // Resolving that field also instantiates the preceding merges.
+        if wrapped || found == depth || depth <= limit ||
+           contains(checker.reported_inferences, InferenceDiagnostic { code: 2589, slot: records[0] }) {
+            return false;
+        }
+        for i in depth - limit {
+            insert(checker.reported_inferences, InferenceDiagnostic { code: 2589, slot: records[i] }, true);
+        }
+        report_merge_depth(checker, source, path, receiver);
+        return true;
+    }
+    var text = Diagnostics {};
+    append_diagnostic_type(text, display.text);
+    seek_diagnostic(checker, source, token.start);
+    report_missing_property(checker.diagnostics, path, checker.position, name, text.text);
+    checker.failed = true;
+    return true;
+}
+
 fn literal_result_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                          call: const Expression&, token: Token, report: bool) -> u8 {
     let name = object_member_name(source, token);

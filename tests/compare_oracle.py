@@ -10658,6 +10658,25 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"merged_record_{name}_{depth}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "type Mix<X,Y>=Omit<X,keyof Y & keyof X> & Y;\n"
+                           + declaration + "\n"
+                           + "".join(f"const r{i}=" + step.format(i-1, i+1) + ";\n" for i in range(1, depth+1))
+                           + f"r{depth}{path}.p1;r{depth}{path}.p{depth+1};r{depth}{path}.absent;\n"
+                           + (f"r{depth}{path}.p2;r{depth-1}{path}.p1;\n" if depth > 50 else ""),
+            },
+        )
+        for name, declaration, step, path in [
+            ("call", "declare const add:<A,B>(a:A,b:B)=>Mix<A,B>;const r0={p1:1};",
+             "add(r{0},{{p{1}:{1}}})", ""),
+            ("method", "type Box<T>={shape:T;add:<U>(u:U)=>Box<Mix<T,U>>};declare const r0:Box<{p1:1}>;",
+             "r{0}.add({{p{1}:{1}}})", ".shape"),
+        ]
+        for depth in (1, 2, 6, 8, 15, 30, 49, 50, 51, 52)
+    },
+    **{
         f"indexed_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
