@@ -760,6 +760,7 @@ fn augmented_wrapper(checker: Checker&, source: const u8[:], index: i64) -> cons
 struct RecordContainer {
     array: InferenceShapeKind = InferenceShapeKind.Unknown,
     generic: i64 = -1,
+    intersection: Span = Span { start: 0, end: 0 },
 }
 
 fn append_record_container(checker: Checker&, source: const u8[:], container: RecordContainer,
@@ -915,6 +916,10 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
         } else {
             let start, end = own_property_annotation(checker, source, name, supplied.fields.start, supplied.fields.end);
             if start < end { continue; }
+            if container.intersection.start < container.intersection.end {
+                let first, last = own_property_annotation(checker, source, name, container.intersection.start, container.intersection.end);
+                if first < last { continue; }
+            }
         }
         var position = count;
         if supplied.empty_literal && wanted.literal < 0 && group > 0 &&
@@ -968,6 +973,11 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
         append_record_container(checker, source, container, right.text, actual, false);
         append_record_container(checker, source, container, left.text, expected, true);
         report_assignment_difference(checker, source, path, offset, actual.text, expected.text, argument);
+        // The entire source intersection must satisfy the target's first constituent.
+        if container.intersection.start < container.intersection.end {
+            right.text.clear();
+            right.text.append(actual.text);
+        }
     } else if supplied.object_keyword {
         report_assignment_difference(checker, source, path, offset, "object", left.text, argument);
     } else if nested {
@@ -2084,13 +2094,36 @@ fn check_container_records(checker: Checker&, source: const u8[:], path: const u
     let index = local_record_declaration(checker, source, target, owner);
     if index < 0 {
         if name != "Promise" || !unshadowed_standard_type(checker, source, to.token) { return false; }
-    } else if !exposes_record_argument(checker, source, index) { return false; }
+    }
+    var container = RecordContainer { generic: target.start };
+    if index >= 0 && !exposes_record_argument(checker, source, index) {
+        // For T & { ... }, compare T first, accounting for fields contributed
+        // by the object. Its members may refer back to the alias itself.
+        let alias .= checker.declarations[index];
+        let at = alias.type_start;
+        if owner < 0 || !alias.alias || alias.interface_type || alias.generic_count != 1 || at + 2 >= alias.type_end ||
+           nodes[at].kind != TypeSyntaxKind.Name || nodes[at].end != at + 1 || nodes[at].keyof ||
+           !spells(source, nodes[at].token, object_member_name(source, nodes[alias.generic_start].token)) ||
+           !nodes[at + 1].intersection || nodes[at + 1].kind != TypeSyntaxKind.Object ||
+           nodes[at + 1].base_end != alias.type_end || nodes[at + 1].end != alias.type_end { return false; }
+        let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, value);
+        if !uses_declared_operand_type(checker, slot, value) { return false; }
+        var field = at + 2;
+        while field < alias.type_end {
+            if nodes[field].kind != TypeSyntaxKind.ObjectProperty || nodes[field].end <= field ||
+               nodes[field].token.kind != TokenKind.Identifier { return false; }
+            field = nodes[field].end;
+        }
+        container.intersection = Span { start: at + 2, end: alias.type_end };
+    }
     let given = simple_interface_record(checker, source, owner, Span { start: first + 1, end: last });
-    let wanted = simple_interface_record(checker, source, owner, Span { start: target.start + 1, end: target.end });
+    var wanted = simple_interface_record(checker, source, owner, Span { start: target.start + 1, end: target.end });
     if given.site < 0 || wanted.site < 0 || given.interface_index == wanted.interface_index { return false; }
+    if container.intersection.start < container.intersection.end {
+        wanted = interface_assignment_fields(checker, source, given, wanted);
+    }
     return check_missing_record_fields(checker, source, path, given, wanted, offset,
-                                       Span { start: 0, end: 0 }, argument, false, true, false,
-                                       RecordContainer { generic: target.start });
+                                       Span { start: 0, end: 0 }, argument, false, true, false, container);
 }
 
 // Compare a string literal property before the shared part of an intersection.

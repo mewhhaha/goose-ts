@@ -10658,6 +10658,25 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"intersection_wrapper_{case}_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
+                "main.ts": f"interface A{{x:string}}interface B extends A{{{members}}}type Wrap<T>=T & {{{fields}}};"
+                           f"declare let a:Wrap<A>,b:Wrap<B>;{use}",
+            },
+        )
+        for kind, use in [("assignment", "b=a;"), ("binding", "const z:Wrap<B>=a;"),
+                          ("argument", "declare function f(v:Wrap<B>):void;f(a);"), ("reverse", "a=b;")]
+        for case, fields, members in [
+            ("recursive", "next:Wrap<T>", "id:string"),
+            ("optional", "next?:Wrap<T>", "id:string"),
+            ("multiple", "next:T", "id:string;size:number"),
+            ("partial", "id:string", "id:string;size:number"),
+            ("provided", "id:string", "id:string"),
+            ("not_required", "next:Wrap<T>", "id?:string"),
+        ]
+    },
+    **{
         f"generic_record_comparison_{case}_{kind}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
