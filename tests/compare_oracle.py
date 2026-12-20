@@ -10658,6 +10658,35 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"untyped_variable_call_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "module": "esnext", "strict": strict}, "files": ["main.ts"]}),
+                "main.ts": code,
+            },
+        )
+        for case, strict, code in [
+            ("direct", False, "var api; api<string>();"),
+            ("member", False, "var api; export const use=<T>()=>{return api.run<T,number>();};"),
+            ("nested", False, "let api; const value=api.service.run<string,number>();"),
+            ("element", False, "declare const api; function f(){return api['run']<number>(1);}"),
+            ("optional", False, "let api; api?.run<number>();"),
+            ("optional_call", False, "var api; api.run?.<number>();"),
+            ("construct", False, "var api; new api.run<number>();"),
+            ("local", False, "function f(){let api;return api.run<string>();}"),
+            ("assigned", False, "var api; api={run<T>(x:T){return x}}; api.run<number>(1);"),
+            ("evolving", True, "var api; api={run<T>(x:T){return x}}; api.run<number>(1);"),
+            ("ambient", True, "declare var api; api.run<number>(1);"),
+            ("shadow", False, "var api; function f(api:{run<T>():T}){return api.run<number>();}"),
+            ("predicate", False, "class Box { run<T>() {} } declare function isBox(x:any): x is Box; var api; if(isBox(api)){api.run<string>();}"),
+            ("instance", False, "class Box { run<T>() {} } let api; if(api instanceof Box){api['run']<string>();}"),
+            ("primitive", False, "declare const api; if(typeof api === 'string'){api['run']<string>();}"),
+            ("truthy", False, "var api; if(api){api.run<string>();}"),
+            ("typed", False, "var api:{run<T>(x:T):T}; api.run<number>(1);"),
+            ("ordinary", False, "let api; api.run();"),
+            ("unresolved", False, "missing.run<number>();"),
+        ]
+    },
+    **{
         f"mixin_instance_override_{case}_{order}_{implicit}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "esnext", "noImplicitOverride": implicit}, "files": ["main.ts"]}),

@@ -26833,6 +26833,37 @@ fn check_guarded_object_call(checker: Checker&, source: const u8[:], path: const
     return true;
 }
 
+fn untyped_variable_call(checker: Checker&, source: const u8[:], owner: i64, callee: i64) -> bool {
+    let root = member_path_root(source, checker.expressions, callee, false);
+    if root < 0 || checker.expressions[root].token.kind != TokenKind.Identifier { return false; }
+    // Bare variables evolve with assignments under noImplicitAny, except
+    // for ambient bindings. Otherwise the receiver starts out as any.
+    let local = local_reference(checker, root);
+    if local >= 0 {
+        if checker.no_implicit_any || !checker.locals[local].bare_variable { return false; }
+    } else {
+        let binding = module_value_reference(checker, source, checker.expressions, owner, root);
+        if binding < 0 { return false; }
+        let variable .= checker.declarations[binding];
+        if !variable.bare_variable || (checker.no_implicit_any && !variable.ambient) { return false; }
+    }
+    // A positive guard can supply a concrete receiver type. A truthiness
+    // check alone leaves any unchanged.
+    if checker.flow_facts.len == 0 { return true; }
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, root);
+    if slot < 0 { return true; }
+    let fact = flow_at(checker, slot, root);
+    var current = fact.value;
+    while current >= 0 {
+        let flow .= checker.flow_values[current];
+        if flow.kind != FlowValueKind.Narrow { break; }
+        if flow.asserts_type || flow.instance_constructor >= 0 || flow.interface_guard >= 0 ||
+           flow.right != -1 || fact.class_origin >= 0 { return false; }
+        current = flow.left;
+    }
+    return true;
+}
+
 recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:],
                         declarations: const Declaration[:], expressions: const Expression[:],
                         owner: i64, call: const Expression&, report: bool, awaited: bool,
@@ -28021,16 +28052,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         parameter_count = returned_arity.maximum as i64;
         rest_parameter = parameter_count < 0;
     }
-    var unannotated_ambient_var = false;
+    var untyped_variable = false;
     if report && call.type_arguments > 0 && !signature_known && overload == -1 &&
-       !checker.javascript && declarations[owner].namespace_owner < 0 && callee.kind == ExpressionKind.Leaf {
-        let binding = module_value_reference(checker, source, expressions, owner, callee_index);
-        if binding >= 0 {
-            let variable .= declarations[binding];
-            unannotated_ambient_var = variable.ambient && !variable.binding_leaf &&
-                variable.binding_pattern < 0 && variable.initializer < 0 &&
-                variable.type_start == variable.type_end && spells(source, variable.keyword, "var");
-        }
+       !checker.javascript && declarations[owner].namespace_owner < 0 {
+        untyped_variable = untyped_variable_call(checker, source, owner, callee_index);
     }
     var untyped_function_interface = false;
     if report && call.type_arguments > 0 && !signature_known && overload == -1 &&
@@ -28039,7 +28064,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         untyped_function_interface = shape.start < shape.end;
     }
     if report && call.type_arguments > 0 && !signature_known && overload == -1 &&
-           (unannotated_ambient_var || untyped_function_interface ||
+           (untyped_variable || untyped_function_interface ||
             (!call.construct &&
              (global_function_call_annotation(checker, source, declarations, expressions, owner, callee_index) ||
               direct_function_subclass_call(checker, source, expressions, owner, callee_index))) ||
@@ -77772,6 +77797,10 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     let symbol = get(checker.symbols, source[name.start..name.end]);
                     if symbol == null { continue; }
                     let variable .= declarations[symbol];
+                    if variable.bare_variable && (variable.ambient || !checker.no_implicit_any) {
+                        track_guarded_any(checker, source, symbol);
+                        continue;
+                    }
                     if variable.type_start + 1 != variable.type_end { continue; }
                     if spells(source, type_members[variable.type_start].token, "any") {
                         let predicate .= declarations[binding];
@@ -77829,6 +77858,11 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 if symbol == null { continue; }
                 let declaration .= declarations[symbol];
                 let annotation = Span { start: declaration.type_start, end: declaration.type_end };
+                if (instance || test.kind == ExpressionKind.Unary) && declaration.bare_variable &&
+                   (declaration.ambient || !checker.no_implicit_any) {
+                    track_guarded_any(checker, source, symbol);
+                    continue;
+                }
                 // A primitive typeof test refines explicit any until the next write.
                 if test.kind == ExpressionKind.Unary && annotation.start + 1 == annotation.end &&
                    spells(source, type_members[annotation.start].token, "any") {
