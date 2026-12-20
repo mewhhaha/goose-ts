@@ -12813,6 +12813,35 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"catch_duplicate_binding_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "es2015", "strict": strict,
+                }, "files": ["index.ts"]}),
+                "index.ts": f"try {{}} catch ({pattern}) {{ {body} }}\n",
+            },
+        )
+        for name, pattern, body, strict in [
+            ("renamed", "{ a: x, b: x }", "", False),
+            ("shorthand", "{ x, x }", "", False),
+            ("nested", "{ a: [x], b: x }", "", False),
+            ("array", "[x, x]", "", False),
+            ("rest", "[x, ...x]", "", False),
+            ("object_rest", "{ x, ...x }", "", False),
+            ("three", "[x, x, x]", "", False),
+            ("two_names", "{ a: x, b: y, c: x, d: y }", "", False),
+            ("handler", "[x, x]", "const x = 1;", False),
+            ("unknown", "{ x, x }", "", True),
+            ("unknown_array", "[x, x]", "", True),
+            ("explicit_any", "{ a: x, b: x }: any", "", True),
+            ("different", "{ a: x, b: y }", "", False),
+            ("nested_scope", "[x, y]", "{ let x = 1; }", False),
+            ("single", "x", "let x;", False),
+        ]
+    },
+    **{
         f"generic_primitive_fields_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

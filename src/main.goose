@@ -14451,7 +14451,9 @@ recursive fn declare_scope_locals(checker: Checker&, source: const u8[:], functi
                 // anchor. The statement's lexical scope is still nested in it.
                 if previous >= 0 && !checker.local_states[previous].file_variable &&
                    checker.local_states[previous].scope == scope {
-                    if checker.locals[previous].catch_parameter {
+                    // Repeated bindings inside the pattern are block conflicts.
+                    // Only a declaration in the handler gets the catch-specific error.
+                    if checker.locals[previous].catch_parameter && !checker.locals[index].catch_parameter {
                         if statement.kind == StatementKind.Local { checker.local_states[index].conflict = LocalConflict.Catch; }
                     } else if statement.kind == StatementKind.Function || checker.locals[previous].function_binding {
                         let conflict = if statement.kind == StatementKind.Function && checker.locals[previous].function_binding {
@@ -49402,13 +49404,19 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
             }
             if report && statement.catch_binding >= 0 {
                 let binding = checker.statements[statement.catch_binding];
-                for local in checker.locals[binding.child..binding.alternate] {
+                let inferred_object = check_catch_binding(checker, source, path, expressions, owner, binding);
+                for index in binding.child..binding.alternate {
+                    let local .= checker.locals[index];
                     if local.catch_parameter {
                         check_local_await_binding(checker, source, path, owner, local.name);
                         check_strict_identifier(checker, source, path, owner, local.name, true);
+                        if checker.local_states[index].conflict == LocalConflict.Block {
+                            seek_diagnostic(checker, source, local.name.start);
+                            report_name_error(checker.diagnostics, path, checker.position, source[local.name.start..local.name.end], 2451);
+                            checker.failed = true;
+                        }
                     }
                 }
-                let inferred_object = check_catch_binding(checker, source, path, expressions, owner, binding);
                 check_pattern_expressions(checker, source, path, declarations, expressions, owner, binding.expression,
                                           Span { start: 0, end: 0 }, inferred_object);
             }
