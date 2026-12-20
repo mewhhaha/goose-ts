@@ -12894,6 +12894,28 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"unassigned_array_union_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": f"{binding} x:Tree;\n{guard} {{x.{use};}}\n"
+                           f"type Tree={union};\ninterface Children extends Array<Tree> {{}}\n",
+            },
+        )
+        for name, binding, union, guard, use in [
+            ("push", "var", "string|Children", 'if(typeof x !== "string")', 'push("")'),
+            ("nested", "let", "string|Children", 'if(typeof x !== "string")', 'push([""])'),
+            ("pop", "var", "string|Children", "", "pop()"),
+            ("reversed", "var", "Children|string", "", "pop()"),
+            ("other", "let", "string|Children", "", "toUpperCase()"),
+            ("unknown", "var", "string|Children", "", "bad()"),
+            ("boolean", "var", "boolean|Children", "", "length"),
+            ("number", "let", "Children|number", 'if(typeof x !== "number")', "push(0)"),
+            ("shared", "var", "string|Children", "", "length"),
+            ("positive", "var", "string|Children", 'if(typeof x === "string")', "pop()"),
+            ("ambient", "declare let", "string|Children", 'if(typeof x !== "string")', "pop()"),
+        ]
+    },
+    **{
         f"index_scalar_value_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":false},"files":["main.ts"]}',

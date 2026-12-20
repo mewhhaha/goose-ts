@@ -41711,6 +41711,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             let end = receiver_annotation.end;
             let name = source[token.start..token.end];
             if report { check_global_receiver(checker, source, path, receiver_annotation, token, index, false); }
+            if report && expressions[expression.left].kind == ExpressionKind.Leaf {
+                check_unassigned_array_union(checker, source, path, owner, expression.left, token, receiver_annotation);
+            }
             if report && start < end && mutable_array_method(name) && standard_readonly_array(checker, source, receiver_annotation) &&
                !array_narrowed_by_guard(checker, source, expressions, owner, expression.left) {
                 var display = Diagnostics {};

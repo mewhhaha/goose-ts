@@ -773,16 +773,69 @@ fn check_class_primitive_member(checker: Checker&, source: const u8[:], path: co
     append_type(display, scalar);
     display.text.append(" | ");
     append_token(source, checker.type_members[member].token, display.text);
+    report_missing_union_member(checker, source, path, token, display.text,
+                                if scalar == TYPE_BOOLEAN { "false" } else { primitive_name(scalar) });
+    return true;
+}
+
+fn report_missing_union_member(checker: Checker&, source: const u8[:], path: const u8[:], token: Token,
+                               union_name: const u8[:], missing: const u8[:]) {
+    let name = object_member_name(source, token);
     seek_diagnostic(checker, source, token.start);
     let message = checker.diagnostics;
-    report_missing_property(message, path, checker.position, name, display.text);
+    report_missing_property(message, path, checker.position, name, union_name);
     message.text.append("  Property '");
     message.text.append(name);
     message.text.append("' does not exist on type '");
-    if scalar == TYPE_BOOLEAN { message.text.append("false"); } else { append_type(message, scalar); }
+    message.text.append(missing);
     message.text.append("'.\n");
     checker.failed = true;
-    return true;
+}
+
+// An unassigned read falls back to the declared union, even after a
+// negative typeof guard. Resolve the array base without expanding its
+// element type, which may be the union itself.
+fn check_unassigned_array_union(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                receiver: i64, token: Token, annotation: Span) {
+    if !checker.strict_null_checks || annotation.start < 0 || annotation.start + 1 != annotation.end ||
+       !signature_atom(checker, annotation) || checker.declarations[owner].function_declaration ||
+       checker.arrow_scopes.len > 0 { return; }
+    let nodes = checker.type_members;
+    let alias = nodes[annotation.start].token;
+    let type_name = source[alias.start..alias.end];
+    let entry = get(checker.aliases, type_name);
+    if entry == null || !checker.declarations[entry].alias { return; }
+    let union = contextual_type_span(checker, source, annotation.start, annotation.end);
+    if union.start + 2 != union.end || nodes[union.start + 1].intersection ||
+       !signature_atom(checker, Span { start: union.start, end: union.start + 1 }) ||
+       !signature_atom(checker, Span { start: union.start + 1, end: union.end }) { return; }
+    let root = ungroup(checker.expressions, receiver);
+    let target = module_value_reference(checker, source, checker.expressions, owner, root);
+    if target < 0 || target >= owner || !unassigned_module_read(checker, source, owner, target, root, false, false, false) {
+        return;
+    }
+    let first = primitive_type(source, nodes[union.start].token);
+    let scalar = if first != TYPE_UNKNOWN { first } else { primitive_type(source, nodes[union.start + 1].token) };
+    if scalar != TYPE_STRING && scalar != TYPE_NUMBER && scalar != TYPE_BOOLEAN { return; }
+    let at = if first == TYPE_UNKNOWN { union.start } else { union.start + 1 };
+    let origin, _ = class_annotation_origin(checker, source, at, at + 1);
+    if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len { return; }
+    let declaration .= checker.all_declarations[origin];
+    if !declaration.interface_type || declaration.generic_count != 0 || declaration.member_start >= 0 { return; }
+    let shape = declaration_type_shape(nodes, declaration);
+    if shape.start >= shape.end || interface_heritage_end(nodes, shape.start, shape.end) != shape.end { return; }
+    let base .= nodes[shape.start];
+    if base.kind != TypeSyntaxKind.Generic || base.arguments != 1 || base.base_end != shape.end ||
+       (!spells(source, base.token, "Array") && !spells(source, base.token, "ReadonlyArray")) ||
+       !unshadowed_standard_type(checker, source, base.token) || augmented_array(checker) { return; }
+    let name = object_member_name(source, token);
+    if object_prototype_property(name) { return; }
+    if !contains_sorted_name(primitive_members(scalar), name) {
+        report_missing_union_member(checker, source, path, token, type_name,
+                                    if scalar == TYPE_BOOLEAN { "false" } else { primitive_name(scalar) });
+    } else if !contains_sorted_name(ARRAY_MEMBERS, name) {
+        report_missing_union_member(checker, source, path, token, type_name, object_member_name(source, declaration.name));
+    }
 }
 
 // For a union, identify the first constituent without the member. Leave
