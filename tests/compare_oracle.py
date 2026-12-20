@@ -10658,6 +10658,35 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"primitive_union_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": (
+                    "type A={a:string};type B={b:number};type C={c?:number};type D={length:number};\n"
+                    "type AB=A|B;interface I{a:string}interface J{b:number}\n"
+                    + "".join(f"type SomeVeryLongOption{i}={{option{i}:string}};\n" for i in range(10))
+                    + f"const x:{target}={value};\n"
+                ),
+            },
+        )
+        for name, target, value in [
+            ("numeric", "A|B", "42"),
+            ("reverse", "B|A", "'test'"),
+            ("duplicate", "A|A|B", "1"),
+            ("boolean", "I|J", "true"),
+            ("null", "I|J", "null"),
+            ("undefined", "A|B", "undefined"),
+            ("alias", "AB", "1"),
+            ("weak", "A|C", "1"),
+            ("length", "A|D", "'test'"),
+            ("length_missing", "A|D", "1"),
+            ("empty", "A|{}", "'test'"),
+            ("primitive", "A|string", "'test'"),
+            ("long", "|".join(f"SomeVeryLongOption{i}" for i in range(6)), "42"),
+            ("shortened", "|".join(f"SomeVeryLongOption{i}" for i in range(10)), "42"),
+        ]
+    },
+    **{
         f"plus_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

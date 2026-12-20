@@ -7238,6 +7238,54 @@ fn check_contextual_literal(checker: Checker&, source: const u8[:], path: const 
     return true;
 }
 
+// A union of named records rejects a primitive only if every alternative
+// rejects it. In particular, strings already have a numeric length.
+fn check_primitive_record_union(checker: Checker&, source: const u8[:], path: const u8[:], context: Span,
+                                union: Span, actual: u8, offset: i64, argument: bool) -> bool {
+    var names: Token[>..<] = [];
+    for i in union.start..union.end {
+        let part .= checker.type_members[i];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.end != i + 1 ||
+           part.base_end != part.end || part.token.kind != TokenKind.Identifier { return false; }
+        let first, last = object_member_span(checker, source, checker.declarations, i, i + 1, true);
+        if first >= last { return false; }
+        let rejected, _ = incompatible_primitive_fields(checker, source, Span { start: first, end: last }, actual);
+        if rejected == TYPE_UNKNOWN { return false; }
+        let name = source[part.token.start..part.token.end];
+        var pos = names.len;
+        while pos > 0 && compare(name, source[names[pos-1].start..names[pos-1].end]) < 0 { pos -= 1; }
+        if pos > 0 && name == source[names[pos-1].start..names[pos-1].end] { continue; }
+        names.push(part.token);
+        var move = names.len - 1;
+        while move > pos { names[move] = names[move-1]; move -= 1; }
+        names[pos] = part.token;
+    }
+    if names.len < 2 { return false; }
+    var expected = Diagnostics {};
+    if context.start + 1 == context.end && checker.type_members[context.start].kind == TypeSyntaxKind.Name {
+        append_token(source, checker.type_members[context.start].token, expected.text);
+    } else {
+        // The TS node builder charges each symbol twice plus the separator.
+        // Keep the final constituent visible when shortening a long list.
+        var width = 0;
+        var i = 0;
+        while i < names.len {
+            if i > 0 { expected.text.append(" | "); }
+            if width > 160 && names.len - i > 4 {
+                expected.text.append("... ");
+                format(expected.text, names.len - i - 1);
+                expected.text.append(" more ... | ");
+                i = names.len - 1;
+            }
+            append_token(source, names[i], expected.text);
+            width += 2 * (names[i].end - names[i].start + 1) + 2;
+            i += 1;
+        }
+    }
+    report_assignment_difference(checker, source, path, offset, primitive_name(actual), expected.text, argument);
+    return true;
+}
+
 // A primitive element mask cannot represent arrays of objects, tuples, or
 // records. Compare the outer structure before giving up on an unknown mask.
 fn check_primitive_structure(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -7259,6 +7307,9 @@ fn check_primitive_result(checker: Checker&, source: const u8[:], path: const u8
     if invalid_assignment_arity(checker, source, context) { return false; }
     let resolved = contextual_type_span(checker, source, context.start, context.end);
     if resolved.start < 0 || resolved.start >= resolved.end { return false; }
+    if nodes[resolved.start].end < resolved.end && !element && !optional {
+        if check_primitive_record_union(checker, source, path, context, resolved, actual, offset, argument) { return true; }
+    }
     let part = nonnull_union_constituent(checker, source, resolved);
     let nullable = part.start < part.end;
     let base = if nullable { part } else { resolved };
