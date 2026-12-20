@@ -41783,6 +41783,16 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 return expected;
             }
             if operand.kind == ExpressionKind.Array {
+                if operand.left < 0 {
+                    let _, disjoint = mapped_tuple_flags(checker, source, owner, asserted_context);
+                    if disjoint {
+                        var display = Diagnostics {};
+                        append_tuple_projection(source, checker.type_members, asserted_context.start, display);
+                        seek_diagnostic(checker, source, offset);
+                        report_unrelated_assertion(checker.diagnostics, path, checker.position, TYPE_UNKNOWN, TYPE_UNKNOWN, "[]", display.text);
+                        checker.failed = true;
+                    }
+                }
                 check_single_record_array_assertion(checker, source, path, owner, operand, asserted_context);
                 check_collection_assertion(checker, source, path, operand, asserted_context, offset);
             } else if operand.kind == ExpressionKind.Object {

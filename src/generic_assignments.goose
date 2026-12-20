@@ -9356,12 +9356,78 @@ fn check_guard_and_result(checker: Checker&, source: const u8[:], path: const u8
     return true;
 }
 
+// A homomorphic map preserves the mutability of each tuple in a union
+// unless the mapped declaration explicitly adds or removes readonly.
+// An identity map also retains the element types for assertion overlap.
+fn mapped_tuple_flags(checker: Checker&, source: const u8[:], owner: i64, input: Span) -> bool, bool {
+    let nodes = checker.type_members;
+    let start = input.start;
+    if start < 0 || start + 2 != input.end || nodes[start].kind != TypeSyntaxKind.Generic ||
+       nodes[start].arguments != 1 || nodes[start].keyof || nodes[start].base_end != input.end { return false, false; }
+    let param = assignment_type_parameter(checker, source, start + 1, input.end);
+    if param < 0 { return false, false; }
+    let bound = parameter_constraint(checker, param);
+    if bound.start >= bound.end { return false, false; }
+    var frozen = false;
+    var nonempty = false;
+    var at = bound.start;
+    while at < bound.end {
+        let tuple .= nodes[at];
+        if tuple.kind != TypeSyntaxKind.Tuple || tuple.keyof || tuple.intersection || tuple.end != tuple.base_end ||
+           tuple.end <= at || tuple.end > bound.end { return false, false; }
+        frozen = frozen || tuple.readonly_start >= 0 || spells(source, tuple.token, "readonly");
+        nonempty = nonempty || tuple.end > at + 1;
+        at = tuple.end;
+    }
+    let site = type_view_declaration(checker, source, TypeView { syntax: input, owner: owner });
+    if site < 0 { return false, false; }
+    let alias .= checker.declarations[site];
+    let first = alias.type_start;
+    if !alias.alias || alias.generic_count != 1 || first + 3 >= alias.type_end ||
+       nodes[first].kind != TypeSyntaxKind.Mapped || nodes[first].keyof || nodes[first].end != alias.type_end ||
+       nodes[first+1].kind != TypeSyntaxKind.MappedKey || nodes[first+1].optional ||
+       nodes[first+2].kind != TypeSyntaxKind.Name || !nodes[first+2].keyof || nodes[first+2].end != first + 3 ||
+       !scan_spells(source, nodes[first+2].token.end, "]") { return false, false; }
+    let name = object_member_name(source, nodes[alias.generic_start].token);
+    if !spells(source, nodes[first+2].token, name) { return false, false; }
+    let modifier = scan(source, nodes[first].token.end);
+    if spells(source, modifier, "-") { frozen = false; }
+    else if spells(source, modifier, "+") || spells(source, modifier, "readonly") { frozen = true; }
+    let value = TypeView { syntax: Span { start: first + 3, end: alias.type_end }, owner: site };
+    let identity = mapped_source_property(checker, source, value, name, object_member_name(source, nodes[first+1].token));
+    return frozen, identity && (nonempty || frozen);
+}
+
+fn append_tuple_projection(source: const u8[:], nodes: const TypeSyntax[:], first: i64, display: Diagnostics&) {
+    append_token(source, nodes[first].token, display.text);
+    display.text.push('<');
+    append_token(source, nodes[first+1].token, display.text);
+    display.text.push('>');
+}
+
 fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           context: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                           inferred_element: Span = Span { start: 0, end: 0 }, signature: i64 = -1) -> bool {
     if value < 0 || actual == TYPE_NEVER || context.start >= context.end { return false; }
     let index = ungroup(checker.expressions, value);
     let array .= checker.expressions[index];
+    if !argument && array.kind == ExpressionKind.TypeAssertion && context.start + 2 == context.end {
+        let nodes = checker.type_members;
+        let target .= nodes[context.start];
+        let element .= nodes[context.start+1];
+        if target.readonly_start < 0 && !target.keyof && target.end == context.end &&
+           ((spells(source, target.token, "any") && element.kind == TypeSyntaxKind.ArraySuffix) ||
+            (target.kind == TypeSyntaxKind.Generic && spells(source, target.token, "Array") &&
+             spells(source, element.token, "any") && !global_binding(checker, "Array").has_type)) {
+            let frozen, _ = mapped_tuple_flags(checker, source, owner, Span { start: array.type_start, end: array.type_end });
+            if frozen {
+                var display = Diagnostics {};
+                append_tuple_projection(source, nodes, array.type_start, display);
+                report_assignment_difference(checker, source, path, offset, display.text, "any[]", false);
+                return true;
+            }
+        }
+    }
     if !argument && actual == TYPE_UNKNOWN && array.kind == ExpressionKind.Binary &&
        check_guard_and_result(checker, source, path, owner, context, array, offset) { return true; }
     if !argument && array.kind == ExpressionKind.Array && inferred_element.start == inferred_element.end &&

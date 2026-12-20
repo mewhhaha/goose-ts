@@ -10658,6 +10658,24 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"mapped_tuple_readonly_{shape}_{mapping}_{target}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "type Project<T>={" + modifier + "[P in keyof T]:" + element + "};\n"
+                           "function f<T extends " + bound + ">(v:T){const arr:" + array + "=[] as Project<T>;}",
+            },
+        )
+        for shape, bound in [
+            ("mutable", "[number] | [string]"), ("mixed", "[number] | readonly [string]"),
+            ("frozen", "readonly [number]"), ("empty", "[]"),
+        ]
+        for mapping, modifier, element in [
+            ("conditional", "", "T[P] extends string ? boolean : null"),
+            ("identity", "", "T[P]"), ("mutable", "-readonly ", "T[P]"), ("frozen", "readonly ", "T[P]"),
+        ]
+        for target, array in [("mutable", "any[]"), ("readonly", "readonly any[]"), ("generic", "Array<any>")]
+    },
+    **{
         f"mapped_key_filter_{direction}_{branch}_{case}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
