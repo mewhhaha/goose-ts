@@ -8792,10 +8792,103 @@ fn missing_inferred_member(checker: Checker&, source: const u8[:], target: i64, 
     return false;
 }
 
+fn dependent_literal_field(checker: Checker&, source: const u8[:], value: i64) -> AssignmentField {
+    let node .= checker.expressions[ungroup(checker.expressions, value)];
+    if node.kind == ExpressionKind.Array && node.left < 0 && checker.strict_null_checks {
+        return AssignmentField { types: TYPE_NEVER, array: true };
+    }
+    return literal_assignment_field(checker, source, value);
+}
+
+// For U extends { key: T }, substitute the earlier argument's inferred T.
+// A literal reports its own bad property, while an array is compared as a whole.
+fn check_dependent_field(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                         item: InferenceArgument, property: Token, value: i64) -> bool {
+    let expressions = checker.expressions;
+    let node .= expressions[ungroup(expressions, value)];
+    let key = object_member_name(source, property);
+    let target = dependent_literal_field(checker, source, item.value);
+    if target.types == TYPE_UNKNOWN || (target.types & TYPE_NULLISH) != 0 { return false; }
+    var expected = Diagnostics {};
+    if item.preserve && !target.array { inference_literal(checker, source, owner, item, expected); }
+    let narrow = expected.text.len > 0;
+    if !narrow { append_assignment_field(expected, target); }
+    var supplied = Diagnostics {};
+    if node.kind == ExpressionKind.Object && node.left >= 0 {
+        var next = node.left;
+        var found = -1;
+        while next >= 0 {
+            let entry .= expressions[next];
+            if entry.left < 0 || entry.alternate >= 0 || spells(source, entry.token, "...") { return false; }
+            if object_member_name(source, entry.token) == key {
+                if found >= 0 { return false; }
+                found = next;
+            }
+            next = entry.right;
+        }
+        if found < 0 { return false; }
+        let entry .= expressions[found];
+        let input .= expressions[ungroup(expressions, entry.left)];
+        let field = dependent_literal_field(checker, source, entry.left);
+        if input.kind == ExpressionKind.Object && input.left < 0 {
+            if target.array {
+                seek_diagnostic(checker, source, entry.token.start);
+                append_diagnostic_position(checker.diagnostics, path, checker.position);
+                append_missing_array_properties(checker, checker.diagnostics, "{}", expected.text, false, false);
+                checker.failed = true;
+                return true;
+            }
+            supplied.text.append("{}");
+        } else {
+            if field.types == TYPE_UNKNOWN || (field.types & TYPE_NULLISH) != 0 { return false; }
+            if field.array && target.array {
+                if field.types == TYPE_NEVER || field.types == target.types || expressions[input.left].right >= 0 { return false; }
+                report_assignment_difference(checker, source, path, expressions[input.left].token.start,
+                                             primitive_name(field.types), primitive_name(target.types), false);
+                return true;
+            }
+            if !field.array && !target.array && (field.types == target.types || (narrow && field.types == TYPE_BOOLEAN)) {
+                if !narrow || input.kind != ExpressionKind.Leaf { return false; }
+                append_argument_literal(checker, source, owner, entry.left, field.types, supplied);
+                if supplied.text.len == 0 || supplied.text[..] == expected.text[..] { return false; }
+            } else { append_assignment_field(supplied, field); }
+        }
+        report_assignment_difference(checker, source, path, entry.token.start, supplied.text, expected.text, false);
+        return true;
+    }
+    var wanted = Diagnostics {};
+    wanted.text.append("{ ");
+    wanted.text.append(key);
+    wanted.text.append(": ");
+    wanted.text.append(expected.text);
+    wanted.text.append("; }");
+    let offset = expression_start(expressions, value);
+    if node.kind == ExpressionKind.Object && !object_prototype_property(key) {
+        let names: Span[1] = [Span { start: property.start, end: property.end }];
+        seek_diagnostic(checker, source, offset);
+        report_missing_required_properties(checker.diagnostics, path, checker.position, "{}", wanted.text, source, names);
+        checker.failed = true;
+        return true;
+    }
+    if key != "length" || (node.kind != ExpressionKind.Array && node.kind != ExpressionKind.Leaf) { return false; }
+    let input = dependent_literal_field(checker, source, value);
+    if input.types == TYPE_UNKNOWN || (input.types & TYPE_NULLISH) != 0 { return false; }
+    if (input.array || input.types == TYPE_STRING) && !target.array && target.types == TYPE_NUMBER && !narrow { return false; }
+    append_assignment_field(supplied, input);
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, true);
+    if input.array {
+        let message = checker.diagnostics;
+        message.text.append("  Types of property 'length' are incompatible.\n    Type 'number' is not assignable to type '");
+        message.text.append(expected.text);
+        message.text.append("'.\n");
+    }
+    return true;
+}
+
 // For U extends T the candidate for U is checked against the inferred T.
 // It must not be added as another candidate for T, which would widen the bound.
 fn check_dependent_argument(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                            start: i64, dependency: i64, value: i64, actual: u8) -> bool {
+                            start: i64, dependency: i64, value: i64, actual: u8, property: i64 = -1) -> bool {
     var found = -1;
     for i in start..checker.inference_arguments.len {
         if checker.inference_arguments[i].ordinal != dependency { continue; }
@@ -8806,6 +8899,9 @@ fn check_dependent_argument(checker: Checker&, source: const u8[:], path: const 
     let item = checker.inference_arguments[found];
     if item.rejected_by != TYPE_UNKNOWN || item.types == TYPE_NEVER ||
        (!checker.strict_null_checks && ((item.types | actual) & TYPE_NULLISH) != 0) { return false; }
+    if property >= 0 {
+        return check_dependent_field(checker, source, path, owner, item, checker.type_members[property].token, value);
+    }
     let target = inferred_input(checker, source, owner, item.value, item.types);
     let input = inferred_input(checker, source, owner, value, actual);
     let offset = expression_start(checker.expressions, value);
@@ -8828,6 +8924,18 @@ fn check_dependent_argument(checker: Checker&, source: const u8[:], path: const 
             }
         }
     } else if item.types == TYPE_UNKNOWN { return false; }
+    var interface_start = -1;
+    if actual == TYPE_UNKNOWN && (item.types == TYPE_STRING || item.types == TYPE_NUMBER || item.types == TYPE_BOOLEAN) &&
+       checker.expressions[value].kind == ExpressionKind.Leaf {
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, value);
+        if first >= 0 && first + 1 == last {
+            let origin, _ = class_annotation_origin(checker, source, first, last);
+            if origin >= checker.declaration_base && origin < checker.declaration_base + checker.declarations.len &&
+               checker.all_declarations[origin].interface_type && checker.all_declarations[origin].generic_count == 0 {
+                interface_start = first;
+            }
+        }
+    }
     var wanted = Diagnostics {};
     var supplied = Diagnostics {};
     if item.preserve && item.types != TYPE_UNKNOWN { inference_literal(checker, source, owner, item, wanted); }
@@ -8838,6 +8946,7 @@ fn check_dependent_argument(checker: Checker&, source: const u8[:], path: const 
     if actual != TYPE_UNKNOWN && assignable(actual, item.types, checker.strict_null_checks) &&
        (!narrow || supplied.text[..] == wanted.text[..]) { return false; }
     if !narrow { append_inferred_input(checker, source, target, input.returns == TYPE_UNKNOWN, wanted); }
+    if interface_start >= 0 { append_token(source, checker.type_members[interface_start].token, supplied.text); }
     if supplied.text.len == 0 { append_inferred_input(checker, source, input, false, supplied); }
     if supplied.text.len == 0 || wanted.text.len == 0 { return false; }
     report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, true);

@@ -12894,6 +12894,33 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"dependent_object_argument_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "interface Variant extends Number { x:number }\nvar v:Variant;\n"
+                           f"declare function f<T,U extends {bound}>(x:T,y:U):{result};\nf({args});\n",
+            },
+        )
+        for name, bound, result, args in [
+            ("interface", "T", "U", "1,v"),
+            ("literal", "T", "T", "1,v"),
+            ("string", "{length:T}", "U", "1,{length:''}"),
+            ("empty", "{length:T}", "U", "1,{length:{}}"),
+            ("length", "{length:T}", "U", "[],['']"),
+            ("length_valid", "{length:T}", "U", "1,['']"),
+            ("array", "{size:T}", "U", "1,{size:['']}"),
+            ("different", "{value:T}", "void", "'',{value:1}"),
+            ("narrow", "{value:T}", "T", "true,{value:false}"),
+            ("boolean_literal", "{value:T}", "T", "1,{value:false}"),
+            ("wide", "{value:T}", "U", "true,{value:false}"),
+            ("missing", "{value:T}", "void", "1,{}"),
+            ("extra", "{value:T}", "U", "1,{value:'',extra:0}"),
+            ("element", "{key:T}", "U", "[1],{key:['']}"),
+            ("match", "{key:T}", "U", "[1],{key:[2]}"),
+            ("optional", "{key?:T}", "U", "1,{}"),
+        ]
+    },
+    **{
         f"union_parameter_object_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),

@@ -28992,6 +28992,17 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     if dependency >= 0 && dependency != ordinal {
                         rejected_argument = check_dependent_argument(checker, source, path, owner, inference_start,
                                                                      dependency, argument.left, actual);
+                    } else if dependency < 0 && bound.start + 3 == bound.end && index == 1 && parameter_count == 2 &&
+                              call.alternate == 2 && checker.type_members[bound.start].kind == TypeSyntaxKind.Object &&
+                              checker.type_members[bound.start].base_end == bound.end {
+                        let field .= checker.type_members[bound.start + 1];
+                        let field_type = Span { start: bound.start + 2, end: bound.end };
+                        let from = type_parameter_index(source, checker.type_members, arrow_generic, field_type);
+                        if field.kind == TypeSyntaxKind.ObjectProperty && field.token.kind == TokenKind.Identifier &&
+                           !field.optional && field.end == bound.end && from >= 0 && from != ordinal {
+                            rejected_argument = check_dependent_argument(checker, source, path, owner, inference_start,
+                                                                         from, argument.left, actual, bound.start + 1);
+                        }
                     }
                 }
             }
