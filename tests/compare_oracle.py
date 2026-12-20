@@ -10658,6 +10658,34 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"parameter_invocation_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict},
+                                            "files": ["main.ts"]}),
+                "main.ts": code,
+            },
+        )
+        for name, strict, code in [
+            ("circular_class", False, "class A<T extends T>{f(){var x!:T; x.foo(); new x(1); x();}}"),
+            ("circular_fn", True, "function f<T extends T>(x:T){x.foo(); new x(); x(); x.toString();}"),
+            ("class", True, "class A<T>{f(x:T){new x(1); x();}}"),
+            ("loose", False, "function f<T>(x:T){x(); new x();}"),
+            ("strict", True, "function f<T>(x:T){x(); new x();}"),
+            ("empty", True, "function f<T extends {}>(x:T){x(); new x();}"),
+            ("object", True, "function f<T extends object>(x:T){x(); new x();}"),
+            ("any", True, "function f<T extends any>(x:T){x(); new x();}"),
+            ("unknown", True, "function f<T extends unknown>(x:T){x(); new x();}"),
+            ("function", True, "function f<T extends Function>(x:T){x(); new x();}"),
+            ("optional", True, "function f<T>(x:T){x?.();}"),
+            ("non_null", True, "function f<T>(x:T){x!();}"),
+            ("type_guard", True, "function f<T>(x:T){if(typeof x==='function') x();}"),
+            ("instance_guard", True, "function f<T>(x:T){if(x instanceof Function) x();}"),
+            ("callable", True, "function f<T extends ()=>number>(x:T){x();}"),
+            ("constructable", True, "function f<T extends new()=>object>(x:T){new x();}"),
+            ("asserted", True, "function f<T>(x:T){(x as any)();}"),
+        ]
+    },
+    **{
         f"circular_constraint_assignment_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

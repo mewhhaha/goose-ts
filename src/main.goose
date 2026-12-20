@@ -26686,6 +26686,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         seek_diagnostic(checker, source, callee.token.start);
         report_not_callable(checker.diagnostics, path, checker.position, TYPE_NEVER);
         checker.failed = true;
+    } else if report && callee.kind == ExpressionKind.Leaf && callee.token.kind == TokenKind.Identifier {
+        check_parameter_invocation(checker, source, path, owner, call, callee_index);
     }
     if report && checker.track_reads {
         if callee.kind == ExpressionKind.Leaf {

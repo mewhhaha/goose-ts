@@ -1,3 +1,41 @@
+// A direct circular constraint has already produced TS2313. It cannot
+// supply members or signatures to the parameter during error recovery.
+fn unbounded_parameter(checker: Checker&, source: const u8[:], parameter: i64, bound: Span) -> bool {
+    if bound.start == bound.end { return true; }
+    if !signature_atom(checker, bound) { return false; }
+    let token = checker.type_members[bound.start].token;
+    return spells(source, token, "unknown") || spells(source, token, "any") ||
+           spells(source, token, object_member_name(source, checker.type_members[parameter].token));
+}
+
+fn check_parameter_invocation(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                              call: const Expression&, callee: i64) {
+    if owner < 0 || call.type_arguments > 0 || (checker.generic_start >= checker.generic_end &&
+       checker.enclosing_class_generics.start >= checker.enclosing_class_generics.end && checker.arrow_scopes.len == 0) { return; }
+    let parameter = operand_type_parameter(checker, source, owner, callee);
+    if parameter < 0 { return; }
+    let bound = parameter_constraint(checker, parameter);
+    let nodes = checker.type_members;
+    var display: const u8[:] = "{}";
+    if unbounded_parameter(checker, source, parameter, bound) {
+        if checker.strict_null_checks && !call.optional && checker.expressions[call.left].kind != ExpressionKind.NonNullAssertion {
+            display = "unknown";
+        }
+    } else {
+        if bound.start + 1 != bound.end { return; }
+        let head .= nodes[bound.start];
+        if head.kind == TypeSyntaxKind.Name && !head.keyof {
+            if call.construct && spells(source, head.token, "Function") && unshadowed_standard_type(checker, source, head.token) {
+                display = "Function";
+            } else if !spells(source, head.token, "object") { return; }
+        } else if head.kind != TypeSyntaxKind.Object || head.keyof { return; }
+    }
+    seek_diagnostic(checker, source, expression_start(checker.expressions, call.left));
+    if call.construct { report_not_constructable(checker.diagnostics, path, checker.position, display); }
+    else { report_object_not_callable(checker.diagnostics, path, checker.position, display); }
+    checker.failed = true;
+}
+
 // Zero means every constituent lacks a call signature. A positive mask names
 // the type arguments that must also lack one. A negative result is unresolved.
 recursive fn noncallable_arguments(checker: Checker&, source: const u8[:], input: TypeView,
