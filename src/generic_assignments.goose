@@ -7515,6 +7515,120 @@ fn nested_record_element(checker: Checker&, source: const u8[:], path: const u8[
                                    offset, tuple, false, true);
 }
 
+// Rest assignment compares the widened properties left after destructuring.
+// The result is a fresh record even when the source has a named type.
+fn check_object_rest_record(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            pattern: i64, target: i64, value: i64) {
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    let binding .= expressions[target];
+    if binding.kind != ExpressionKind.Leaf || binding.token.kind != TokenKind.Identifier || value < 0 { return; }
+    let name = object_member_name(source, binding.token);
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, target);
+    if start >= end { return; }
+    let wanted = annotated_record(checker, source, owner, start, end);
+    if wanted.fields.start >= wanted.fields.end || merged_assignment_record(checker, source, wanted) { return; }
+    var part = expressions[pattern].left;
+    while part >= 0 {
+        if expressions[part].alternate >= 0 { return; }
+        part = expressions[part].right;
+    }
+    let input = ungroup(expressions, value);
+    let first, last, initial = expression_annotation(checker, source, checker.declarations, expressions, owner, input);
+    var supplied = AssignmentRecord {};
+    if first < last {
+        supplied = annotated_record(checker, source, owner, first, last);
+        if supplied.fields.start >= supplied.fields.end || merged_assignment_record(checker, source, supplied) { return; }
+    } else {
+        let literal = if expressions[input].kind == ExpressionKind.Object { input }
+                      else if initial >= 0 { ungroup(expressions, initial) }
+                      else { prior_variable_initializer(checker, source, expressions, owner, input, binding.token.start, false) };
+        if literal < 0 || expressions[literal].kind != ExpressionKind.Object { return; }
+        supplied.literal = expressions[literal].left;
+        supplied.literal_owner = owner;
+    }
+    var actual = Diagnostics {};
+    var expected = Diagnostics {};
+    if !append_assignment_record(checker, source, wanted, expected) { return; }
+    actual.text.push('{');
+    var at = if supplied.literal >= 0 { supplied.literal } else { supplied.fields.start };
+    while at >= 0 && (supplied.literal >= 0 || at < supplied.fields.end) {
+        let current = at;
+        if supplied.literal >= 0 {
+            if expressions[current].alternate >= 0 { return; }
+            at = expressions[current].right;
+        } else {
+            if nodes[current].kind != TypeSyntaxKind.ObjectProperty || nodes[current].optional || nodes[current].end <= at { return; }
+            at = nodes[current].end;
+        }
+        let token = if supplied.literal >= 0 { expressions[current].token } else { nodes[current].token };
+        if token.kind != TokenKind.Identifier { return; }
+        if !object_rest_keeps_property(source, expressions, pattern, name, object_member_name(source, token)) { continue; }
+        let field = assignment_field(checker, source, supplied, current);
+        if field.types == TYPE_UNKNOWN || field.array { return; }
+        actual.text.push(' ');
+        append_token(source, token, actual.text);
+        actual.text.append(": ");
+        append_assignment_field(actual, field);
+        actual.text.push(';');
+    }
+    let nonempty = actual.text.len > 1;
+    actual.text.append(if nonempty { " }" } else { "}" });
+    var missing: Span[5] = default<Span[5]>();
+    var count = 0;
+    var shared = false;
+    var mismatch = -1;
+    var received = AssignmentField {};
+    at = wanted.fields.start;
+    while at < wanted.fields.end {
+        let current = at;
+        let field .= nodes[current];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.end <= at || field.token.kind != TokenKind.Identifier { return; }
+        at = field.end;
+        let key = object_member_name(source, field.token);
+        if object_prototype_property(key) { return; }
+        var index = -1;
+        if object_rest_keeps_property(source, expressions, pattern, name, key) {
+            if supplied.literal >= 0 {
+                index = supplied.literal;
+                while index >= 0 && object_member_name(source, expressions[index].token) != key { index = expressions[index].right; }
+            } else {
+                let a, b = own_property_annotation(checker, source, key, supplied.fields.start, supplied.fields.end);
+                if a < b { index = a - 1; }
+            }
+        }
+        if index < 0 {
+            if !field.optional {
+                if count < missing.len { missing[count] = Span { start: field.token.start, end: field.token.end }; }
+                count += 1;
+            }
+            continue;
+        }
+        shared = true;
+        let required = assignment_field(checker, source, wanted, current);
+        let given = assignment_field(checker, source, supplied, index);
+        if mismatch < 0 && required.types != TYPE_UNKNOWN && !required.array &&
+           !assignable(given.types, required.types, checker.strict_null_checks) {
+            mismatch = current;
+            received = given;
+        }
+    }
+    let offset = binding.token.start;
+    if count > 0 {
+        seek_diagnostic(checker, source, offset);
+        let shown = min(count, missing.len);
+        report_missing_required_properties(checker.diagnostics, path, checker.position, actual.text, expected.text,
+                                           source, missing[..shown], count - shown);
+        checker.failed = true;
+    } else if nonempty && !shared {
+        report_no_shared_properties(checker, source, path, offset, actual.text, expected.text);
+    } else if mismatch >= 0 {
+        report_assignment_difference(checker, source, path, offset, actual.text, expected.text, false);
+        append_record_field_difference(checker.diagnostics, object_member_name(source, nodes[mismatch].token),
+                                       received, assignment_field(checker, source, wanted, mismatch), false);
+    }
+}
+
 // The sole rest binding receives an array. After a positional binding the
 // rest is the widened suffix of the contextually typed tuple.
 fn check_array_rest_record(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,

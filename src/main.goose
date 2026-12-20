@@ -46248,6 +46248,11 @@ recursive fn check_assignment_pattern(checker: Checker&, source: const u8[:], pa
                                          -1, iterable, pattern, if rest { TYPE_UNKNOWN } else if numeric { rest_element } else { element_type },
                                          frozen, array_element);
                 // Check the projected instance only after validating the write (e.g. const).
+                if rest && member.right < 0 && target.kind == ExpressionKind.Object && target.trailing_comma_offset < 0 &&
+                   checker.diagnostics.text.len == before {
+                    check_object_rest_record(checker, source, path, owner, assignment_operand(expressions, destination),
+                                             member.left, initializer);
+                }
                 if rest && member.right < 0 && target.kind == ExpressionKind.Array && target.trailing_comma_offset < 0 &&
                    literal.kind == ExpressionKind.Array && !frozen && checker.diagnostics.text.len == before {
                     var tail = literal;

@@ -10658,6 +10658,27 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"object_rest_assignment_shape_{source_kind}_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","noImplicitAny":true},"files":["main.ts"]}',
+                "main.ts": (
+                    "interface A{a:string}\n" + declaration + "var b:string,a:number;let rest:" + target + ";\n"
+                    "({" + removed + "...rest}=o);"
+                ),
+            },
+        )
+        for source_kind, declaration in [
+            ("literal", 'let o={a:1,b:"no"};'),
+            ("reordered", 'const o={b:"no",a:1};'),
+            ("annotated", "declare const o:{a:number;b:string};"),
+        ]
+        for name, removed, target in [
+            ("valid", "b,", "{a:number}"), ("mismatch", "b,", "{a:string}"),
+            ("missing", "a,", "{a:number}"), ("named", "b,", "A"),
+            ("weak", "a,", "{a?:string}"), ("whole", "", "{a:number;b:string}"),
+        ]
+    },
+    **{
         f"super_method_argument_{scope}_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
