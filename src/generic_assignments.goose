@@ -2078,6 +2078,58 @@ fn exposes_record_argument(checker: Checker&, source: const u8[:], index: i64) -
            spells(source, nodes[input.start + 1].token, name);
 }
 
+// Two instantiations of the same fixed-key Pick alias compare the source
+// arguments covariantly. Pick<T, keyof T> instead maps the whole object.
+fn fixed_pick_alias(checker: Checker&, source: const u8[:], alias: const Declaration&) -> bool {
+    let nodes = checker.type_members;
+    let at = alias.type_start;
+    if !alias.alias || alias.interface_type || alias.generic_count != 1 || at + 2 >= alias.type_end { return false; }
+    let utility .= nodes[at];
+    if utility.kind != TypeSyntaxKind.Generic || utility.arguments != 2 || utility.keyof ||
+       utility.base_end != alias.type_end || utility.end != alias.type_end || !spells(source, utility.token, "Pick") ||
+       !unshadowed_standard_type(checker, source, utility.token) { return false; }
+    let base .= nodes[at + 1];
+    if base.kind != TypeSyntaxKind.Name || base.keyof || base.argument_end != at + 2 ||
+       !spells(source, base.token, object_member_name(source, nodes[alias.generic_start].token)) { return false; }
+    for key in at + 2..alias.type_end {
+        let part .= nodes[key];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.end != key + 1 ||
+           !literal_pick_key(source, part.token) { return false; }
+    }
+    return true;
+}
+
+fn check_pick_arguments(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                        first: i64, target: i64, offset: i64, argument: bool) -> bool {
+    let from = Span { start: first + 1, end: first + 2 };
+    let to = Span { start: target + 1, end: target + 2 };
+    let given = simple_interface_record(checker, source, owner, from);
+    let wanted = simple_interface_record(checker, source, owner, to);
+    let container = RecordContainer { generic: target };
+    if given.site >= 0 && wanted.site >= 0 && given.interface_index != wanted.interface_index {
+        return check_missing_record_fields(checker, source, path, given,
+            interface_assignment_fields(checker, source, given, wanted), offset,
+            Span { start: 0, end: 0 }, argument, false, true, false, container);
+    }
+    let a, _ = class_annotation_origin(checker, source, from.start, from.end);
+    let b, _ = class_annotation_origin(checker, source, to.start, to.end);
+    if a == b { return false; }
+    for origin in [a, b] {
+        if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len { return false; }
+        let shape .= checker.all_declarations[origin];
+        if !shape.class_declaration || shape.generic_count != 0 || shape.namespace_owner >= 0 { return false; }
+    }
+    let comparison = compare_class_fields(checker, source, a, b);
+    if comparison.count == 0 { return false; }
+    var left = Diagnostics {};
+    var right = Diagnostics {};
+    append_record_container(checker, source, container, object_member_name(source, checker.type_members[from.start].token), left, false);
+    append_record_container(checker, source, container, object_member_name(source, checker.type_members[to.start].token), right, true);
+    report_assignment_difference(checker, source, path, offset, left.text, right.text, argument);
+    append_class_field_difference(checker, source, path, comparison, a, b, true);
+    return true;
+}
+
 fn check_container_records(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           target: Span, value: i64, offset: i64, argument: bool) -> bool {
     if target.start + 2 != target.end { return false; }
@@ -2094,6 +2146,11 @@ fn check_container_records(checker: Checker&, source: const u8[:], path: const u
     let index = local_record_declaration(checker, source, target, owner);
     if index < 0 {
         if name != "Promise" || !unshadowed_standard_type(checker, source, to.token) { return false; }
+    } else if owner >= 0 && fixed_pick_alias(checker, source, checker.declarations[index]) {
+        let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, value);
+        if !uses_declared_operand_type(checker, slot, value) ||
+           local_record_declaration(checker, source, Span { start: first, end: last }, owner) != index { return false; }
+        return check_pick_arguments(checker, source, path, owner, first, target.start, offset, argument);
     }
     var container = RecordContainer { generic: target.start };
     if index >= 0 && !exposes_record_argument(checker, source, index) {

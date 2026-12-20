@@ -10658,6 +10658,24 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"generic_pick_variance_{case}_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
+                "main.ts": declarations + "type W<T extends {x:any}>=Pick<T,'x'>;declare let a:W<A>,b:W<B>;" + use,
+            },
+        )
+        for kind, use in [("assignment", "b=a;"), ("binding", "const z:W<B>=a;"),
+                          ("argument", "declare function f(v:W<B>):void;f(a);"), ("reverse", "a=b;"),
+                          ("aliases", "type P=W<A>;type Q=W<B>;declare let p:P,q:Q;q=p;")]
+        for case, declarations in [
+            ("classes", "class A{x='A';y=1;}class B{x='B';z=true;}"),
+            ("interfaces", "interface A{x:string;y:number}interface B{x:string;z:boolean}"),
+            ("optional", "class A{x='A';y=1;}class B{x='B';z?:boolean;}"),
+            ("multiple", "class A{x='A';y=1;}class B{x='B';z=true;w='';}"),
+            ("same_shape", "class A{x='A'}class B{x='B'}"),
+        ]
+    },
+    **{
         f"intersection_wrapper_{case}_{kind}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
