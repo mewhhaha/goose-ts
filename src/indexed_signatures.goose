@@ -487,6 +487,61 @@ fn check_indexed_pair(checker: Checker&, source: const u8[:], path: const u8[:],
     return true;
 }
 
+// Evaluate keyof a conditional key remapping for primitive property types.
+// With strict null checks an optional read includes undefined, so the two
+// directions of the extends test can select different keys.
+fn check_filtered_key_argument(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                               input: Span, value: Token, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let start = input.start;
+    if start + 3 != input.end || nodes[start].kind != TypeSyntaxKind.Generic || nodes[start].keyof ||
+       nodes[start].arguments != 2 || nodes[start].end != input.end ||
+       nodes[start+1].kind != TypeSyntaxKind.Name || nodes[start+1].keyof ||
+       nodes[start+2].kind != TypeSyntaxKind.Name || nodes[start+2].keyof { return false; }
+    let test = primitive_type(source, nodes[start+2].token);
+    if test != TYPE_STRING && test != TYPE_NUMBER && test != TYPE_BOOLEAN && test != TYPE_BIGINT { return false; }
+    let site = type_view_declaration(checker, source, TypeView { syntax: input, owner: owner });
+    if site < 0 { return false; }
+    let alias .= checker.declarations[site];
+    if !alias.alias || alias.generic_count != 2 || alias.generic_start + 2 != alias.generic_end ||
+       alias.type_start + 13 != alias.type_end { return false; }
+    let object = object_member_name(source, nodes[alias.generic_start].token);
+    let view = TypeView { syntax: Span { start: alias.type_start, end: alias.type_end }, owner: site };
+    let bound_first = nodes[alias.type_start+4].kind == TypeSyntaxKind.Conditional;
+    let filter, keep = filtered_object_keys(checker, source, view, object, true, bound_first);
+    if filter.len == 0 || !spells(source, nodes[alias.generic_start+1].token, filter) { return false; }
+    let first, last = object_member_span(checker, source, checker.declarations, start+1, start+2);
+    if first >= last { return false; }
+    var keys: Token[>..<] = [];
+    var at = first;
+    var total = 0;
+    let supplied = object_member_name(source, value);
+    while at < last {
+        let field .= nodes[at];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.end != at + 2 || field.base_end != at + 1 ||
+           field.token.kind != TokenKind.Identifier || nodes[at+1].keyof { return false; }
+        let typ = primitive_type(source, nodes[at+1].token);
+        if typ != TYPE_STRING && typ != TYPE_NUMBER && typ != TYPE_BOOLEAN && typ != TYPE_BIGINT { return false; }
+        let matches = typ == test && (bound_first || !field.optional || !checker.strict_null_checks);
+        if matches == keep {
+            if spells(source, field.token, supplied) { return false; }
+            keys.push(field.token);
+        }
+        total += 1;
+        at = field.end;
+    }
+    var expected = Diagnostics {};
+    if keys.len == 0 { expected.text.append("never"); }
+    else if keys.len == total && total > 1 {
+        expected.text.append("keyof ");
+        append_token(source, nodes[start+1].token, expected.text);
+    } else if !append_sorted_string_literals(source, keys, expected) { return false; }
+    var actual = Diagnostics {};
+    if !append_jsx_string_literal(source, value, actual) { return false; }
+    report_assignment_difference(checker, source, path, offset, actual.text, expected.text, true);
+    return true;
+}
+
 // Reverse mapping over keyof U & keyof Bound infers only the keys in
 // Bound. A missing required key makes inference fall back to the bound.
 fn limited_identity_bound(checker: Checker&, source: const u8[:], owner: i64, callee: i64) -> Span {

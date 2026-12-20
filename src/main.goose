@@ -29287,6 +29287,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             } else if local_generic && callback.kind == ExpressionKind.Leaf && index + 1 == call.alternate &&
                       (call.alternate == 1 || call.alternate == 3) {
                 rejected_argument = check_contextual_pair(checker, source, path, owner, call, argument.token.start);
+            } else if !local_generic && callback.kind == ExpressionKind.Leaf && callback.token.kind == TokenKind.String {
+                rejected_argument = check_filtered_key_argument(checker, source, path, owner, context, callback.token, argument.token.start);
             }
         }
         if index > 0 && forwarded_parameter >= 0 && !rejected_argument && call.alternate >= required &&
@@ -65998,25 +66000,27 @@ fn mapped_source_property(checker: Checker&, source: const u8[:], view: TypeView
 
 // Read one mapped branch: [K in keyof A as A[K] extends Filter ? K : never]: A[K].
 // Its complement selects the same key in the false branch.
-fn filtered_object_keys(checker: Checker&, source: const u8[:], view: TypeView, object: const u8[:]) -> const u8[:], bool {
+fn filtered_object_keys(checker: Checker&, source: const u8[:], view: TypeView, object: const u8[:],
+                        key_query: bool = false, bound_first: bool = false) -> const u8[:], bool {
     let nodes = checker.type_members;
     let first = view.syntax.start;
     if first + 13 != view.syntax.end { return "", false; }
     let map .= nodes[first];
     let key .= nodes[first + 1];
     let keys .= nodes[first + 2];
-    let condition .= nodes[first + 6];
-    let bound .= nodes[first + 7];
-    if map.kind != TypeSyntaxKind.Mapped || map.keyof || map.end != view.syntax.end || map.base_end != map.end ||
+    let condition .= nodes[first + (if bound_first { 4 } else { 6 })];
+    let bound .= nodes[first + (if bound_first { 3 } else { 7 })];
+    let access = first + (if bound_first { 5 } else { 3 });
+    if map.kind != TypeSyntaxKind.Mapped || map.keyof != key_query || map.end != view.syntax.end || map.base_end != map.end ||
        key.kind != TypeSyntaxKind.MappedKey || key.end != map.end || keys.kind != TypeSyntaxKind.Name ||
        !keys.keyof || keys.end != first + 3 || !spells(source, keys.token, object) ||
        condition.kind != TypeSyntaxKind.Conditional || condition.base_end != first + 8 ||
        condition.arguments != first + 9 || condition.end != first + 10 ||
        bound.kind != TypeSyntaxKind.Name || bound.keyof || bound.token.kind != TokenKind.Identifier ||
-       bound.end != first + 8 { return "", false; }
+       bound.end != first + (if bound_first { 4 } else { 8 }) { return "", false; }
     let name = source[key.token.start..key.token.end];
     if name == object || spells(source, bound.token, name) ||
-       !mapped_source_property(checker, source, type_view_slice(view, first + 3, first + 6), object, name) ||
+       !mapped_source_property(checker, source, type_view_slice(view, access, access + 3), object, name) ||
        !mapped_source_property(checker, source, type_view_slice(view, first + 10, view.syntax.end), object, name) { return "", false; }
     let yes = type_view_slice(view, first + 8, first + 9);
     let no = type_view_slice(view, first + 9, first + 10);

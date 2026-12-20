@@ -10658,6 +10658,23 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"mapped_key_filter_{direction}_{branch}_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "type Selected<T,U>=keyof {[K in keyof T as " + condition + " ? " + result + "]:T[K]};\n"
+                           "interface M{" + fields + "}\nfunction f(x:Selected<M,number>){return x;}\nf('" + key + "');",
+            },
+        )
+        for direction, condition in [("property", "T[K] extends U"), ("bound", "U extends T[K]")]
+        for branch, result in [("keep", "K : never"), ("drop", "never : K")]
+        for case, fields, key in [
+            ("included", "a:boolean;b:number", "b"), ("excluded", "a:boolean;b:number", "a"),
+            ("union", "z:number;y:string;a:number", "other"), ("optional", "z:number;y?:number", "y"),
+            ("all", "z:number;a:number", "other"), ("single", "z:number", "other"),
+            ("none", "a:boolean;b:string", "other"),
+        ]
+    },
+    **{
         f"reverse_mapped_limit_{kind}_{order}_{case}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
