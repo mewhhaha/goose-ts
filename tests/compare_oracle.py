@@ -10658,6 +10658,31 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"mapped_signature_{name}_{mode}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),
+                "main.ts": (
+                    f"type Dict={{[key:string]:{element}}};\n"
+                    "type General=<T>(target:{[I in keyof T]:T[I]})=>void;\n"
+                    f"type Specific=<U extends {bound}>(source:{{[K in keyof U]:{value}}})=>void;\n"
+                    "declare let a:General;declare let b:Specific;declare function take(f:Specific):void;\n"
+                    f"{action}\n"
+                ),
+            },
+        )
+        for name, element, bound, value, strict in [
+            ("index", "number", "string[]", "Dict[K]", True),
+            ("same_element", "string", "string[]", "Dict[K]", False),
+            ("readonly", "boolean", "readonly number[]", "Dict[K]", True),
+            ("unknown", "unknown", "number[]", "Dict[K]", True),
+            ("bivariant", "any", "number[]", "Dict[K]", False),
+            ("identity", "string", "number[]", "U[K]", True),
+            ("scalar", "number", "number[]", "number", True),
+            ("bottom", "number", "string[]", "never", True),
+        ]
+        for mode, action in [("assign", "b=a;"), ("reverse", "a=b;"), ("argument", "take(a);")]
+    },
+    **{
         f"rest_intersection_{kind}_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

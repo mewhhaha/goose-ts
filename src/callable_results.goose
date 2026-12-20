@@ -4043,6 +4043,112 @@ fn check_conditional_signature(checker: Checker&, source: const u8[:], path: con
     return true;
 }
 
+// Recognize a single parameter mapped over the function's type variable.
+// Return the value node, which is either a scalar or an indexed access.
+fn signature_map_value(checker: Checker&, source: const u8[:], signature: CallableAnnotation) -> i64 {
+    let nodes = checker.type_members;
+    let p = signature.parameters.start;
+    let end = signature.parameters.end;
+    if (p + 5 != end && p + 7 != end) || nodes[p].end != end || nodes[p].rest || nodes[p].optional ||
+       nodes[p+1].kind != TypeSyntaxKind.Mapped || nodes[p+1].base_end != end ||
+       !scan_spells(source, nodes[p+1].token.end, "[") || nodes[p+2].kind != TypeSyntaxKind.MappedKey ||
+       nodes[p+2].optional || nodes[p+3].kind != TypeSyntaxKind.Name || !nodes[p+3].keyof ||
+       !spells(source, nodes[p+3].token, object_member_name(source, nodes[signature.generics.start].token)) ||
+       nodes[p+4].kind != TypeSyntaxKind.Name || nodes[p+4].keyof || nodes[p+4].end != end { return -1; }
+    if p + 7 == end && (nodes[p+5].kind != TypeSyntaxKind.IndexSuffix ||
+       !signature_atom(checker, Span { start: p+6, end: end }) ||
+       !spells(source, nodes[p+6].token, object_member_name(source, nodes[p+2].token))) { return -1; }
+    return p + 4;
+}
+
+fn append_signature_map(display: Diagnostics&, key: const u8[:], domain: const u8[:], value: const u8[:], indexed: bool) {
+    display.text.append("{ [");
+    display.text.append(key);
+    display.text.append(" in keyof ");
+    display.text.append(domain);
+    display.text.append("]: ");
+    display.text.append(value);
+    if indexed { display.text.push('['); display.text.append(key); display.text.push(']'); }
+    display.text.append("; }");
+}
+
+// An identity map can be instantiated with the other signature's type
+// variable. In reverse, the array constraint supplies the apparent type.
+fn check_mapped_signature_assignment(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                                    argument: bool, input: Span, target: Span, signature: CallableAnnotation,
+                                    expected: CallableAnnotation) -> bool {
+    if !signature_atom(checker, input) || !signature_atom(checker, target) { return false; }
+    let reverse = signature.generics.start + 1 != signature.generics.end;
+    let identity = if reverse { expected } else { signature };
+    let mapped = if reverse { signature } else { expected };
+    let bound = mapped.generics.start + 1;
+    let nodes = checker.type_members;
+    if identity.generics.start + 1 != identity.generics.end || bound + 2 != mapped.generics.end ||
+       nodes[bound-1].base_end != mapped.generics.end || nodes[bound].kind != TypeSyntaxKind.Name ||
+       nodes[bound].keyof || nodes[bound+1].kind != TypeSyntaxKind.ArraySuffix ||
+       primitive_type(source, nodes[bound].token) == TYPE_UNKNOWN { return false; }
+    let a = signature_map_value(checker, source, identity);
+    let b = signature_map_value(checker, source, mapped);
+    if a < 0 || b < 0 || a + 3 != identity.parameters.end ||
+       !spells(source, nodes[a].token, object_member_name(source, nodes[identity.generics.start].token)) { return false; }
+    let indexed = b + 3 == mapped.parameters.end;
+    let variable = object_member_name(source, nodes[expected.generics.start].token);
+    let value = object_member_name(source, nodes[b].token);
+    var element = b;
+    if indexed {
+        if spells(source, nodes[bound-1].token, value) {
+            if !reverse { return false; }
+            element = bound;
+        } else {
+            let record = contextual_type_span(checker, source, b, b + 1);
+            let slot, keys = assignment_index_value(checker, source, record);
+            if slot < 0 || keys != TYPE_STRING { return false; }
+            element = slot;
+        }
+    }
+    let item = object_member_name(source, nodes[element].token);
+    let top = item == "any" || item == "unknown";
+    if !top && item != "never" && primitive_type(source, nodes[element].token) == TYPE_UNKNOWN { return false; }
+    if !reverse && ((!indexed && (item == "any" || item == "never")) || (top && !checker.strict_function_types)) {
+        return false;
+    }
+    let key = object_member_name(source, nodes[a-2].token);
+    var general = Diagnostics {};
+    append_signature_map(general, key, variable, variable, true);
+    var specific = Diagnostics {};
+    report_assignment_difference(checker, source, path, offset, object_member_name(source, nodes[input.start].token),
+                                 object_member_name(source, nodes[target.start].token), argument);
+    let message = checker.diagnostics;
+    append_parameter_conflict(source, nodes[signature.parameters.start].token, nodes[expected.parameters.start].token, message);
+    message.text.append("  ");
+    if reverse {
+        let readonly = nodes[bound].readonly_start >= 0;
+        if readonly { specific.text.append("readonly "); }
+        specific.text.append(item);
+        specific.text.append("[]");
+        append_missing_array_properties(checker, message, general.text, specific.text, readonly, true);
+        return true;
+    }
+    append_signature_map(specific, object_member_name(source, nodes[b-2].token), variable, value, indexed);
+    append_assignment_detail(message, specific.text, general.text);
+    // Both indexed accesses use the identity map's key after substitution.
+    general.text.clear();
+    general.text.append(variable);
+    general.text.push('['); general.text.append(key); general.text.push(']');
+    specific.text.clear();
+    specific.text.append(value);
+    if indexed { specific.text.push('['); specific.text.append(key); specific.text.push(']'); }
+    message.text.append("    ");
+    append_assignment_detail(message, specific.text, general.text);
+    message.text.append("      ");
+    if indexed {
+        append_assignment_detail(message, value, variable);
+        message.text.append("        ");
+        append_parameter_mismatch(message, value, variable, "");
+    } else { append_parameter_mismatch(message, value, general.text, ""); }
+    return true;
+}
+
 // A matching fixed input instantiates the source variable with the target
 // variable. Compare the rest elements after consuming the outer array.
 fn check_generic_rest_assignment(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
@@ -4683,7 +4789,8 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
            checker.type_members[target.start].kind == TypeSyntaxKind.GenericFunction &&
            check_conditional_signature(checker, source, path, offset, signature, expected) { return true; }
         if !construct && !constructor && signature.generic_count == 1 && expected.generic_count == 1 &&
-           check_generic_rest_assignment(checker, source, path, offset, argument, input, target, signature, expected) {
+           (check_generic_rest_assignment(checker, source, path, offset, argument, input, target, signature, expected) ||
+            check_mapped_signature_assignment(checker, source, path, offset, argument, input, target, signature, expected)) {
             return true;
         }
     }
