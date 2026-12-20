@@ -145,9 +145,9 @@ recursive fn isolated_inference(source: const u8[:], expressions: const Expressi
     }
 }
 
-fn isolated_function_issues(source: const u8[:], statements: const Statement[:], expressions: const Expression[:],
-                            parameters: const Parameter[:], classes: const Declaration[:], item: const Declaration&, arrow: i64,
-                            issues: IsolatedIssue[>..]&) {
+recursive fn isolated_function_issues(source: const u8[:], statements: const Statement[:], expressions: const Expression[:],
+                                      parameters: const Parameter[:], classes: const Declaration[:], item: const Declaration&,
+                                      arrow: i64, issues: IsolatedIssue[>..]&, nested: bool = false) {
     var name = if item.anonymous { item.statement_start } else { item.name.start };
     var annotated = item.type_start < item.type_end;
     var body = item.body;
@@ -158,9 +158,9 @@ fn isolated_function_issues(source: const u8[:], statements: const Statement[:],
         body = node.body;
         result = node.left;
         if node.alternate >= 0 { name = expressions[node.alternate].token.start; }
-        else if !spells(source, node.token, "function") {
+        else if nested || item.class_member || !spells(source, node.token, "function") {
             name = node.token.start;
-            if node.async_function {
+            if node.async_function && !nested {
                 let assignment = scan(source, item.name.end);
                 if spells(source, assignment, "=") { name = scan(source, assignment.end).start; }
             }
@@ -169,15 +169,62 @@ fn isolated_function_issues(source: const u8[:], statements: const Statement[:],
     if !annotated {
         if body >= 0 { result = isolated_function_result(statements, body); }
         if result == -1 { issues.push(IsolatedIssue { offset: name, code: 9007 }); }
-        else if result >= 0 { isolated_inference(source, expressions, classes, result, issues); }
+        else if result >= 0 {
+            let value = ungroup(expressions, result);
+            let returned .= expressions[value];
+            if returned.kind == ExpressionKind.Leaf && returned.token.kind == TokenKind.Identifier &&
+               isolated_needs_annotation(source, expressions, value, false) {
+                if body >= 0 || result != value {
+                    issues.push(IsolatedIssue { offset: returned.token.start, code: 9039 });
+                } else if arrow >= 0 {
+                    var index = expressions[arrow].right;
+                    while index >= 0 {
+                        let formal .= expressions[index];
+                        if spells(source, formal.token, object_member_name(source, returned.token)) {
+                            if formal.left < formal.alternate || formal.default_value >= 0 {
+                                issues.push(IsolatedIssue { offset: name, code: 9007 });
+                            } else {
+                                issues.push(IsolatedIssue { offset: returned.token.start, code: 9039 });
+                            }
+                            break;
+                        }
+                        index = formal.right;
+                    }
+                }
+            } else if returned.kind == ExpressionKind.Element || returned.kind == ExpressionKind.NonNullAssertion {
+                issues.push(IsolatedIssue { offset: expression_start(expressions, result), code: 9013 });
+            } else {
+                isolated_inference(source, expressions, classes, result, issues);
+            }
+        }
     }
-    if arrow < 0 {
-        for &parameter in parameters[item.parameter_start..item.parameter_end] {
+    // Both forms have their own parameter representation. An explicit return
+    // type on the owner does not annotate a callback in a default value.
+    var index = if arrow < 0 { item.parameter_start } else { expressions[arrow].right };
+    while index >= 0 && (arrow >= 0 || index < item.parameter_end) {
+        var initializer = -1;
+        var offset = -1;
+        if arrow < 0 {
+            let parameter .= parameters[index];
+            index += 1;
             if parameter.type_start < parameter.type_end { continue; }
-            if parameter.default_value >= 0 { isolated_inference(source, expressions, classes, parameter.default_value, issues, true); }
-            else {
-                let offset = if parameter.rest_start >= 0 { parameter.rest_start } else { parameter.name.start };
-                issues.push(IsolatedIssue { offset: offset, code: 9011 });
+            offset = if parameter.rest_start >= 0 { parameter.rest_start } else { parameter.name.start };
+            initializer = parameter.default_value;
+        } else {
+            let formal .= expressions[index];
+            index = formal.right;
+            if formal.left < formal.alternate { continue; }
+            offset = formal.parameter_start;
+            initializer = formal.default_value;
+        }
+        if initializer < 0 {
+            issues.push(IsolatedIssue { offset: offset, code: 9011 });
+        } else {
+            let value = ungroup(expressions, initializer);
+            if expressions[value].kind == ExpressionKind.Arrow {
+                isolated_function_issues(source, statements, expressions, parameters, classes, item, value, issues, true);
+            } else {
+                isolated_inference(source, expressions, classes, initializer, issues, true);
             }
         }
     }
@@ -301,7 +348,10 @@ fn isolated_file_issues(program: Program&, parsed: const ParsedFile&, source: co
                 if field.initializer < 0 || field.type_start != field.type_end || field.function_declaration ||
                    field.static_block || private_binding(source, field.statement_start, field.name) { continue; }
                 let _, readonly = member_modifiers(source, field.statement_start, field.name.start);
-                if isolated_needs_annotation(source, expressions, field.initializer, readonly) {
+                let value = ungroup(expressions, field.initializer);
+                if expressions[value].kind == ExpressionKind.Arrow {
+                    isolated_function_issues(source, statements, expressions, parameters, classes, field, value, issues);
+                } else if isolated_needs_annotation(source, expressions, field.initializer, readonly) {
                     issues.push(IsolatedIssue { offset: field.name.start, code: 9012 });
                 } else {
                     isolated_inference(source, expressions, classes, field.initializer, issues);

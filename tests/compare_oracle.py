@@ -10658,6 +10658,37 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"isolated_callback_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"esnext","strict":false,"declaration":true,'
+                                 '"isolatedDeclarations":true},"files":["main.ts"]}',
+                "main.ts": code + "\n",
+            },
+        )
+        for name, code in [
+            ("default", "export const f=(cb=function(){})=>1;"),
+            ("named", "export const f=(cb=function named(){})=>1;"),
+            ("arrow", "export let f=(cb=()=>{})=>1;"),
+            ("expression", "export var f=function f(cb=function(){}):number{return 1}"),
+            ("return", "export const f=(cb=function(){}):number=>1;"),
+            ("typed", "export const f=(cb:()=>void=function(){})=>1;"),
+            ("annotated", "export const f=(cb=function():void{})=>1;"),
+            ("literal", "export function f(cb=()=>1):void{}"),
+            ("declaration", "export function f(cb=function(){}):void{}"),
+            ("field", "export class C{f=(cb=function(){})=>1;}"),
+            ("static", "export class C{protected static f=function f(cb=function(){}):number{return 1}}"),
+            ("private", "export class C{private f=(cb=function(){})=>1;}"),
+            ("internal", "export {};const f=(cb=function(){})=>1;"),
+            ("both", "export const f=(cb=()=>{})=>{};"),
+            ("parameter", "export const f=(x)=>x;"),
+            ("typed_parameter", "export const f=(x:number)=>x;"),
+            ("inferred_parameter", "export const f=(x=1)=>x;"),
+            ("block", "export function f(x:number){return x;}"),
+            ("binary", "export const f=(x=1+1):number=>x;"),
+            ("non_null", "export function f(x:number){return x!;}"),
+        ]
+    },
+    **{
         f"isolated_value_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"esnext","strict":true,"declaration":true,'
