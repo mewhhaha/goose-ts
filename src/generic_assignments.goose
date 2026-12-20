@@ -4019,6 +4019,20 @@ fn check_tuple_widening(checker: Checker&, source: const u8[:], path: const u8[:
     checker.failed = true;
 }
 
+// Use the same contextual union for element checks and for the tuple
+// displayed when the elements fit but the length does not.
+fn tuple_literal_field(checker: Checker&, source: const u8[:], at: i64) -> AssignmentField {
+    let nodes = checker.type_members;
+    let part .= nodes[at];
+    let field = assignment_field_type(checker, source, Span { start: at + 1, end: part.end });
+    if part.rest || part.optional || part.end <= at + 2 || field.array || field.types != TYPE_UNKNOWN ||
+       !primitive_constraint(source, nodes, at + 1, part.end) { return field; }
+    var types = ambient_primitive_type(source, nodes, at + 1, part.end);
+    if (types & (TYPE_VOID | TYPE_NEVER)) != 0 { return field; }
+    if !checker.strict_null_checks { types &= ~TYPE_NULLISH; }
+    return AssignmentField { types: types };
+}
+
 // A spread in the last position contributes its fixed elements and then
 // its rest type. Only the fixed elements can satisfy required positions.
 fn check_trailing_tuple_spread(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -4060,7 +4074,7 @@ fn check_trailing_tuple_spread(checker: Checker&, source: const u8[:], path: con
     at = span.start + 1;
     for pos in target.fixed {
         if pos >= elements.len { break; }
-        let kind = primitive_type(source, nodes[at + 1].token);
+        let kind = tuple_literal_field(checker, source, at).types;
         if !assignable(elements[pos], kind, checker.strict_null_checks) { return false; }
         at = nodes[at].end;
     }
@@ -4089,7 +4103,7 @@ fn check_tuple_literal(checker: Checker&, source: const u8[:], path: const u8[:]
     var at = span.start + 1;
     while at < span.end {
         let part .= members[at];
-        let field = assignment_field_type(checker, source, Span { start: at + 1, end: part.end });
+        let field = tuple_literal_field(checker, source, at);
         let any = part.end == at + 2 && spells(source, members[at + 1].token, "any");
         if (field.types == TYPE_UNKNOWN && !any) || part.rest != field.array { return false; }
         if length > 0 { expected.text.append(", "); }
@@ -4134,7 +4148,7 @@ fn check_tuple_literal(checker: Checker&, source: const u8[:], path: const u8[:]
         var target = rest;
         if count < length {
             let part .= members[at];
-            target = primitive_type(source, members[at + 1].token);
+            target = tuple_literal_field(checker, source, at).types;
             if target != TYPE_UNKNOWN {
                 if part.optional { target |= TYPE_UNDEFINED; }
                 if !assignable(types, target, checker.strict_null_checks) { return false; }

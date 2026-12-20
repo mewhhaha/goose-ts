@@ -10658,6 +10658,26 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"tuple_literal_union_{case}_{form}_{strict}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),
+                "main.ts": declaration + target + assignment + value + ";",
+            },
+        )
+        for case, target, value in [
+            ("extra", "[number|string,number|string,number|string]", '[1,2,3,"x"]'),
+            ("short", "[string|number,number|string]", '["x"]'),
+            ("boolean", "[number|boolean,string|boolean]", "[true,false,false]"),
+            ("mixed", "[number|boolean|string,number|string]", "[false]"),
+            ("nullable", "[string|undefined,number|null]", "[undefined]"),
+            ("null", "[number|null,string|undefined]", "[null]"),
+            ("element", "[number|string,number|string]", "[true,1,2]"),
+            ("valid", "[number|string,number|string]", '["x",1]'),
+        ]
+        for form, declaration, assignment in [("init", "const dest:", "="), ("assign", "let dest:", ";dest=")]
+        for strict in (False, True)
+    },
+    **{
         f"tuple_trailing_spread_{case}_{form}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
