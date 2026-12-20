@@ -208,14 +208,48 @@ fn parse_source_reference(text: const u8[:], start: i64) -> SourceReference {
     return result;
 }
 
-fn leading_check_pragma(source: const u8[:], end: i64, references: SourceReference[>..]&) -> i64 {
+struct JsxPragmas {
+    package: Span = Span { start: -1, end: -1 },
+    classic: bool = false,
+    automatic: bool = false,
+}
+
+// Only leading block comments supply JSX pragmas. Each line contributes
+// at most one directive, and a later directive replaces the earlier value.
+fn read_jsx_pragmas(source: const u8[:], start: i64, end: i64, jsx: JsxPragmas&) {
+    var at = start;
+    while at < end {
+        if source[at] != '@' { at += 1; continue; }
+        at += 1;
+        let name = at;
+        while at < end && source[at] != '@' && source[at] != ' ' && source[at] != 9 &&
+              line_break_width(source, at) == 0 { at += 1; }
+        let package = ascii_equal_folded(source[name..at], "jsxImportSource");
+        let runtime = ascii_equal_folded(source[name..at], "jsxRuntime");
+        if !package && !runtime || at == end || (source[at] != ' ' && source[at] != 9) { continue; }
+        while at < end && (source[at] == ' ' || source[at] == 9) { at += 1; }
+        let value = at;
+        while at < end && source[at] != ' ' && source[at] != 9 && line_break_width(source, at) == 0 { at += 1; }
+        if at == value { continue; }
+        if package { jsx.package = Span { start: value, end: at }; }
+        else {
+            jsx.classic = source[value..at] == "classic";
+            jsx.automatic = source[value..at] == "automatic";
+        }
+        while at < end && line_break_width(source, at) == 0 { at += 1; }
+    }
+}
+
+fn leading_check_pragma(source: const u8[:], end: i64, references: SourceReference[>..]&, jsx: JsxPragmas&) -> i64 {
     var check = -1;
     var at = 0;
     while at < end {
         if source[at] == '/' && at + 1 < end {
             if source[at + 1] == '*' {
                 at += 2;
+                let start = at;
                 while at + 1 < end && !(source[at] == '*' && source[at + 1] == '/') { at += 1; }
+                read_jsx_pragmas(source, start, at, jsx);
                 at += 2;
                 continue;
             }

@@ -30702,6 +30702,45 @@ function read(flag: boolean): number {
                 'const h: number = 1;\r\n',
         },
     ),
+    **{
+        f"jsx_pragma_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"jsx": mode, "target": "es2015", **options},
+                                              "files": ["index.tsx"]}),
+                "index.tsx": prefix + "\nexport const view = <div />;\n",
+            },
+        )
+        for name, mode, options, prefix in [
+            ("mention", "preserve", {}, "/* Unaware of @jsxImportSource */\n/** @jsxImportSource @scope/ui */"),
+            ("line", "preserve", {}, "// @jsxImportSource ui"),
+            ("late", "preserve", {}, "const x = 1;\n/** @jsxImportSource ui */"),
+            ("folded", "preserve", {}, "/* @JSXIMPORTSOURCE ui*/"),
+            ("last_line", "preserve", {}, "/** @jsxImportSource first\n * @jsxImportSource second */"),
+            ("same_line", "preserve", {}, "/** @jsxImportSource first @jsxImportSource second */"),
+            ("classic", "react-jsx", {}, "/** @jsxRuntime classic */\n/* @jsxImportSource ui */"),
+            ("automatic", "preserve", {}, "/** @jsxRuntime automatic */"),
+            ("classic_factory", "react", {}, "/* @jsxImportSource ui */"),
+            ("dev", "react-jsxdev", {"jsxImportSource": "configured"}, "/* @jsxImportSource @scope/ui */"),
+            ("configured", "preserve", {"jsxImportSource": "configured"}, ""),
+            ("missing_value", "react-jsx", {"jsxImportSource": "configured"}, "/* @jsxImportSource */"),
+        ]
+    },
+    "jsx_pragma_per_file": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"jsx":"react-jsx","jsxImportSource":"configured","noImplicitAny":false},'
+                             '"files":["local.tsx","absent.tsx","ambient.tsx","default.tsx","types.d.ts"]}',
+            "local.tsx": "/** @jsxImportSource local-ui */\nexport const view = <span />;\n",
+            "absent.tsx": "/** @jsxImportSource other-ui */\nexport const view = <span />;\n",
+            "ambient.tsx": "/** @jsxImportSource ambient-ui */\nexport const view = <span />;\n",
+            "default.tsx": "export const view = <span />;\n",
+            "types.d.ts": 'declare module "ambient-ui/jsx-runtime";\n',
+            "node_modules/local-ui/jsx-runtime.d.ts": "export declare const jsx: any;\n",
+        },
+    ),
     "jsx_automatic_runtime":
         (
             ["-p", "tsconfig.json", "--noEmit"],

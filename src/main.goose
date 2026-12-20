@@ -56376,6 +56376,7 @@ struct ParsedFile {
     has_jsx: bool,
     missing_jsx_runtime_at: i64 = -1,
     jsx_runtime_file: i64 = -1,
+    jsx_runtime: Span = Span { start: 0, end: 0 },
     global_jsx_intrinsics: bool = false,
     runtime_jsx_intrinsics: JsxIntrinsics = JsxIntrinsics.Unresolved,
     jsx_intrinsic_callbacks: Span = Span { start: 0, end: 0 },
@@ -56678,6 +56679,7 @@ root struct Program {
     jsx_factory: u8[>..] = [],
     jsx_fragment_factory: u8[>..] = [],
     jsx_runtime: u8[>..] = [],
+    default_jsx_runtime_end: i64 = 0,
     top_level_await_options: bool = true,
     import_options: bool = false,
     libraries: i64 = LIB_ES2022 | LIB_DOM | LIB_SCRIPT_HOST,
@@ -56774,7 +56776,8 @@ fn apply_ambient_modules(program: Program&) {
             for module in program.ambient_modules {
                 if !module.shorthand && !module.has_default { continue; }
                 let span = module.pattern;
-                if matches_ambient_module(program.sources[span.start..span.end], program.jsx_runtime) {
+                if matches_ambient_module(program.sources[span.start..span.end],
+                                          program.jsx_runtime[parsed.jsx_runtime.start..parsed.jsx_runtime.end]) {
                     program.parsed[file_id].missing_jsx_runtime_at = -1;
                     break;
                 }
@@ -57409,7 +57412,8 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
     let skip_library = program.skip_lib_check && is_declaration;
     program.has_javascript_input = program.has_javascript_input || javascript;
     var references: SourceReference[>..] = [];
-    let check_pragma = leading_check_pragma(source, first.start, references);
+    var jsx = JsxPragmas {};
+    let check_pragma = leading_check_pragma(source, first.start, references, jsx);
     let reference_start = program.reference_issues.len;
     for reference in references {
         let span = reference.span;
@@ -57667,9 +57671,21 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
     program.local_type_aliases.append(parser.local_type_aliases);
     var missing_jsx_runtime_at = -1;
     var jsx_runtime_file = -1;
-    if parser.has_jsx && program.jsx_runtime.len > 0 {
+    var runtime = Span { start: 0, end: 0 };
+    if parser.has_jsx && !jsx.classic {
+        if jsx.package.start >= 0 || (jsx.automatic && program.default_jsx_runtime_end == 0) {
+            runtime.start = program.jsx_runtime.len;
+            program.jsx_runtime.append(if jsx.package.start >= 0 { source[jsx.package.start..jsx.package.end] } else { "react" });
+            program.jsx_runtime.append(if program.jsx_mode == 3 { "/jsx-dev-runtime" } else { "/jsx-runtime" });
+            runtime.end = program.jsx_runtime.len;
+        } else {
+            runtime.end = program.default_jsx_runtime_end;
+        }
+    }
+    if runtime.start < runtime.end {
         var resolved: u8[>..] = [];
-        let found, external = resolve_package_path(resolver, path, program.jsx_runtime, ResolutionKind.Source, resolved);
+        let found, external = resolve_package_path(resolver, path, program.jsx_runtime[runtime.start..runtime.end],
+                                                   ResolutionKind.Source, resolved);
         if found { jsx_runtime_file = enqueue_file(program, resolved, file.external || external); }
         else {
             missing_jsx_runtime_at = first_jsx_offset(parser.expressions, source.len);
@@ -57730,6 +57746,7 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
         has_jsx: parser.has_jsx,
         missing_jsx_runtime_at: missing_jsx_runtime_at,
         jsx_runtime_file: jsx_runtime_file,
+        jsx_runtime: runtime,
         global_jsx_intrinsics: syntax.global_jsx_intrinsics || (!is_module && !commonjs_javascript && syntax.script_jsx_intrinsics),
         global_jsx_attributes: syntax.global_jsx_attributes || (!is_module && !commonjs_javascript && syntax.script_jsx_attributes),
         directives: Span { start: directive_start, end: program.directives.len },
@@ -60046,7 +60063,7 @@ fn publish_exported_type_properties(program: Program&, checker: Checker&, file_i
         insert(checker.closed_interfaces, member.alias.origin,
                Span { start: offset + declaration.name.start, end: offset + declaration.name.end });
     }
-    if program.jsx_runtime.len == 0 || !program.strict_null_checks || declaration.generic_count != 0 ||
+    if program.default_jsx_runtime_end == 0 || !program.strict_null_checks || declaration.generic_count != 0 ||
        contains(checker.jsx_type_props, member.alias.origin) { return; }
     let imported = imported_jsx_props(checker, source, annotation);
     if imported.display.start < imported.display.end {
@@ -60993,7 +61010,7 @@ fn publish_exported_jsx_props(program: Program&, checker: Checker&, file_id: i64
        declaration.type_start == declaration.type_end {
         let initializer = declaration.initializer;
         let value .= checker.expressions[ungroup(checker.expressions, initializer)];
-        if (program.jsx_preserve || program.jsx_runtime.len > 0) &&
+        if (program.jsx_preserve || program.default_jsx_runtime_end > 0) &&
            (value.kind == ExpressionKind.Property || value.kind == ExpressionKind.Leaf) {
             let imported .= imported_value_member(checker, source, checker.declarations, checker.expressions, origin, initializer);
             if imported.has_value {
@@ -61005,13 +61022,13 @@ fn publish_exported_jsx_props(program: Program&, checker: Checker&, file_id: i64
                 return;
             }
         }
-        if program.jsx_runtime.len == 0 || !program.strict_null_checks { return; }
+        if program.default_jsx_runtime_end == 0 || !program.strict_null_checks { return; }
         props = jsx_component_member_annotation(checker, source, checker.expressions, origin, initializer);
         if !contains(checker.jsx_member_groups, member.value_origin) {
             publish_jsx_component_members(program, checker, file_id, source, origin, initializer);
         }
     }
-    if program.jsx_runtime.len == 0 || !program.strict_null_checks { return; }
+    if program.default_jsx_runtime_end == 0 || !program.strict_null_checks { return; }
     member.jsx_props = publish_jsx_shape(program, checker, file_id, source, props);
 }
 
@@ -74935,7 +74952,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         has_abstract_classes: parsed.has_abstract_classes,
         source_paths: program.paths[..], source_files: program.files[..], cwd: resolver.cwd,
         javascript: javascript_source(input_path), commonjs_javascript: parsed.commonjs_javascript,
-        jsx_runtime: program.jsx_runtime[..],
+        jsx_runtime: program.jsx_runtime[parsed.jsx_runtime.start..parsed.jsx_runtime.end],
         jsx_mode: program.jsx_mode, jsx_factory: program.jsx_factory[..], jsx_fragment_factory: program.jsx_fragment_factory[..],
         missing_jsx_runtime_at: parsed.missing_jsx_runtime_at,
         missing_jsx_intrinsics: program.no_implicit_any && !global_jsx_intrinsics && !runtime_intrinsics,
@@ -78340,10 +78357,11 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
             append_escaped_export_name(config.text[token.start..token.end], program.jsx_fragment_factory);
         }
     }
-    if jsx_mode == 2 || jsx_mode == 3 {
+    if jsx_mode == 2 || jsx_mode == 3 || config.options.jsx_import_source.start >= 0 {
         let package = config.options.jsx_import_source;
         program.jsx_runtime.append(if package.start < 0 { "react" } else { config.text[package.start..package.end] });
         program.jsx_runtime.append(if jsx_mode == 3 { "/jsx-dev-runtime" } else { "/jsx-runtime" });
+        program.default_jsx_runtime_end = program.jsx_runtime.len;
     }
     let target = if config.options.target_year < 0 { 2026 } else { config.options.target_year };
     program.target_year = target;
