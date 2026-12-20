@@ -14200,6 +14200,17 @@ fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: cons
                check_intersection_call(checker, source, path, owner, first, expression, offset) { return true; }
             let target = checker.type_members[first].token;
             let primitive = primitive_type(source, target);
+            if owner >= 0 && primitive == TYPE_NEVER && !checker.type_members[first].keyof &&
+               expression.kind == ExpressionKind.Leaf && expression.token.kind == TokenKind.Identifier &&
+               unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, value) {
+                let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, value);
+                if start < end && untyped_annotation(checker, source, start, end, false) {
+                    seek_diagnostic(checker, source, offset);
+                    report_named_type_mismatch(checker.diagnostics, path, checker.position, "any", "never");
+                    checker.failed = true;
+                    return true;
+                }
+            }
             if checker.has_request_context && check_request_assignment(checker, source, path, owner, value, offset,
                                                                          target, primitive) { return true; }
             if (primitive & (TYPE_STRING | TYPE_BOOLEAN | TYPE_NUMBER | TYPE_BIGINT)) != 0 {

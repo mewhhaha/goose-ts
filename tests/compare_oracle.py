@@ -10658,6 +10658,24 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"conditional_infer_identity_{case}_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
+                "main.ts": f"type X={annotation};const a:X={value};{use}",
+            },
+        )
+        for kind, annotation in [("any", "any extends infer U ? U : never"),
+                                 ("renamed", "any extends infer Result ? Result : string"),
+                                 ("group", "(any extends infer U ? U : never)"),
+                                 ("unknown", "unknown extends infer U ? U : never")]
+        for case, value, use in [
+            ("null", "null", "const b:string=a;"), ("undefined", "undefined", "const b:number=a;"),
+            ("number", "1", "const b:string=a;"), ("string", '"x"', "const b:number=a;"),
+            ("property", "1", "a.foo;"), ("call", "null", "a();"),
+            ("never", "null", "const b:never=a;"),
+        ]
+    },
+    **{
         f"nested_dictionary_write_{case}_{kind}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),

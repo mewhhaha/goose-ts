@@ -6677,14 +6677,35 @@ fn untyped_parameter_tuple(checker: Checker&, source: const u8[:], annotation: S
            local_type_alias(checker, name, token.start) < 0;
 }
 
+// X extends infer U ? U : F returns X, even when X is any or unknown.
+// Only an unconstrained infer with the bare inferred name in the true
+// branch is an identity. The primitive mask cannot distinguish these types.
+fn identity_inference(checker: Checker&, source: const u8[:], span: Span) -> bool {
+    let start = span.start;
+    if start + 5 >= span.end { return false; }
+    let nodes = checker.type_members;
+    let subject .= nodes[start];
+    let conditional .= nodes[start + 1];
+    if subject.kind != TypeSyntaxKind.Name || subject.keyof || subject.intersection || subject.end != start + 1 ||
+       conditional.kind != TypeSyntaxKind.Conditional || conditional.end != span.end ||
+       conditional.base_end != start + 4 || conditional.arguments != start + 5 { return false; }
+    let pattern .= nodes[start + 2];
+    let variable .= nodes[start + 3];
+    let result .= nodes[start + 4];
+    return pattern.kind == TypeSyntaxKind.Infer && pattern.conditional_start == start + 1 &&
+           pattern.end == conditional.base_end && !pattern.keyof && variable.kind == TypeSyntaxKind.TypeParameter &&
+           result.kind == TypeSyntaxKind.Name && !result.keyof && result.end == conditional.arguments &&
+           spells(source, result.token, source[variable.token.start..variable.token.end]);
+}
+
 fn annotation_is_unknown(checker: Checker&, source: const u8[:], annotation: Span) -> bool {
     if annotation.start >= annotation.end { return false; }
     let span = contextual_type_span(checker, source, annotation.start, annotation.end);
     if span.start >= span.end { return false; }
     let syntax .= checker.type_members[span.start];
     if syntax.intersection || syntax.keyof { return false; }
-    if syntax.kind == TypeSyntaxKind.Name && syntax.base_end == span.end &&
-       span.end == span.start + 1 && spells(source, syntax.token, "unknown") { return true; }
+    if syntax.kind == TypeSyntaxKind.Name && spells(source, syntax.token, "unknown") &&
+       ((syntax.base_end == span.end && span.end == span.start + 1) || identity_inference(checker, source, span)) { return true; }
     if syntax.end != span.end { return false; }
     let base = syntax.base_end;
     if base + 2 == span.end && checker.type_members[base].kind == TypeSyntaxKind.IndexSuffix {
@@ -21653,6 +21674,8 @@ recursive fn untyped_annotation(checker: Checker&, source: const u8[:], start: i
     if span.start >= span.end { return false; }
     let syntax .= checker.type_members[span.start];
     if syntax.kind == TypeSyntaxKind.ImplicitAny && span.end == span.start + 1 { return true; }
+    if syntax.kind == TypeSyntaxKind.Name && spells(source, syntax.token, "any") &&
+       identity_inference(checker, source, span) { return true; }
     if syntax.end == span.end && syntax.base_end == span.end && !syntax.keyof &&
        (syntax.kind == TypeSyntaxKind.Name || syntax.kind == TypeSyntaxKind.Qualified || syntax.kind == TypeSyntaxKind.Generic) {
         let token = syntax.token;
