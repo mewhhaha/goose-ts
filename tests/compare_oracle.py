@@ -12984,6 +12984,35 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"private_implicit_callback_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "esnext", "strict": strict,
+                                                                  "noEmitHelpers": True}, "files": ["index.ts"]}),
+                "index.ts": "declare let dec:any; " + code + "\n",
+            },
+        )
+        for name, code, strict in [
+            ("class", "@dec(x=>x.#foo) class A { #foo=1; }", False),
+            ("strict", "@dec(x=>x.#foo) class A { #foo=1; }", True),
+            ("named", "@dec(function(x){return x.#foo;}) class A { #foo=1; }", True),
+            ("multiple", "@dec(x=>x.#foo+x.#foo) class A { #foo=1; }", False),
+            ("unknown_key", "@dec(x=>x.#other) class A { #foo=1; }", False),
+            ("explicit_any", "@dec((x:any)=>x.#foo) class A { #foo=1; }", False),
+            ("typed", "@dec((x:A)=>x.#foo) class A { #foo=1; }", False),
+            ("method", "class A { #foo=1; @dec(x=>x.#foo) m(){} }", False),
+            ("static_method", "class A { #foo=1; @dec((x:any)=>x.#foo) static m(){} }", True),
+            ("field", "class A { #foo=1; @dec((x:any)=>x.#foo) value=1; }", False),
+            ("member_unknown", "class A { #foo=1; @dec(x=>x.#other) m(){} }", False),
+            ("inside", "class A { #foo=1; m(){dec(x=>x.#foo);} }", True),
+            ("nested", "class A { #foo=1; m(){@dec(x=>x.#foo) class B {} } }", False),
+            ("outside", "dec(x=>x.#foo); class A { #foo=1; }", False),
+            ("optional", "@dec(x=>x?.#foo) class A { #foo=1; }", True),
+            ("normal", "@dec(x=>x.foo) class A { #foo=1; }", False),
+        ]
+    },
+    **{
         f"spread_conditional_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

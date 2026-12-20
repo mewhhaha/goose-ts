@@ -33262,11 +33262,17 @@ fn dynamic_private_receiver(checker: Checker&, source: const u8[:], expressions:
     if first < last { return first + 1 == last && spells(source, checker.type_members[first].token, "any"); }
     if receiver.kind != ExpressionKind.Leaf || receiver.token.kind != TokenKind.Identifier ||
        local_reference(checker, root) >= 0 { return false; }
-    // An unresolved identifier has the error type, which behaves like any here.
     let name = source[receiver.token.start..receiver.token.end];
+    let arrow = arrow_parameter(checker, source, expressions, owner, name);
+    if arrow >= 0 {
+        let parameter .= expressions[arrow];
+        return parameter.kind == ExpressionKind.ArrowParameter && parameter.binding < 0 &&
+               parameter.left == parameter.alternate && parameter.default_value < 0 &&
+               contextual_parameter(checker, expressions, arrow) < 0;
+    }
+    // An unresolved identifier has the error type, which behaves like any here.
     return !standard_value(checker.libraries, name) && !global_binding(checker, name).has_value &&
            !contains(checker.symbols, name) && !contains(checker.imports, name) &&
-           arrow_parameter(checker, source, expressions, owner, name) < 0 &&
            find_parameter(checker, source, checker.declarations[owner], name) < 0 &&
            lexical_namespace_member(checker, source, name, false) < 0 &&
            enclosing_local_class(checker, source, receiver.token, root) < 0 &&
@@ -33277,7 +33283,11 @@ fn check_dynamic_private_name(checker: Checker&, source: const u8[:], path: cons
                               in_receiver: i64 = -1) {
     let name = source[token.start..token.end];
     if nested_private_name(checker, source, name) { return; }
-    let parent = query_class_owner(checker, owner);
+    // Both decorator lists are checked with the class as their owner.
+    // Only member decorators are inside its private-name scope.
+    let member_decorator = checker.decorator_depth >= 0 && owner >= 0 && checker.declarations[owner].class_declaration &&
+                           token.start > checker.declarations[owner].keyword.end;
+    let parent = if member_decorator { owner } else { query_class_owner(checker, owner) };
     if parent >= 0 {
         let last = parent + 1 + checker.declarations[parent].class_member_count;
         let members = checker.declarations[parent + 1..last];
