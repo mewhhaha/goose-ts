@@ -10658,6 +10658,33 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"isolated_enum_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"esnext","strict":true,"declaration":true,'
+                                 '"isolatedDeclarations":true},"files":["main.ts"]}',
+                "main.ts": "const K=1;declare function fn(x:number):number;enum F{Z=2}\n" + code + "\n",
+            },
+        )
+        for name, code in [
+            ("external", "export enum E {A=F.Z,B=A,C=E.B}"),
+            ("element", 'export enum E {A=F["Z"],B=E["A"]}'),
+            ("constant", "export enum E {A=1,B=K | A,C=B}"),
+            ("computed", "enum G {X=fn(0)} export enum E {A=G.X,B=A}"),
+            ("private", "export {};enum E {A=F.Z,B=K}"),
+            ("script", "enum E {A=F.Z,B=K}"),
+            ("local", 'export enum E {A=1,B=A|2,C=E.B,D=E["C"]}'),
+            ("call", "export enum E {A=fn(K),B=A}"),
+            ("implicit", "export enum E {A=K,B,C}"),
+            ("string", 'enum G {A="a"} export enum E {A=G.A,B=A+"b"}'),
+            ("local_constant", "export enum E {K=1,B=K}"),
+            ("ambient", "declare const N:number;export enum E {A=N}"),
+            ("shadow", 'export enum E {C=1,D=E.C,E=E["D"]}'),
+            ("shadow_alias", 'export enum E {C=1,D=E.C,E=C}'),
+            ("shadow_forward", 'export enum E {E=1,A=E["C"],C=2}'),
+            ("semantic", "export enum E {A=F.Unknown,B=K}"),
+        ]
+    },
+    **{
         f"isolated_class_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"esnext","strict":true,"declaration":true,'

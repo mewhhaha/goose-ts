@@ -18612,6 +18612,20 @@ recursive fn evaluate_enum_initializer(program: Program&, checker: Checker&, sou
         let key = member_key(expressions, root);
         if key.kind == TokenKind.End { return EnumConstant {}; }
         let receiver = enum_value_origin(checker, source, expressions, owner, expression.left);
+        if receiver == origin && origin >= 0 {
+            // An unqualified receiver binds to a same-named member first,
+            // including the member currently being initialized.
+            let base .= expressions[ungroup(expressions, expression.left)];
+            if base.kind == ExpressionKind.Leaf {
+                let name = object_member_name(source, base.token);
+                if find_enum_member(program.enum_values, program.sources, previous, name) >= 0 { return EnumConstant {}; }
+                var later = member;
+                while later >= 0 {
+                    if object_member_name(source, expressions[later].token) == name { return EnumConstant {}; }
+                    later = expressions[later].right;
+                }
+            }
+        }
         let definition = get(program.enum_definitions, receiver);
         let members = if receiver == origin { previous }
                       else if definition != null { definition.members } else { Span { start: 0, end: 0 } };
@@ -56314,6 +56328,61 @@ fn check_enum_return(checker: Checker&, source: const u8[:], path: const u8[:], 
     checker.failed = true;
 }
 
+// A member with the enum's name shadows the enum object even in earlier
+// initializers. A folded E.x therefore still needs a property check on E.E.
+fn check_shadowed_enum_access(checker: Checker&, source: const u8[:], path: const u8[:],
+                              declaration: const Declaration&, origin: i64, index: i64) -> bool {
+    let expressions = checker.expressions;
+    let root = ungroup(expressions, index);
+    let access .= expressions[root];
+    if access.kind != ExpressionKind.Property && access.kind != ExpressionKind.Element { return false; }
+    let receiver .= expressions[ungroup(expressions, access.left)];
+    let name = object_member_name(source, declaration.name);
+    if receiver.kind != ExpressionKind.Leaf || !spells(source, receiver.token, name) { return false; }
+    let key = member_key(expressions, root);
+    if key.kind == TokenKind.End { return false; }
+    let property = object_member_name(source, key);
+    let definition = get(checker.enum_definitions, origin);
+    if definition == null || object_prototype_property(property) { return false; }
+    let values = checker.enum_values;
+    let sources = checker.published_sources;
+    let shadow = find_enum_member(values, sources, definition.members, name);
+    if shadow < 0 || find_enum_member(values, sources, definition.members, property) < 0 { return false; }
+    let value = values[shadow].value;
+    if contains_sorted_name(primitive_members(value.types), property) { return false; }
+    if access.kind == ExpressionKind.Element {
+        if checker.no_implicit_any {
+            seek_diagnostic(checker, source, expression_start(expressions, root));
+            report_missing_object_index(checker.diagnostics, path, checker.position, "Number", property, property, true, "");
+            if value.types == TYPE_STRING {
+                seek_diagnostic(checker, source, key.start);
+                report_non_numeric_index(checker.diagnostics, path, checker.position);
+            }
+            checker.failed = true;
+        }
+        return true;
+    }
+    var display = Diagnostics {};
+    display.text.append(name);
+    display.text.push('.');
+    var canonical = shadow;
+    if value.known {
+        for earlier in definition.members.start..shadow {
+            let other = values[earlier].value;
+            if other.known && equal_enum_constants(checker, value, other) {
+                canonical = earlier;
+                break;
+            }
+        }
+    }
+    let label = values[canonical].name;
+    display.text.append(sources[label.start..label.end]);
+    seek_diagnostic(checker, source, key.start);
+    report_missing_property(checker.diagnostics, path, checker.position, property, display.text);
+    checker.failed = true;
+    return false;
+}
+
 fn check_enum_declaration(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           declaration: const Declaration&, local_origin: i64 = -1) {
     let expressions = checker.expressions;
@@ -56374,6 +56443,7 @@ fn check_enum_declaration(checker: Checker&, source: const u8[:], path: const u8
         let folded = get(checker.enum_sites, index);
         if folded == null { break; }
         let constant: EnumConstant = folded;
+        let shadowed_index = member.left >= 0 && check_shadowed_enum_access(checker, source, path, declaration, origin, member.left);
         if checker.isolated_modules && constant.known && member.left >= 0 {
             check_folded_enum_accesses(checker, source, path, owner, member.left);
         }
@@ -56390,7 +56460,8 @@ fn check_enum_declaration(checker: Checker&, source: const u8[:], path: const u8
                 checker.enum_initializer_origin = origin;
                 checker.enum_initializer_owner = owner;
                 var recovered = false;
-                let valid = check_enum_dependencies(checker, source, path, owner, declaration, token, member.left, recovered);
+                let valid = !shadowed_index &&
+                            check_enum_dependencies(checker, source, path, owner, declaration, token, member.left, recovered);
                 recovered_number = valid && recovered;
                 if checker.no_implicit_any && pending {
                     check_enum_return(checker, source, path, owner, member.left);

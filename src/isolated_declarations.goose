@@ -87,6 +87,71 @@ fn isolated_function_issues(source: const u8[:], statements: const Statement[:],
     }
 }
 
+// Follow references in the enum constant expression grammar. A call may
+// compute a number at runtime, but its arguments are not constant operands.
+recursive fn isolated_enum_external(source: const u8[:], expressions: const Expression[:], index: i64,
+                                    enum_name: const u8[:], members: HashTable<const u8[:], bool>&,
+                                    bindings: HashTable<const u8[:], bool>&, depth: i64 = 32) -> bool {
+    if index < 0 || depth == 0 { return false; }
+    let root = ungroup(expressions, index);
+    let node .= expressions[root];
+    if node.kind == ExpressionKind.Leaf && node.token.kind == TokenKind.Identifier {
+        let name = object_member_name(source, node.token);
+        let member = get(members, name);
+        if member != null { return member; }
+        let binding = get(bindings, name);
+        if binding == null { return false; }
+        let is_enum: bool = binding;
+        return !is_enum;
+    }
+    if node.kind == ExpressionKind.Element || node.kind == ExpressionKind.Property {
+        let key = member_key(expressions, root);
+        let base .= expressions[ungroup(expressions, node.left)];
+        if key.kind == TokenKind.End || base.kind != ExpressionKind.Leaf ||
+           base.token.kind != TokenKind.Identifier { return false; }
+        let name = object_member_name(source, base.token);
+        if contains(members, name) { return false; }
+        if name == enum_name {
+            let member = get(members, object_member_name(source, key));
+            if member != null { return member; }
+            return false;
+        }
+        let binding = get(bindings, name);
+        if binding != null { return binding; }
+        return false;
+    }
+    if node.kind == ExpressionKind.Unary || node.kind == ExpressionKind.Binary {
+        let op = source[node.token.start..node.token.end];
+        if node.kind == ExpressionKind.Unary && op != "+" && op != "-" && op != "~" { return false; }
+        if node.kind == ExpressionKind.Binary && !contains_sorted_name("% & * ** + - / << >> >>> ^ |", op) { return false; }
+        return isolated_enum_external(source, expressions, node.left, enum_name, members, bindings, depth - 1) ||
+               (node.kind == ExpressionKind.Binary &&
+                isolated_enum_external(source, expressions, node.right, enum_name, members, bindings, depth - 1));
+    }
+    return false;
+}
+
+fn isolated_enum_issues(source: const u8[:], expressions: const Expression[:], item: const Declaration&,
+                        bindings: HashTable<const u8[:], bool>&, issues: IsolatedIssue[>..]&) {
+    let name = object_member_name(source, item.name);
+    var members = HashTable<const u8[:], bool> {};
+    var index = item.member_start;
+    while index >= 0 {
+        let member .= expressions[index];
+        insert(members, object_member_name(source, member.token), false);
+        index = member.right;
+    }
+    index = item.member_start;
+    while index >= 0 {
+        let member .= expressions[index];
+        if isolated_enum_external(source, expressions, member.left, name, members, bindings) {
+            insert(members, object_member_name(source, member.token), true);
+            issues.push(IsolatedIssue { offset: member.token.start, code: 9020 });
+        }
+        index = member.right;
+    }
+}
+
 struct ExpandoKey { owner: i64, key: Token }
 
 fn isolated_file_issues(program: Program&, parsed: const ParsedFile&, source: const u8[:], issues: IsolatedIssue[>..]&) {
@@ -99,8 +164,13 @@ fn isolated_file_issues(program: Program&, parsed: const ParsedFile&, source: co
     var exports = HashTable<const u8[:], i64> {};
     var signatures = HashTable<const u8[:], i64> {};
     var functions = HashTable<const u8[:], i64> {};
+    // Enum references are qualified, initialized constants are bare names.
+    var enum_bindings = HashTable<const u8[:], bool> {};
     for &item, index in declarations {
         if item.namespace_owner >= 0 || item.class_member { continue; }
+        if item.enum_declaration || (item.initializer >= 0 && !item.ambient && spells(source, item.keyword, "const")) {
+            insert(enum_bindings, object_member_name(source, item.name), item.enum_declaration);
+        }
         if item.export_list && !item.reexport {
             for &specifier in specifiers[item.export_start..item.export_end] {
                 if !specifier.type_only { insert(exports, object_member_name(source, specifier.local), index); }
@@ -113,7 +183,9 @@ fn isolated_file_issues(program: Program&, parsed: const ParsedFile&, source: co
         if item.namespace_owner >= 0 || item.class_member || item.executable_statement || item.export_list { continue; }
         let name = object_member_name(source, item.name);
         if parsed.is_module && !item.exported && !item.default_export && !contains(exports, name) { continue; }
-        if item.class_declaration {
+        if item.enum_declaration {
+            isolated_enum_issues(source, expressions, item, enum_bindings, issues);
+        } else if item.class_declaration {
             if item.initializer < 0 { continue; }
             // Only a bare or dotted name can be copied to the declaration
             // without evaluating the base. Parentheses are significant here.
@@ -198,6 +270,8 @@ fn check_isolated_declarations(program: Program&) {
                 message.text.append("TS9013: Expression type can't be inferred with --isolatedDeclarations.\n");
             } else if issue.code == 9017 {
                 message.text.append("TS9017: Only const arrays can be inferred with --isolatedDeclarations.\n");
+            } else if issue.code == 9020 {
+                message.text.append("TS9020: Enum member initializers must be computable without references to external symbols with --isolatedDeclarations.\n");
             } else if issue.code == 9021 {
                 message.text.append("TS9021: Extends clause can't contain an expression with --isolatedDeclarations.\n");
             } else if issue.code == 9022 {
