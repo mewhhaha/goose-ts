@@ -30073,6 +30073,61 @@ fn check_class_index_member(checker: Checker&, source: const u8[:], path: const 
     }
 }
 
+// An indexed access through a type parameter checks the member on its
+// constraint. A concrete class can still be indexed by the same string.
+fn restricted_parameter_member(checker: Checker&, source: const u8[:], name: const u8[:], key: const u8[:]) -> bool {
+    let parameter = index_parameter_binding(checker, source, name);
+    if parameter < 0 { return false; }
+    let bound = parameter_constraint(checker, parameter);
+    if bound.start >= bound.end { return false; }
+    let members = checker.type_members;
+    // Only diagnose a union when the property is restricted throughout.
+    // Mixed access and intersections require resolving the combined property.
+    var at = bound.start;
+    while at < bound.end {
+        let part .= members[at];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.end != at + 1 { return false; }
+        let origin, _ = named_annotation_origin(checker, source, at, part);
+        if origin < 0 || !checker.all_declarations[origin].class_declaration { return false; }
+        collect_class_members(checker, origin);
+        if !checker.class_members_complete { return false; }
+        var restricted = false;
+        for member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+            if !member.static_member && member.name == key {
+                restricted = member.visibility != 0;
+                break;
+            }
+        }
+        if !restricted { return false; }
+        at = part.end;
+    }
+    return true;
+}
+
+fn check_restricted_parameter_index(checker: Checker&, source: const u8[:], path: const u8[:], start: i64, index: i64,
+                                    mapped: const MappedKeyScope[:], inferred: const InferredTypeScope[:]) {
+    let nodes = checker.type_members;
+    let head .= nodes[index];
+    let suffix = head.base_end;
+    if head.keyof || nodes[suffix].end != suffix + 2 || nodes[suffix + 1].token.kind != TokenKind.String { return; }
+    let key = object_member_name(source, nodes[suffix + 1].token);
+    let first = if head.kind == TypeSyntaxKind.Group { index + 1 } else { index };
+    var restricted = false;
+    for at in first..suffix {
+        let part .= nodes[at];
+        if part.kind != TypeSyntaxKind.Name || part.base_end != at + 1 || part.keyof ||
+           (at > first && part.intersection) { return; }
+        let name = source[part.token.start..part.token.end];
+        if !mapped_key_in(source, name, mapped) && !inferred_type_in(source, name, at - start, inferred) &&
+           restricted_parameter_member(checker, source, name, key) { restricted = true; }
+    }
+    if restricted {
+        seek_diagnostic(checker, source, head.token.start);
+        report_restricted_parameter_member(checker.diagnostics, path, checker.position, key);
+        checker.failed = true;
+    }
+}
+
 fn check_class_index(checker: Checker&, source: const u8[:], path: const u8[:],
                      index: i64, syntax: TypeSyntax, first_key: i64, end: i64) {
     var origin, arguments = named_annotation_origin(checker, source, index, syntax);
@@ -53733,6 +53788,9 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
             syntax.kind == TypeSyntaxKind.Qualified || syntax.kind == TypeSyntaxKind.Group) {
             let suffix = checker.type_members[syntax.base_end];
             if suffix.kind == TypeSyntaxKind.IndexSuffix {
+                if syntax.kind == TypeSyntaxKind.Name || syntax.kind == TypeSyntaxKind.Group {
+                    check_restricted_parameter_index(checker, source, path, start, start + index, mapped_keys, inferred);
+                }
                 var target = start + index;
                 var root: TypeSyntax = syntax;
                 while root.kind == TypeSyntaxKind.Group {

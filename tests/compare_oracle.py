@@ -12813,6 +12813,37 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"restricted_parameter_index_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "es2015", "strict": True,
+                }, "files": ["index.ts"]}),
+                "index.ts": "class A { private a = 1; b = 0; } class B { private a = 's'; }\n"
+                            "class P { protected a = 1; } class E extends A {}\n"
+                            f"type Result<T extends {constraint}> = {access};\n",
+            },
+        )
+        for name, constraint, access in [
+            ("private", "A", 'T["a"]'),
+            ("protected", "P", 'T["a"]'),
+            ("public", "A", 'T["b"]'),
+            ("concrete", "A", 'A["a"]'),
+            ("grouped", "A", '(T)["a"]'),
+            ("tuple", "A", '[T["a"], (T | B)["a"]]'),
+            ("union", "A | B", 'T["a"]'),
+            ("reverse_union", "B | A", 'T["a"]'),
+            ("mixed_restrictions", "P | A", 'T["a"]'),
+            ("intersection", "A & B", 'T["a"]'),
+            ("inherited", "E", 'T["a"]'),
+            ("right", "A", '(B | T)["a"]'),
+            ("keyof", "A", "T[keyof T]"),
+            ("array", "A", 'T["a"][]'),
+            ("object", "A", '{ value: T["a"] }'),
+        ]
+    },
+    **{
         f"named_default_merge_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

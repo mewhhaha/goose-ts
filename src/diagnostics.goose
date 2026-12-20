@@ -907,6 +907,14 @@ fn report_missing_object_index(message: Diagnostics&, path: const u8[:], positio
     }
 }
 
+fn report_restricted_parameter_member(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                                      name: const u8[:]) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS4105: Private or protected member '");
+    message.text.append(name);
+    message.text.append("' cannot be accessed on a type parameter.\n");
+}
+
 fn report_generic_object_index(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                                key: const u8[:], receiver: const u8[:]) {
     append_diagnostic_position(message, path, position);
