@@ -10658,6 +10658,33 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"mapped_tag_keys_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": f"{prelude}\ntype Variant<T extends {domain}>={{tag:T}}&"
+                           f"({{tag:{left};{x}:string}}|{{tag:{right};{y}:number}});\n"
+                           f"type View<P extends {domain}>={{{mapping}}};\n"
+                           f"declare let a:View<{left}>;declare let b:View<{right}>;\n{code}\n",
+            },
+        )
+        for name, prelude, domain, left, right, x, y, mapping, code in [
+            ("enum", "enum E{A,B}", "E", "E.A", "E.B", "foo", "bar", "[K in keyof Variant<P>]:string", "a=b;b=a;"),
+            ("string_enum", 'enum E{A="a",B="b"}', "E", "E.A", "E.B", "x", "y", "[K in keyof Variant<P>]:string", "b=a;"),
+            ("argument", "enum E{A,B}", "E", "E.A", "E.B", "x", "y", "[K in keyof Variant<P>]:string",
+             "declare function f(v:View<E.A>):void;f(b);"),
+            ("init", "enum E{A,B}", "E", "E.A", "E.B", "x", "y", "[K in keyof Variant<P>]:string", "const out:View<E.A>=b;"),
+            ("parameter", "", "1|2", "1", "2", "x", "y", "[K in keyof Variant<P>]:string",
+             "function f(a:View<1>,b:View<2>){a=b;}"),
+            ("strings", "", '"a"|"b"', '"a"', '"b"', "x", "y", "[K in keyof Variant<P>]:string", "a=b;"),
+            ("readonly", "", '"a"|"b"', '"a"', '"b"', "x", "y", "readonly [K in keyof Variant<P>]:string", "b=a;"),
+            ("boolean", "enum E{A,B}", "E", "E.A", "E.B", "x", "y", "[K in keyof Variant<P>]:boolean", "a=b;"),
+            ("optional_field", "", "1|2", "1", "2", "x?", "y", "[K in keyof Variant<P>]:string", "a=b;b=a;"),
+            ("optional_mapping", "", "1|2", "1", "2", "x", "y", "[K in keyof Variant<P>]?:string", "a=b;b=a;"),
+            ("same_keys", "enum E{A,B}", "E", "E.A", "E.B", "x", "x", "[K in keyof Variant<P>]:string", "a=b;b=a;"),
+            ("identity", "", "1|2", "1", "2", "x", "y", "[K in keyof Variant<P>]:number", "a=a;b=b;"),
+        ]
+    },
+    **{
         f"shared_tag_intersection_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True,

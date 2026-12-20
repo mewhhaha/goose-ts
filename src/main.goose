@@ -35485,12 +35485,14 @@ struct TagIntersection {
     record: i64 = -1,
 }
 
-fn tag_intersection(source: const u8[:], nodes: const TypeSyntax[:], parameter: Token, left: i64, end: i64) -> TagIntersection {
+fn tag_intersection(source: const u8[:], nodes: const TypeSyntax[:], parameter: Token, left: i64, end: i64,
+                    allow_group: bool = false) -> TagIntersection {
     let right = nodes[left].end;
     if right >= end || !nodes[right].intersection || nodes[right].end != end { return TagIntersection {}; }
     let record = if nodes[left].kind == TypeSyntaxKind.Object { left } else { right };
     let alias = if record == left { right } else { left };
-    if nodes[alias].kind != TypeSyntaxKind.Name || nodes[alias].keyof || nodes[alias].end != alias + 1 ||
+    let grouped = allow_group && nodes[alias].kind == TypeSyntaxKind.Group && nodes[alias].base_end == nodes[alias].end;
+    if (!grouped && (nodes[alias].kind != TypeSyntaxKind.Name || nodes[alias].end != alias + 1)) || nodes[alias].keyof ||
        nodes[record].kind != TypeSyntaxKind.Object || nodes[record].base_end != record + 3 ||
        nodes[record].end != record + 3 || nodes[record].keyof ||
        nodes[record + 1].kind != TypeSyntaxKind.ObjectProperty || nodes[record + 1].optional ||
@@ -46132,6 +46134,10 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         if !annotation_error && operator == '=' && statement.expression >= 0 && first < last {
             annotation_error = check_index_assignment(checker, source, path, owner, Span { start: first, end: last },
                                                        statement.expression, target_expression.token.start);
+            if !annotation_error && slot >= 0 && slot < checker.parameters.len && !optional {
+                annotation_error = check_mapped_tag_keys(checker, source, path, owner, Span { start: first, end: last },
+                                                         statement.expression, target_expression.token.start);
+            }
         }
     }
     if !annotation_error && operator == '=' && !projected && !for_in && code == 0 && target == TYPE_UNKNOWN && assigned == TYPE_UNKNOWN &&

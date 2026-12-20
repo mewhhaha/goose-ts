@@ -2142,6 +2142,124 @@ fn check_namespace_query_assignment(checker: Checker&, source: const u8[:], path
     return true;
 }
 
+// Reduce { tag: T } & (A | B) before taking keyof. A single surviving
+// variant contributes its own keys, including those absent from the others.
+fn mapped_tag_fields(checker: Checker&, source: const u8[:], variants: Span, tag: const u8[:],
+                     input: Span, display: Diagnostics&) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let nodes = checker.type_members;
+    let key = Span { start: input.start + 1, end: input.end };
+    let literal = nodes[key.start].token;
+    var reference = EnumReference {};
+    append_token(source, nodes[input.start].token, display.text);
+    display.text.push('<');
+    if nodes[key.start].kind == TypeSyntaxKind.Qualified && key.start + 2 == key.end {
+        reference = enum_annotation_reference(checker, source, key);
+        if !reference.found || !reference.value.known { return empty; }
+        append_token(source, literal, display.text);
+        display.text.push('.');
+        append_token(source, nodes[key.start + 1].token, display.text);
+    } else if !plain_discriminant_literal(source, literal) || !append_signature_atom(checker, source, key, display) {
+        return empty;
+    }
+    display.text.push('>');
+    var selected = empty;
+    var part = variants.start;
+    while part < variants.end {
+        let item .= nodes[part];
+        if item.kind != TypeSyntaxKind.Object || item.keyof || item.intersection || item.base_end != item.end ||
+           item.end > variants.end || item.end <= part { return empty; }
+        var index = part + 1;
+        while index < item.end {
+            if nodes[index].kind != TypeSyntaxKind.ObjectProperty || nodes[index].token.kind != TokenKind.Identifier {
+                return empty;
+            }
+            index = nodes[index].end;
+        }
+        let i, j = own_property_annotation(checker, source, tag, part + 1, item.end);
+        if i >= j || nodes[i - 1].optional { return empty; }
+        let annotation = Span { start: i, end: j };
+        var matches = false;
+        if reference.found {
+            let member = enum_annotation_reference(checker, source, annotation);
+            if !member.found || member.origin != reference.origin || !member.value.known { return empty; }
+            matches = equal_enum_constants(checker, member.value, reference.value);
+        } else {
+            if !signature_atom(checker, annotation) || !plain_discriminant_literal(source, nodes[i].token) { return empty; }
+            matches = discriminant_literal_equal(source, literal, nodes[i].token);
+        }
+        if matches {
+            if selected.start != 0 { return empty; }
+            selected = Span { start: part + 1, end: item.end };
+        }
+        part = item.end;
+    }
+    return selected;
+}
+
+fn check_mapped_tag_keys(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                         target: Span, value: i64, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    if owner < 0 || target.start < 0 || target.start + 1 >= target.end { return false; }
+    let node .= nodes[target.start];
+    if node.kind != TypeSyntaxKind.Generic || node.arguments != 1 || node.keyof ||
+       node.base_end != target.end || node.end != target.end { return false; }
+    let site = type_view_declaration(checker, source, TypeView { syntax: target, owner: owner });
+    if site < 0 { return false; }
+    let mapped .= checker.declarations[site];
+    let start = mapped.type_start;
+    if !mapped.alias || mapped.generic_count != 1 || start + 5 != mapped.type_end ||
+       nodes[start].kind != TypeSyntaxKind.Mapped || nodes[start + 1].kind != TypeSyntaxKind.MappedKey ||
+       nodes[start + 1].optional { return false; }
+    let keys .= nodes[start + 2];
+    if !keys.keyof || keys.kind != TypeSyntaxKind.Generic || keys.arguments != 1 || keys.end != start + 4 ||
+       nodes[start + 3].kind != TypeSyntaxKind.Name || nodes[start + 3].keyof ||
+       !spells(source, nodes[start + 3].token, object_member_name(source, nodes[mapped.generic_start].token)) ||
+       nodes[start + 4].kind != TypeSyntaxKind.Name || nodes[start + 4].keyof { return false; }
+    // Constant mapped values leave only presence and optionality to compare.
+    let kind = primitive_type(source, nodes[start + 4].token);
+    if kind != TYPE_STRING && kind != TYPE_NUMBER && kind != TYPE_BOOLEAN { return false; }
+    let origin = type_view_target(checker, source, site, object_member_name(source, keys.token));
+    if origin < 0 { return false; }
+    let base .= checker.declarations[origin];
+    if !base.alias || base.generic_count != 1 || base.type_start >= base.type_end { return false; }
+    let shape = tag_intersection(source, nodes, nodes[base.generic_start].token, base.type_start, base.type_end, true);
+    if shape.alias < 0 { return false; }
+    let variants = contextual_type_span(checker, source, shape.alias, nodes[shape.alias].end);
+    let tag = object_member_name(source, nodes[shape.record + 1].token);
+    let input = declared_comparison_operand(checker, source, owner, value);
+    if input.start + 1 >= input.end || nodes[input.start].kind != TypeSyntaxKind.Generic ||
+       nodes[input.start].arguments != 1 || nodes[input.start].keyof || nodes[input.start].base_end != input.end ||
+       nodes[input.start].end != input.end ||
+       type_view_declaration(checker, source, TypeView { syntax: input, owner: owner }) != site { return false; }
+    var from = Diagnostics {};
+    var to = Diagnostics {};
+    let actual = mapped_tag_fields(checker, source, variants, tag, input, from);
+    let wanted = mapped_tag_fields(checker, source, variants, tag, target, to);
+    if actual.start == 0 || wanted.start == 0 || actual.start == wanted.start { return false; }
+    var index = wanted.start;
+    var missing = -1;
+    while index < wanted.end {
+        let field .= nodes[index];
+        if !field.optional {
+            let i, j = own_property_annotation(checker, source, object_member_name(source, field.token), actual.start, actual.end);
+            if i >= j {
+                if missing >= 0 { return false; }
+                missing = index;
+            } else if nodes[i - 1].optional { return false; }
+        }
+        index = field.end;
+    }
+    if missing < 0 { return false; }
+    let token = nodes[missing].token;
+    let names = [Span { start: token.start, end: token.end }];
+    seek_diagnostic(checker, source, offset);
+    report_missing_required_properties(checker.diagnostics, path, checker.position, from.text, to.text,
+                                       source, names[..], 0, false, false);
+    checker.failed = true;
+    return true;
+}
+
 fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                            target: i64, value: i64, offset: i64, first: i64 = 0, last: i64 = 0, argument: bool = false) -> bool {
     if target >= 0 {
@@ -2174,6 +2292,7 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
         if check_container_records(checker, source, path, owner, annotation, ungroup(checker.expressions, value), offset, argument) {
             return true;
         }
+        if check_mapped_tag_keys(checker, source, path, owner, annotation, value, offset) { return true; }
         if wanted.site < 0 && annotation.start < annotation.end &&
            check_intersection_fields(checker, source, path, owner, annotation, value, offset, argument) { return true; }
     }
