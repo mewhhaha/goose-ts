@@ -10658,6 +10658,31 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"intersection_comparison_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2020","strict":true},"files":["main.ts"]}',
+                "main.ts": f"function f<T{bound}>(x:{annotation},y:string){{{code}}}\n",
+            },
+        )
+        for name, bound, annotation, code in [
+            ("union", " extends string | number", "T & number", 'x === "hello";'),
+            ("reverse", "", "number & T", "y != x; x === y;"),
+            ("subset", " extends number", "T & number", "x === y; y >= x;"),
+            ("literals", " extends 1 | 2", "number & T", "x !== y; y < x;"),
+            ("string", "", "T & string", "x == 1; 1 > x;"),
+            ("boolean", "", "T & boolean", "x === y; y <= x;"),
+            ("number", "", "T & number", "x === true; false != x;"),
+            ("bigint", "", "T & bigint", "x !== 2; 1 < x;"),
+            ("literal", "", "T & 1", "x === y; x === 1;"),
+            ("impossible", " extends string", "T & number", "x === y; y > x; x < 1;"),
+            ("same", " extends string | number", "T & string", "x == y; y <= x;"),
+            ("unknown", " extends unknown", "T & number", "x <= y;"),
+            ("other_union", "", "T & number | T & string", "x === y; x === 1;"),
+            ("nullish", "", "T & number", "x !== undefined; x === null;"),
+            ("plain", "", "T", "x === y; x !== 1;"),
+        ]
+    },
+    **{
         f"signature_comparison_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),

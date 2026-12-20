@@ -367,6 +367,57 @@ fn incompatible_operands(checker: Checker&, source: const u8[:], path: const u8[
     checker.failed = true;
 }
 
+// Preserve T & P unless T's constraint already implies P or rules out
+// the whole intersection. Ordering admits mixed number and bigint operands.
+fn compare_generic_intersection(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                expression: const Expression&, reverse: bool, other: u8, equality: bool) -> bool {
+    let numeric = TYPE_NUMBER | TYPE_BIGINT;
+    let primitives = numeric | TYPE_BOOLEAN | TYPE_STRING;
+    if other == TYPE_UNKNOWN || (other & ~primitives) != 0 || (other & (other - 1)) != 0 { return false; }
+    let input = if reverse { expression.right } else { expression.left };
+    let span = declared_comparison_operand(checker, source, owner, input);
+    let nodes = checker.type_members;
+    if span.start + 2 != span.end || !nodes[span.start + 1].intersection ||
+       !signature_atom(checker, Span { start: span.start, end: span.start + 1 }) ||
+       !signature_atom(checker, Span { start: span.start + 1, end: span.end }) { return false; }
+    let generic = if assignment_type_parameter(checker, source, span.start, span.start + 1) >= 0 {
+        span.start
+    } else { span.start + 1 };
+    let parameter = assignment_type_parameter(checker, source, generic, generic + 1);
+    if parameter < 0 { return false; }
+    let atom = if generic == span.start { span.start + 1 } else { span.start };
+    let kind = annotation_member_type(source, nodes[atom].token);
+    if (kind & primitives) == 0 { return false; }
+    var bound = TYPE_UNKNOWN;
+    let limit = nodes[parameter].base_end;
+    for i in parameter + 1..limit {
+        let part .= nodes[i];
+        if part.end != i + 1 || part.keyof || part.intersection { return false; }
+        if limit == parameter + 2 && (spells(source, part.token, "any") || spells(source, part.token, "unknown") ||
+           part.kind == TypeSyntaxKind.Object) { break; }
+        let mask = annotation_member_type(source, part.token);
+        if part.kind != TypeSyntaxKind.Name || (mask & primitives) == 0 { return false; }
+        bound |= mask;
+    }
+    let impossible = bound != TYPE_UNKNOWN && (bound & kind) == 0;
+    if impossible {
+        if equality || (other & numeric) != 0 { return false; }
+    } else if other == kind || (!equality && ((kind | other) & ~numeric) == 0) { return false; }
+    var display = Diagnostics {};
+    if impossible { display.text.append("never"); }
+    else if bound == kind && primitive_type(source, nodes[atom].token) == kind {
+        append_token(source, nodes[generic].token, display.text);
+    } else {
+        for i in span.start..span.end {
+            if i > span.start { display.text.append(" & "); }
+            if !append_signature_atom(checker, source, Span { start: i, end: i + 1 }, display) { return false; }
+        }
+    }
+    let name = primitive_name(other);
+    return report_operand_comparison(checker, source, path, expression, equality,
+        if reverse { name } else { display.text[..] }, if reverse { display.text[..] } else { name });
+}
+
 // Related type parameters can be compared in either direction. A common
 // numeric constraint allows ordering but does not establish overlap for
 // equality between two independently instantiated type parameters.
@@ -380,7 +431,11 @@ fn check_generic_comparison(checker: Checker&, source: const u8[:], path: const 
     if !equality && operator != "<" && operator != ">" && operator != "<=" && operator != ">=" { return false; }
     let a = operand_type_parameter(checker, source, owner, expression.left);
     let b = operand_type_parameter(checker, source, owner, expression.right);
-    if a == b { return false; }
+    if a == b {
+        if a >= 0 || left == right { return false; }
+        return compare_generic_intersection(checker, source, path, owner, expression, right == TYPE_UNKNOWN,
+                                            left | right, equality);
+    }
     if a >= 0 && b >= 0 {
         let x, forward, known_x = assignment_constraint(checker, source, a, b);
         let y, reverse, known_y = assignment_constraint(checker, source, b, a);
@@ -798,10 +853,10 @@ fn compare_class_instances(checker: Checker&, source: const u8[:], path: const u
        !incompatible_instance(checker, source, b, a) { return false; }
     let left = object_member_name(source, checker.all_declarations[a].name);
     let right = object_member_name(source, checker.all_declarations[b].name);
-    return report_object_comparison(checker, source, path, expression, equality, left, right);
+    return report_operand_comparison(checker, source, path, expression, equality, left, right);
 }
 
-fn report_object_comparison(checker: Checker&, source: const u8[:], path: const u8[:], expression: const Expression&,
+fn report_operand_comparison(checker: Checker&, source: const u8[:], path: const u8[:], expression: const Expression&,
                             equality: bool, left: const u8[:], right: const u8[:]) -> bool {
     seek_diagnostic(checker, source, expression_start(checker.expressions, expression.left));
     if equality {
@@ -814,7 +869,7 @@ fn report_object_comparison(checker: Checker&, source: const u8[:], path: const 
     return true;
 }
 
-fn comparison_object_operand(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> Span {
+fn declared_comparison_operand(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> Span {
     let empty = Span { start: 0, end: 0 };
     let index = ungroup(checker.expressions, input);
     let operand .= checker.expressions[index];
@@ -830,7 +885,7 @@ fn comparison_object_operand(checker: Checker&, source: const u8[:], owner: i64,
 // values on those shared keys, preserving the operand's declared spelling.
 fn comparison_index_value(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> i64, u8, Span {
     let empty = Span { start: 0, end: 0 };
-    let operand = comparison_object_operand(checker, source, owner, input);
+    let operand = declared_comparison_operand(checker, source, owner, input);
     let span = contextual_type_span(checker, source, operand.start, operand.end);
     if span.start < 0 || span.start >= span.end { return -1, TYPE_UNKNOWN, empty; }
     let value, key = assignment_index_value(checker, source, span);
@@ -870,13 +925,13 @@ fn compare_indexed_objects(checker: Checker&, source: const u8[:], path: const u
     var right = Diagnostics {};
     if !append_index_operand(checker, source, lhs, a_key, left) ||
        !append_index_operand(checker, source, rhs, b_key, right) { return false; }
-    return report_object_comparison(checker, source, path, expression, equality, left.text, right.text);
+    return report_operand_comparison(checker, source, path, expression, equality, left.text, right.text);
 }
 
 // A single construct signature prints as a function type. A method
 // retains its name and the surrounding object type.
 fn comparison_signature(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> CallableAnnotation, i64 {
-    let span = comparison_object_operand(checker, source, owner, input);
+    let span = declared_comparison_operand(checker, source, owner, input);
     let nodes = checker.type_members;
     let first = span.start + 1;
     if first >= span.end || nodes[span.start].kind != TypeSyntaxKind.Object ||
@@ -977,7 +1032,7 @@ fn compare_object_signatures(checker: Checker&, source: const u8[:], path: const
     var right = Diagnostics {};
     if !append_comparison_signature(checker, source, a, first, left) ||
        !append_comparison_signature(checker, source, b, second, right) { return false; }
-    return report_object_comparison(checker, source, path, expression, equality, left.text, right.text);
+    return report_operand_comparison(checker, source, path, expression, equality, left.text, right.text);
 }
 
 fn compare_relational_values(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
