@@ -30735,6 +30735,48 @@ inline fn class_property_name_bit(name: const u8[:]) -> u64 {
     return (1 as u64) << ((name.len + name[0] as i64) & 63);
 }
 
+// A union can expose a common nullable field even when no individual
+// constructor is known. A method returning boolean prevents a predicate
+// on another constituent from narrowing that field. A false result can
+// participate in a predicate union, so leave those to predicate analysis.
+fn common_nullable_class_field(checker: Checker&, source: const u8[:], annotation: Span, name: const u8[:]) -> u8 {
+    if !checker.strict_null_checks || annotation.start < 0 || annotation.start + 2 > annotation.end { return TYPE_UNKNOWN; }
+    let nodes = checker.type_members;
+    var shared = TYPE_UNKNOWN;
+    var can_narrow = true;
+    for at in annotation.start..annotation.end {
+        let part .= nodes[at];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.end != at + 1 { return TYPE_UNKNOWN; }
+        let origin, _ = named_annotation_origin(checker, source, at, part);
+        if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len {
+            return TYPE_UNKNOWN;
+        }
+        let class .= checker.all_declarations[origin];
+        if !class.class_declaration || class.generic_count != 0 || class.initializer >= 0 { return TYPE_UNKNOWN; }
+        var found = TYPE_UNKNOWN;
+        var predicate = false;
+        for i in origin + 1..origin + 1 + class.class_member_count {
+            let member .= checker.all_declarations[i];
+            if member.static_member || member.static_block || member.type_start >= member.type_end { continue; }
+            if member.function_declaration {
+                let result .= nodes[member.type_start];
+                if (result.kind == TypeSyntaxKind.Predicate && spells(source, result.token, "this")) ||
+                   spells(source, result.token, "false") { predicate = true; }
+                continue;
+            }
+            if member.computed_key >= 0 || object_member_name(source, member.name) != name { continue; }
+            let visibility, _ = member_modifiers(source, member.statement_start, member.name.start);
+            if found != TYPE_UNKNOWN || visibility != 0 || member.accessor != 0 ||
+               scan_spells(source, member.name.end, "?") { return TYPE_UNKNOWN; }
+            found = nullable_field_primitive(checker, source, Span { start: member.type_start, end: member.type_end });
+        }
+        if (found & TYPE_NULLISH) == 0 || (shared != TYPE_UNKNOWN && shared != found) { return TYPE_UNKNOWN; }
+        shared = found;
+        can_narrow = can_narrow && predicate;
+    }
+    return if can_narrow { TYPE_UNKNOWN } else { shared };
+}
+
 fn class_member_read(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                     owner: i64, receiver: i64, key: u8, name: const u8[:]) -> u8 {
     var readonly = false;
@@ -42045,6 +42087,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
            (checker.has_class_indexes || checker.class_interface_name_mask != 0 || checker.has_class_binding) {
             property = class_member_read(checker, source, expressions, owner, expression.left,
                                         TYPE_STRING, source[token.start..token.end]);
+            if property == TYPE_UNKNOWN && checker.has_class_binding && expressions[expression.left].kind == ExpressionKind.Leaf {
+                property = common_nullable_class_field(checker, source, receiver_annotation, source[token.start..token.end]);
+            }
             property = member_value_after_narrowing(checker, source, expressions, owner, index, property, true);
         }
         if property == TYPE_UNKNOWN && receiver == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property &&

@@ -12894,6 +12894,30 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"class_union_nullable_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "type Has<T>=T & {v:number};\n"
+                           f"class A{{v:number|{missing}={missing};ok():{left}{{return true;}}}}\n"
+                           f"class B{{v:number|{missing}={missing};ok():{right}{{return {'false' if right == 'false' else 'true'};}}}}\n"
+                           "declare function expect<T>(t:T):void; declare const x:A|B;\n" + body + "\n",
+            },
+        )
+        for name, left, right, missing, body in [
+            ("mixed", "this is Has<A>", "boolean", "null", "if(x.ok())expect<number>(x.v);"),
+            ("reverse", "boolean", "this is Has<B>", "null", "if(x.ok())expect<number>(x.v);"),
+            ("true", "this is Has<A>", "true", "null", "if(x.ok())expect<number>(x.v);"),
+            ("undefined", "this is Has<A>", "boolean", "undefined", "if(x.ok())expect<number>(x.v);"),
+            ("negative", "this is Has<A>", "boolean", "null", "if(!x.ok())expect<number>(x.v);"),
+            ("plain", "boolean", "boolean", "null", "expect<number>(x.v);"),
+            ("assign", "this is Has<A>", "boolean", "null", "if(x.ok()){const n:number=x.v;}"),
+            ("direct", "this is Has<A>", "boolean", "null", "if(x.v!=null)expect<number>(x.v);"),
+            ("direct_undefined", "boolean", "boolean", "undefined", "if(x.v!=null)expect<number>(x.v);"),
+            ("predicates", "this is Has<A>", "this is Has<B>", "null", "if(x.ok())expect<number>(x.v);"),
+            ("false", "this is Has<A>", "false", "null", "if(x.ok())expect<number>(x.v);"),
+        ]
+    },
+    **{
         f"intersection_string_tag_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict,
