@@ -44103,11 +44103,52 @@ fn check_assignment_assertion(checker: Checker&, source: const u8[:], path: cons
     checker.failed = true;
 }
 
+fn indexed_instance_field(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                          owner: i64, receiver: i64) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let field .= expressions[ungroup(expressions, receiver)];
+    if !checker.has_class_binding || field.kind != ExpressionKind.Property || field.optional { return empty; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, field.left);
+    if first >= last { return empty; }
+    let origin, _ = class_annotation_origin(checker, source, first, last);
+    if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len ||
+       !checker.all_declarations[origin].class_declaration || checker.all_declarations[origin].generic_count != 0 { return empty; }
+    let file, span = instance_field_annotation(checker, origin, object_member_name(source, field.token));
+    return if file == checker.file_id { span } else { empty };
+}
+
+// An unresolved property on this recovers as any. Keep checking the
+// assigned value as well as the key, without treating unknown as any.
+fn untyped_dictionary_key(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                          owner: i64, index: i64) -> bool {
+    let key .= expressions[index];
+    if key.kind != ExpressionKind.Property && key.kind != ExpressionKind.Leaf { return false; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+    if first < last {
+        return first + 1 == last && spells(source, checker.type_members[first].token, "any");
+    }
+    if key.kind != ExpressionKind.Property || key.optional { return false; }
+    let root .= expressions[ungroup(expressions, key.left)];
+    if root.kind != ExpressionKind.Leaf || !spells(source, root.token, "this") { return false; }
+    let parent, static = method_this_receiver(checker, source, expressions, owner);
+    if parent < 0 || static { return false; }
+    let name = object_member_name(source, key.token);
+    let origin = checker.declaration_base + parent;
+    let file, _ = instance_field_annotation(checker, origin, name);
+    return file < 0 && !object_prototype_property(name) &&
+           lookup_class_member_key(checker, source, origin, false, name, SymbolSource.None) < 0;
+}
+
 fn assignment_index_signature(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                               expressions: const Expression[:], owner: i64, target: i64, index_class: i64&) -> i64, i64 {
     let expression = expressions[target];
     if expression.kind != ExpressionKind.Property && expression.kind != ExpressionKind.Element { return -1, -1; }
-    let start, end, unused = expression_annotation(checker, source, declarations, expressions, owner, expression.left);
+    var start, end, unused = expression_annotation(checker, source, declarations, expressions, owner, expression.left);
+    if start == end && expression.kind == ExpressionKind.Element {
+        let nested = indexed_instance_field(checker, source, expressions, owner, expression.left);
+        start = nested.start;
+        end = nested.end;
+    }
     let first, last = object_member_span(checker, source, declarations, start, end);
     if first >= last && !checker.has_class_indexes { return -1, -1; }
     var key_type = TYPE_STRING;
@@ -44116,7 +44157,16 @@ fn assignment_index_signature(checker: Checker&, source: const u8[:], declaratio
     var name = source[token.start..token.end];
     if expression.kind == ExpressionKind.Element {
         key_type = check_expression(checker, source, "", declarations, expressions, owner, expression.right, false);
-        if key_type != TYPE_NUMBER && key_type != TYPE_STRING { return -1, -1; }
+        if key_type != TYPE_NUMBER && key_type != TYPE_STRING {
+            // Only a single string signature covers both possible keys.
+            if first >= last { return -1, -1; }
+            let signature .= checker.type_members[first];
+            if signature.kind != TypeSyntaxKind.IndexSignature || signature.end != last || signature.arguments != 1 ||
+               signature.invalid_index_parameter || broad_index_keys(source, checker.type_members, first + 1, signature.base_end) != TYPE_STRING ||
+               (key_type != (TYPE_NUMBER | TYPE_STRING) && (key_type != TYPE_UNKNOWN ||
+                !untyped_dictionary_key(checker, source, expressions, owner, ungroup(expressions, expression.right)))) { return -1, -1; }
+            key_type = TYPE_STRING;
+        }
         let index = expressions[ungroup(expressions, expression.right)];
         literal = index.kind == ExpressionKind.Leaf &&
                   (index.token.kind == TokenKind.String || index.token.kind == TokenKind.Number);

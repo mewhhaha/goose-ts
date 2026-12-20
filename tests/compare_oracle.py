@@ -10658,6 +10658,23 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"nested_dictionary_write_{case}_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
+                "main.ts": "namespace N{interface M{[name:string]:string}class Store{map:M={}}"
+                           "class C{map:M={};constructor(private store:Store){}"
+                           f"set(s:Store,m:M,k:{key_type},{parameter}){{{receiver}[{key}]=v;}}}}}}",
+            },
+        )
+        for kind, receiver in [("nested", "this.store.map"), ("instance", "s.map"), ("own", "this.map"), ("direct", "m")]
+        for case, key_type, key, parameter in [
+            ("optional", "string", "k", "v?:string"), ("number", "number", "k", "v:number"),
+            ("valid", "string", "k", "v:string"), ("any", "any", "k", "v?:string"),
+            ("unknown", "unknown", "k", "v?:string"), ("union", "string|number", "k", "v?:string"),
+            ("missing", "string", "this.missing", "v?:string"), ("missing_valid", "string", "this.missing", "v:string"),
+        ]
+    },
+    **{
         f"catch_guard_member_{case}_{kind}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),
