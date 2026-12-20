@@ -12813,6 +12813,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"element_method_receiver_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "es2015", "strict": True,
+                }, "files": ["index.ts"]}),
+                "index.ts": "Element.prototype" + code + "\n",
+            },
+        )
+        for name, code in [
+            ("parent", ".remove ??= function () { this.parentNode?.removeChild(this); };"),
+            ("direct", ".remove = function () { this.id; };"),
+            ("inherited", ".normalize ||= function () { this.nodeName; };"),
+            ("and", ".remove &&= function () { this.removeAttribute('id'); };"),
+            ("string_key", '["remove"] = function () { this.invalid; };'),
+            ("grouped", ".remove = (function () { this.invalid; });"),
+            ("missing", ".remove ??= function () { this.invalid; };"),
+            ("html_only", ".remove = function () { this.style; };"),
+            ("typo", ".remove = function () { this.remov(); };"),
+            ("arrow_capture", ".remove = function () { const f = () => this.invalid; };"),
+            ("nested", ".remove = function () { function f() { return this; } };"),
+            ("arrow", ".remove = () => this;"),
+            ("explicit", ".remove = function (this: string) { const n: number = this; };"),
+        ]
+    },
+    **{
         f"assigned_any_receiver_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

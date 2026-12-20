@@ -1039,6 +1039,7 @@ struct ContextualTypeArguments {
     overload_context: bool = false,
     local_overload: bool = false,
     declared_callback: bool = false,
+    element_method: bool = false,
     declared_object: i32 = -1,
     bound_object: i32 = -1,
     imported_origin: i64 = -1,
@@ -38665,6 +38666,41 @@ fn check_this_expression(checker: Checker&, source: const u8[:], path: const u8[
     return TYPE_UNKNOWN;
 }
 
+fn assigned_element_method(checker: Checker&, source: const u8[:], owner: i64, target: i64) -> bool {
+    let expressions = checker.expressions;
+    let base .= expressions[ungroup(expressions, expressions[target].left)];
+    if base.kind != ExpressionKind.Property || !spells(source, base.token, "prototype") ||
+       (checker.libraries & LIB_DOM) == 0 || contains(checker.aliases, "Element") ||
+       !standard_static_receiver(checker, source, checker.declarations, expressions, owner, base.left, "Element") { return false; }
+    let key = member_key(expressions, target);
+    return key.kind != TokenKind.End && contains_sorted_name(DOM_ELEMENT_METHODS, object_member_name(source, key));
+}
+
+fn element_method_property(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           access: const Expression&, report: bool) -> u8 {
+    let expressions = checker.expressions;
+    let receiver .= expressions[ungroup(expressions, access.left)];
+    if receiver.kind != ExpressionKind.Leaf || !spells(source, receiver.token, "this") { return TYPE_UNKNOWN; }
+    let scope = this_function_scope(checker, source, expressions, owner);
+    if scope < 0 { return TYPE_UNKNOWN; }
+    let frame .= checker.arrow_scopes[scope];
+    if !frame.contextual_types.element_method || frame.receiver_parameter >= 0 { return TYPE_UNKNOWN; }
+    let name = object_member_name(source, access.token);
+    if dom_string_property("Element", name) { return TYPE_STRING; }
+    if report && !object_prototype_property(name) && !contains_sorted_name(DOM_ELEMENT_FIELDS, name) &&
+       !contains_sorted_name(DOM_ELEMENT_METHODS, name) {
+        let method = primitive_suggestion(name, DOM_ELEMENT_METHODS);
+        let field = primitive_suggestion(name, DOM_ELEMENT_FIELDS);
+        let limit = (name.len * 2 / 5 + 1) * 10;
+        let prefer_field = method.len == 0 || (field.len > 0 &&
+            property_spelling_distance(name, field, limit) < property_spelling_distance(name, method, limit));
+        seek_diagnostic(checker, source, access.token.start);
+        report_missing_property(checker.diagnostics, path, checker.position, name, "Element", if prefer_field { field } else { method });
+        checker.failed = true;
+    }
+    return TYPE_UNKNOWN;
+}
+
 fn imported_this_context(checker: Checker&, source: const u8[:], context: Span) -> i32 {
     let resolved = contextual_type_span(checker, source, context.start, context.end);
     return imported_named_type(checker, source, resolved, true).this_context;
@@ -41312,6 +41348,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         }
         if property == TYPE_UNKNOWN && checker.dom_event_scopes > 0 {
             property = dom_event_property_type(checker, source, expressions, owner, expression);
+        }
+        if property == TYPE_UNKNOWN && checker.arrow_scopes.len > 0 && expression.kind == ExpressionKind.Property {
+            property = element_method_property(checker, source, path, owner, expression, report);
         }
         if property == TYPE_UNKNOWN && checker.has_observer_context && expression.kind == ExpressionKind.Property {
             property = observer_property(checker, source, path, owner, expression, report);
@@ -45580,13 +45619,16 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
             callback, initial = inferred_write_callback(checker, source, owner, target_index, rhs);
             types.declared_callback = callback.start >= 0;
         }
-        // Assigning a function to a member of an any-typed object provides
-        // an any receiver, even when the function is parenthesized. Arrows
-        // still capture the enclosing receiver.
-        let any_receiver = property && rhs.kind == ExpressionKind.Arrow && spells(source, rhs.token, "function") &&
-                           untyped_call_value(checker, source, declarations, expressions, owner, target_expression.left, 16);
+        // A function assigned to a member gets its receiver from the target.
+        // Arrows still capture the enclosing receiver.
+        var object_member = false;
+        if property && rhs.kind == ExpressionKind.Arrow && spells(source, rhs.token, "function") {
+            types.element_method = (operator == '=' || logical) && assigned_element_method(checker, source, owner, target_index);
+            object_member = types.element_method ||
+                            untyped_call_value(checker, source, declarations, expressions, owner, target_expression.left, 16);
+        }
         check_expression(checker, source, path, declarations, expressions, owner, statement.expression, true, context,
-                         EMPTY_ARRAY_CALLBACK_CONTEXT, callback, Span { start: 0, end: 0 }, types, any_receiver);
+                         EMPTY_ARRAY_CALLBACK_CONTEXT, callback, Span { start: 0, end: 0 }, types, object_member);
         if initial >= 0 {
             check_inferred_write_result(checker, source, path, ungroup(expressions, statement.expression), initial,
                                          expression_start(expressions, statement.child), callback);
