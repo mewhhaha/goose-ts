@@ -697,6 +697,96 @@ fn incompatible_class_value(checker: Checker&, source: const u8[:], actual: i64,
     return static_side.count > 0 || static_side.incompatible >= 0 || static_side.restriction.supplied >= 0;
 }
 
+// When a function forwards its result through an untyped identity
+// function, the returned parameter can still supply its display type.
+fn comparison_function_result(checker: Checker&, source: const u8[:], target: i64, display: Diagnostics&) -> bool {
+    let expressions = checker.expressions;
+    var current = target;
+    for depth in 8 {
+        let declaration .= checker.declarations[current];
+        if declaration.body < 0 || declaration.generator || declaration.async_function ||
+           checker.values[current].first_overload >= 0 || declaration.type_start != declaration.type_end { return false; }
+        let statement = checker.statements[declaration.body].child;
+        if statement < 0 || checker.statements[statement].next >= 0 ||
+           checker.statements[statement].kind != StatementKind.Return || checker.statements[statement].expression < 0 { return false; }
+        let value .= expressions[ungroup(expressions, checker.statements[statement].expression)];
+        if value.kind == ExpressionKind.Call && !value.construct && !value.optional && value.type_arguments == 0 {
+            current = result_function_target(checker, source, expressions, current, value.left);
+            if current < 0 || current == target || checker.declarations[current].generic_count != 0 { return false; }
+            continue;
+        }
+        if value.kind != ExpressionKind.Leaf { return false; }
+        let position = find_parameter(checker, source, declaration, object_member_name(source, value.token));
+        if position < 0 { return false; }
+        let param .= checker.parameters[position];
+        if param.rest || param.binding >= 0 || param.default_value >= 0 || param.optional { return false; }
+        if param.type_start == param.type_end { display.text.append("any"); return true; }
+        return append_signature_atom(checker, source, Span { start: param.type_start, end: param.type_end }, display);
+    }
+    return false;
+}
+
+fn relational_operand(checker: Checker&, source: const u8[:], owner: i64, input: i64, types: u8,
+                      origin: i64, display: Diagnostics&) -> bool {
+    if types == TYPE_STRING || types == TYPE_NUMBER || types == TYPE_BOOLEAN || types == TYPE_BIGINT {
+        append_type(display, types);
+        return true;
+    }
+    let expressions = checker.expressions;
+    let at = ungroup(expressions, input);
+    if types != TYPE_UNKNOWN || expressions[at].kind != ExpressionKind.Leaf ||
+       expressions[at].token.kind != TokenKind.Identifier { return false; }
+    if origin >= 0 {
+        let declaration .= checker.all_declarations[origin];
+        if declaration.generic_count != 0 || declaration.namespace_owner >= 0 ||
+           get(checker.namespace_declarations, object_member_name(source, declaration.name)) != null { return false; }
+        display.text.append("typeof ");
+        append_token(source, declaration.name, display.text);
+        return true;
+    }
+    let target = result_function_target(checker, source, expressions, owner, at);
+    if target < 0 { return false; }
+    let fn_decl .= checker.declarations[target];
+    if fn_decl.generator || fn_decl.async_function || checker.values[target].first_overload >= 0 ||
+       !append_function_parameters(checker, source, fn_decl, display, true) { return false; }
+    if fn_decl.type_start < fn_decl.type_end {
+        let result = Span { start: fn_decl.type_start, end: fn_decl.type_end };
+        return append_signature_atom(checker, source, result, display);
+    }
+    let result = checker.values[target].inferred;
+    if result == TYPE_UNKNOWN { return comparison_function_result(checker, source, target, display); }
+    if !checker.strict_null_checks && (result & ~TYPE_NULLISH) == 0 { display.text.append("any"); }
+    else { append_type(display, result); }
+    return true;
+}
+
+fn compare_relational_values(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                             expression: const Expression&, left: u8, right: u8) -> bool {
+    let operator = object_member_name(source, expression.token);
+    if owner < 0 || (operator != "<" && operator != ">" && operator != "<=" && operator != ">=") { return false; }
+    let expressions = checker.expressions;
+    let lhs = ungroup(expressions, expression.left);
+    let rhs = ungroup(expressions, expression.right);
+    if (left == TYPE_UNKNOWN && expressions[lhs].kind != ExpressionKind.Leaf) ||
+       (right == TYPE_UNKNOWN && expressions[rhs].kind != ExpressionKind.Leaf) { return false; }
+    let a = if left == TYPE_UNKNOWN { class_value_origin(checker, source, expressions, owner, lhs) } else { -1 };
+    let b = if right == TYPE_UNKNOWN { class_value_origin(checker, source, expressions, owner, rhs) } else { -1 };
+    let limit = checker.declaration_base + checker.declarations.len;
+    if (a >= 0 && (a < checker.declaration_base || a >= limit)) ||
+       (b >= 0 && (b < checker.declaration_base || b >= limit)) ||
+       (a < 0 && b < 0 && left == TYPE_UNKNOWN && right == TYPE_UNKNOWN) { return false; }
+    if a >= 0 && b >= 0 && (a == b || !incompatible_class_value(checker, source, a, b) ||
+                            !incompatible_class_value(checker, source, b, a)) { return false; }
+    var x = Diagnostics {};
+    var y = Diagnostics {};
+    if !relational_operand(checker, source, owner, lhs, left, a, x) ||
+       !relational_operand(checker, source, owner, rhs, right, b, y) { return false; }
+    seek_diagnostic(checker, source, expression_start(checker.expressions, expression.left));
+    report_incompatible_operator(checker.diagnostics, path, checker.position, operator, x.text, y.text);
+    checker.failed = true;
+    return true;
+}
+
 fn compare_class_values(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                         expression: const Expression&) {
     let expressions = checker.expressions;

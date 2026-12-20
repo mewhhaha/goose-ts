@@ -28133,6 +28133,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         if report && arity_known && !invalid_arrow_types && !call.spread_arguments && index == maximum {
             seek_diagnostic(checker, source, argument.token.start);
             report_argument_count(checker.diagnostics, path, checker.position, required, maximum, call.alternate);
+            // The surplus argument spans the full binary expression.
+            // Operator diagnostics sharing that range sort by code.
+            if checker.diagnostics.track_entries && argument.left >= 0 && expressions[argument.left].kind == ExpressionKind.Binary {
+                checker.diagnostics.entries[checker.diagnostics.entries.len - 1].extended_span = true;
+            }
             checker.failed = true;
         }
         var pick = PickSignature {};
@@ -42626,6 +42631,9 @@ recursive fn check_binary_right(checker: Checker&, source: const u8[:], path: co
         let b = right & ~TYPE_NULLISH;
         if report && incompatible_primitive_operator(a, b, relational) {
             incompatible_operands(checker, source, path, owner, expression, a, b, false);
+        } else if report && relational && (left == TYPE_UNKNOWN || right == TYPE_UNKNOWN) &&
+                  compare_relational_values(checker, source, path, owner, expression, left, right) {
+            return TYPE_BOOLEAN;
         } else if report && relational && ((left == TYPE_UNKNOWN && right == TYPE_NUMBER) ||
                                            (right == TYPE_UNKNOWN && left == TYPE_NUMBER)) {
             check_numeric_comparison(checker, source, path, owner, expression, left == TYPE_NUMBER);

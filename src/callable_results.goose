@@ -2325,6 +2325,24 @@ struct FunctionResultDisplay {
     literal_union: bool = false,
 }
 
+fn append_function_parameters(checker: Checker&, source: const u8[:], fn_decl: const Declaration&,
+                              display: Diagnostics&, implicit: bool = false) -> bool {
+    if fn_decl.generic_count != 0 && !append_signature_generics(checker, source,
+        Span { start: fn_decl.generic_start, end: fn_decl.generic_end }, display) { return false; }
+    display.text.push('(');
+    for slot in fn_decl.parameter_start..fn_decl.parameter_end {
+        let item .= checker.parameters[slot];
+        if item.rest || item.binding >= 0 || item.default_value >= 0 || item.optional { return false; }
+        if slot != fn_decl.parameter_start { display.text.append(", "); }
+        append_token(source, item.name, display.text);
+        display.text.append(": ");
+        if implicit && item.type_start == item.type_end { display.text.append("any"); continue; }
+        if !append_signature_atom(checker, source, Span { start: item.type_start, end: item.type_end }, display) { return false; }
+    }
+    display.text.append(") => ");
+    return true;
+}
+
 fn append_function_value(checker: Checker&, source: const u8[:], owner: i64, value: i64, display: Diagnostics&,
                          returned_type: FunctionResultDisplay? = null, inferred_target: bool = false,
                          record_result: bool = false, last_constraint: const u8[:] = "") -> bool {
@@ -2439,18 +2457,7 @@ fn append_function_value(checker: Checker&, source: const u8[:], owner: i64, val
         if target < 0 { return false; }
         let fn_decl .= checker.declarations[target];
         if fn_decl.generator || fn_decl.async_function || checker.values[target].first_overload >= 0 { return false; }
-        if fn_decl.generic_count != 0 && !append_signature_generics(checker, source,
-            Span { start: fn_decl.generic_start, end: fn_decl.generic_end }, display) { return false; }
-        display.text.push('(');
-        for slot in fn_decl.parameter_start..fn_decl.parameter_end {
-            let item .= checker.parameters[slot];
-            if item.rest || item.binding >= 0 || item.default_value >= 0 || item.optional { return false; }
-            if slot != fn_decl.parameter_start { display.text.append(", "); }
-            append_token(source, item.name, display.text);
-            display.text.append(": ");
-            if !append_signature_atom(checker, source, Span { start: item.type_start, end: item.type_end }, display) { return false; }
-        }
-        display.text.append(") => ");
+        if !append_function_parameters(checker, source, fn_decl, display) { return false; }
         if returned_type { returned_type.start = display.text.len; }
         if fn_decl.type_start < fn_decl.type_end {
             let span = Span { start: fn_decl.type_start, end: fn_decl.type_end };

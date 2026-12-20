@@ -10658,6 +10658,37 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"relational_declaration_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2020","strict":false},"files":["main.ts"]}',
+                "main.ts": "class A {foo(){}} class B {bar(){}}\n"
+                           "function id(x){return x;} function g<T,U>(x){return id(x);}\n"
+                           "function f<T>(x:T):T{return x;}\n" + code + "\n",
+            },
+        )
+        for name, code in [
+            ("ambiguous", "id(g < A, B > 7);"),
+            ("unary", "id(g < A, B > +(7));"),
+            ("extra_equality", "id(1, A === B);"),
+            ("extra_numeric", "id(1, 1 > true);"),
+            ("extra_multiple", "id(1, B >= 0, 42);"),
+            ("type_arguments", "id(g<A,B>(7));"),
+            ("reverse", "A >= g;"),
+            ("typed", "f <= B;"),
+            ("implicit", "id > A;"),
+            ("number", "7 < A;"),
+            ("string", "A > 'a';"),
+            ("bigint", "B < 0n;"),
+            ("boolean", "true >= A;"),
+            ("classes", "A < B;"),
+            ("same", "A < A;"),
+            ("derived", "class C extends A { c(){} } A < C;"),
+            ("compatible", "class C {foo(){}} A > C;"),
+            ("shadow", "function local(A:number,g:number){return g < A;}"),
+            ("untyped", "declare let obj:any; A < obj;"),
+        ]
+    },
+    **{
         f"alias_constraint_member_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict},
