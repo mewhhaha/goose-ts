@@ -10658,6 +10658,34 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"indexed_constructor_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": (
+                    "interface I<T>{new(arg:T):Date;}\n"
+                    "interface Pair<T>{new(arg:T):Date;(arg:T):Date;}\n"
+                    "type Alias<T>={new(arg:T):Date};\n"
+                    f"function f<T>(arg:T,key:string){{var map!:{{[k:string]:{value}}};{body}}}\n"
+                ),
+            },
+        )
+        for name, value, body in [
+            ("var", "new (arg:T)=>Date", 'var fn=map["test"];fn(arg);return new fn(arg);'),
+            ("let", "new (arg:T)=>Date", "let fn=map[key];fn(arg);"),
+            ("const", "new (arg:T)=>Date", "const fn=map[key];fn(arg);"),
+            ("generic", "I<T>", 'var fn=map["test"];var y=fn(arg);return new fn(arg);'),
+            ("direct", "I<T>", "map[key](arg);"),
+            ("number", "I<T>", "const fn=map[0];fn(arg);"),
+            ("alias", "Alias<T>", "let fn=map[key];fn(arg);"),
+            ("literal", "{new(a:T):Date}", "var fn=map[key];fn(arg);"),
+            ("string", "I<string>", 'const fn=map[key];fn("test");'),
+            ("valid", "I<T>", "let fn=map[key];return new fn(arg);"),
+            ("both", "Pair<T>", "var fn=map[key];fn(arg);return new fn(arg);"),
+            ("call", "(arg:T)=>Date", "let fn=map[key];fn(arg);"),
+            ("any", "any", "var fn=map[key];fn(arg);"),
+        ]
+    },
+    **{
         f"parameter_pattern_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

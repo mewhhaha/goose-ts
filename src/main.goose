@@ -26451,6 +26451,12 @@ fn indexed_function_target(checker: Checker&, source: const u8[:], expressions: 
 
 // An indexed initializer can supply a signature even for a mutable
 // binding. Reassignments must remain compatible with that signature.
+fn generic_constructor_signature(checker: Checker&, source: const u8[:], annotation: Span) -> ConstructSignature {
+    let signature, _, _, _ = local_generic_interface_call(checker, source, annotation, true);
+    if signature.start >= signature.end { return ConstructSignature {}; }
+    return construct_signature_at(checker, source, signature.start);
+}
+
 fn indexed_callee_signature(checker: Checker&, source: const u8[:], owner: i64, callee: i64,
                             annotation: Span) -> Span {
     let empty = Span { start: 0, end: 0 };
@@ -26474,6 +26480,14 @@ fn indexed_callee_signature(checker: Checker&, source: const u8[:], owner: i64, 
     }
     let access .= expressions[index];
     if access.kind != ExpressionKind.Element || access.right < 0 || access.optional { return empty; }
+    // A mutable local loses its initializer as a flow fact, but keeps the
+    // constructor type inferred from the index signature.
+    if checker.has_constructor_types && index != callee && annotation.start == annotation.end {
+        let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+        let inferred = Span { start: start, end: end };
+        if start < end && (annotated_constructor(checker, source, checker.declarations, start, end).marker >= 0 ||
+                           generic_constructor_signature(checker, source, inferred).marker >= 0) { return inferred; }
+    }
     let key .= expressions[ungroup(expressions, access.right)];
     if key.kind != ExpressionKind.Leaf || tuple_index_position(source, key.token) < 0 { return empty; }
     let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, access.left);
@@ -27462,9 +27476,13 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                                                    Span { start: parameter + 1, end: callable.parameters.end }, callable.returns);
             }
         }
-        let constructor = if checker.has_constructor_types {
+        var constructor = if checker.has_constructor_types {
             annotated_constructor(checker, source, declarations, first, last)
         } else { ConstructSignature {} };
+        if checker.has_constructor_types && constructor.marker < 0 && first < last &&
+           checker.type_members[first].kind == TypeSyntaxKind.Generic {
+            constructor = generic_constructor_signature(checker, source, Span { start: first, end: last });
+        }
         var signature = Span { start: 0, end: 0 };
         if constructor.marker >= 0 {
             selection = ordinary_call_in_constructor_type(checker, source, owner, call, first, last);
@@ -65224,6 +65242,9 @@ fn publish_annotation_signature(program: Program&, checker: Checker&, source: co
 fn append_constructor_annotation(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                  annotation: Span, signature: ConstructSignature, display: Diagnostics&) -> bool {
     let syntax .= checker.type_members[annotation.start];
+    if syntax.kind == TypeSyntaxKind.Generic {
+        return append_jsx_prop_annotation(checker, source, declarations, annotation, false, display);
+    }
     if syntax.kind == TypeSyntaxKind.Name {
         append_token(source, syntax.token, display.text);
         return true;
