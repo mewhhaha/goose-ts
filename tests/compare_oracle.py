@@ -10658,6 +10658,32 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"remapped_parameter_{name}_{scope}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": (
+                    f"type MapKeys<T>={{ [P in keyof T{clause}]{modifier}: T[P] }};\n"
+                    f"function f<U{bound}>(input:U) {{ let x:MapKeys<U>=input; }}\n"
+                ),
+            },
+        )
+        for name, clause, modifier in [
+            ("unchanged", "", ""),
+            ("required", "", "-?"),
+            ("filter", " as T[P] extends Function ? P : never", ""),
+            ("filter_optional", " as T[P] extends Function ? P : never", "+?"),
+            ("filter_required", " as T[P] extends Function ? P : never", "-?"),
+            ("renamed", " as P extends string ? `bool${P}` : P", ""),
+            ("renamed_optional", " as P extends string ? `pre${P}` : never", "+?"),
+            ("renamed_required", " as P extends string ? `pre${P}` : never", "-?"),
+            ("extra", ' as P | "extra"', ""),
+            ("intersect", " as P & string", ""),
+            ("upper", " as P extends string ? Uppercase<P> : never", ""),
+            ("constant", ' as "field"', "?"),
+        ]
+        for scope, bound in [("open", ""), ("object", " extends object")]
+    },
+    **{
         f"mapped_signature_{name}_{mode}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),

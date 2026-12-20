@@ -14113,6 +14113,89 @@ fn check_inferred_parameter_write(checker: Checker&, source: const u8[:], path: 
                                   expressions[target].token.start, formal.type_end);
 }
 
+// A key filter may discard a property but cannot introduce a new name.
+// Only inspect the result branches of a conditional remapping.
+recursive fn introduces_mapped_key(checker: Checker&, source: const u8[:], view: TypeView, key: const u8[:],
+                                   remaining: i64 = 8) -> bool {
+    let nodes = checker.type_members;
+    let end = view.syntax.end;
+    var at = view.syntax.start;
+    if remaining <= 0 || at >= end { return false; }
+    let condition = nodes[at].end;
+    if condition < end && nodes[condition].kind == TypeSyntaxKind.Conditional && nodes[condition].end == end {
+        let branch .= nodes[condition];
+        return introduces_mapped_key(checker, source, type_view_slice(view, branch.base_end, branch.arguments), key, remaining - 1) ||
+               introduces_mapped_key(checker, source, type_view_slice(view, branch.arguments, end), key, remaining - 1);
+    }
+    while at < end {
+        let part .= nodes[at];
+        if part.end <= at || part.end > end || part.keyof || part.intersection ||
+           (part.end < end && nodes[part.end].intersection) { return false; }
+        let name = object_member_name(source, part.token);
+        if part.kind == TypeSyntaxKind.Template { return true; }
+        if part.kind == TypeSyntaxKind.Name && part.end == at + 1 {
+            if part.token.kind == TokenKind.String || part.token.kind == TokenKind.Number ||
+               (name != key && (name == "string" || name == "number" || name == "symbol")) { return true; }
+        }
+        if part.kind == TypeSyntaxKind.Generic && at + 2 == part.end &&
+           (name == "Uppercase" || name == "Lowercase" || name == "Capitalize" || name == "Uncapitalize") &&
+           projection_builtin(checker, source, type_view_slice(view, at, part.end), name, 1) &&
+           spells(source, nodes[at+1].token, key) { return true; }
+        at = part.end;
+    }
+    return false;
+}
+
+fn check_remapped_parameter(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            first: i64, input: i64, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let name .= nodes[first];
+    if name.kind != TypeSyntaxKind.Generic || name.arguments != 1 || name.keyof || name.end != first + 2 ||
+       name.base_end != name.end || owner < 0 { return false; }
+    let parameter = assignment_type_parameter(checker, source, input, input + 1);
+    if parameter < 0 || assignment_type_parameter(checker, source, first + 1, first + 2) != parameter { return false; }
+    let constrained = nodes[parameter].base_end != parameter + 1;
+    if constrained && (nodes[parameter].base_end != parameter + 2 ||
+                        !spells(source, nodes[parameter+1].token, "object")) { return false; }
+    let site = type_view_declaration(checker, source, TypeView { syntax: Span { start: first, end: name.end }, owner: owner });
+    if site < 0 { return false; }
+    let alias .= checker.declarations[site];
+    let start = alias.type_start;
+    let body = alias.type_end - 3;
+    if !alias.alias || alias.generic_count != 1 || start + 3 > body ||
+       nodes[start].kind != TypeSyntaxKind.Mapped || nodes[start].base_end != alias.type_end ||
+       nodes[start+1].kind != TypeSyntaxKind.MappedKey || nodes[start+2].kind != TypeSyntaxKind.Name ||
+       !nodes[start+2].keyof || nodes[start+2].end != start + 3 { return false; }
+    let object = object_member_name(source, nodes[alias.generic_start].token);
+    let key = object_member_name(source, nodes[start+1].token);
+    let view = TypeView { syntax: Span { start: start, end: alias.type_end }, owner: site };
+    if object == key || !spells(source, nodes[start+2].token, object) ||
+       !mapped_source_property(checker, source, type_view_slice(view, body, alias.type_end), object, key) { return false; }
+    // The parser marks both +? and -? optional. Read the sign following
+    // the closing bracket to tell weakening from requiring properties.
+    let optional = nodes[start+1].optional;
+    if optional {
+        var close = scan(source, nodes[body-1].token.end);
+        if spells(source, close, ">") { close = scan(source, close.end); }
+        if !spells(source, close, "]") { return false; }
+        if !scan_spells(source, close.end, "-") {
+            if constrained { return false; }
+            let keys = type_view_slice(view, start + 3, body);
+            if !bare_view_name(checker, source, keys, "never") && !introduces_mapped_key(checker, source, keys, key) {
+                return false;
+            }
+        }
+    } else if !introduces_mapped_key(checker, source, type_view_slice(view, start + 3, body), key) { return false; }
+    var expected = Diagnostics {};
+    append_token(source, name.token, expected.text);
+    expected.text.push('<');
+    append_token(source, nodes[input].token, expected.text);
+    expected.text.push('>');
+    report_assignment_difference(checker, source, path, offset, object_member_name(source, nodes[input].token), expected.text, false);
+    if constrained { append_assignment_detail(checker.diagnostics, "object", expected.text); }
+    return true;
+}
+
 fn check_parameter_source(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           target: i64, first: i64, index: i64, offset: i64, last: i64 = -1,
                           argument: bool = false) -> bool {
@@ -14123,6 +14206,8 @@ fn check_parameter_source(checker: Checker&, source: const u8[:], path: const u8
         if fact >= 0 && checker.flow_values[fact].kind != FlowValueKind.Assignment { return false; }
     }
     let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, index);
+    if !argument && target < 0 && first >= 0 && first + 2 == last && start >= 0 && start + 1 == end &&
+       check_remapped_parameter(checker, source, path, owner, first, start, offset) { return true; }
     if !argument && target < 0 && first >= 0 && first + 1 == last && start >= 0 && start + 3 == end &&
        check_indexed_constraint(checker, source, path, start, first, offset) { return true; }
     if !argument && first >= 0 && last == first + 1 &&
