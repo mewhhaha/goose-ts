@@ -2405,6 +2405,130 @@ fn array_contract_member(checker: Checker&, source: const u8[:], field: const De
     return false;
 }
 
+// The first every overload narrows the receiver. Its predicate callback
+// must be assignable before a plain boolean result can be rejected.
+fn check_array_every_contract(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                              element: const u8[:], readonly: bool) -> bool {
+    let origin = checker.declaration_base + owner;
+    let index = single_instance_method(checker, source, origin, "every");
+    if index < 0 { return false; }
+    let method .= checker.all_declarations[index];
+    let nodes = checker.type_members;
+    let count = method.parameter_end - method.parameter_start;
+    if method.generic_count != 0 || method.accessor != 0 || method.generator || method.async_function ||
+       count > 2 || method.type_start + 1 != method.type_end ||
+       !spells(source, nodes[method.type_start].token, "boolean") { return false; }
+    var parameters = Diagnostics {};
+    parameters.text.push('(');
+    var arity = 3;
+    var callback = Diagnostics {};
+    var array_name = method.name;
+    var incompatible_array = false;
+    if count > 0 {
+        let input .= checker.parameters[method.parameter_start];
+        if input.binding >= 0 || input.optional || input.rest || input.type_start >= input.type_end ||
+           nodes[input.type_start].kind != TypeSyntaxKind.Function || nodes[input.type_start].end != input.type_end { return false; }
+        append_token(source, input.name, parameters.text);
+        parameters.text.append(": ");
+        var next = input.type_start + 1;
+        arity = 0;
+        callback.text.push('(');
+        while next < input.type_end && nodes[next].kind == TypeSyntaxKind.SignatureParameter {
+            let param .= nodes[next];
+            if arity >= 3 || param.rest || param.optional || param.end <= next + 1 ||
+               spells(source, param.token, "this") { return false; }
+            let atom .= nodes[next + 1];
+            if atom.kind != TypeSyntaxKind.Name || atom.keyof || atom.base_end != next + 2 ||
+               !spells(source, atom.token, if arity == 1 { "number" } else { element }) { return false; }
+            if arity > 0 { callback.text.append(", "); }
+            append_token(source, param.token, callback.text);
+            callback.text.append(": ");
+            if arity == 2 {
+                if param.end != next + 3 || nodes[next + 2].kind != TypeSyntaxKind.ArraySuffix { return false; }
+                array_name = param.token;
+                if atom.readonly_start >= 0 {
+                    callback.text.append("readonly ");
+                    incompatible_array = !readonly && checker.strict_function_types;
+                }
+            } else if param.end != next + 2 { return false; }
+            append_token(source, atom.token, callback.text);
+            if arity == 2 { callback.text.append("[]"); }
+            arity += 1;
+            next = param.end;
+        }
+        if next + 1 != input.type_end ||
+           (!spells(source, nodes[next].token, "boolean") && !spells(source, nodes[next].token, "unknown")) { return false; }
+        callback.text.append(") => ");
+        append_token(source, nodes[next].token, callback.text);
+        parameters.text.append(callback.text);
+    }
+    if count == 2 {
+        let context .= checker.parameters[method.parameter_start + 1];
+        if !context.optional || context.binding >= 0 || context.type_start + 1 != context.type_end ||
+           !spells(source, nodes[context.type_start].token, "any") { return false; }
+        parameters.text.append(", ");
+        append_token(source, context.name, parameters.text);
+        parameters.text.append("?: any");
+    }
+    parameters.text.push(')');
+    var array = Diagnostics {};
+    if readonly { array.text.append("readonly "); }
+    array.text.append(element);
+    array.text.append("[]");
+    var predicate = Diagnostics {};
+    predicate.text.append("(value: ");
+    predicate.text.append(element);
+    predicate.text.append(", index: number, array: ");
+    predicate.text.append(array.text);
+    predicate.text.append(") => ");
+    seek_diagnostic(checker, source, method.name.start);
+    let message = checker.diagnostics;
+    append_diagnostic_position(message, path, checker.position);
+    message.text.append("TS2416: Property 'every' in type '");
+    append_visibility_class(checker, origin, message.text);
+    message.text.append("' is not assignable to the same property in base type '");
+    message.text.append(array.text);
+    message.text.append("'.\n  Type '");
+    message.text.append(parameters.text);
+    message.text.append(" => boolean' is not assignable to type '{ <S extends ");
+    message.text.append(element);
+    message.text.append(">(predicate: ");
+    message.text.append(predicate.text);
+    message.text.append("value is S, thisArg?: any): this is ");
+    if readonly { message.text.append("readonly "); }
+    message.text.append("S[]; (predicate: ");
+    message.text.append(predicate.text);
+    message.text.append("unknown, thisArg?: any): boolean; }'.\n");
+    if arity < 3 || incompatible_array {
+        message.text.append("    Types of parameters '");
+        append_token(source, checker.parameters[method.parameter_start].name, message.text);
+        message.text.append("' and 'predicate' are incompatible.\n      Type '");
+        message.text.append(predicate.text);
+        message.text.append("value is any' is not assignable to type '");
+        message.text.append(callback.text);
+        message.text.append("'.\n");
+        if arity < 3 {
+            message.text.append("        Target signature provides too few arguments. Expected 3 or more, but got ");
+            format(message.text, arity);
+            message.text.append(".\n");
+        } else {
+            message.text.append("        Types of parameters 'array' and '");
+            append_token(source, array_name, message.text);
+            message.text.append("' are incompatible.\n          The type 'readonly ");
+            message.text.append(array.text);
+            message.text.append("' is 'readonly' and cannot be assigned to the mutable type '");
+            message.text.append(array.text);
+            message.text.append("'.\n");
+        }
+    } else {
+        message.text.append("    Signature '");
+        message.text.append(parameters.text);
+        message.text.append(": boolean' must be a type predicate.\n");
+    }
+    checker.failed = true;
+    return true;
+}
+
 fn check_builtin_array_contract(checker: Checker&, source: const u8[:], path: const u8[:],
                                 owner: i64, entry: i64, next: i64) {
     let declaration .= checker.declarations[owner];
@@ -2419,6 +2543,7 @@ fn check_builtin_array_contract(checker: Checker&, source: const u8[:], path: co
     let input = Span { start: entry + 1, end: next };
     if !signature_atom(checker, input) { return; }
     let element = object_member_name(source, checker.type_members[input.start].token);
+    if check_array_every_contract(checker, source, path, owner, element, readonly) { return; }
     let fields = ["length", "pop", "push", "concat", "join", "reverse", "shift", "slice", "sort", "splice",
                   "unshift", "indexOf", "lastIndexOf", "every", "some", "forEach", "map", "filter", "reduce", "reduceRight"];
     var missing: Span[4] = default<Span[4]>();

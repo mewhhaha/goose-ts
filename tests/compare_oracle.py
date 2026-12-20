@@ -12894,6 +12894,27 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"array_every_contract_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),
+                "main.ts": f"export declare class {declaration} {{{member}}}\n",
+            },
+        )
+        for name, strict, declaration, member in [
+            ("generic", False, "A<T> implements Array<T>", "every(cb:(v:T,i:number,a:T[])=>boolean,ctx?:any):boolean;"),
+            ("unknown", True, "Box<X> implements Array<X>", "every(test:(value:X,i:number,a:X[])=>unknown):boolean;"),
+            ("readonly", True, "C<T> implements ReadonlyArray<T>", "every(test:(v:T,i:number,a:readonly T[])=>boolean):boolean;"),
+            ("mutable", True, "C<T> implements Array<T>", "every(test:(v:T,i:number,array:readonly T[])=>boolean):boolean;"),
+            ("bivariant", False, "C<T> implements Array<T>", "every(test:(v:T,i:number,a:readonly T[])=>boolean):boolean;"),
+            ("concrete", True, "A implements Array<number>", "every(p:(v:number,i:number,a:number[])=>boolean):boolean;"),
+            ("short", True, "A<T> implements Array<T>", "every(p:(v:T)=>boolean):boolean;"),
+            ("short_pair", False, "C implements ReadonlyArray<string>", "every(p:(v:string,i:number)=>boolean):boolean;"),
+            ("empty", True, "A<T> implements Array<T>", "every():boolean;"),
+            ("static", True, "A<T> implements Array<T>", "static every():boolean;"),
+            ("any", False, "A<T> implements Array<T>", "every:any;"),
+        ]
+    },
+    **{
         f"function_augmentation_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"module":"commonjs","target":"es2015","strict":true},"files":["main.ts"]}',
