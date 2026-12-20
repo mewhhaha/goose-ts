@@ -10658,6 +10658,36 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"compound_addend_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": (
+                    "enum E{a,b,c} type Box={a:string};interface I{b:number;}\n"
+                    "declare var e:E;declare var r:{};declare var v:void;\n"
+                    f"declare var x:{target};x+={right};\n"
+                ),
+            },
+        )
+        for name, target, right in [
+            ("enum_left", "E", "true"),
+            ("enum_right", "boolean", "E.a"),
+            ("enum_variable", "void", "e"),
+            ("empty_left", "{}", "0"),
+            ("empty_right", "number", "{}"),
+            ("empty_both", "{}", "r"),
+            ("named", "Box", "true"),
+            ("interface", "I", "E.a"),
+            ("record", "{a:string}", "v"),
+            ("enum_object", "E", "{}"),
+            ("null", "{}", "null"),
+            ("undefined", "Box", "undefined"),
+            ("any", "any", "{}"),
+            ("concatenate", "string", "r"),
+            ("numeric", "number", "E.a"),
+            ("same", "E", "e"),
+        ]
+    },
+    **{
         f"primitive_union_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

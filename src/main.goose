@@ -42411,6 +42411,49 @@ fn append_generic_addend(checker: Checker&, source: const u8[:], owner: i64, ind
     return false;
 }
 
+fn append_compound_addend(checker: Checker&, source: const u8[:], owner: i64, index: i64,
+                          types: u8, annotation: Span, display: Diagnostics&) -> bool {
+    let node .= checker.expressions[index];
+    if types == TYPE_UNKNOWN && node.kind == ExpressionKind.Object {
+        let literal = AssignmentRecord { literal: node.left, empty_literal: node.left < 0 };
+        return append_assignment_record(checker, source, literal, display);
+    }
+    if types != TYPE_UNKNOWN {
+        return append_generic_addend(checker, source, owner, index, types, annotation, display);
+    }
+    // An unknown mask alone also represents any. Require a definite object.
+    let start = annotation.start;
+    let end = annotation.end;
+    if node.kind != ExpressionKind.Leaf || start < 0 || start >= end { return false; }
+    if !object_operand_annotation(checker, source, owner, annotation) {
+        if start + 1 != end || checker.type_members[start].kind != TypeSyntaxKind.Name { return false; }
+        let first, last = object_member_span(checker, source, checker.declarations, start, end, true);
+        if first >= last { return false; }
+    }
+    return append_jsx_prop_annotation(checker, source, checker.declarations, annotation, false, display);
+}
+
+fn check_compound_addition(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           lhs: i64, rhs: i64, left: u8, right: u8) -> bool {
+    if owner < 0 || lhs < 0 || rhs < 0 || left == TYPE_STRING || right == TYPE_STRING { return false; }
+    let x = ungroup(checker.expressions, lhs);
+    let y = ungroup(checker.expressions, rhs);
+    let a, b, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, x);
+    let c, d, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, y);
+    var first = Diagnostics {};
+    if !append_compound_addend(checker, source, owner, x, left, Span { start: a, end: b }, first) { return false; }
+    if left == TYPE_UNKNOWN && (right == TYPE_NULL || right == TYPE_UNDEFINED) {
+        check_arithmetic_operand(checker, source, path, checker.expressions, rhs, right, 2363);
+        return true;
+    }
+    var second = Diagnostics {};
+    if !append_compound_addend(checker, source, owner, y, right, Span { start: c, end: d }, second) { return false; }
+    seek_diagnostic(checker, source, expression_start(checker.expressions, lhs));
+    report_incompatible_operator(checker.diagnostics, path, checker.position, "+=", first.text, second.text);
+    checker.failed = true;
+    return true;
+}
+
 // The primitive mask does not distinguish an object literal from any.
 // Recover the literal before rejecting addition with a number or boolean.
 fn object_addend(checker: Checker&, source: const u8[:], owner: i64, expression: const Expression&,
@@ -46299,7 +46342,8 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                          (!addition || (left != TYPE_UNKNOWN && right != TYPE_UNKNOWN));
     let check_left = check_operands && (code == 0 || code == 2448);
     if reads_target && !projected && addition && (left == TYPE_UNKNOWN || right == TYPE_UNKNOWN) {
-        if code == 0 {
+        if code == 0 && !check_compound_addition(checker, source, path, owner, statement.child, statement.expression,
+                                                 left, right) {
             check_generic_addition(checker, source, path, owner, statement.child, statement.expression, left, right, "+=");
         }
         check_symbol_operator(checker, source, path, owner, statement.child, statement.expression, left, right,
@@ -46352,7 +46396,9 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         let left_value = left & ~TYPE_NULLISH;
         let right_value = right & ~TYPE_NULLISH;
         if left_value != TYPE_UNKNOWN && right_value != TYPE_UNKNOWN &&
-           assignment_result(operator, left_value, right_value) == TYPE_UNKNOWN {
+           assignment_result(operator, left_value, right_value) == TYPE_UNKNOWN &&
+           !(checker.has_enum_bindings && !projected && (left_value == TYPE_NUMBER || right_value == TYPE_NUMBER) &&
+             check_compound_addition(checker, source, path, owner, statement.child, statement.expression, left_value, right_value)) {
             seek_diagnostic(checker, source, token.start);
             report_compound_plus(checker.diagnostics, path, checker.position, left_value, right_value);
             checker.failed = true;
