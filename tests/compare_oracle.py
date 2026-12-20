@@ -12813,6 +12813,30 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"conditional_return_cycle_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": f"type F<T extends any[], U = {default}> = "
+                           f"U extends ({args}) => {result} ? [] : [];\n",
+            },
+        )
+        for name, default, args, result in [
+            ("direct", "()=>void", "h:infer H", "F<T>"),
+            ("tuple", "()=>void", "h:infer H", "[F<T>]"),
+            ("rest", "(...args:T)=>void", "h:infer H, ...args:infer R", "[1,...F<T>]"),
+            ("inferred", "(...args:T)=>void", "h:infer H, ...args:infer R", "[Promise<H>,...F<R>]"),
+            ("rest_only", "(x:string)=>string", "...args:infer R", "[1,...F<T>]"),
+            ("multiple", "()=>void", "h:infer H", "[F<T>,F<T>]"),
+            ("wrapper", "()=>void", "h:infer H", "Promise<F<T>>"),
+            ("deferred", "()=>void", "h:infer H", "()=>F<T>"),
+            ("object", "()=>void", "h:infer H", "{x:F<T>}"),
+            ("explicit", "()=>void", "h:infer H", "F<T,number>"),
+            ("noncallable", "string", "h:infer H", "F<T>"),
+            ("other", "()=>void", "h:infer H", "[1,2]"),
+            ("incompatible", "(x:string)=>void", "h:number", "F<T>"),
+        ]
+    },
+    **{
         f"alias_query_cycle_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict},

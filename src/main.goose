@@ -77252,6 +77252,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         if declaration.exported && !declaration.function_declaration && !declaration.default_export {
             check_declared_export(checker, source, input_path, declaration.name);
         }
+        if declaration.alias && declaration.generic_count > 0 {
+            check_conditional_return_cycle(checker, source, input_path, declaration);
+        }
         let query_cycle = declaration.alias && check_alias_query_cycle(checker, source, input_path, declaration);
         if (query_cycle || checker.alias_states[index].circular) && !keyword_type(source, declaration.name) {
             let name = declaration.name;

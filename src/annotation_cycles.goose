@@ -223,6 +223,56 @@ fn circular_annotation(checker: Checker&, source: const u8[:], path: const u8[:]
     checker.failed = true;
 }
 
+fn circular_return_annotation(checker: Checker&, source: const u8[:], path: const u8[:], result: i64) {
+    seek_diagnostic(checker, source, checker.type_members[result].token.start);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append("TS2577: Return type annotation circularly references itself.\n");
+    checker.failed = true;
+}
+
+// Applying a callable default to a conditional with inferred parameters
+// requires its signature's return annotation. A recursive application that
+// omits the same default asks for that annotation again.
+fn check_conditional_return_cycle(checker: Checker&, source: const u8[:], path: const u8[:], alias: const Declaration&) {
+    if alias.interface_type || alias.generic_count < 2 || alias.namespace_owner >= 0 ||
+       alias.type_start + 2 >= alias.type_end || checker.javascript { return; }
+    let nodes = checker.type_members;
+    let subject .= nodes[alias.type_start];
+    let condition .= nodes[alias.type_start + 1];
+    if subject.kind != TypeSyntaxKind.Name || subject.keyof || subject.end != alias.type_start + 1 ||
+       condition.kind != TypeSyntaxKind.Conditional || condition.end != alias.type_end ||
+       nodes[alias.type_start + 2].kind != TypeSyntaxKind.Function { return; }
+    var last = alias.generic_start;
+    while last < alias.generic_end && nodes[last].end < alias.generic_end { last = nodes[last].end; }
+    if last >= alias.generic_end { return; }
+    let parameter .= nodes[last];
+    if parameter.base_end >= parameter.end || !spells(source, subject.token, source[parameter.token.start..parameter.token.end]) ||
+       nodes[parameter.base_end].kind != TypeSyntaxKind.Function { return; }
+    let pattern = callable_annotation(checker, source, alias.type_start + 2, condition.base_end);
+    if pattern.parameters.start >= pattern.parameters.end || pattern.returns.start >= pattern.returns.end { return; }
+    var at = pattern.parameters.start;
+    while at < pattern.parameters.end {
+        if at + 1 >= nodes[at].end || nodes[at + 1].kind != TypeSyntaxKind.Infer { return; }
+        at = nodes[at].end;
+    }
+    at = pattern.returns.start;
+    while at < pattern.returns.end {
+        let part .= nodes[at];
+        if part.kind == TypeSyntaxKind.Object || part.kind == TypeSyntaxKind.Mapped ||
+           part.kind == TypeSyntaxKind.Function || part.kind == TypeSyntaxKind.GenericFunction ||
+           part.kind == TypeSyntaxKind.Conditional {
+            at = max(at + 1, part.end);
+            continue;
+        }
+        if part.kind == TypeSyntaxKind.Generic && part.arguments == alias.generic_count - 1 &&
+           spells(source, part.token, source[alias.name.start..alias.name.end]) {
+            circular_return_annotation(checker, source, path, pattern.returns.start);
+            return;
+        }
+        at += 1;
+    }
+}
+
 // Resolve a direct alias-to-value cycle in either declaration order. A query
 // on a function alone can defer its return type. ReturnType or a call needs
 // that type while the alias is still being resolved.
@@ -272,9 +322,7 @@ fn check_alias_query_cycle(checker: Checker&, source: const u8[:], path: const u
     if declaration.namespace_owner >= 0 || declaration.class_member || checker.values[target].first_overload >= 0 ||
        type_parameter_index(source, nodes, Span { start: declaration.generic_start, end: declaration.generic_end },
                             Span { start: start, end: declaration.type_end }) >= 0 { return false; }
-    seek_diagnostic(checker, source, nodes[start].token.start);
-    append_diagnostic_position(checker.diagnostics, path, checker.position);
-    checker.diagnostics.text.append("TS2577: Return type annotation circularly references itself.\n");
+    circular_return_annotation(checker, source, path, start);
     if variable && checker.no_implicit_any && !checker.values[binding].circular {
         seek_diagnostic(checker, source, value.name.start);
         report_circular_value(checker.diagnostics, path, checker.position, source[value.name.start..value.name.end], false);
