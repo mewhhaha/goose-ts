@@ -1910,6 +1910,104 @@ fn check_constructor_overrides(checker: Checker&, source: const u8[:], path: con
     }
 }
 
+// Resolve the class arguments of a factory returning a constructor
+// intersected with a mixin that exposes an instance of another argument.
+fn check_factory_overrides(program: Program&, checker: Checker&, source: const u8[:], path: const u8[:],
+                           owner: i64, call: const Expression&) {
+    let derived .= checker.declarations[owner];
+    if checker.javascript || derived.anonymous || derived.base_call_type_arguments > 0 ||
+       call.construct || call.optional || call.type_arguments > 0 || call.alternate != 2 || call.spread_arguments ||
+       contains(checker.aliases, "InstanceType") || global_binding(checker, "InstanceType").has_type { return; }
+    let expressions = checker.expressions;
+    let origin = result_function_target(checker, source, expressions, owner, call.left);
+    if origin < 0 || checker.values[origin].first_overload >= 0 { return; }
+    let factory .= checker.declarations[origin];
+    if factory.generic_count != 2 || factory.parameter_end != factory.parameter_start + 2 ||
+       factory.async_function || factory.generator || factory.type_start >= factory.type_end { return; }
+    let nodes = checker.type_members;
+    let generic = Span { start: factory.generic_start, end: factory.generic_end };
+    let first = factory.type_start;
+    let second = nodes[first].end;
+    if second >= factory.type_end || !nodes[second].intersection || nodes[second].end != factory.type_end { return; }
+    let reversed = nodes[first].kind == TypeSyntaxKind.Object;
+    let ref = if reversed { second } else { first };
+    let base_param = type_parameter_index(source, nodes, generic, Span { start: ref, end: nodes[ref].end });
+    let mix = if reversed { first } else { second };
+    if base_param < 0 || nodes[mix].kind != TypeSyntaxKind.Object || mix + 1 >= nodes[mix].end ||
+       nodes[mix + 1].end != nodes[mix].end { return; }
+    let ctor = construct_signature_at(checker, source, mix + 1);
+    let result = ctor.returned;
+    if ctor.marker < 0 || ctor.generic_count != 0 || ctor.maximum >= 0 || ctor.minimum != 0 ||
+       result.start + 4 != result.end || nodes[result.start].kind != TypeSyntaxKind.Object { return; }
+    let rest = ctor.parameters.start;
+    if !nodes[rest].rest || nodes[rest].end != ctor.parameters.end ||
+       invalid_mixin_rest(checker, source, rest + 1, nodes[rest].end, nodes[rest].optional) { return; }
+    let field .= nodes[result.start + 1];
+    let instance .= nodes[result.start + 2];
+    if field.kind != TypeSyntaxKind.ObjectProperty || field.end != result.end || field.optional ||
+       field.token.kind != TokenKind.Identifier || instance.kind != TypeSyntaxKind.Generic ||
+       !spells(source, instance.token, "InstanceType") ||
+       type_parameter_index(source, nodes, generic, Span { start: result.start + 3, end: result.end }) != 1 - base_param { return; }
+    var base = -1;
+    var context = -1;
+    var arg = call.right;
+    for i in factory.parameter_start..factory.parameter_end {
+        let param .= checker.parameters[i];
+        let ordinal = type_parameter_index(source, nodes, generic, Span { start: param.type_start, end: param.type_end });
+        if ordinal < 0 || param.optional || param.rest || arg < 0 || expressions[arg].left < 0 { return; }
+        let target = module_value_reference(checker, source, expressions, owner, expressions[arg].left);
+        if target < 0 { return; }
+        let cls .= checker.declarations[target];
+        if !cls.class_declaration || cls.anonymous || cls.generic_count != 0 || cls.namespace_owner >= 0 { return; }
+        if ordinal == base_param { base = target; } else { context = target; }
+        arg = expressions[arg].right;
+    }
+    if base < 0 || context < 0 { return; }
+    var display = Diagnostics {};
+    if !reversed {
+        append_token(source, checker.declarations[base].name, display.text);
+        display.text.append(" & ");
+    }
+    display.text.append("{ ");
+    append_token(source, field.token, display.text);
+    display.text.append(": ");
+    append_token(source, checker.declarations[context].name, display.text);
+    display.text.append("; }");
+    if reversed {
+        display.text.append(" & ");
+        append_token(source, checker.declarations[base].name, display.text);
+    }
+    let added = object_member_name(source, field.token);
+    for index in owner + 1..owner + 1 + derived.class_member_count {
+        let member .= checker.declarations[index];
+        if member.static_block || member.computed_key >= 0 || member.name.kind != TokenKind.Identifier ||
+           is_constructor(source, member) { continue; }
+        let name = object_member_name(source, member.name);
+        var suggested = Span { start: 0, end: 0 };
+        let inherited = inherited_class_member(program, checker, name, SymbolSource.None, checker.declaration_base + base,
+                                               member.static_member, member.override_member, suggested);
+        let own = !member.static_member && name == added;
+        if own && member.function_declaration && member.accessor == 0 {
+            seek_diagnostic(checker, source, member.name.start);
+            report_inherited_member_form(checker.diagnostics, path, checker.position, 2425, display.text,
+                                         object_member_name(source, derived.name), name);
+            checker.failed = true;
+        }
+        if inherited == InheritedMember.Unknown || inherited == InheritedMember.Abstract ||
+           (!member.override_member && (!checker.no_implicit_override || derived.ambient || member.ambient)) { continue; }
+        let present = own || inherited == InheritedMember.Present || object_prototype_property(name);
+        if present == member.override_member { continue; }
+        let hint = program.sources[suggested.start..suggested.end];
+        let limit = (name.len * 2 / 5 + 1) * 10;
+        let best = if hint.len > 0 { property_spelling_distance(name, hint, limit) } else { limit };
+        let use_field = member.override_member && !member.static_member && property_spelling_distance(name, added, best) < best;
+        seek_diagnostic(checker, source, member.name.start);
+        report_base_override(checker.diagnostics, path, checker.position, display.text, member.override_member,
+                             false, false, if use_field { added } else { hint });
+        checker.failed = true;
+    }
+}
+
 // In a mixin intersection, incompatible read/write accessor forms combine
 // as a property. A later accessor cannot override that property.
 fn check_mixin_accessor_overrides(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,

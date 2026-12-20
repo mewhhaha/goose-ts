@@ -78720,6 +78720,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     class_without_base = false;
                     if class_base < 0 && base.kind == ExpressionKind.Leaf {
                         check_constructor_overrides(checker, source, input_path, index);
+                    } else if class_base < 0 && base.kind == ExpressionKind.Call {
+                        check_factory_overrides(program, checker, source, input_path, index, base);
                     }
                 }
             }

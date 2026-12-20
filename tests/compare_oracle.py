@@ -10658,6 +10658,29 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"mixin_instance_override_{case}_{order}_{implicit}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "esnext", "noImplicitOverride": implicit}, "files": ["main.ts"]}),
+                "main.ts": "type Ctor=abstract new(...args:any)=>any;\n"
+                           "declare function extend<C extends Ctor,T extends Ctor>(context:C,base:T):" + result + ";\n"
+                           "class Env{} class Base{action(){} static build(){}}\n"
+                           "class Derived extends extend(Env,Base){" + method + "(){} }",
+            },
+        )
+        for case, method in [
+            ("missing", "override missing"), ("suggest", "override actiom"),
+            ("added", "override scope"), ("added_hint", "override scopy"),
+            ("valid", "override action"), ("implicit", "action"),
+            ("static", "static override action"), ("static_valid", "static override build"),
+            ("static_implicit", "static build"), ("plain", "other"),
+        ]
+        for order, result in [
+            ("base_first", "T & {new(...args:any[]):{scope:InstanceType<C>}}"),
+            ("base_last", "{new(...args:any[]):{scope:InstanceType<C>}} & T"),
+        ]
+        for implicit in (False, True)
+    },
+    **{
         f"object_callback_any_position_{case}_{form}_{kind}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
