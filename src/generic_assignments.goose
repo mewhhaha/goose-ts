@@ -4680,6 +4680,84 @@ fn inherited_method_overloads(checker: Checker&, source: const u8[:], declaratio
     return count > 1;
 }
 
+// The parent signature accepts a fresh type argument on each call.
+// The derived interface's own parameter is already fixed. Resolve both
+// bindings before comparing them, including inside a callback or record.
+fn inherited_outer_parameter(checker: Checker&, source: const u8[:], signature: CallableAnnotation,
+                              target: CallableAnnotation, scope: SignatureScope, detail: Diagnostics&) -> bool {
+    if scope.outer.start >= scope.outer.end || target.generic_count == 0 ||
+       signature.parameters.start >= signature.parameters.end || target.parameters.start >= target.parameters.end {
+        return false;
+    }
+    let nodes = checker.type_members;
+    let left = signature.parameters.start;
+    let right = target.parameters.start;
+    let a .= nodes[left];
+    let b .= nodes[right];
+    if a.rest || b.rest || a.optional || b.optional || a.end <= left + 1 || b.end <= right + 1 { return false; }
+    let _, supplied_count = factory_call_arity(nodes, source, signature.parameters);
+    let _, expected_count = factory_call_arity(nodes, source, target.parameters);
+    if supplied_count < 1 || supplied_count != expected_count { return false; }
+    var x = left + 1;
+    var y = right + 1;
+    if nodes[x].kind != nodes[y].kind { return false; }
+    let record = nodes[x].kind == TypeSyntaxKind.Object;
+    let nested = nodes[x].kind == TypeSyntaxKind.Function;
+    if record {
+        if x + 3 > a.end || y + 3 > b.end || nodes[x + 1].end != x + 3 || nodes[y + 1].end != y + 3 ||
+           !spells(source, nodes[x + 1].token, object_member_name(source, nodes[y + 1].token)) { return false; }
+        x += 2;
+        y += 2;
+    } else if nested {
+        let u = callable_annotation(checker, source, x, a.end);
+        let v = callable_annotation(checker, source, y, b.end);
+        if u.parameters.start + 2 != u.parameters.end || v.parameters.start + 2 != v.parameters.end ||
+           nodes[u.parameters.start].rest || nodes[v.parameters.start].rest ||
+           nodes[u.parameters.start].optional || nodes[v.parameters.start].optional { return false; }
+        x = u.parameters.start + 1;
+        y = v.parameters.start + 1;
+    } else if x + 1 != a.end || y + 1 != b.end { return false; }
+    if !signature_atom(checker, Span { start: x, end: x + 1 }) ||
+       !signature_atom(checker, Span { start: y, end: y + 1 }) { return false; }
+    let fixed = signature_binding(checker, source, signature, x, scope);
+    let fresh = signature_binding(checker, source, target, y, SignatureScope {});
+    if fixed < 0 || nodes[fixed].kind != TypeSyntaxKind.TypeParameter ||
+       (fixed >= signature.generics.start && fixed < signature.generics.end) ||
+       fresh < target.generics.start || fresh >= target.generics.end || fresh == fixed { return false; }
+    let outer_bound = parameter_constraint(checker, fixed);
+    let inner_bound = parameter_constraint(checker, fresh);
+    let shared = signature_atom(checker, outer_bound) && signature_atom(checker, inner_bound) &&
+                 spells(source, nodes[inner_bound.start].token, object_member_name(source, nodes[outer_bound.start].token));
+    let bound = if shared { object_member_name(source, nodes[outer_bound.start].token) } else { "" };
+    var actual = Diagnostics {};
+    var wanted = Diagnostics {};
+    if record && (!append_generic_record(checker, source, target, right, actual) ||
+                  !append_generic_record(checker, source, signature, left, wanted, [], scope)) { return false; }
+    append_parameter_conflict(source, a.token, b.token, detail);
+    if nested {
+        // Callback inputs reverse the direction a second time.
+        detail.text.append("  ");
+        append_parameter_conflict(source, nodes[y - 1].token, nodes[x - 1].token, detail);
+        variable_mismatch(source, nodes[fixed].token, nodes[fresh].token, false, false, "      ", detail, bound);
+    } else if record {
+        detail.text.append("    Type '");
+        detail.text.append(actual.text);
+        detail.text.append("' is not assignable to type '");
+        detail.text.append(wanted.text);
+        detail.text.append("'.");
+        if actual.text[..] == wanted.text[..] {
+            detail.text.append(" Two different types with this name exist, but they are unrelated.");
+        }
+        detail.text.append("\n      Types of property '");
+        append_token(source, nodes[x - 1].token, detail.text);
+        detail.text.append("' are incompatible.\n");
+        variable_mismatch(source, nodes[fresh].token, nodes[fixed].token, false, false, "        ", detail, bound);
+    } else {
+        variable_mismatch(source, nodes[fresh].token, nodes[fixed].token, false, false, "    ", detail, bound);
+    }
+    return true;
+}
+
 fn inherited_signature_pair(checker: Checker&, source: const u8[:], supplied: TypeSyntax, expected: TypeSyntax,
                             detail: Diagnostics&, supplied_scope: SignatureScope,
                             expected_scope: SignatureScope, overloads: const u8[:], declaration: i64 = -1) -> bool {
@@ -4697,13 +4775,18 @@ fn inherited_signature_pair(checker: Checker&, source: const u8[:], supplied: Ty
                  signature.parameters.start < signature.parameters.end &&
                  !checker.type_members[signature.parameters.start].optional &&
                  !checker.type_members[signature.parameters.start].rest;
-    let minimum, total = append_simple_signature(checker, source, signature, left, false, true, supplied_scope, false, nested);
-    let _, count = append_simple_signature(checker, source, target, right, false, true, expected_scope, false, nested);
+    var explanation = Diagnostics {};
+    let outer = creates == construct && expected_scope.outer.start == expected_scope.outer.end &&
+                inherited_outer_parameter(checker, source, signature, target, supplied_scope, explanation);
+    let records = outer && checker.type_members[signature.parameters.start + 1].kind == TypeSyntaxKind.Object;
+    let minimum, total = append_simple_signature(checker, source, signature, left, false, true, supplied_scope,
+                                                records, nested || outer, false, outer);
+    let _, count = append_simple_signature(checker, source, target, right, false, true, expected_scope,
+                                           records, nested || outer, false, outer);
     if minimum < 0 || count < 0 { return false; }
     let method = scan_spells(source, expected.token.end, "(");
     let name = object_member_name(source, expected.token);
-    var explanation = Diagnostics {};
-    let parameters = creates != construct || signature_parameter_difference(checker, source, signature, target,
+    let parameters = creates != construct || outer || signature_parameter_difference(checker, source, signature, target,
         minimum, total, count, explanation, method, supplied_scope, expected_scope);
     if parameters {
         if creates != construct {

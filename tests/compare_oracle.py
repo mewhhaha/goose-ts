@@ -10658,6 +10658,48 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"inherited_signature_scope_{kind}_{outer}_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015"}, "files": ["main.ts"]}),
+                "main.ts": "class Base{z=0}interface Parent{f:" + prefix + parent + "}"
+                           "interface Child<" + outer + "> extends Parent{f:" + prefix + child.replace("@", outer) + "}",
+            },
+        )
+        for kind, prefix in [("call", ""), ("construct", "new ")]
+        for outer in ["T", "R"]
+        for case, parent, child in [
+            ("array", "<T>(x:T)=>T[]", "(y:@)=>@[]"),
+            ("constant", "<T>(x:T)=>string[]", "(y:@)=>string[]"),
+            ("void", "<T>(x:T)=>void", "(y:@)=>@"),
+            ("partial", "<T,U>(x:T,y:U)=>string", "<U>(v:@,y:U)=>string"),
+            ("callback", "<T,U>(x:(arg:T)=>U)=>T", "<V>(v:(arg:@)=>V)=>@"),
+            ("record", "<T>(x:{a:T;b:T})=>T[]", "(y:{a:@;b:@})=>@[]"),
+            ("bound", "<T extends Base>(x:{a:T;b:T})=>T[]", "(y:{a:@;b:@})=>@[]"),
+            ("fields", "<T,U>(x:{foo:T},y:{foo:T;bar:T})=>Base", "<U>(x:{foo:@},y:{foo:U;bar:U})=>Base"),
+            ("one_binder", "<T>(x:{foo:T},y:{foo:T;bar:T})=>Base", "<U>(x:{foo:@},y:{foo:U;bar:U})=>Base"),
+            ("rename", "<T>(x:T)=>T[]", "<U>(x:U)=>U[]"),
+            ("shadow", "<T>(x:{k:T})=>void", "<T>(x:{k:T})=>void"),
+        ]
+    },
+    **{
+        f"inherited_signature_scope_bound_{kind}_{outer}_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015"}, "files": ["main.ts"]}),
+                "main.ts": "class Base{z=0}interface Parent{f:" + prefix + parent + "}"
+                           "interface Child<" + outer + " extends " + bound + "> extends Parent{f:"
+                           + prefix + child.replace("@", outer) + "}",
+            },
+        )
+        for kind, prefix in [("call", ""), ("construct", "new ")]
+        for outer in ["T", "R"]
+        for case, bound, parent, child in [
+            ("plain", "Base", "<T extends Base>(x:T)=>T", "(x:@)=>@"),
+            ("number", "number", "<T extends number>(x:T)=>T", "(x:@)=>@"),
+            ("record", "Base", "<T extends Base>(x:{foo:T})=>void", "(x:{foo:@})=>void"),
+            ("callback", "Base", "<T extends Base,U>(x:(arg:T)=>U)=>T", "<V>(v:(arg:@)=>V)=>@"),
+        ]
+    },
+    **{
         f"self_return_query_{kind}_{result}_{target}_{strict}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict},

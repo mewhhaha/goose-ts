@@ -70,7 +70,8 @@ fn append_bound_atom(checker: Checker&, source: const u8[:], index: i64, display
 }
 
 fn append_generic_record(checker: Checker&, source: const u8[:], signature: CallableAnnotation, parameter: i64,
-                         display: Diagnostics&, inferred: const i64[:] = []) -> bool {
+                         display: Diagnostics&, inferred: const i64[:] = [],
+                         scope: SignatureScope = SignatureScope {}) -> bool {
     let nodes = checker.type_members;
     let param .= nodes[parameter];
     if param.optional || param.rest || parameter + 1 >= param.end { return false; }
@@ -82,8 +83,8 @@ fn append_generic_record(checker: Checker&, source: const u8[:], signature: Call
         let field .= nodes[at];
         if field.kind != TypeSyntaxKind.ObjectProperty || field.optional || field.token.kind != TokenKind.Identifier ||
            !signature_atom(checker, Span { start: at + 1, end: field.end }) { return false; }
-        let variable = signature_binding(checker, source, signature, at + 1, SignatureScope {});
-        if nodes[variable].kind != TypeSyntaxKind.TypeParameter { return false; }
+        let variable = signature_binding(checker, source, signature, at + 1, scope);
+        if variable < 0 || nodes[variable].kind != TypeSyntaxKind.TypeParameter { return false; }
         display.text.append(if field.readonly_property { " readonly " } else { " " });
         append_token(source, field.token, display.text);
         display.text.append(": ");
@@ -99,7 +100,8 @@ fn append_generic_record(checker: Checker&, source: const u8[:], signature: Call
 recursive fn append_simple_signature(checker: Checker&, source: const u8[:], signature: CallableAnnotation,
                                      display: Diagnostics&, declaration: bool = false, allow_rest: bool = false,
                                      scope: SignatureScope = SignatureScope {}, records: bool = false,
-                                     nested: bool = false, explicit_optional: bool = false) -> i64, i64 {
+                                     nested: bool = false, explicit_optional: bool = false,
+                                     reference_result: bool = false) -> i64, i64 {
     let nodes = checker.type_members;
     var required = 0;
     var count = 0;
@@ -117,7 +119,7 @@ recursive fn append_simple_signature(checker: Checker&, source: const u8[:], sig
         if param.optional { display.text.push('?'); } else if !param.rest { required = count + 1; }
         display.text.append(": ");
         if records {
-            if !append_generic_record(checker, source, signature, index, display) { return -1, -1; }
+            if !append_generic_record(checker, source, signature, index, display, [], scope) { return -1, -1; }
             count += 1;
             index = param.end;
             continue;
@@ -172,7 +174,7 @@ recursive fn append_simple_signature(checker: Checker&, source: const u8[:], sig
         index = param.end;
     }
     display.text.append(if declaration { "): " } else { ") => " });
-    if records {
+    if records || reference_result {
         let result = TypeView { syntax: signature.returns, owner: -1 };
         if !append_assignment_reference(checker, source, result, display) { return -1, -1; }
         return required, count;
@@ -993,7 +995,7 @@ fn signature_result_difference(checker: Checker&, source: const u8[:], signature
 }
 
 fn variable_mismatch(source: const u8[:], from: Token, to: Token, nullable: bool, accepts: bool,
-                     indent: const u8[:], detail: Diagnostics&) {
+                     indent: const u8[:], detail: Diagnostics&, constraint: const u8[:] = "") {
     let name = source[to.start..to.end];
     var actual = Diagnostics {};
     append_token(source, from, actual.text);
@@ -1011,7 +1013,7 @@ fn variable_mismatch(source: const u8[:], from: Token, to: Token, nullable: bool
     detail.text.push(10);
     if !accepts {
         detail.text.append(indent);
-        append_parameter_mismatch(detail, actual.text, name, "");
+        append_parameter_mismatch(detail, actual.text, name, constraint);
     } else if nullable {
         detail.text.append(indent);
         detail.text.append("  Type '");
