@@ -203,6 +203,41 @@ fn expect_method_result(program: Program&, checker: Checker&, source: const u8[:
     }
 }
 
+// An explicit argument to f<S>(init: () => S) supplies context before the
+// initializer body is checked, even if it references a binding of the call.
+fn local_initializer_result(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&) {
+    let expressions = checker.expressions;
+    let input = ungroup(expressions, expressions[call.right].left);
+    let arrow .= expressions[input];
+    if arrow.kind != ExpressionKind.Arrow || arrow.generator || arrow.async_function || arrow.right >= 0 ||
+       arrow.type_start < arrow.type_end || arrow.generic_start < arrow.generic_end || arrow.left < 0 ||
+       expressions[ungroup(expressions, arrow.left)].kind != ExpressionKind.Object ||
+       contains(checker.initializer_contexts, input) { return; }
+    let target = result_function_target(checker, source, expressions, owner, call.left);
+    if target < 0 || checker.values[target].first_overload >= 0 { return; }
+    let declaration .= checker.declarations[target];
+    if declaration.parameter_start + 1 != declaration.parameter_end || declaration.rest_parameter ||
+       declaration.generic_count != call.type_arguments { return; }
+    let parameter .= checker.parameters[declaration.parameter_start];
+    let initializer = callable_annotation(checker, source, parameter.type_start, parameter.type_end);
+    if initializer.generic_count != 0 || initializer.parameters.start != initializer.parameters.end { return; }
+    let generics = Span { start: declaration.generic_start, end: declaration.generic_end };
+    let slot = type_parameter_index(source, checker.type_members, generics, initializer.returns);
+    let argument = explicit_call_type_argument(checker.type_members, call, slot);
+    var result = contextual_type_span(checker, source, argument.start, argument.end);
+    while result.start < result.end && checker.type_members[result.start].arguments == 1 {
+        let operand = property_utility_operand(checker, source, result);
+        if operand.start >= operand.end { break; }
+        result = operand;
+    }
+    if result.start >= result.end || checker.type_members[result.start].kind != TypeSyntaxKind.Object ||
+       checker.type_members[result.start].base_end != result.end { return; }
+    // The inferred object can have additional fields beyond the return type.
+    insert(checker.initializer_contexts, input, InitializerContext {
+        result: result, constraint: result, parameters: Span { start: -1, end: -1 }
+    });
+}
+
 // In make = factory<Data>(), make(args => row => ...), the type of row
 // can be fixed by Data before the argument tuple and result are inferred.
 fn returned_factory_input(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&,

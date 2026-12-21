@@ -27081,6 +27081,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     if report && checker.initializer_signatures.count > 0 && (call.type_arguments > 0 || callee.kind == ExpressionKind.Call) {
         register_initializer_context(checker, source, owner, call);
     }
+    if report && owner >= 0 && call.type_arguments > 0 && call.alternate == 1 && call.right >= 0 &&
+       callee.kind == ExpressionKind.Leaf && !call.construct && !call.optional && !call.spread_arguments {
+        local_initializer_result(checker, source, owner, call);
+    }
     if report && checker.effect_rules.pipe_chain.severity != EffectSeverity.Off && checker.effect_apis.count > 0 &&
        ((callee.kind == ExpressionKind.Property && expressions[callee.left].kind == ExpressionKind.Call) ||
         (call.right >= 0 && expressions[expressions[call.right].left].kind == ExpressionKind.Call)) &&

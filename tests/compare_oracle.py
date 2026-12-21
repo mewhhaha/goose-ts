@@ -10658,6 +10658,28 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"initializer_return_{case}_{wrapper}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
+                "main.ts": "declare function make<S>(init:(()=>S)):[S,(s:S)=>void];"
+                           "type Data=" + template.replace("@", "{id:number,f:(a:" + arg + ")=>void}") + ";"
+                           "export function g(){const [d,set]=make<Data>(()=>({id:" + initial + ",f:x=>" + body + "}));}",
+            },
+        )
+        for wrapper, template in [("plain", "@"), ("readonly", "Readonly<@>"), ("nested", "Readonly<Readonly<@>>")]
+        for case, arg, initial, body in [
+            ("recursive", "any", '"wrong"', "set(x)"),
+            ("correct", "any", "1", "set(x)"),
+            ("number", "number", "1", "x.toFixed()"),
+            ("number_bad", "number", "1", "x.bad"),
+            ("string", "string", "1", "x.toUpperCase()"),
+            ("two_errors", "string", "false", "x.bad"),
+            ("record", "{n:number}", "1", "x.n"),
+            ("record_bad", "{n:number}", "1", "x.bad"),
+            ("extra", "boolean", "1", "x,extra:1"),
+        ]
+    },
+    **{
         f"parenthesized_write_{case}_{depth}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015"}, "files": ["main.ts"]}),
