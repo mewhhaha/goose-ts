@@ -2244,6 +2244,82 @@ fn check_partial_rest_callback(checker: Checker&, source: const u8[:], path: con
     return true;
 }
 
+// For (x: A, f: (p: A) => B, y: B), a context-sensitive callback is
+// checked after the direct arguments have supplied their candidates.
+// An explicit callback parameter can instead fix A contravariantly.
+fn check_direct_callback_candidates(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                    call: const Expression&, start: i64, generic: Span) {
+    let nodes = checker.type_members;
+    if generic.start + 2 != generic.end || nodes[generic.start].end != generic.start + 1 { return; }
+    let left .= checker.parameters[start];
+    let middle .= checker.parameters[start+1];
+    if left.optional || middle.optional || left.default_value >= 0 || middle.default_value >= 0 ||
+       type_parameter_index(source, nodes, generic, Span { start: left.type_start, end: left.type_end }) != 0 ||
+       middle.type_start >= middle.type_end || nodes[middle.type_start].kind != TypeSyntaxKind.Function { return; }
+    let signature = callable_annotation(checker, source, middle.type_start, middle.type_end);
+    let p = signature.parameters.start;
+    if p >= signature.parameters.end || nodes[p].optional || nodes[p].rest || nodes[p].end != signature.parameters.end ||
+       type_parameter_index(source, nodes, generic, Span { start: p+1, end: signature.parameters.end }) != 0 ||
+       type_parameter_index(source, nodes, generic, signature.returns) != 1 { return; }
+    if call.alternate == 3 {
+        let last .= checker.parameters[start+2];
+        if last.optional || last.default_value >= 0 ||
+           type_parameter_index(source, nodes, generic, Span { start: last.type_start, end: last.type_end }) != 1 { return; }
+    }
+    let expressions = checker.expressions;
+    let first = pipeline_argument(expressions, call, 0);
+    let arrow .= expressions[pipeline_argument(expressions, call, 1)];
+    if expressions[first].kind != ExpressionKind.Leaf || arrow.kind != ExpressionKind.Arrow ||
+       arrow.async_function || arrow.generator || arrow.right < 0 || arrow.type_start != arrow.type_end ||
+       arrow.generic_start != arrow.generic_end { return; }
+    let input = literal_type(source, expressions[first].token);
+    if input != TYPE_NUMBER && input != TYPE_STRING && input != TYPE_BOOLEAN { return; }
+    let parameter .= expressions[arrow.right];
+    if parameter.right >= 0 || parameter.binding >= 0 || parameter.rest || parameter.optional ||
+       parameter.default_value >= 0 { return; }
+    if parameter.left < parameter.alternate {
+        if checker.strict_function_types && assignment_type_parameter(checker, source, parameter.left, parameter.alternate) >= 0 {
+            check_parameter_assignment(checker, source, path, owner, parameter.left, parameter.alternate,
+                                       first, input, expressions[call.right].token.start, false, true);
+        }
+        return;
+    }
+    if call.alternate != 3 { return; }
+    let result = sole_return_expression(checker, arrow);
+    if result < 0 { return; }
+    let returned .= expressions[ungroup(expressions, result)];
+    let candidate .= expressions[pipeline_argument(expressions, call, 2)];
+    if returned.kind != ExpressionKind.Leaf || candidate.kind != ExpressionKind.Leaf { return; }
+    let output = literal_type(source, returned.token);
+    let target = literal_type(source, candidate.token);
+    if output == target || (output != TYPE_NUMBER && output != TYPE_STRING && output != TYPE_BOOLEAN) ||
+       (target != TYPE_NUMBER && target != TYPE_STRING && target != TYPE_BOOLEAN) { return; }
+    var literal = Diagnostics {};
+    append_numeric_or_literal(source, candidate.token, false, literal);
+    if literal.text.len == 0 { return; }
+    if arrow.body < 0 {
+        report_assignment_difference(checker, source, path, expression_start(expressions, result), primitive_name(output), literal.text, false);
+        return;
+    }
+    var supplied = Diagnostics {};
+    var expected = Diagnostics {};
+    supplied.text.push('(');
+    append_token(source, parameter.token, supplied.text);
+    supplied.text.append(": ");
+    append_type(supplied, input);
+    supplied.text.append(") => ");
+    append_type(supplied, output);
+    expected.text.push('(');
+    append_token(source, nodes[p].token, expected.text);
+    expected.text.append(": ");
+    append_type(expected, input);
+    expected.text.append(") => ");
+    expected.text.append(literal.text);
+    let offset = expressions[expressions[call.right].right].token.start;
+    report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, true);
+    append_assignment_detail(checker.diagnostics, primitive_name(output), literal.text);
+}
+
 // An unannotated binding pattern does not supply an inference candidate
 // for a naked type parameter in the callback's input position.
 fn check_binding_callback_input(checker: Checker&, source: const u8[:], path: const u8[:], generic: Span,

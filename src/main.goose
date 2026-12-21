@@ -29775,6 +29775,27 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         check_never_rest(checker, source, path, owner, call, parameter_count - 1, checker.mapped_display);
         checker.mapped_display.text.resize(start);
     }
+    if report && owner >= 0 && !local_overload && !rest_parameter &&
+       !call.construct && !call.optional && !call.spread_arguments && call.type_arguments == 0 &&
+       (call.alternate == 2 || call.alternate == 3) && checker.diagnostics.text.len == before_arguments &&
+       expressions[pipeline_argument(expressions, call, 1)].kind == ExpressionKind.Arrow {
+        var target = if local_signature { signature_owner } else { -1 };
+        if target < 0 && callee.kind == ExpressionKind.Property && checker.has_class_binding {
+            // Ordinary method lookup requires an instantiated signature.
+            // Here the two candidates belong to the method itself, so the
+            // direct, non-overloaded declaration has all the types we need.
+            var receiver = DeclaredType {};
+            target = local_method_target(checker, source, expressions, owner, callee, receiver, true);
+        }
+        if target >= 0 && declarations[target].generic_count == 2 {
+            let function .= declarations[target];
+            let start = runtime_parameters(source, checker.parameters, function);
+            if !function.rest_parameter && function.parameter_end - start == call.alternate {
+                check_direct_callback_candidates(checker, source, path, owner, call, start,
+                    Span { start: function.generic_start, end: function.generic_end });
+            }
+        }
+    }
     if report && owner >= 0 && !call.construct && !call.optional && !call.spread_arguments &&
        call.type_arguments == 0 && call.alternate == 3 && callee.kind == ExpressionKind.Leaf &&
        !local_overload && checker.diagnostics.text.len == before_arguments {

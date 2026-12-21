@@ -10658,6 +10658,28 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"direct_callback_candidate_{form}_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
+                "main.ts": declaration.replace("@", "<A,B>(x:A,cb:(p:A)=>B" + (",y:B" if last else "") + "):B") +
+                           "function outer<Q>(){const a=" + call + "(" + value + "," + callback + last + ");}",
+            },
+        )
+        for form, declaration, call in [
+            ("function", "declare function g@;", "g"),
+            ("method", "declare class C<X>{g@;}declare var c:C<number>;", "c.g"),
+            ("implemented", "class C<A,B>{g@{return cb(x);}}declare const c:C<number,string>;", "c.g"),
+        ]
+        for case, value, callback, last in [
+            ("open", "1", "(t:Q)=>''", ""), ("open_last", "1", "(t:Q)=>''", ",1"),
+            ("open_string", "'x'", "(t:Q)=>3", ",'y'"), ("open_bool", "true", "(t:Q)=>''", ""),
+            ("block", "1", "function(t){return '';}", ",1"), ("arrow", "1", "t=>''", ",1"),
+            ("block_arrow", "'x'", "t=>{return 3;}", ",'foo'"), ("bool", "true", "t=>3", ",false"),
+            ("same", "1", "function(t){return 2;}", ",1"), ("no_last", "1", "t=>''", ""),
+            ("open_identity", "1", "(t:Q)=>t", ",1"), ("identity", "1", "t=>t", ",1"),
+        ]
+    },
+    **{
         f"mapped_array_input_{case}_{mode}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict,
