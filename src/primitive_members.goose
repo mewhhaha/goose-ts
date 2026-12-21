@@ -1442,6 +1442,67 @@ fn check_unassigned_array_union(checker: Checker&, source: const u8[:], path: co
     }
 }
 
+// Module bindings can lack a flow slot even inside a predicate or the
+// right side of &&. Only use the declared union for a direct, unconditional
+// top-level access when no more precise flow type is available.
+fn ambient_union_receiver(checker: Checker&, source: const u8[:], owner: i64, root: i64) -> bool {
+    if owner < 0 || checker.arrow_scopes.len > 0 { return false; }
+    let declaration .= checker.declarations[owner];
+    let expressions = checker.expressions;
+    var access = declaration.initializer;
+    if declaration.executable_statement {
+        let statement .= checker.statements[declaration.body];
+        if statement.kind == StatementKind.Assignment { access = statement.child; }
+        else if statement.kind == StatementKind.Expression { access = statement.expression; }
+        else { return false; }
+    }
+    if access < 0 { return false; }
+    let member .= expressions[ungroup(expressions, access)];
+    if (member.kind != ExpressionKind.Property && member.kind != ExpressionKind.Element) ||
+       ungroup(expressions, member.left) != root { return false; }
+    let target = module_value_reference(checker, source, expressions, owner, root);
+    if target < 0 { return false; }
+    let binding .= checker.declarations[target];
+    return binding.ambient && binding.initializer < 0 &&
+           unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, root);
+}
+
+fn check_ambient_union_property(checker: Checker&, source: const u8[:], path: const u8[:], annotation: Span,
+                               token: Token, access: i64 = -1) -> bool {
+    let key = object_member_name(source, token);
+    var origins: i64[>..<] = [];
+    var missing = -1;
+    var present = false;
+    for at in annotation.start..annotation.end {
+        let name = checker.type_members[at].token;
+        let binding = type_view_target(checker, source, annotation_scope(checker, name), object_member_name(source, name));
+        if binding < 0 || !checker.declarations[binding].interface_type || checker.declarations[binding].generic_count != 0 {
+            return false;
+        }
+        let origin = checker.declaration_base + binding;
+        if !insert_union_class(checker, source, origins, origin) { return false; }
+        let presence, _, _ = named_union_property(checker, source, Span { start: at, end: at+1 }, key);
+        if presence == PropertyPresence.Unknown { return false; }
+        if presence == PropertyPresence.Present { present = true; }
+        else if missing < 0 || compare(object_member_name(source, name),
+                                      object_member_name(source, checker.all_declarations[missing].name)) < 0 {
+            missing = origin;
+        }
+    }
+    if !present || missing < 0 { return false; }
+    var display = Diagnostics {};
+    append_union_classes(checker, source, origins, display);
+    if access >= 0 {
+        seek_diagnostic(checker, source, expression_start(checker.expressions, access));
+        report_missing_object_index(checker.diagnostics, path, checker.position, display.text, key, key, true, "");
+        checker.failed = true;
+        return true;
+    }
+    report_missing_union_member(checker, source, path, token, display.text,
+                                object_member_name(source, checker.all_declarations[missing].name));
+    return true;
+}
+
 // For a union, identify the first constituent without the member. Leave
 // unresolved or augmented declarations to their own member lookup.
 fn check_structural_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -1530,7 +1591,11 @@ fn check_structural_member(checker: Checker&, source: const u8[:], path: const u
                 if !named {
                     let root = ungroup(checker.expressions, receiver);
                     let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, root);
-                    if slot < 0 || is_module_flow_slot(checker, slot) || !direct_object_union(checker, source, annotation) { return false; }
+                    if !direct_object_union(checker, source, annotation) { return false; }
+                    if slot < 0 || is_module_flow_slot(checker, slot) {
+                        return alias.len == 0 && filter_index < 0 && ambient_union_receiver(checker, source, owner, root) &&
+                               check_ambient_union_property(checker, source, path, annotation, token);
+                    }
                     named = true;
                 }
                 let presence, replacement, indexed = named_union_property(checker, source, span, name);

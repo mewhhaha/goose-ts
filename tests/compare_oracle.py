@@ -10658,6 +10658,35 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"readonly_union_write_narrowed_{kind}_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015"}, "files": ["main.ts"]}),
+                "main.ts": "interface A{value:number;tag:'a'}interface B{other:number;tag:'b'}" +
+                           "declare function isA(v:any):v is A;declare const C:{new():A};declare let x:A|B;" +
+                           expression.replace("GUARD", guard),
+            },
+        )
+        for kind, guard in [("predicate", "isA(x)"), ("instance", "x instanceof C"), ("tag", "x.tag==='a'"), ("in", "'value' in x")]
+        for case, expression in [("assign", "if(GUARD){x.value=2;}"), ("index", 'if(GUARD){x["value"]=2;}'),
+                                 ("short", "GUARD && x.value;"), ("conditional", "const y=GUARD?x.value:0;")]
+    },
+    **{
+        f"readonly_union_write_{kind}_{operation}_{order}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015"}, "files": ["main.ts"]}),
+                "main.ts": "interface A{" + a + "}interface B{" + b + "}declare let x:" + union + ";" + expression + ";",
+            },
+        )
+        for kind, a, b in [
+            ("first", "readonly value:number", "value:number"), ("last", "value:number", "readonly value:number"),
+            ("both", "readonly value:number", "readonly value:string"), ("missing", "readonly value:number", "other:number"),
+            ("mutable", "value:number", "value:number"),
+        ]
+        for operation, expression in [("assign", "x.value=2"), ("update", "x.value++"), ("read", "const y=x.value"),
+                                      ("index", 'x["value"]=2')]
+        for order, union in [("ab", "A|B"), ("ba", "B|A")]
+    },
+    **{
         f"nested_callback_candidates_{mode}_{case}_{value}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),

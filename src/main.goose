@@ -6399,6 +6399,14 @@ fn check_named_literal_index(checker: Checker&, source: const u8[:], path: const
     let base = ungroup(expressions, element.left);
     if !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, base) { return; }
     let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, base);
+    if first + 1 < last && input.token.kind == TokenKind.String && types == TYPE_STRING &&
+       ambient_union_receiver(checker, source, owner, base) {
+        let annotation = Span { start: first, end: last };
+        if direct_object_union(checker, source, annotation) && !object_prototype_property(object_member_name(source, input.token)) {
+            check_ambient_union_property(checker, source, path, annotation, input.token, access);
+        }
+        return;
+    }
     if first + 1 != last { return; }
     let named, remote = named_closed_index_type(checker, source, Span { start: first, end: last }, true);
     if remote || named.start == named.end { return; }
@@ -45492,6 +45500,34 @@ fn intersection_write_modifiers(checker: Checker&, source: const u8[:], receiver
     return writable, all_readonly && !writable;
 }
 
+// A union write must be valid on every possible receiver. Missing properties
+// belong to member lookup, even when another constituent is readonly.
+fn readonly_union_property(checker: Checker&, source: const u8[:], owner: i64, input: i64,
+                           receiver: Span, name: const u8[:]) -> bool {
+    let nodes = checker.type_members;
+    if receiver.start >= receiver.end || nodes[receiver.start].end >= receiver.end { return false; }
+    let root = ungroup(checker.expressions, input);
+    if checker.expressions[root].kind != ExpressionKind.Leaf { return false; }
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, root);
+    if slot < 0 || is_module_flow_slot(checker, slot) {
+        if !ambient_union_receiver(checker, source, owner, root) { return false; }
+    } else if !unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, root) {
+        return false;
+    }
+    var readonly = false;
+    var at = receiver.start;
+    while at < receiver.end {
+        let part .= nodes[at];
+        if part.end <= at || part.end > receiver.end || part.intersection || part.keyof ||
+           (part.kind != TypeSyntaxKind.Name && part.kind != TypeSyntaxKind.Object) { return false; }
+        let first, last = property_annotation_named(checker, source, checker.declarations, name, at, part.end);
+        if first >= last { return false; }
+        if nodes[first - 1].readonly_property { readonly = true; }
+        at = part.end;
+    }
+    return readonly;
+}
+
 fn inferred_getter_only(checker: Checker&, source: const u8[:], owner: i64, receiver: i64, key: const u8[:]) -> bool {
     let expressions = checker.expressions;
     let root = ungroup(expressions, receiver);
@@ -45586,6 +45622,9 @@ fn assignment_target(checker: Checker&, source: const u8[:], declarations: const
                 return TYPE_UNKNOWN, 2540;
             }
             let receiver = contextual_type_span(checker, source, start, end);
+            if readonly_union_property(checker, source, owner, expression.left, receiver, property_name) {
+                return TYPE_UNKNOWN, 2540;
+            }
             let operand = partial_operand(checker, source, receiver);
             let partial = operand.start < operand.end;
             let first, last = property_annotation(checker, source, declarations, key,
