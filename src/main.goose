@@ -30055,6 +30055,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
        !local_overload && checker.diagnostics.text.len == before_arguments {
         check_recursive_call_bound(checker, source, path, owner, call, callee_index);
     }
+    if report && owner >= 0 && checker.has_class_binding && !signature_known && !handled_callee &&
+       !call.construct && !call.optional && !call.spread_arguments && call.type_arguments == 0 && call.alternate == 1 &&
+       (callee.kind == ExpressionKind.Leaf || callee.kind == ExpressionKind.Call) &&
+       checker.diagnostics.text.len == before_arguments {
+        check_returned_argument(checker, source, path, owner, call, callee_index);
+    }
     if report && owner >= MERGE_DEPTH_LIMIT - 1 && checker.aliases.count > 0 && !call.construct && !call.optional &&
        !call.spread_arguments && call.type_arguments == 0 && call.alternate == 1 &&
        callee.kind == ExpressionKind.Property && !callee.optional && expressions[callee.left].kind == ExpressionKind.Leaf {

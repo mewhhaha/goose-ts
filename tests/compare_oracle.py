@@ -10658,6 +10658,31 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"returned_argument_{kind}_{variant}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True},
+                                              "files": ["main.ts"]}),
+                "main.ts": (
+                    "class C<T extends {length:number}>{constructor(x:T){} wrap<U extends T>(x:U){"
+                    "function inner<" + bound + ">(value:V){return value;}return inner;}}"
+                    "var c=new C({length:2});" + initializer + "(" + value + ");"
+                ),
+            },
+        )
+        for kind, bound, initializer in [
+            ("variable", "V extends U", "var use=c.wrap('');use"),
+            ("constant", "V extends U", "const use=c.wrap('hello');use"),
+            ("immediate", "V extends U", "c.wrap('')"),
+            ("unconstrained", "V", "var use=c.wrap('');use"),
+            ("independent", "V extends number", "const use=c.wrap('');use"),
+            ("explicit", "V extends U", "const use=c.wrap<any>('');use"),
+        ]
+        for variant, value in [
+            ("string", "'ok'"), ("number", "1"), ("boolean", "false"),
+            ("object", "{length:3}"), ("callback", "{length:3,charAt:(n:number)=>{''}}"),
+        ]
+    },
+    **{
         f"object_this_{kind}_{variant}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True},

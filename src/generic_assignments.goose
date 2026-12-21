@@ -11641,6 +11641,103 @@ fn inferred_primitive_result(checker: Checker&, source: const u8[:], owner: i64,
     return types;
 }
 
+// Resolve a returned local function <V extends U>(value: V) in the
+// instantiation of the enclosing method <U>(seed: U).
+fn returned_argument_bound(checker: Checker&, source: const u8[:], owner: i64, callee: i64) -> u8 {
+    let expressions = checker.expressions;
+    var index = callee;
+    if expressions[index].kind == ExpressionKind.Leaf {
+        let annotation = literal_reference_annotation(checker, source, owner, index);
+        if annotation.start < annotation.end { return TYPE_UNKNOWN; }
+        index = prior_variable_initializer(checker, source, expressions, owner, index, expressions[index].token.start, false);
+        if index < 0 { return TYPE_UNKNOWN; }
+    }
+    let call .= expressions[index];
+    if call.kind != ExpressionKind.Call || call.construct || call.optional || call.spread_arguments ||
+       call.type_arguments > 0 || call.alternate != 1 { return TYPE_UNKNOWN; }
+    let access .= expressions[ungroup(expressions, call.left)];
+    if access.kind != ExpressionKind.Property || access.optional { return TYPE_UNKNOWN; }
+    var receiver = DeclaredType {};
+    let target = local_method_target(checker, source, expressions, owner, access, receiver, true);
+    if target < 0 { return TYPE_UNKNOWN; }
+    let method .= checker.declarations[target];
+    if method.body < 0 || method.async_function || method.generator || method.generic_count != 1 ||
+       method.type_start < method.type_end || method.rest_parameter { return TYPE_UNKNOWN; }
+    let start = runtime_parameters(source, checker.parameters, method);
+    if start >= method.parameter_end || method.minimum_arguments > 1 { return TYPE_UNKNOWN; }
+    let nodes = checker.type_members;
+    let outer = Span { start: method.generic_start, end: method.generic_end };
+    if nodes[outer.start].const_parameter { return TYPE_UNKNOWN; }
+    let first = checker.statements[method.body].child;
+    if first < 0 { return TYPE_UNKNOWN; }
+    let local .= checker.statements[first];
+    if local.kind != StatementKind.Function || local.next < 0 { return TYPE_UNKNOWN; }
+    let returned .= checker.statements[local.next];
+    if returned.kind != StatementKind.Return || returned.next >= 0 || returned.expression < 0 { return TYPE_UNKNOWN; }
+    let value .= expressions[ungroup(expressions, returned.expression)];
+    let function .= expressions[local.expression];
+    if value.kind != ExpressionKind.Leaf || function.binding >= 0 || function.alternate < 0 ||
+       !spells(source, value.token, object_member_name(source, expressions[function.alternate].token)) ||
+       function.right < 0 || function.generic_start >= function.generic_end ||
+       nodes[function.generic_start].end != function.generic_end { return TYPE_UNKNOWN; }
+    let param .= expressions[function.right];
+    let inner = Span { start: function.generic_start, end: function.generic_end };
+    if param.rest || param.right >= 0 || param.binding >= 0 || param.optional || param.default_value >= 0 ||
+       type_parameter_index(source, nodes, inner, Span { start: param.left, end: param.alternate }) != 0 { return TYPE_UNKNOWN; }
+    let constraint = parameter_constraint(checker, inner.start);
+    if !signature_atom(checker, constraint) { return TYPE_UNKNOWN; }
+    if type_parameter_index(source, nodes, outer, constraint) != 0 {
+        return primitive_type(source, nodes[constraint.start].token);
+    }
+    if type_parameter_index(source, nodes, inner, constraint) >= 0 { return TYPE_UNKNOWN; }
+    let seed .= checker.parameters[start];
+    let input = Span { start: seed.type_start, end: seed.type_end };
+    if type_parameter_index(source, nodes, outer, input) != 0 { return TYPE_UNKNOWN; }
+    let arg = pipeline_argument(expressions, call, 0);
+    let literal .= expressions[arg];
+    if literal.kind == ExpressionKind.Leaf {
+        let kind = literal_type(source, literal.token);
+        if kind != TYPE_UNKNOWN { return kind; }
+    }
+    let begin, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, arg);
+    return instance_primitive_argument(checker, source, Span { start: begin, end: end });
+}
+
+fn check_returned_argument(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           call: const Expression&, callee: i64) {
+    let nodes = checker.expressions;
+    let input = pipeline_argument(nodes, call, 0);
+    let value .= nodes[input];
+    if value.kind != ExpressionKind.Object && value.kind != ExpressionKind.Leaf { return; }
+    let expected = returned_argument_bound(checker, source, owner, callee);
+    if expected != TYPE_STRING && expected != TYPE_NUMBER && expected != TYPE_BOOLEAN { return; }
+    var from = Diagnostics {};
+    if value.kind == ExpressionKind.Leaf {
+        let actual = literal_type(source, value.token);
+        if actual == TYPE_UNKNOWN || assignable(actual, expected, checker.strict_null_checks) { return; }
+        append_type(from, actual);
+    } else {
+        var item = value.left;
+        var callback = -1;
+        var signature = Diagnostics {};
+        while item >= 0 {
+            let field .= nodes[item];
+            if field.left < 0 || field.alternate >= 0 || field.token.kind != TokenKind.Identifier { return; }
+            let at = ungroup(nodes, field.left);
+            if nodes[at].kind == ExpressionKind.Arrow {
+                if callback >= 0 { return; }
+                callback = field.left;
+                let attribute = JsxAttributeType { part: -1, types: TYPE_UNKNOWN, result: checker.arrow_return_types[at].types };
+                if !append_jsx_inferred_arrow(checker, source, checker.declarations, nodes, at, attribute, signature) { return; }
+            }
+            item = field.right;
+        }
+        let record = AssignmentRecord { literal: value.left, empty_literal: value.left < 0 };
+        if !append_assignment_record(checker, source, record, from, Span { start: 0, end: 0 }, callback, signature.text) { return; }
+    }
+    report_assignment_difference(checker, source, path, nodes[call.right].token.start, from.text, primitive_name(expected), true);
+}
+
 // In a self constraint such as T extends Comparable<T>, the diagnostic
 // displays the constraint instantiated with the inferred candidates.
 fn check_recursive_call_bound(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
