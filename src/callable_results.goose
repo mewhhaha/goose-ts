@@ -2147,6 +2147,103 @@ recursive fn append_callback_binding(checker: Checker&, source: const u8[:], pat
     return true;
 }
 
+fn callback_rest_fields(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                        base: Span, element: Span, detail: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    let a, _ = named_annotation_origin(checker, source, base.start, nodes[base.start]);
+    let b, _ = named_annotation_origin(checker, source, element.start, nodes[element.start]);
+    if a == b { return false; }
+    if comparison_class(checker, source, a, base) >= 0 && comparison_class(checker, source, b, element) >= 0 {
+        let fields = compare_class_fields(checker, source, a, b);
+        if fields.count == 0 || fields.restriction.supplied >= 0 || fields.incompatible >= 0 { return false; }
+        let shown = if fields.count > 5 { 4 } else { fields.count };
+        detail.text.append("  ");
+        report_missing_required_properties(detail, path, checker.position, class_display_name(checker, a),
+            class_display_name(checker, b), source, fields.missing[..shown], fields.count - shown, true);
+        return true;
+    }
+    let supplied = simple_interface_record(checker, source, owner, base);
+    let required = simple_interface_record(checker, source, owner, element);
+    if supplied.interface_index < 0 || required.interface_index < 0 ||
+       merged_assignment_record(checker, source, supplied) || merged_assignment_record(checker, source, required) {
+        return false;
+    }
+    let wanted = interface_assignment_fields(checker, source, supplied, required);
+    return check_missing_record_fields(checker, source, path, supplied, wanted, -1, Span { start: 0, end: 0 },
+                                       true, false, true, false, RecordContainer {}, -1, detail);
+}
+
+// When a fixed parameter still needs contextual typing, a trailing rest
+// annotation does not infer a narrower element type for the entire callback.
+// Check it against the first remaining parameter, including a repeated rest.
+fn check_partial_rest_callback(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                               generic: Span, context: Span, value: i64, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let index = ungroup(checker.expressions, value);
+    let arrow .= checker.expressions[index];
+    if !checker.strict_function_types || arrow.kind != ExpressionKind.Arrow || arrow.generator || arrow.async_function ||
+       arrow.body < 0 || arrow.right < 0 || arrow.type_start != arrow.type_end || arrow.generic_start != arrow.generic_end ||
+       index >= checker.arrow_return_types.len || checker.arrow_return_types[index].types != TYPE_VOID ||
+       generic.start + 2 != generic.end || nodes[generic.start].end != generic.end ||
+       context.start >= context.end || nodes[context.start].kind != TypeSyntaxKind.Function ||
+       nodes[context.start].end != context.end || spells(source, nodes[context.start].token, "new") { return false; }
+    let bound = parameter_constraint(checker, generic.start);
+    if !signature_atom(checker, bound) { return false; }
+    let signature = callable_annotation(checker, source, context.start, context.end);
+    if !signature_atom(checker, signature.returns) || !spells(source, nodes[signature.returns.start].token, "void") {
+        return false;
+    }
+    var formal = signature.parameters.start;
+    while formal < signature.parameters.end {
+        let param .= nodes[formal];
+        let end = if param.rest { param.end - 1 } else { param.end };
+        if param.optional || type_parameter_index(source, nodes, generic, Span { start: formal + 1, end: end }) != 0 ||
+           (param.rest && (param.end != signature.parameters.end || nodes[end].kind != TypeSyntaxKind.ArraySuffix)) {
+            return false;
+        }
+        formal = param.end;
+    }
+    formal = signature.parameters.start;
+    var supplied = Diagnostics {};
+    supplied.text.push('(');
+    var untyped = false;
+    var next = arrow.right;
+    while next >= 0 && formal < signature.parameters.end {
+        let item .= checker.expressions[next];
+        if item.optional || item.binding >= 0 || item.default_value >= 0 || spells(source, item.token, "this") { return false; }
+        if item.rest { break; }
+        if item.left == item.alternate { untyped = true; }
+        else if item.left + 1 != item.alternate ||
+                !spells(source, nodes[item.left].token, object_member_name(source, nodes[bound.start].token)) { return false; }
+        append_token(source, item.token, supplied.text);
+        supplied.text.append(": ");
+        append_token(source, nodes[bound.start].token, supplied.text);
+        supplied.text.append(", ");
+        next = item.right;
+        if !nodes[formal].rest { formal = nodes[formal].end; }
+    }
+    if !untyped || next < 0 || formal >= signature.parameters.end { return false; }
+    let rest .= checker.expressions[next];
+    let element = Span { start: rest.left, end: rest.left + 1 };
+    if !rest.rest || rest.right >= 0 || rest.left + 2 != rest.alternate ||
+       nodes[element.end].kind != TypeSyntaxKind.ArraySuffix || !signature_atom(checker, element) { return false; }
+    var detail = Diagnostics {};
+    if !callback_rest_fields(checker, source, path, owner, bound, element, detail) { return false; }
+    supplied.text.append("...");
+    append_token(source, rest.token, supplied.text);
+    supplied.text.append(": ");
+    append_token(source, nodes[element.start].token, supplied.text);
+    supplied.text.append("[]) => void");
+    var wanted = Diagnostics {};
+    let _, count = append_simple_signature(checker, source, signature, wanted, false, true,
+                                           SignatureScope { uninferred: generic });
+    if count < 0 { return false; }
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, true);
+    append_parameter_conflict(source, rest.token, nodes[formal].token, checker.diagnostics);
+    checker.diagnostics.text.append(detail.text);
+    return true;
+}
+
 // An unannotated binding pattern does not supply an inference candidate
 // for a naked type parameter in the callback's input position.
 fn check_binding_callback_input(checker: Checker&, source: const u8[:], path: const u8[:], generic: Span,

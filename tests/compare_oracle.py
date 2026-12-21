@@ -10658,6 +10658,30 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"partial_rest_callback_{shape}_{case}_{strict}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strictFunctionTypes": strict}, "files": ["main.ts"]}),
+                "main.ts": decl + "declare function use<T extends Base>(fn:(" + params
+                           + ")=>void):T;use((" + actual + ")=>{});",
+            },
+        )
+        for shape, decl in [
+            ("class", "class Base{base=0}class Sub extends Base{extra=0}"),
+            ("interface", "interface Base{base:number}interface Sub extends Base{extra:number}"),
+            ("multiple", "class Base{base=0}class Sub extends Base{extra=0;other=0}"),
+        ]
+        for case, params, actual in [
+            ("fixed", "a:T,b:T", "x,...ys:Sub[]"),
+            ("mixed", "a:T,b:T,...tail:T[]", "x,...ys:Sub[]"),
+            ("tail", "a:T,...tail:T[]", "x,...ys:Sub[]"),
+            ("repeated", "a:T,...tail:T[]", "x,y,...ys:Sub[]"),
+            ("matching", "a:T,b:T,...tail:T[]", "x,...ys:Base[]"),
+            ("inferred", "a:T,b:T,...tail:T[]", "x:Sub,...ys:Sub[]"),
+            ("only_rest", "a:T,b:T,...tail:T[]", "...ys:Sub[]"),
+        ]
+        for strict in [True, False]
+    },
+    **{
         f"callback_qualified_parameter_{case}_{body}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "module": "commonjs"}, "files": ["main.ts"]}),
