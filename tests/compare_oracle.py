@@ -10658,6 +10658,44 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"class_assertion_{kind}_{variant}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True},
+                                              "files": ["main.ts"]}),
+                "main.ts": "class A<T>{take(x:T){}} class B<U> extends A<U>{" + extra + "}" + usage,
+            },
+        )
+        for kind, extra in [
+            ("method", "other():U{throw 0;}"), ("static", "static run(){}"),
+            ("optional", "other?():void;"), ("multiple", "first(){} second(){}"),
+        ]
+        for variant, usage in [
+            ("up", "const r:A<number>=<B<string>>new B();"),
+            ("valid", "const r:A<number>=new B() as B<number>;"),
+            ("down", "const r:B<number>=<A<number>>new B();"),
+            ("different", "const r:B<number>=new B() as A<string>;"),
+            ("inherited", "const r:B<number>=new B() as B<string>;"),
+            ("declared", "declare const a:B<string>;const r:A<number>=a;"),
+        ]
+    },
+    **{
+        f"class_assertion_array_{kind}_{variant}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict},
+                                              "files": ["main.ts"]}),
+                "main.ts": "class A<T>{" + members + "} const r=" + value + ";",
+            },
+        )
+        for kind, members in [
+            ("required", "take(x:T){}"), ("fields", "first!:T;second!:T;"),
+            ("optional", "take?():void;"), ("shared", "length!:number;"),
+        ]
+        for variant, value, strict in [
+            ("empty", "<A<number>>[]", True), ("loose", "[] as A<number>", False),
+            ("nonempty", "[1] as A<number>", True), ("grouped", "<A<string>>([])", True),
+        ]
+    },
+    **{
         f"generic_fallback_{kind}_{variant}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True},

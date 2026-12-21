@@ -4258,8 +4258,61 @@ fn check_single_record_array_assertion(checker: Checker&, source: const u8[:], p
     }
 }
 
+// Collect the required members introduced by the target class. The source
+// is either its immediate base, or an array with its standard members.
+fn missing_own_members(checker: Checker&, source: const u8[:], target: i64, base: i64, missing: Span[5]&) -> i64 {
+    let class .= checker.all_declarations[target];
+    if contains(checker.augmentation_heads, target) || class.class_index_start >= 0 { return -1; }
+    var count = 0;
+    for &member in checker.all_declarations[target + 1..target + 1 + class.class_member_count] {
+        if member.static_member || member.static_block { continue; }
+        if member.computed_key >= 0 || member.accessor != 0 || member.name.kind != TokenKind.Identifier ||
+           is_constructor(source, member) { return -1; }
+        let name = object_member_name(source, member.name);
+        if object_prototype_property(name) || scan_spells(source, member.name.end, "?") { continue; }
+        if base < 0 {
+            if contains_sorted_name(ARRAY_MEMBERS, name) { continue; }
+        } else {
+            var present = false;
+            for &field in checker.all_declarations[base + 1..base + 1 + checker.all_declarations[base].class_member_count] {
+                if field.static_member || field.static_block { continue; }
+                if field.computed_key >= 0 || is_constructor(source, field) { return -1; }
+                if object_member_name(source, field.name) == name { present = true; break; }
+            }
+            if present { continue; }
+        }
+        if member.function_declaration && single_instance_method(checker, source, target, name) < 0 { return -1; }
+        if count < missing.len { missing[count] = Span { start: member.name.start, end: member.name.end }; }
+        count += 1;
+    }
+    return count;
+}
+
+fn check_array_instance_assertion(checker: Checker&, source: const u8[:], path: const u8[:],
+                                  literal: const Expression&, annotation: Span, offset: i64) {
+    if annotation.start + 2 != annotation.end || augmented_array(checker) { return; }
+    let target, args = class_annotation_origin(checker, source, annotation.start, annotation.end);
+    if target < checker.declaration_base || target >= checker.declaration_base + checker.declarations.len ||
+       checker.all_declarations[target].initializer >= 0 || args.start + 1 != args.end { return; }
+    var to = Diagnostics {};
+    if !assignment_class_label(checker, source, target, args, to) { return; }
+    var missing: Span[5] = default<Span[5]>();
+    let count = missing_own_members(checker, source, target, -1, missing);
+    if count <= 0 { return; }
+    var from = Diagnostics {};
+    if literal.left < 0 && !checker.strict_null_checks { from.text.append("undefined[]"); }
+    else if !append_nested_array(checker, source, literal.left, false, from) { return; }
+    let shown = if count > 5 { 4 } else { count };
+    seek_diagnostic(checker, source, offset);
+    report_unrelated_assertion(checker.diagnostics, path, checker.position, TYPE_UNKNOWN, TYPE_UNKNOWN, from.text, to.text);
+    report_missing_required_properties(checker.diagnostics, path, checker.position, from.text, to.text,
+                                       source, missing[..shown], count - shown, true);
+    checker.failed = true;
+}
+
 fn check_collection_assertion(checker: Checker&, source: const u8[:], path: const u8[:],
                               literal: const Expression&, annotation: Span, offset: i64) {
+    if checker.has_class_binding { check_array_instance_assertion(checker, source, path, literal, annotation, offset); }
     let span = contextual_array_type_span(checker, source, annotation.start, annotation.end);
     if span.start >= span.end || literal.left < 0 { return; }
     let members = checker.type_members;
@@ -6465,6 +6518,25 @@ fn interface_argument_method(checker: Checker&, source: const u8[:], argument: S
 
 // A method may drop a parameter on one override and introduce an optional
 // parameter on the next. Compare the two assigned types even along a base chain.
+// When Child<U> extends Parent<U>, the inherited method still belongs to
+// Parent. Substitute each side's arguments in that declaration's scope.
+fn forwarded_method_owner(checker: Checker&, source: const u8[:], derived: i64) -> i64 {
+    let child .= checker.all_declarations[derived];
+    if child.generic_count != 1 || child.initializer < 0 || contains(checker.augmentation_heads, derived) { return -1; }
+    let base = direct_class_base(checker, derived, false);
+    if base < checker.declaration_base || base >= checker.declaration_base + checker.declarations.len { return -1; }
+    let parent .= checker.all_declarations[base];
+    if !parent.class_declaration || parent.initializer >= 0 || parent.generic_count != 1 ||
+       contains(checker.augmentation_heads, base) { return -1; }
+    let reference .= checker.expressions[ungroup(checker.expressions, child.initializer)];
+    let parameters = Span { start: child.generic_start, end: child.generic_end };
+    let argument = Span { start: reference.type_start, end: reference.type_end };
+    if reference.kind != ExpressionKind.Leaf || type_parameter_index(source, checker.type_members, parameters, argument) != 0 {
+        return -1;
+    }
+    return base;
+}
+
 fn check_class_method_assignment(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
                                   instance: i64, target: i64, inputs: Span, outputs: Span, argument: bool) -> bool {
     if instance < 0 || target < 0 || (instance == target && inputs.start == inputs.end) { return false; }
@@ -6499,15 +6571,51 @@ fn check_class_method_assignment(checker: Checker&, source: const u8[:], path: c
             return true;
         }
     }
-    for i in target + 1..target + 1 + checker.all_declarations[target].class_member_count {
+    var left_class = instance;
+    var right_class = target;
+    let input = instance_primitive_argument(checker, source, inputs);
+    let output = instance_primitive_argument(checker, source, outputs);
+    let primitives = TYPE_STRING | TYPE_NUMBER | TYPE_BOOLEAN | TYPE_BIGINT;
+    if (input & primitives) != 0 && (output & primitives) != 0 {
+        let left_base = forwarded_method_owner(checker, source, instance);
+        let right_base = forwarded_method_owner(checker, source, target);
+        if instance == right_base {
+            var missing: Span[5] = default<Span[5]>();
+            let count = missing_own_members(checker, source, target, instance, missing);
+            if count < 0 { return false; }
+            if count > 0 {
+                if argument { report_assignment_difference(checker, source, path, offset, from.text, to.text, true); }
+                else { seek_diagnostic(checker, source, offset); }
+                let shown = if count > 5 { 4 } else { count };
+                report_missing_required_properties(checker.diagnostics, path, checker.position, from.text, to.text,
+                                                   source, missing[..shown], count - shown, argument);
+                checker.failed = true;
+                return true;
+            }
+            right_class = instance;
+        } else if target == left_base { left_class = target; }
+        else if instance == target && left_base >= 0 { left_class = left_base; right_class = left_base; }
+    }
+    for i in right_class + 1..right_class + 1 + checker.all_declarations[right_class].class_member_count {
         let required .= checker.all_declarations[i];
         if !required.function_declaration || required.static_member || required.computed_key >= 0 { continue; }
         let name = object_member_name(source, required.name);
-        let found = single_instance_method(checker, source, instance, name);
-        if found < 0 || single_instance_method(checker, source, target, name) != i { continue; }
+        let key = ClassPropertyName { name: name, declaration: i };
+        if (left_class != instance && class_key_redeclared(checker, source, instance, left_class, false, key)) ||
+           (right_class != target && class_key_redeclared(checker, source, target, right_class, false, key)) { continue; }
+        let found = single_instance_method(checker, source, left_class, name);
+        if found < 0 || single_instance_method(checker, source, right_class, name) != i { continue; }
         var detail = Diagnostics {};
-        if !method_parameter_difference(checker, source, instance, target, found, i, inputs, outputs, "    ", detail) { continue; }
+        if !method_parameter_difference(checker, source, left_class, right_class, found, i, inputs, outputs, "    ", detail) { continue; }
         report_assignment_difference(checker, source, path, offset, from.text, to.text, argument);
+        if instance == target && left_class != instance {
+            checker.diagnostics.text.append("  Type '");
+            append_type(checker.diagnostics, input);
+            checker.diagnostics.text.append("' is not assignable to type '");
+            append_type(checker.diagnostics, output);
+            checker.diagnostics.text.append("'.\n");
+            return true;
+        }
         checker.diagnostics.text.append("  Types of property '");
         checker.diagnostics.text.append(name);
         checker.diagnostics.text.append("' are incompatible.\n    Type '");
@@ -7363,6 +7471,12 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
         return missing_interface_fields(checker, source, path, offset, declared, -1, true, from.text,
             object_member_name(source, checker.all_declarations[declared].name), Span { start: 0, end: 0 },
             false, FieldArrayContext.Literal);
+    }
+    if node.kind == ExpressionKind.TypeAssertion && target < 0 && context.start + 2 == context.end &&
+       node.type_start + 2 == node.type_end {
+        let actual, inputs = class_annotation_origin(checker, source, node.type_start, node.type_end);
+        let expected, outputs = class_annotation_origin(checker, source, context.start, context.end);
+        return check_class_method_assignment(checker, source, path, offset, actual, expected, inputs, outputs, argument);
     }
     if node.kind != ExpressionKind.Leaf && !node.construct { return false; }
     if !argument && !array && !node.construct && (inferred >= 0 || context.start + 1 == context.end) &&
