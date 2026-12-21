@@ -10658,6 +10658,24 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"noinfer_weak_argument_{mode}_{form}_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),
+                "main.ts": "declare const a:Partial<{a:unknown;b:unknown}>;declare const b:Partial<{c:string}>;" +
+                           "declare const item:" + actual + ";declare function f" +
+                           ("<T,U>(p:T,q:U," if pair else "<T>(p:T,") + "r:" + parameter + "):void;" +
+                           ("f(a,b,item);" if pair else "f(a,item);"),
+            },
+        )
+        for mode, strict in [("strict", True), ("loose", False)]
+        for form, parameter, pair in [
+            ("plain", "NoInfer<T>", False), ("extra", "NoInfer<T> & {prop?:unknown}", False),
+            ("both", "NoInfer<T> & NoInfer<U>", True), ("outer", "NoInfer<T & U>", True),
+        ]
+        for case, actual in [("other", "{x:string}"), ("left", "{a:string}"), ("right", "{c:string}"),
+                             ("extra", "{prop:unknown}"), ("empty", "{}")]
+    },
+    **{
         f"es2015_core_members_{mode}_{case}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "lib": libs, "strict": True}, "files": ["main.ts"]}),

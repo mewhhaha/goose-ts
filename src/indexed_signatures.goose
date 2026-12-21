@@ -487,6 +487,101 @@ fn check_indexed_pair(checker: Checker&, source: const u8[:], path: const u8[:],
     return true;
 }
 
+// For a common-property check, Partial makes every property optional without
+// changing the set of names. Index signatures and empty objects are not weak.
+fn common_check_fields(checker: Checker&, source: const u8[:], owner: i64, syntax: Span, weak: bool) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    if syntax.start < 0 || syntax.start >= syntax.end { return empty; }
+    let partial = projection_builtin(checker, source, TypeView { syntax: syntax, owner: owner }, "Partial", 1);
+    let first = if partial { syntax.start + 1 } else { syntax.start };
+    let nodes = checker.type_members;
+    if first + 1 >= syntax.end || nodes[first].kind != TypeSyntaxKind.Object ||
+       nodes[first].end != syntax.end || nodes[first].base_end != syntax.end || nodes[first].keyof { return empty; }
+    var at = first + 1;
+    while at < syntax.end {
+        let field .= nodes[at];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.end <= at + 1 ||
+           (weak && !partial && !field.optional) { return empty; }
+        at = field.end;
+    }
+    return Span { start: first + 1, end: syntax.end };
+}
+
+fn append_common_check_type(checker: Checker&, source: const u8[:], syntax: Span, fields: Span, display: Diagnostics&) -> bool {
+    let partial = checker.type_members[syntax.start].kind == TypeSyntaxKind.Generic;
+    if partial { display.text.append("Partial<"); }
+    if !append_jsx_object_annotation(checker, source, checker.declarations, fields, display, 8, true) { return false; }
+    if partial { display.text.push('>'); }
+    return true;
+}
+
+// Only direct parameters supply candidates. A trailing NoInfer parameter
+// checks those candidates after substitution, including all intersection keys.
+fn check_no_infer_argument(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            call: const Expression&, start: i64, target: i64) {
+    let last = call.alternate - 1;
+    let formal .= checker.parameters[start + last];
+    let nodes = checker.type_members;
+    var syntax = Span { start: formal.type_start, end: formal.type_end };
+    if syntax.start >= syntax.end || (nodes[syntax.start].kind != TypeSyntaxKind.Generic &&
+       nodes[syntax.start].kind != TypeSyntaxKind.Object) { return; }
+    let function .= checker.declarations[target];
+    if function.generic_count != last || !plain_generic_parameters(checker, function) { return; }
+    let generic = Span { start: function.generic_start, end: function.generic_end };
+    for slot in 0..last {
+        let parameter .= checker.parameters[start + slot];
+        if type_parameter_index(source, nodes, generic, Span { start: parameter.type_start, end: parameter.type_end }) != slot {
+            return;
+        }
+    }
+    let expressions = checker.expressions;
+    let value = pipeline_argument(expressions, call, last as i32);
+    if expressions[value].kind != ExpressionKind.Leaf { return; }
+    let actual = literal_reference_annotation(checker, source, owner, value);
+    let fields = common_check_fields(checker, source, owner, actual, false);
+    if fields.start >= fields.end { return; }
+    let outer = projection_builtin(checker, source, TypeView { syntax: syntax, owner: target }, "NoInfer", 1);
+    if outer { syntax.start += 1; }
+    var expected = Diagnostics {};
+    var substituted = false;
+    var at = syntax.start;
+    while at < syntax.end {
+        let part .= nodes[at];
+        if at != syntax.start {
+            if !part.intersection { return; }
+            expected.text.append(" & ");
+        }
+        var binding = Span { start: at, end: part.end };
+        let wrapped = !outer && projection_builtin(checker, source, TypeView { syntax: binding, owner: target }, "NoInfer", 1);
+        if wrapped { binding.start += 1; }
+        let slot = type_parameter_index(source, nodes, generic, binding);
+        if slot >= 0 {
+            if !outer && !wrapped { return; }
+            let candidate = pipeline_argument(expressions, call, slot as i32);
+            if expressions[candidate].kind != ExpressionKind.Leaf { return; }
+            binding = literal_reference_annotation(checker, source, owner, candidate);
+            substituted = true;
+        } else if part.kind != TypeSyntaxKind.Object { return; }
+        let wanted = common_check_fields(checker, source, owner, binding, true);
+        if wanted.start >= wanted.end { return; }
+        var item = fields.start;
+        while item < fields.end {
+            let key = object_member_name(source, nodes[item].token);
+            let first, end = own_property_annotation(checker, source, key, wanted.start, wanted.end);
+            if first < end { return; }
+            item = nodes[item].end;
+        }
+        if wrapped { expected.text.append("NoInfer<"); }
+        if !append_common_check_type(checker, source, binding, wanted, expected) { return; }
+        if wrapped { expected.text.push('>'); }
+        at = part.end;
+    }
+    if !substituted { return; }
+    var supplied = Diagnostics {};
+    if !append_common_check_type(checker, source, actual, fields, supplied) { return; }
+    report_no_shared_properties(checker, source, path, expressions[value].token.start, supplied.text, expected.text);
+}
+
 // In { [P in K]: Identity<T>[] }, inference through a homomorphic map
 // has lower priority than a direct T argument. Check the selected property
 // against the widened value after both arguments have been inferred.

@@ -29966,6 +29966,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
         }
     }
+    if report && owner >= 0 && local_generic && local_signature && !local_overload && !rest_parameter &&
+       !call.construct && !call.optional && !call.spread_arguments && call.type_arguments == 0 &&
+       callee.kind == ExpressionKind.Leaf && call.alternate == parameter_count && parameter_count >= 2 &&
+       signature_owner >= 0 && generic_count + 1 == parameter_count && checker.diagnostics.text.len == before_arguments {
+        check_no_infer_argument(checker, source, path, owner, call, parameter_start, signature_owner);
+    }
     if report && owner >= 0 && !call.construct && !call.optional && !call.spread_arguments &&
        call.type_arguments == 0 && call.alternate == 3 && callee.kind == ExpressionKind.Leaf &&
        !local_overload && checker.diagnostics.text.len == before_arguments {
