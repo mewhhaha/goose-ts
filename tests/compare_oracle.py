@@ -10658,6 +10658,26 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"bounded_member_access_{kind}_{operation}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": False}, "files": ["main.ts"]}),
+                "main.ts": body.replace("@", member),
+            },
+        )
+        for kind, body in [
+            ("local", "class C<T extends Date>{f(){var x:T={} as any;return x.@;}}"),
+            ("mutable", "function f<T extends Date>(y:T){let x:T=y;return x.@;}"),
+            ("constant", "function f<T extends Date>(y:T){const x:T=y;return x.@;}"),
+            ("parameter", "function f<T extends Date>(x:T){return x.@;}"),
+            ("arrow", "const b={f:<T extends Date>(x:T)=>x.@};"),
+            ("result", "declare var a:{<T extends Date>():T;};a().@;"),
+            ("explicit", "declare var a:{<T extends Date>():T;};a<any>().@;"),
+            ("default", "declare var a:{<T extends Date=any>():T;};a().@;"),
+        ]
+        for operation, member in [("missing", "notHere()"), ("typo", "getDte()"), ("present", "getDate()"),
+                                  ("prototype", "toString()")]
+    },
+    **{
         f"destructured_member_{kind}_{operation}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),

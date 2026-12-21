@@ -43033,6 +43033,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             let end = receiver_annotation.end;
             let name = source[token.start..token.end];
             if report { check_global_receiver(checker, source, path, receiver_annotation, token, index, false); }
+            if report && (start == end || start + 1 == end) {
+                check_bounded_standard_member(checker, source, path, owner, expression.left, receiver_annotation, token);
+            }
             if report && expressions[expression.left].kind == ExpressionKind.Leaf {
                 if start == end {
                     let local = local_reference(checker, expression.left);

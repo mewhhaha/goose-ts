@@ -1090,7 +1090,8 @@ fn guarded_standard_object(checker: Checker&, source: const u8[:], owner: i64, r
 }
 
 fn check_standard_instance_member(checker: Checker&, source: const u8[:], path: const u8[:],
-                                  owner: i64, receiver: i64, token: Token, known: const u8[:] = "") -> bool {
+                                  owner: i64, receiver: i64, token: Token, known: const u8[:] = "",
+                                  label: const u8[:] = "") -> bool {
     let root = ungroup(checker.expressions, receiver);
     let instance = if known.len > 0 { known } else { narrowed_instance_name(checker, source, owner, root) };
     if instance != "Error" && instance != "Date" && instance != "RegExp" && instance != "{}" && instance != "object" { return false; }
@@ -1106,13 +1107,66 @@ fn check_standard_instance_member(checker: Checker&, source: const u8[:], path: 
         if fact.property_presence && !fact.exclude && object_member_name(source, fact.key) == name { return true; }
     }
     seek_diagnostic(checker, source, token.start);
+    let display = if label.len > 0 { label } else { instance };
     if instance == "Error" && name == "cause" {
-        report_library_member(checker.diagnostics, path, checker.position, name, instance, "es2022");
+        report_library_member(checker.diagnostics, path, checker.position, name, display, "es2022");
     } else {
-        report_missing_property(checker.diagnostics, path, checker.position, name, instance, primitive_suggestion(name, members));
+        report_missing_property(checker.diagnostics, path, checker.position, name, display, primitive_suggestion(name, members));
     }
     checker.failed = true;
     return true;
+}
+
+// A constrained variable retains its own name. A call with no inference
+// candidates instantiates the result with the constraint instead.
+fn check_bounded_standard_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                 receiver: i64, declared: Span, token: Token) -> bool {
+    let nodes = checker.type_members;
+    let expressions = checker.expressions;
+    let root = ungroup(expressions, receiver);
+    let input .= expressions[root];
+    var syntax = declared;
+    var generics = Span { start: 0, end: 0 };
+    let call = input.kind == ExpressionKind.Call;
+    if call {
+        if input.construct || input.optional || input.type_arguments != 0 || input.alternate != 0 ||
+           expressions[input.left].kind != ExpressionKind.Leaf { return false; }
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input.left);
+        if first >= last || nodes[first].kind != TypeSyntaxKind.Object || nodes[first].base_end != last { return false; }
+        let signature, creates, _ = assignment_signature(checker, source, Span { start: first, end: last });
+        if creates || signature.generic_count == 0 || signature.parameters.start != signature.parameters.end { return false; }
+        generics = signature.generics;
+        syntax = signature.returns;
+    } else {
+        if input.kind != ExpressionKind.Leaf || input.token.kind != TokenKind.Identifier ||
+           !explicit_operand_parameter(checker, source, owner, root) { return false; }
+        let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, root);
+        if !uses_declared_operand_type(checker, slot, root) { return false; }
+    }
+    if !signature_atom(checker, syntax) { return false; }
+    let label = nodes[syntax.start].token;
+    var parameter = -1;
+    for depth in 12 {
+        if !signature_atom(checker, syntax) { return false; }
+        let part = nodes[syntax.start].token;
+        let name = source[part.start..part.end];
+        parameter = if call { find_type_parameter(nodes, source, name, generics.start, generics.end) }
+                    else { index_parameter_binding(checker, source, name) };
+        if parameter < 0 && !call && checker.this_class >= 0 && checker.declarations[owner].class_member &&
+           !checker.declarations[owner].static_member {
+            let parent .= checker.declarations[checker.this_class];
+            parameter = find_type_parameter(nodes, source, name, parent.generic_start, parent.generic_end);
+        }
+        if parameter < 0 {
+            if depth == 0 || (name != "Date" && name != "RegExp" && name != "Error") ||
+               !unshadowed_standard_type(checker, source, part) || contains(checker.interface_heads, name) { return false; }
+            return check_standard_instance_member(checker, source, path, owner, root, token, name,
+                                                   if call { "" } else { source[label.start..label.end] });
+        }
+        if call && nodes[parameter].base_end != nodes[parameter].end { return false; }
+        syntax = parameter_constraint(checker, parameter);
+    }
+    return false;
 }
 
 fn class_primitive_pair(checker: Checker&, source: const u8[:], annotation: Span) -> i64, u8 {
