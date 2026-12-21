@@ -7659,6 +7659,77 @@ fn plain_discriminant_literal(source: const u8[:], token: const Token&) -> bool 
     return true;
 }
 
+// A literal must survive widening to distinguish the object in a mutable array.
+fn retained_discriminant(checker: Checker&, source: const u8[:], value: i64, frozen: bool) -> Token {
+    let expressions = checker.expressions;
+    let missing = Token { kind: TokenKind.End, start: 0, end: 0, line_break: false };
+    if value < 0 { return missing; }
+    let input .= expressions[ungroup(expressions, value)];
+    var literal = input.token;
+    if input.kind == ExpressionKind.TypeAssertion {
+        if input.type_start + 1 != input.type_end || checker.type_members[input.type_start].kind != TypeSyntaxKind.Name {
+            return missing;
+        }
+        literal = checker.type_members[input.type_start].token;
+    } else if input.kind == ExpressionKind.ConstAssertion {
+        let item .= expressions[ungroup(expressions, input.left)];
+        if item.kind != ExpressionKind.Leaf { return missing; }
+        literal = item.token;
+    } else if !frozen || input.kind != ExpressionKind.Leaf { return missing; }
+    if (literal.kind != TokenKind.Number && literal.kind != TokenKind.String) ||
+       !plain_discriminant_literal(source, literal) { return missing; }
+    return literal;
+}
+
+// Distinct values of the same required property rule out subtyping in both
+// directions. Estimate the work at TS's 100,000-comparison checkpoint without
+// actually comparing every pair. A repeated discriminant counts only once.
+fn large_discriminated_union(checker: Checker&, source: const u8[:], first: i64) -> bool {
+    let expressions = checker.expressions;
+    var next = first;
+    var count = 0;
+    while next >= 0 {
+        count += 1;
+        next = expressions[next].right;
+    }
+    if count <= 1000 { return false; }
+    var seen = HashTable<const u8[:], bool> {};
+    var key = source[0..0];
+    var kind = TokenKind.End;
+    next = first;
+    while next >= 0 {
+        let entry .= expressions[next];
+        if entry.left < 0 || spells(source, entry.token, "...") { return false; }
+        var index = ungroup(expressions, entry.left);
+        let frozen = expressions[index].kind == ExpressionKind.ConstAssertion;
+        if frozen { index = ungroup(expressions, expressions[index].left); }
+        let object .= expressions[index];
+        if object.kind != ExpressionKind.Object { return false; }
+        if next == first {
+            var field = object.left;
+            while field >= 0 {
+                let member .= expressions[field];
+                if member.alternate < 0 && member.token.kind == TokenKind.Identifier &&
+                   retained_discriminant(checker, source, member.left, frozen).kind != TokenKind.End {
+                    key = source[member.token.start..member.token.end];
+                    break;
+                }
+                field = member.right;
+            }
+            if key.len == 0 { return false; }
+        }
+        let value = object_literal_property(source, expressions, object.left, key);
+        let literal = retained_discriminant(checker, source, value, frozen);
+        if literal.kind == TokenKind.End || (next != first && literal.kind != kind) { return false; }
+        kind = literal.kind;
+        insert(seen, object_member_name(source, literal), true);
+        next = entry.right;
+    }
+    if seen.count <= 1000 { return false; }
+    let examined = 100000 / (seen.count - 1) + 1;
+    return (100000 / examined) * seen.count > 1000000;
+}
+
 fn object_discriminant_filter(checker: Checker&, source: const u8[:], annotation: Span) -> DiscriminantFilter {
     if annotation.start >= annotation.end { return DiscriminantFilter {}; }
     let utility = checker.type_members[annotation.start];
@@ -42032,6 +42103,14 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         check_collection_expression(checker, source, path, declarations, expressions, owner,
                                     expression, report, context, imported_object, contextual_types, array_elements,
                                     index == checker.delegated_operand);
+        if report && expression.kind == ExpressionKind.Array && index >= 1000 && checker.const_literal < 0 &&
+           (context.start >= context.end || checker.type_members[context.start].kind != TypeSyntaxKind.Tuple) &&
+           large_discriminated_union(checker, source, expression.left) {
+            seek_diagnostic(checker, source, token.start);
+            append_diagnostic_position(checker.diagnostics, path, checker.position);
+            checker.diagnostics.text.append("TS2590: Expression produces a union type that is too complex to represent.\n");
+            checker.failed = true;
+        }
         return TYPE_UNKNOWN;
     }
     if expression.kind == ExpressionKind.Unary && spells(source, token, "await") {

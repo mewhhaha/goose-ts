@@ -10658,6 +10658,28 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"array_union_complexity_{case}_{size}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
+                "main.ts": "const rows" + annotation + "=[" + ",".join(
+                    item.replace("@", str(i % distinct)) for i in range(size)
+                ) + "]" + suffix + ";",
+            },
+        )
+        for size in (1001, 1002)
+        for case, item, distinct, annotation, suffix in [
+            ("number", "{value:@ as @}", size, "", ""),
+            ("string", "{key:'v@' as const}", size, "", ""),
+            ("object_const", "{value:@} as const", size, "", ""),
+            ("later_key", "{a:true,key:@ as const}", size, "", ""),
+            ("context", "{value:@ as @}", size, ":readonly {value:number}[]", ""),
+            ("duplicate", "{value:@ as @}", 1001, "", ""),
+            ("widened", "{value:@}", size, "", ""),
+            ("primitives", "@ as @", size, "", ""),
+            ("tuple", "{value:@ as @}", size, "", " as const"),
+        ]
+    },
+    **{
         f"factory_returned_input_{case}_{arity}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
