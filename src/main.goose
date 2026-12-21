@@ -30125,6 +30125,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         result = contextual_method_result(checker, source, expressions, owner, callee);
     }
     if result == TYPE_UNKNOWN && !signature_known && !handled_callee && !call.construct && !call.optional &&
+       call.type_arguments == 0 && call.alternate == 0 && checker.has_class_binding && !callee.optional &&
+       (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Element) {
+        result = constrained_method_result(checker, source, owner, callee);
+    }
+    if result == TYPE_UNKNOWN && !signature_known && !handled_callee && !call.construct && !call.optional &&
        call.type_arguments == 0 && checker.factory_result_methods.count > 0 &&
        (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Element) &&
        optional_chain_receiver(expressions, call.left) < 0 {
@@ -34863,6 +34868,18 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
             }
         }
     }
+    // Look up inherited members on the constraint, but keep the variable's
+    // own type parameter in missing-property diagnostics.
+    var parameter_label = -1;
+    if origin < 0 && !this_receiver && !super_receiver && checker.has_class_binding {
+        let bound = member_constraint(checker, source, owner, receiver_index, annotation);
+        if bound >= 0 {
+            origin, arguments = class_annotation_origin(checker, source, bound, bound + 1);
+            if origin < 0 || !checker.all_declarations[origin].class_declaration { return; }
+            static = false;
+            if receiver.kind == ExpressionKind.Leaf { parameter_label = annotation.start; }
+        }
+    }
     if origin < 0 || origin >= checker.all_declarations.len { return; }
     if !checker.all_declarations[origin].class_declaration {
         if !static && checker.all_declarations[origin].interface_type {
@@ -35022,7 +35039,8 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
             }
         }
     }
-    if display_alias.len > 0 { type_name.append(display_alias); }
+    if parameter_label >= 0 { append_token(source, checker.type_members[parameter_label].token, type_name); }
+    else if display_alias.len > 0 { type_name.append(display_alias); }
     else if !explicit_receiver { append_token(class_source, declaration.name, type_name); }
     if construction >= 0 {
         var display = Diagnostics {};
@@ -35048,7 +35066,7 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
         checker.failed = true;
         return;
     }
-    if static_match && source[access.token.start] != '#' {
+    if static_match && parameter_label < 0 && source[access.token.start] != '#' {
         report_instance_access_to_static(checker.diagnostics, path, checker.position, name, type_name, type_name);
         checker.failed = true;
         return;

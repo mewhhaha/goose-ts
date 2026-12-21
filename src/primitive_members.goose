@@ -1117,56 +1117,91 @@ fn check_standard_instance_member(checker: Checker&, source: const u8[:], path: 
     return true;
 }
 
-// A constrained variable retains its own name. A call with no inference
-// candidates instantiates the result with the constraint instead.
-fn check_bounded_standard_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                                 receiver: i64, declared: Span, token: Token) -> bool {
+// A call without inference candidates instantiates the result with its
+// constraint. Explicit arguments and defaults take precedence.
+fn member_constraint(checker: Checker&, source: const u8[:], owner: i64, root: i64, declared: Span) -> i64 {
     let nodes = checker.type_members;
     let expressions = checker.expressions;
-    let root = ungroup(expressions, receiver);
     let input .= expressions[root];
     var syntax = declared;
     var generics = Span { start: 0, end: 0 };
     let call = input.kind == ExpressionKind.Call;
     if call {
         if input.construct || input.optional || input.type_arguments != 0 || input.alternate != 0 ||
-           expressions[input.left].kind != ExpressionKind.Leaf { return false; }
+           expressions[input.left].kind != ExpressionKind.Leaf { return -1; }
         let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input.left);
-        if first >= last || nodes[first].kind != TypeSyntaxKind.Object || nodes[first].base_end != last { return false; }
+        if first >= last || nodes[first].kind != TypeSyntaxKind.Object || nodes[first].base_end != last { return -1; }
         let signature, creates, _ = assignment_signature(checker, source, Span { start: first, end: last });
-        if creates || signature.generic_count == 0 || signature.parameters.start != signature.parameters.end { return false; }
+        if creates || signature.generic_count == 0 || signature.parameters.start != signature.parameters.end { return -1; }
         generics = signature.generics;
         syntax = signature.returns;
     } else {
-        if input.kind != ExpressionKind.Leaf || input.token.kind != TokenKind.Identifier ||
-           !explicit_operand_parameter(checker, source, owner, root) { return false; }
+        if !signature_atom(checker, syntax) || input.kind != ExpressionKind.Leaf || input.token.kind != TokenKind.Identifier ||
+           !explicit_operand_parameter(checker, source, owner, root) { return -1; }
         let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, root);
-        if !uses_declared_operand_type(checker, slot, root) { return false; }
+        if !uses_declared_operand_type(checker, slot, root) { return -1; }
     }
-    if !signature_atom(checker, syntax) { return false; }
-    let label = nodes[syntax.start].token;
+    return named_constraint_target(checker, source, owner, syntax, generics);
+}
+
+fn named_constraint_target(checker: Checker&, source: const u8[:], owner: i64, declared: Span, generics: Span) -> i64 {
+    let nodes = checker.type_members;
+    let call = generics.start < generics.end;
+    var syntax = declared;
     var parameter = -1;
     for depth in 12 {
-        if !signature_atom(checker, syntax) { return false; }
+        if !signature_atom(checker, syntax) { return -1; }
         let part = nodes[syntax.start].token;
         let name = source[part.start..part.end];
         parameter = if call { find_type_parameter(nodes, source, name, generics.start, generics.end) }
                     else { index_parameter_binding(checker, source, name) };
-        if parameter < 0 && !call && checker.this_class >= 0 && checker.declarations[owner].class_member &&
+        if parameter < 0 && !call && checker.this_class >= 0 && owner >= 0 && checker.declarations[owner].class_member &&
            !checker.declarations[owner].static_member {
             let parent .= checker.declarations[checker.this_class];
             parameter = find_type_parameter(nodes, source, name, parent.generic_start, parent.generic_end);
         }
-        if parameter < 0 {
-            if depth == 0 || (name != "Date" && name != "RegExp" && name != "Error") ||
-               !unshadowed_standard_type(checker, source, part) || contains(checker.interface_heads, name) { return false; }
-            return check_standard_instance_member(checker, source, path, owner, root, token, name,
-                                                   if call { "" } else { source[label.start..label.end] });
-        }
-        if call && nodes[parameter].base_end != nodes[parameter].end { return false; }
+        if parameter < 0 { return if depth == 0 { -1 } else { syntax.start }; }
+        if call && nodes[parameter].base_end != nodes[parameter].end { return -1; }
         syntax = parameter_constraint(checker, parameter);
     }
-    return false;
+    return -1;
+}
+
+fn check_bounded_standard_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                 receiver: i64, declared: Span, token: Token) {
+    let root = ungroup(checker.expressions, receiver);
+    let bound = member_constraint(checker, source, owner, root, declared);
+    if bound < 0 { return; }
+    let part = checker.type_members[bound].token;
+    let name = source[part.start..part.end];
+    if (name != "Date" && name != "RegExp" && name != "Error") ||
+       !unshadowed_standard_type(checker, source, part) || contains(checker.interface_heads, name) { return; }
+    let call = checker.expressions[root].kind == ExpressionKind.Call;
+    let label = if call { part } else { checker.type_members[declared.start].token };
+    check_standard_instance_member(checker, source, path, owner, root, token, name, source[label.start..label.end]);
+}
+
+fn constrained_method_result(checker: Checker&, source: const u8[:], owner: i64, callee: const Expression&) -> u8 {
+    let expressions = checker.expressions;
+    let root = ungroup(expressions, callee.left);
+    if expressions[root].kind != ExpressionKind.Leaf { return TYPE_UNKNOWN; }
+    var key = callee.token;
+    if callee.kind == ExpressionKind.Element {
+        if callee.right < 0 || expressions[callee.right].kind != ExpressionKind.Leaf ||
+           expressions[callee.right].token.kind != TokenKind.String { return TYPE_UNKNOWN; }
+        key = expressions[callee.right].token;
+    }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, root);
+    let bound = member_constraint(checker, source, owner, root, Span { start: first, end: last });
+    if bound < 0 { return TYPE_UNKNOWN; }
+    let origin, _ = class_annotation_origin(checker, source, bound, bound + 1);
+    if origin < 0 || !checker.all_declarations[origin].class_declaration { return TYPE_UNKNOWN; }
+    let index = lookup_local_method(checker, source, origin, false, object_member_name(source, key), false, DeclaredType {}, true);
+    if index < 0 { return TYPE_UNKNOWN; }
+    let method .= checker.declarations[index];
+    if method.async_function || method.generator || method.generic_count > 0 ||
+       method.parameter_start != method.parameter_end || method.type_start + 1 != method.type_end { return TYPE_UNKNOWN; }
+    return primitive_type(source, checker.type_members[method.type_start].token);
 }
 
 fn class_primitive_pair(checker: Checker&, source: const u8[:], annotation: Span) -> i64, u8 {

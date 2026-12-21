@@ -16759,10 +16759,16 @@ fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: cons
         } else if bound.kind == TypeSyntaxKind.Name && start + 1 == formal.base_end &&
                   assignment_type_parameter(checker, source, start, formal.base_end) >= 0 {
             let terminal, _, known = assignment_constraint(checker, source, parameter, -1);
-            if !known || (terminal.len > 0 && terminal != "number" && terminal != "string" &&
-               terminal != "boolean" && terminal != "bigint") { return false; }
+            if !known { return false; }
+            if terminal.len > 0 && terminal != "number" && terminal != "string" &&
+               terminal != "boolean" && terminal != "bigint" {
+                let target = named_constraint_target(checker, source, owner, Span { start: start, end: formal.base_end },
+                                                     Span { start: 0, end: 0 });
+                if empty || target < 0 || !primitive_missing_class_field(checker, source,
+                   Span { start: target, end: target + 1 }, actual) { return false; }
+            }
             if !empty && terminal == primitive_name(actual) { constraint.text.append(terminal); }
-        } else if argument && bound.kind == TypeSyntaxKind.Name && start + 1 == formal.base_end &&
+        } else if (argument || !empty) && bound.kind == TypeSyntaxKind.Name && start + 1 == formal.base_end &&
                   primitive_missing_class_field(checker, source, Span { start: start, end: formal.base_end }, actual) {
             // A missing class member also rules out assignment to its subtype.
         } else {

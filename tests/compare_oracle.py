@@ -10658,6 +10658,37 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"bounded_class_member_{kind}_{operation}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": False}, "files": ["main.ts"]}),
+                "main.ts": "class A{foo():string{return ''}}class B extends A{}" + body.replace("@", member),
+            },
+        )
+        for kind, body in [
+            ("local", "class C<U extends T,T extends A>{f(){var x:U={} as any;return x.@;}}"),
+            ("inherited", "function f<U extends T,T extends B>(x:U){return x.@;}"),
+            ("arrow", "const f=<T extends A>(x:T)=>x.@;"),
+            ("result", "declare var a:{<U extends T,T extends A>():U;};a().@;"),
+            ("explicit", "declare var a:{<T extends A>():T;};a<any>().@;"),
+            ("default", "declare var a:{<T extends A=any>():T;};a().@;"),
+        ]
+        for operation, member in [("missing", "notHere()"), ("typo", "fooo()"), ("present", "foo()"),
+                                  ("prototype", "toString()")]
+    },
+    **{
+        f"bounded_class_member_return_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": False}, "files": ["main.ts"]}),
+                "main.ts": "class A{foo():string{return ''}}const b={f:<U extends T,T extends A>(x:U):U=>{" + body + "}};",
+            },
+        )
+        for kind, body in [
+            ("indexed", "var a=x['foo']();return a+x.notHere();"),
+            ("direct", "var a=x.foo();return a+x.notHere();"),
+            ("valid", "return x;"),
+        ]
+    },
+    **{
         f"bounded_member_access_{kind}_{operation}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": False}, "files": ["main.ts"]}),
