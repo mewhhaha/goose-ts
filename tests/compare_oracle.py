@@ -10658,6 +10658,20 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"indexed_alias_cycle_{case}_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015"}, "files": ["main.ts"]}),
+                "main.ts": "type Step<K extends 'go',V>={go:" + member + "}[K];" +
+                           "let first:Step<" + key + ",{}>;let second:Step<" + key + "," + other + ">;",
+            },
+        )
+        for kind, key, other in [("same", '"go"', "{}"), ("distinct", "'go'", "number"),
+                                 ("wrong", "'stop'", "{}"), ("wide", "string", "string")]
+        for case, member in [("nested", "Step<K,Step<K,V>>"), ("direct", "Step<K,V>"),
+                             ("array", "Step<K,V[]>"), ("deferred", "{v:Step<K,V>}"),
+                             ("function", "()=>Step<K,V>"), ("plain", "V")]
+    },
+    **{
         f"mapped_property_cycle_{case}_{kind}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015"}, "files": ["main.ts"]}),

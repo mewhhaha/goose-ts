@@ -348,24 +348,7 @@ fn check_mapped_property_cycle(checker: Checker&, source: const u8[:], path: con
     if !readonly && !spells(source, modifier, "[") { return; }
     var labels = Diagnostics {};
     if !append_sorted_string_literals(source, literals, labels) { return; }
-    // The error belongs to the first use of each distinct instantiation.
-    let site = InferenceDiagnostic { code: 2615, slot: usage };
-    if contains(checker.reported_inferences, site) { return; }
-    if checker.reported_inferences.count > 0 {
-        for prior in 0..nodes.len {
-            if nodes[prior].kind != TypeSyntaxKind.Generic || nodes[prior].base_end - prior != limit - usage ||
-               !spells(source, nodes[prior].token, object_member_name(source, alias.name)) ||
-               !contains(checker.reported_inferences, InferenceDiagnostic { code: 2615, slot: prior }) { continue; }
-            var same = true;
-            for i in 1..limit - usage {
-                if object_member_name(source, nodes[prior + i].token) != object_member_name(source, nodes[usage + i].token) {
-                    same = false;
-                }
-            }
-            if same { return; }
-        }
-    }
-    insert(checker.reported_inferences, site, true);
+    if !first_circular_instantiation(checker, source, usage, 2615) { return; }
     seek_diagnostic(checker, source, nodes[usage].token.start);
     let message = checker.diagnostics;
     for i in literals.len {
@@ -749,6 +732,68 @@ fn needs_inherited_keys(checker: Checker&, source: const u8[:], owner: i64, para
         at = nodes[at].end;
     }
     return false;
+}
+
+// A circular instantiation is diagnosed at the first use of its argument
+// list. Uses with invalid arguments still get their own constraint errors.
+fn first_circular_instantiation(checker: Checker&, source: const u8[:], usage: i64, code: i64) -> bool {
+    let nodes = checker.type_members;
+    let site = InferenceDiagnostic { code: code, slot: usage };
+    if contains(checker.reported_inferences, site) { return false; }
+    let size = nodes[usage].base_end - usage;
+    if checker.reported_inferences.count > 0 {
+        for prior in 0..nodes.len {
+            if nodes[prior].kind != TypeSyntaxKind.Generic || nodes[prior].base_end - prior != size ||
+               !spells(source, nodes[prior].token, object_member_name(source, nodes[usage].token)) ||
+               !contains(checker.reported_inferences, InferenceDiagnostic { code: code, slot: prior }) { continue; }
+            var same = true;
+            for i in 1..size {
+                let a .= nodes[prior + i];
+                let b .= nodes[usage + i];
+                if a.kind != b.kind || !discriminant_literal_equal(source, a.token, b.token) { same = false; break; }
+            }
+            if same { return false; }
+        }
+    }
+    insert(checker.reported_inferences, site, true);
+    return true;
+}
+
+// Selecting a required field whose type immediately reinstantiates the
+// same alias with the same key cannot terminate, even if its payload grows.
+fn check_indexed_alias_cycle(checker: Checker&, source: const u8[:], path: const u8[:],
+                             alias: const Declaration&, usage: i64) {
+    let nodes = checker.type_members;
+    let first = alias.type_start;
+    if first < 0 || first + 7 > alias.type_end || nodes[first].kind != TypeSyntaxKind.Object ||
+       nodes[first].keyof || nodes[first].end != alias.type_end || usage + 2 >= nodes.len { return; }
+    let end = nodes[first].base_end;
+    if end + 2 != alias.type_end || nodes[end].kind != TypeSyntaxKind.IndexSuffix { return; }
+    let parameters = Span { start: alias.generic_start, end: alias.generic_end };
+    let key = Span { start: end + 1, end: end + 2 };
+    if type_parameter_index(source, nodes, parameters, key) != 0 { return; }
+    let bound = parameter_constraint(checker, parameters.start);
+    let argument .= nodes[usage + 1];
+    if bound.end != bound.start + 1 || nodes[bound.start].token.kind != TokenKind.String ||
+       argument.kind != TypeSyntaxKind.Name || argument.keyof || argument.argument_end != usage + 2 ||
+       !plain_discriminant_literal(source, argument.token) ||
+       !discriminant_literal_equal(source, argument.token, nodes[bound.start].token) { return; }
+    let payload .= nodes[usage + 2];
+    if payload.end != usage + 3 || nodes[usage].base_end != payload.end ||
+       (payload.kind != TypeSyntaxKind.Object && (payload.kind != TypeSyntaxKind.Name ||
+        payload.keyof || !keyword_type(source, payload.token))) { return; }
+    let field .= nodes[first + 1];
+    if field.kind != TypeSyntaxKind.ObjectProperty || field.end != end || field.optional || field.object_accessor != 0 ||
+       field.base_end >= end || object_member_name(source, field.token) != object_member_name(source, argument.token) { return; }
+    let call .= nodes[field.base_end];
+    if call.kind != TypeSyntaxKind.Generic || call.arguments != 2 || call.keyof || call.base_end != end ||
+       !spells(source, call.token, object_member_name(source, alias.name)) { return; }
+    let next = field.base_end + 1;
+    if nodes[next].argument_end != next + 1 ||
+       type_parameter_index(source, nodes, parameters, Span { start: next, end: next + 1 }) != 0 { return; }
+    if first_circular_instantiation(checker, source, usage, 5114) {
+        report_base_instantiation_cycle(checker, source, path, nodes[usage].token, alias.name, "");
+    }
 }
 
 fn report_base_instantiation_cycle(checker: Checker&, source: const u8[:], path: const u8[:], derived: Token,

@@ -56274,6 +56274,7 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                 if declaration.alias && !declaration.interface_type && declaration.generic_count == 2 &&
                    syntax.kind == TypeSyntaxKind.Generic && syntax.arguments == 2 {
                     check_mapped_property_cycle(checker, source, path, declaration, start + index);
+                    check_indexed_alias_cycle(checker, source, path, declaration, start + index);
                 }
             }
             continue;
@@ -56682,6 +56683,32 @@ fn check_type_arguments(checker: Checker&, source: const u8[:], path: const u8[:
 fn check_primitive_alias_constraint(checker: Checker&, source: const u8[:], path: const u8[:],
                                     start: i64, end: i64, argument: TypeSyntax, location: i64 = -1) -> bool {
     if check_object_constraint(checker, source, path, start, end, argument) { return true; }
+    if start >= 0 && start + 1 == end && checker.type_members[start].kind == TypeSyntaxKind.Name &&
+       !checker.type_members[start].keyof && checker.type_members[start].token.kind == TokenKind.String &&
+       argument.kind == TypeSyntaxKind.Name && !argument.keyof && argument.end == argument.base_end &&
+       argument.end == argument.argument_end {
+        let bound = checker.type_members[start].token;
+        if discriminant_literal_equal(source, argument.token, bound) { return false; }
+        let actual = primitive_type(source, argument.token);
+        if actual == TYPE_NEVER || (!checker.strict_null_checks && (annotation_member_type(source, argument.token) & TYPE_NULLISH) != 0) {
+            return false;
+        }
+        var value = Diagnostics {};
+        var constraint = Diagnostics {};
+        if !append_jsx_string_literal(source, bound, constraint) { return false; }
+        if actual != TYPE_UNKNOWN { append_type(value, actual); }
+        else if !assignment_literal_text(source, argument.token, value) { return false; }
+        seek_diagnostic(checker, source, if location < 0 { argument.token.start } else { location });
+        let message = checker.diagnostics;
+        append_diagnostic_position(message, path, checker.position);
+        message.text.append("TS2344: Type '");
+        message.text.append(value.text);
+        message.text.append("' does not satisfy the constraint '");
+        message.text.append(constraint.text);
+        message.text.append("'.\n");
+        checker.failed = true;
+        return true;
+    }
     if start >= end || argument.kind != TypeSyntaxKind.Name || argument.end != argument.base_end ||
        argument.keyof || !primitive_constraint(source, checker.type_members, start, end) { return false; }
     let actual = primitive_type(source, argument.token);
