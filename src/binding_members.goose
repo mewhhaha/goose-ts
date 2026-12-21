@@ -619,12 +619,61 @@ fn check_symbol_binding(checker: Checker&, source: const u8[:], path: const u8[:
     return true;
 }
 
+// A widened computed name contributes no known property to an inferred
+// binding pattern. A lone such element therefore indexes the empty type.
+fn dynamic_binding_element(checker: Checker&, source: const u8[:], owner: i64, pattern: i64) -> i64 {
+    let nodes = checker.expressions;
+    if pattern < 0 || nodes[pattern].kind != ExpressionKind.Object || nodes[pattern].left < 0 { return -1; }
+    let index = nodes[pattern].left;
+    let item .= nodes[index];
+    if item.right >= 0 || item.alternate < 0 || item.left < 0 ||
+       nodes[item.left].kind != ExpressionKind.Leaf { return -1; }
+    let input = ungroup(nodes, item.alternate);
+    let key .= nodes[input];
+    if key.kind != ExpressionKind.Leaf && key.kind != ExpressionKind.Property { return -1; }
+    if resolved_binding_key(checker, source, owner, item).kind != TokenKind.End ||
+       computed_context_name(checker, source, nodes, owner, input).len > 0 { return -1; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, nodes, owner, input);
+    if first + 1 == last {
+        let token = checker.type_members[first].token;
+        if token.kind == TokenKind.String || token.kind == TokenKind.Number { return -1; }
+    }
+    return index;
+}
+
+fn check_inferred_binding_index(checker: Checker&, source: const u8[:], path: const u8[:],
+                                owner: i64, pattern: i64) -> bool {
+    let index = dynamic_binding_element(checker, source, owner, pattern);
+    if index < 0 { return false; }
+    let before = checker.diagnostics.text.len;
+    check_computed_binding(checker, source, path, owner, checker.expressions[index],
+                           Span { start: 0, end: 0 }, -1, false, "{}");
+    return before < checker.diagnostics.text.len;
+}
+
 fn check_computed_binding(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           item: const Expression&, annotation: Span, value: i64, frozen: bool = false,
                           catch_receiver: const u8[:] = "") {
     let expressions = checker.expressions;
     let input = ungroup(expressions, item.alternate);
     var types = check_expression(checker, source, "", checker.declarations, expressions, owner, input, false);
+    if types == TYPE_UNKNOWN && expressions[input].kind == ExpressionKind.Property && !expressions[input].optional {
+        let access .= expressions[input];
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input);
+        if first + 1 == last && spells(source, checker.type_members[first].token, "any") &&
+           (catch_receiver.len > 0 || (annotation.start + 1 == annotation.end &&
+            checker.type_members[annotation.start].kind == TypeSyntaxKind.Object)) {
+            invalid_index_key(checker, source, path, expression_start(expressions, input), "any");
+            return;
+        }
+        let prior = prior_variable_initializer(checker, source, expressions, owner, access.left, access.token.start, false);
+        if first == last && prior >= 0 && expressions[prior].kind == ExpressionKind.Object {
+            let property = object_literal_property(source, expressions, expressions[prior].left, object_member_name(source, access.token));
+            if property >= 0 && expressions[property].kind == ExpressionKind.Leaf {
+                types = literal_type(source, expressions[property].token);
+            }
+        }
+    }
     if types == TYPE_UNKNOWN && expressions[input].kind == ExpressionKind.Call {
         let callee = ungroup(expressions, expressions[input].left);
         let prior = prior_variable_initializer(checker, source, expressions, owner, callee, expressions[callee].token.start, false);

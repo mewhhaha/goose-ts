@@ -3709,6 +3709,42 @@ fn append_noncallable_target(checker: Checker&, source: const u8[:], owner: i64,
     return (required || weak) && append_assignment_record(checker, source, record, display);
 }
 
+fn append_computed_callback(checker: Checker&, source: const u8[:], owner: i64, arrow: const Expression&,
+                            index: i64, display: Diagnostics&) -> bool {
+    let nodes = checker.expressions;
+    let result = inferred_arrow_return(checker, arrow);
+    if result < 0 || arrow.right < 0 || arrow.generic_start != arrow.generic_end { return false; }
+    let parameter .= nodes[arrow.right];
+    if parameter.right >= 0 || parameter.rest || parameter.default_value >= 0 ||
+       parameter.left != parameter.alternate { return false; }
+    let item .= nodes[index];
+    let binding = nodes[item.left].token;
+    let key .= nodes[item.alternate];
+    if key.token.kind != TokenKind.Identifier || (key.kind == ExpressionKind.Property &&
+       (key.optional || nodes[key.left].kind != ExpressionKind.Leaf || nodes[key.left].token.kind != TokenKind.Identifier)) {
+        return false;
+    }
+    let body = ungroup(nodes, result);
+    if nodes[body].kind != ExpressionKind.Leaf { return false; }
+    let token = nodes[body].token;
+    var types = literal_type(source, token);
+    if undefined_guard(checker, source, checker.declarations[owner], nodes, body) { types = TYPE_UNDEFINED; }
+    else if types == TYPE_UNKNOWN && !spells(source, token, source[binding.start..binding.end]) { return false; }
+    display.text.append("({ [");
+    if key.kind == ExpressionKind.Property {
+        append_token(source, nodes[key.left].token, display.text);
+        display.text.push('.');
+    }
+    append_token(source, key.token, display.text);
+    display.text.append("]: ");
+    append_token(source, binding, display.text);
+    display.text.append(" }: {}) => ");
+    if types == TYPE_UNKNOWN || (!checker.strict_null_checks && (types & TYPE_NULLISH) != 0) {
+        display.text.append("any");
+    } else { append_type(display, types); }
+    return true;
+}
+
 fn check_noncallable_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                             target: Span, input: i64, offset: i64, argument: bool, optional: bool = false) -> bool {
     if input < 0 || owner < 0 { return false; }
@@ -3739,6 +3775,10 @@ fn check_noncallable_target(checker: Checker&, source: const u8[:], path: const 
             }
         }
     }
+    let computed = if argument && node.kind == ExpressionKind.Arrow && node.right >= 0 &&
+                      signature_atom(checker, target) && primitive_type(source, checker.type_members[target.start].token) != TYPE_UNKNOWN {
+        dynamic_binding_element(checker, source, owner, expressions[node.right].binding)
+    } else { -1 };
     var expected = Diagnostics {};
     var info = FunctionTarget {};
     if !append_noncallable_target(checker, source, owner, target, expected, info, node.kind == ExpressionKind.Arrow) {
@@ -3762,6 +3802,8 @@ fn check_noncallable_target(checker: Checker&, source: const u8[:], path: const 
         if signature_atom(checker, signature.returns) {
             returned.primitive = primitive_type(source, checker.type_members[signature.returns.start].token);
         }
+    } else if computed >= 0 {
+        if !append_computed_callback(checker, source, owner, node, computed, actual) { return false; }
     } else if !append_function_value(checker, source, owner, arrow, actual, returned) { return false; }
     let accepts_undefined = optional && checker.strict_null_checks && !checker.exact_optional_property_types;
     let defined = info.primitives & ~TYPE_NULLISH;

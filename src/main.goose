@@ -42064,12 +42064,15 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                                                    callback_context.start >= 0);
             let imported_rest = callback_context.end > callback_context.start &&
                                 checker.imported_context_types[callback_context.end - 1].rest;
-            if checker.no_implicit_any && !context && !rest_context && !imported_rest && position >= array_context.parameters &&
+            if (checker.no_implicit_any || parameter.binding >= 0) && !context && !rest_context && !imported_rest &&
+               position >= array_context.parameters &&
                position >= callback_context.end - callback_context.start &&
                parameter.left == parameter.alternate && parameter.default_value < 0 &&
                !local_setter_has_getter(checker, source, index) {
                 if parameter.binding >= 0 {
-                    check_implicit_binding_elements(checker, source, path, expressions, parameter.binding);
+                    if !check_inferred_binding_index(checker, source, path, owner, parameter.binding) && checker.no_implicit_any {
+                        check_implicit_binding_elements(checker, source, path, expressions, parameter.binding);
+                    }
                 } else {
                     seek_diagnostic(checker, source, parameter.parameter_start);
                     report_implicit_any_parameter(checker.diagnostics, path, checker.position,

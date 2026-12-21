@@ -10658,6 +10658,21 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"computed_callback_binding_{kind}_{target}_{int(strict)}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),
+                "main.ts": "const fn=(p:" + target + ")=>undefined;" + prefix + "fn(({[" + key + "]:c})=>undefined);",
+            },
+        )
+        for strict in [False, True]
+        for target in ["string", "any"]
+        for kind, prefix, key in [
+            ("property", "const foo={bar:'a'};", "foo.bar"), ("numeric", "const foo={bar:1};", "foo.bar"),
+            ("declared", "declare const foo:{bar:string};", "foo.bar"), ("variable", "let k='a';", "k"),
+            ("index", "declare const k:number;", "k"),
+        ]
+    },
+    **{
         f"recursive_return_inference_{kind}_{int(implicit)}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "noImplicitAny": implicit},
