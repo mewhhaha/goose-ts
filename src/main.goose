@@ -10681,6 +10681,104 @@ fn check_number_format_grouping(checker: Checker&, source: const u8[:], path: co
     }
 }
 
+fn display_name_option(name: const u8[:], value: const u8[:]) -> bool, const u8[:] {
+    if name == "style" { return contains_sorted_name("long narrow short", value), "RelativeTimeFormatStyle"; }
+    if name == "localeMatcher" { return value == "lookup" || value == "best fit", "RelativeTimeFormatLocaleMatcher"; }
+    if name == "languageDisplay" { return value == "dialect" || value == "standard", "DisplayNamesLanguageDisplay"; }
+    if name == "fallback" { return value == "code" || value == "none", "DisplayNamesFallback"; }
+    return contains_sorted_name("calendar currency dateTimeField language region script", value), "DisplayNamesType";
+}
+
+fn check_intl_arguments(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                        call: const Expression&, locale: bool) {
+    let expressions = checker.expressions;
+    let first = pipeline_argument(expressions, call, 0);
+    let tag .= expressions[first];
+    if tag.kind == ExpressionKind.Leaf {
+        var actual = literal_type(source, tag.token);
+        if locale && spells(source, tag.token, "undefined") && condition_truthiness(checker, source, expressions, owner, first) == 0 {
+            actual = TYPE_UNDEFINED;
+        }
+        if actual == TYPE_NUMBER || actual == TYPE_BOOLEAN || actual == TYPE_BIGINT ||
+           (checker.strict_null_checks && (actual == TYPE_NULL || actual == TYPE_UNDEFINED)) {
+            var display = Diagnostics {};
+            if !locale && checker.strict_null_checks { assignment_literal_text(source, tag.token, display); }
+            if display.text.len == 0 { append_type(display, actual); }
+            report_assignment_difference(checker, source, path, tag.token.start, display.text,
+                                         if locale { "string | Locale" } else { "LocalesArgument" }, true);
+            return;
+        }
+    } else if locale && tag.kind == ExpressionKind.Array {
+        let array = primitive_array_input(checker, source, owner, first);
+        if array.types == TYPE_UNKNOWN { return; }
+        var display = Diagnostics {};
+        append_assignment_array(checker, source, display, array);
+        report_assignment_difference(checker, source, path, tag.token.start, display.text, "string | Locale", true);
+        checker.diagnostics.text.append("  Type '");
+        checker.diagnostics.text.append(display.text);
+        checker.diagnostics.text.append("' is missing the following properties from type 'Locale': baseName, language, maximize, minimize\n");
+        return;
+    }
+    if call.alternate < 2 { return; }
+    let object .= expressions[pipeline_argument(expressions, call, 1)];
+    if object.kind != ExpressionKind.Object { return; }
+    let keys = if locale { "baseName calendar caseFirst collation hourCycle language numberingSystem numeric region script" }
+               else { "fallback languageDisplay localeMatcher style type" };
+    let target = if locale { "LocaleOptions" } else { "DisplayNamesOptions" };
+    var supplied = Diagnostics {};
+    supplied.text.push('{');
+    var has_type = false;
+    var next = object.left;
+    while next >= 0 {
+        let field .= expressions[next];
+        if field.left < 0 || field.alternate >= 0 { return; }
+        if spells(source, field.token, "...") {
+            let spread .= expressions[ungroup(expressions, field.left)];
+            if spread.kind != ExpressionKind.Object || spread.left >= 0 { return; }
+            next = field.right;
+            continue;
+        }
+        let key = object_member_name(source, field.token);
+        if !contains_sorted_name(keys, key) {
+            seek_diagnostic(checker, source, field.token.start);
+            report_excess_property(checker.diagnostics, path, checker.position, source[field.token.start..field.token.end],
+                                   target, primitive_suggestion(key, keys));
+            checker.failed = true;
+            return;
+        }
+        if !locale {
+            // These string literal unions preserve the supplied option values in TS2741.
+            let item .= expressions[ungroup(expressions, field.left)];
+            if item.kind != ExpressionKind.Leaf || item.token.kind != TokenKind.String { return; }
+            let valid, label = display_name_option(key, object_member_name(source, item.token));
+            supplied.text.push(' ');
+            supplied.text.append(key);
+            supplied.text.append(": ");
+            let start = supplied.text.len;
+            if !assignment_literal_text(source, item.token, supplied) { return; }
+            if !valid {
+                var expected = Diagnostics {};
+                expected.text.append(label);
+                if key != "type" && checker.strict_null_checks && !checker.exact_optional_property_types {
+                    expected.text.append(" | undefined");
+                }
+                report_assignment_difference(checker, source, path, field.token.start, supplied.text[start..], expected.text, false);
+                return;
+            }
+            supplied.text.push(';');
+            if key == "type" { has_type = true; }
+        }
+        next = field.right;
+    }
+    if locale || has_type { return; }
+    if supplied.text.len > 1 { supplied.text.push(' '); }
+    supplied.text.push('}');
+    let missing: Span[1] = [Span { start: 0, end: 4 }];
+    seek_diagnostic(checker, source, object.token.start);
+    report_missing_required_properties(checker.diagnostics, path, checker.position, supplied.text, target, "type", missing);
+    checker.failed = true;
+}
+
 fn intl_formatter_method(libraries: i64, formatter: const u8[:], method: const u8[:]) -> bool {
     let date = formatter == "DateTimeFormat";
     if !date && formatter != "NumberFormat" { return false; }
@@ -28235,6 +28333,22 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     var builtin = if report && !signature_known && (!handled_callee || builtin_error) && (checker.libraries & LIB_ES5) != 0 {
         builtin_call_arity(checker, source, expressions, owner, callee_index, call)
     } else { CallableArity {} };
+    if report && call.construct && !signature_known && !handled_callee && call.type_arguments == 0 &&
+       callee.kind == ExpressionKind.Property && (checker.libraries & LIB_INTL_VALUES) != 0 &&
+       (spells(source, token, "Locale") || spells(source, token, "DisplayNames")) &&
+       standard_static_receiver(checker, source, declarations, expressions, owner, callee.left, "Intl") {
+        if (checker.libraries & LIB_INTL_2020) == 0 {
+            seek_diagnostic(checker, source, token.start);
+            report_library_member(checker.diagnostics, path, checker.position, source[token.start..token.end], "typeof Intl", "es2020");
+            checker.failed = true;
+        } else {
+            let locale = spells(source, token, "Locale");
+            builtin = CallableArity { minimum: if locale { 1 } else { 2 }, maximum: 2 };
+            if call.alternate >= builtin.minimum && call.alternate <= builtin.maximum && !call.spread_arguments {
+                check_intl_arguments(checker, source, path, owner, call, locale);
+            }
+        }
+    }
     // Promise.try takes a callback and the same tuple of arguments that it accepts.
     var forwarded_parameter = -1;
     var forwarded_rest = TYPE_UNKNOWN;

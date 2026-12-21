@@ -10658,6 +10658,40 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"intl_es2020_constructor_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": target, "strict": True}, "files": ["main.ts"]}),
+                "main.ts": source,
+            },
+        )
+        for case, target, source in [
+            ("before_locale", "es2019", "new Intl.Locale();"),
+            ("before_display", "es2019", "new Intl.DisplayNames('en', {});"),
+            ("locale_none", "es2020", "new Intl.Locale();"),
+            ("locale_copy", "es2020", "new Intl.Locale(new Intl.Locale('fr'));"),
+            ("locale_nullish", "es2020", "new Intl.Locale(undefined, {});"),
+            ("locale_list", "es2020", "new Intl.Locale(['en'], {});"),
+            ("locale_number", "es2020", "new Intl.Locale(123, {style:'long'});"),
+            ("locale_options", "es2020", "new Intl.Locale('en', {calendar:'gregory', numeric:true});"),
+            ("locale_unknown", "es2020", "new Intl.Locale('en', {style:'long'});"),
+            ("locale_many", "es2020", "new Intl.Locale('es', {}, true);"),
+            ("display_none", "es2020", "new Intl.DisplayNames();"),
+            ("display_one", "es2020", "new Intl.DisplayNames('es');"),
+            ("display_many", "es2020", "new Intl.DisplayNames('es', {}, 1, 2);"),
+            ("display_empty", "es2020", "new Intl.DisplayNames('es', {});"),
+            ("display_group", "es2020", "new Intl.DisplayNames('es', ({}));"),
+            ("display_null", "es2020", "new Intl.DisplayNames(null, {});"),
+            ("display_invalid_first", "es2020", "new Intl.DisplayNames(false, {});"),
+            ("display_empty_spread", "es2020", "new Intl.DisplayNames(['fr'], {...{}});"),
+            ("display_missing", "es2020", "new Intl.DisplayNames('es', {style:'long',fallback:'none'});"),
+            ("display_bad", "es2020", "new Intl.DisplayNames('es', {type:'bad'});"),
+            ("display_unknown", "es2020", "new Intl.DisplayNames('es', {type:'language',other:true});"),
+            ("display_good", "es2020", "new Intl.DisplayNames(undefined, {type:'region'});"),
+            ("display_spread", "es2022", "declare const args:any[];new Intl.DisplayNames(...args);"),
+            ("display_shadow", "es2022", "function f(Intl:any){new Intl.DisplayNames();new Intl.Locale();}"),
+        ]
+    },
+    **{
         f"overloaded_object_callback_{form}_{case}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
