@@ -1022,6 +1022,7 @@ struct InferenceArgument {
 
 struct ContextualTypeArguments {
     numeric_method_inputs: Span = Span { start: 0, end: 0 },
+    returned_input: Span = Span { start: 0, end: 0 },
     conditional_parameter: i64 = -1,
     conditional_subject: u8 = TYPE_UNKNOWN,
     promise_value: u8 = TYPE_UNKNOWN,
@@ -29039,6 +29040,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     }
                 }
             }
+            if report && call.alternate == 1 && !call.construct && !call.optional && !call.spread_arguments &&
+               call.type_arguments == 0 && callee.kind == ExpressionKind.Leaf && imported_context.start < 0 {
+                input_types.returned_input = returned_factory_input(checker, source, owner, call, argument.left);
+            }
             let previous_result = checker.contextual_result;
             if dynamic_import { checker.contextual_result = ungroup(expressions, argument.left); }
             actual = check_expression(checker, source, path, declarations, expressions, owner, argument.left, report,
@@ -41920,8 +41925,17 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                     let plan = get(checker.initializer_contexts, index);
                     if plan != null { inputs.constraint = plan.constraint; }
                 }
+                var nested = ArrayCallbackContext {};
+                let argument = contextual_types.returned_input;
+                if argument.start < argument.end && return_context.start == return_context.end {
+                    nested.parameters = 1;
+                    nested.element_annotation = argument;
+                    nested.element = resolve_annotation(checker, source, declarations, checker.type_members, argument.start, argument.end);
+                    nested.unknown_element = annotation_is_unknown(checker, source, argument);
+                    nested.nested_element = resolved_array_annotation_shape(checker, source, declarations, argument, true);
+                }
                 check_expression(checker, source, path, declarations, expressions, owner, expression.left, report, return_context,
-                                 EMPTY_ARRAY_CALLBACK_CONTEXT, Span { start: -1, end: -1 }, Span { start: 0, end: 0 }, inputs)
+                                 nested, Span { start: -1, end: -1 }, Span { start: 0, end: 0 }, inputs)
             };
             return_types = actual;
             let returned = ungroup(expressions, expression.left);

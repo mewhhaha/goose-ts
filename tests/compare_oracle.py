@@ -10658,6 +10658,29 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"factory_returned_input_{case}_{arity}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
+                "main.ts": "type Handler<A extends any[],O,R>=(...args:A)=>(data:O)=>R;"
+                           "declare function factory<Out>():<Args extends any[],R>(fn:Handler<Args,Out,R>)=>(...args:Args)=>R;"
+                           "const make=factory<" + payload + ">();const runHandler=make((" + args + ")=>data=>{return " + body + ";});",
+            },
+        )
+        for arity, args in [("none", ""), ("one", "n:number"), ("two", "n:number,s:string")]
+        for case, payload, body in [
+            ("filter", "{id:string,age:number}[]", "data.filter(user=>user.age>0)"),
+            ("fields", "Array<{a:string}>", "data.map(x=>x.a)"),
+            ("record_bad", "{age:number}[]", "data.map(x=>x.bad)"),
+            ("array_length", "number[]", "data.length"),
+            ("number_method", "number[]", "data.map(x=>x.toFixed())"),
+            ("string_method", "string[]", "data.map(x=>x.toUpperCase())"),
+            ("string_bad", "string", "data.bad"),
+            ("number_bad", "number", "data.bad"),
+            ("record", "{id:string}", "data.id"),
+            ("record_typo", "{id:string}", "data.bad"),
+        ]
+    },
+    **{
         f"readonly_partial_{case}_{mode}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", **options}, "files": ["main.ts"]}),

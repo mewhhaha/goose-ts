@@ -203,6 +203,56 @@ fn expect_method_result(program: Program&, checker: Checker&, source: const u8[:
     }
 }
 
+// In make = factory<Data>(), make(args => row => ...), the type of row
+// can be fixed by Data before the argument tuple and result are inferred.
+fn returned_factory_input(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&,
+                          value: i64) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let expressions = checker.expressions;
+    let outer .= expressions[ungroup(expressions, value)];
+    if outer.kind != ExpressionKind.Arrow || outer.left < 0 || outer.body >= 0 || outer.async_function ||
+       outer.generator || outer.generic_start < outer.generic_end || outer.type_start < outer.type_end { return empty; }
+    let inner .= expressions[ungroup(expressions, outer.left)];
+    if inner.kind != ExpressionKind.Arrow || inner.right < 0 || inner.generic_start < inner.generic_end { return empty; }
+    let input .= expressions[inner.right];
+    if input.rest || input.binding >= 0 || input.right >= 0 || input.left < input.alternate { return empty; }
+    let initializer = prior_const_initializer(checker, source, expressions, owner, ungroup(expressions, call.left), call.token.start);
+    if initializer < 0 { return empty; }
+    let factory .= expressions[ungroup(expressions, initializer)];
+    if factory.kind != ExpressionKind.Call || factory.type_arguments == 0 || factory.construct ||
+       factory.optional || factory.alternate != 0 { return empty; }
+    let target = result_function_target(checker, source, expressions, owner, factory.left);
+    if target < 0 || checker.values[target].first_overload >= 0 { return empty; }
+    let declaration .= checker.declarations[target];
+    let nodes = checker.type_members;
+    let make = callable_annotation(checker, source, declaration.type_start, declaration.type_end);
+    let first = make.parameters.start;
+    if first >= make.parameters.end || nodes[first].end != make.parameters.end || nodes[first].rest { return empty; }
+    let callback = Span { start: first + 1, end: make.parameters.end };
+    if callback.start >= callback.end { return empty; }
+    let head .= nodes[callback.start];
+    if head.kind != TypeSyntaxKind.Generic || head.keyof || head.base_end != callback.end { return empty; }
+    let name = source[head.token.start..head.token.end];
+    let binding = type_view_target(checker, source, annotation_scope(checker, head.token), name);
+    if binding < 0 || local_type_alias(checker, name, head.token.start) >= 0 { return empty; }
+    let alias .= checker.declarations[binding];
+    if !alias.alias || alias.generic_count != head.arguments { return empty; }
+    let signature = callable_annotation(checker, source, alias.type_start, alias.type_end);
+    let returned = callable_annotation(checker, source, signature.returns.start, signature.returns.end);
+    let args = returned.parameters;
+    if signature.generic_count != 0 || returned.generic_count != 0 || args.start >= args.end ||
+       nodes[args.start].end != args.end || nodes[args.start].rest || nodes[args.start].optional { return empty; }
+    let slot = type_parameter_index(source, nodes, Span { start: alias.generic_start, end: alias.generic_end },
+                                    Span { start: args.start + 1, end: args.end });
+    if slot < 0 { return empty; }
+    var at = callback.start + 1;
+    for _ in slot { at = nodes[at].argument_end; }
+    let actual = Span { start: at, end: nodes[at].argument_end };
+    if type_parameter_index(source, nodes, make.generics, actual) >= 0 { return empty; }
+    let generics = Span { start: declaration.generic_start, end: declaration.generic_end };
+    return explicit_call_type_argument(nodes, factory, type_parameter_index(source, nodes, generics, actual));
+}
+
 struct ResultCallSite { call: i64, owner: i64, scopes: Span }
 
 fn nested_callback_argument(nodes: const Expression[:], call: const Expression&) -> bool {
