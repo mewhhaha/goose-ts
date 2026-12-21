@@ -23777,8 +23777,9 @@ fn check_method_type_constraints(checker: Checker&, source: const u8[:], path: c
 
 // Compare plain object arguments after substituting the type parameters in
 // each field. Missing required keys take priority over incompatible values.
-fn check_call_record_constraint(checker: Checker&, source: const u8[:], path: const u8[:], bound: Span,
-                                argument: i64, generic: Span, call: const Expression&, receiver: IteratorClass) -> bool {
+fn check_record_constraint(checker: Checker&, source: const u8[:], path: const u8[:], bound: Span,
+                           argument: i64, generic: Span, call: const Expression&? = null,
+                           receiver: IteratorClass = IteratorClass {}) -> bool {
     let nodes = checker.type_members;
     let input .= nodes[argument];
     if input.kind != TypeSyntaxKind.Object || input.keyof || input.base_end != input.argument_end ||
@@ -23805,7 +23806,8 @@ fn check_call_record_constraint(checker: Checker&, source: const u8[:], path: co
         if field.kind != TypeSyntaxKind.ObjectProperty || field.optional || field.object_accessor != 0 ||
            field.token.kind != TokenKind.Identifier || field.end != at + 2 { return false; }
         let annotation = Span { start: at + 1, end: field.end };
-        let target = instantiate_call_constraint(checker, source, annotation, generic, call, receiver);
+        let target = if call == null { annotation }
+                     else { instantiate_call_constraint(checker, source, annotation, generic, call, receiver) };
         if target.start + 1 != target.end || !primitive_constraint(source, nodes, target.start, target.end) { return false; }
         let expected = primitive_type(source, nodes[target.start].token);
         let key = source[field.token.start..field.token.end];
@@ -23875,7 +23877,7 @@ fn check_call_type_constraints(checker: Checker&, source: const u8[:], path: con
             }
         }
         if report && type_argument.kind == TypeSyntaxKind.Object &&
-           check_call_record_constraint(checker, source, path, bound, argument, generic, call, receiver) { return true; }
+           check_record_constraint(checker, source, path, bound, argument, generic, call, receiver) { return true; }
         if report && check_object_constraint(checker, source, path, bound.start, bound.end, type_argument) { return true; }
         if bound.start < bound.end && primitive_constraint(source, checker.type_members, bound.start, bound.end) {
             let expected = resolve_annotation(checker, source, declarations, checker.type_members, bound.start, bound.end);
@@ -56858,14 +56860,14 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
         let local_alias = local_type_alias(checker, name, token.start);
         let enclosing = enclosing_local_class(checker, source, token);
         if enclosing >= 0 && (local_alias < 0 || checker.local_classes[enclosing].name.start > checker.local_type_aliases[local_alias].scope_start) {
-            check_alias_arguments(checker, source, path, checker.local_classes[enclosing], syntax, members, index + 1);
+            check_alias_arguments(checker, source, path, checker.local_classes[enclosing], syntax, start + index + 1);
             continue;
         }
         let scope, local = local_type_declaration(checker, name, token.start);
         if local >= 0 && (local_alias < 0 || scope >= checker.local_type_aliases[local_alias].scope_start) {
             let declaration .= checker.local_classes[local];
             if checker.track_reads { insert(checker.read_bindings, declaration.name.start, true); }
-            check_alias_arguments(checker, source, path, declaration, syntax, members, index + 1);
+            check_alias_arguments(checker, source, path, declaration, syntax, start + index + 1);
             continue;
         }
         if local_alias >= 0 {
@@ -56873,7 +56875,7 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
             if checker.track_reads { insert(checker.read_bindings, alias.name.start, true); }
             let interface = spells(source, checker.type_members[alias.type_start].token, "interface");
             check_type_arguments(checker, source, path, alias.generic_start, alias.type_start, interface,
-                                 syntax, members, index + 1);
+                                 syntax, start + index + 1);
             continue;
         }
         if syntax.kind == TypeSyntaxKind.Name && syntax.base_end + 2 <= syntax.end && !syntax.keyof {
@@ -56893,7 +56895,7 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                 if checker.track_reads && scoped != checker.type_owner {
                     insert(checker.read_bindings, checker.declarations[scoped].name.start, true);
                 }
-                check_alias_arguments(checker, source, path, checker.declarations[scoped], syntax, members, index + 1, scoped);
+                check_alias_arguments(checker, source, path, checker.declarations[scoped], syntax, start + index + 1, scoped);
                 continue;
             }
         }
@@ -56902,7 +56904,7 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
             if checker.track_reads && alias != checker.type_owner { insert(checker.read_bindings, declaration.name.start, true); }
             if (declaration.alias || declaration.class_declaration || declaration.enum_declaration) &&
                (declaration.generic_count > 0 || syntax.kind == TypeSyntaxKind.Generic || checker.alias_states[alias].parameter_source >= 0) {
-                check_alias_arguments(checker, source, path, declaration, syntax, members, index + 1, alias);
+                check_alias_arguments(checker, source, path, declaration, syntax, start + index + 1, alias);
                 if declaration.alias && !declaration.interface_type && declaration.generic_count == 2 &&
                    syntax.kind == TypeSyntaxKind.Generic && syntax.arguments == 2 {
                     check_mapped_property_cycle(checker, source, path, declaration, start + index);
@@ -57171,7 +57173,7 @@ fn check_local_namespace_type(checker: Checker&, source: const u8[:], path: cons
         var usage = members[first - 1];
         usage.kind = TypeSyntaxKind.Generic;
         usage.token = members[last - 1].token;
-        check_alias_arguments(checker, source, path, checker.declarations[local], usage, members, last, local, root.start);
+        check_alias_arguments(checker, source, path, checker.declarations[local], usage, last, local, root.start);
         return;
     }
     if check_global_namespace_type(checker, source, path, root, first, last, true) { return; }
@@ -57228,16 +57230,16 @@ fn check_local_namespace_type(checker: Checker&, source: const u8[:], path: cons
 }
 
 fn check_alias_arguments(checker: Checker&, source: const u8[:], path: const u8[:],
-                         alias: Declaration, usage: TypeSyntax, members: const TypeSyntax[:],
+                         alias: Declaration, usage: TypeSyntax,
                          first_argument: i64, index: i64 = -1, offset: i64 = -1) {
     if index >= 0 && checker.alias_states[index].parameter_source >= 0 {
         let part .= checker.declarations[checker.alias_states[index].parameter_source];
         check_type_arguments(checker, source, path, part.generic_start, part.generic_end, true,
-                             usage, members, first_argument, checker.alias_states[index].merged_required, offset);
+                             usage, first_argument, checker.alias_states[index].merged_required, offset);
         return;
     }
     check_type_arguments(checker, source, path, alias.generic_start, alias.generic_end,
-                         alias.class_declaration || alias.interface_type, usage, members, first_argument, -1, offset);
+                         alias.class_declaration || alias.interface_type, usage, first_argument, -1, offset);
 }
 
 fn type_argument_limits(checker: Checker&, start: i64, end: i64, merged_required: i64) -> i64, i64 {
@@ -57276,7 +57278,7 @@ fn invalid_local_type_arity(checker: Checker&, source: const u8[:], start: i64, 
 
 fn check_type_arguments(checker: Checker&, source: const u8[:], path: const u8[:],
                         start: i64, end: i64, named_parameters: bool, usage: TypeSyntax,
-                        members: const TypeSyntax[:], first_argument: i64, merged_required: i64 = -1, location: i64 = -1) {
+                        first_argument: i64, merged_required: i64 = -1, location: i64 = -1) {
     let count = if usage.kind == TypeSyntaxKind.Generic { usage.arguments } else { 0 };
     let required, maximum = type_argument_limits(checker, start, end, merged_required);
     var index = start;
@@ -57299,17 +57301,30 @@ fn check_type_arguments(checker: Checker&, source: const u8[:], path: const u8[:
         checker.failed = true;
         return;
     }
-    if count == 0 || first_argument >= members.len { return; }
-    var argument = members[first_argument];
+    let members = checker.type_members;
+    if count == 0 || first_argument < 0 || first_argument >= members.len { return; }
+    var at = first_argument;
+    let generic = Span { start: start, end: end };
     index = start;
     for offset in count {
-        let parameter = checker.type_members[index];
-        if argument.argument_end <= 0 || argument.argument_end > usage.base_end { break; }
-        let bound = parameter_constraint(checker, index);
+        let parameter = members[index];
+        let argument = members[at];
+        if argument.argument_end <= at || argument.argument_end > usage.base_end { break; }
+        var bound = parameter_constraint(checker, index);
+        // For U extends T the constraint is the actual argument supplied
+        // for T, even when it occupies several nodes of this type reference.
+        let ordinal = type_parameter_index(source, members, generic, bound);
+        if ordinal >= 0 && ordinal < offset {
+            var prior = first_argument;
+            for _ in ordinal { prior = members[prior].argument_end; }
+            bound = Span { start: prior, end: members[prior].argument_end };
+            if argument.kind == TypeSyntaxKind.Object &&
+               check_record_constraint(checker, source, path, bound, at, generic) { break; }
+        }
         if argument.end == argument.argument_end &&
            check_primitive_alias_constraint(checker, source, path, bound.start, bound.end, argument) { break; }
         if offset + 1 == count || argument.argument_end == usage.base_end { break; }
-        argument = checker.type_members[argument.argument_end];
+        at = argument.argument_end;
         index = parameter.end;
     }
 }

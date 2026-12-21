@@ -10658,6 +10658,48 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"dependent_record_bound_{kind}_{variant}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True},
+                                              "files": ["main.ts"]}),
+                "main.ts": declaration + usage,
+            },
+        )
+        for kind, declaration in [
+            ("class", "class Pair<T,U extends T>{}"),
+            ("bounded", "class Pair<T extends Object,U extends T>{}"),
+            ("interface", "interface Pair<T,U extends T>{}"),
+            ("alias", "type Pair<T,U extends T>={};"),
+        ]
+        for variant, usage in [
+            ("missing", "let p:Pair<{a:string},{b:string}>;"),
+            ("multiple", "let p:Pair<{a:string;b:number},{}>;"),
+            ("mismatch", "let p:Pair<{a:string},{a:number}>;"),
+            ("priority", "let p:Pair<{a:string;b:number},{a:number}>;"),
+            ("extra", "let p:Pair<{a:string},{a:string;b:number}>;"),
+            ("named", "interface A{a:string;b:number}interface B{a:string}let p:Pair<A,B>;"),
+            ("same", "interface A{a:string}let p:Pair<A,A>;"),
+            ("nested", "type Box<V>={x:V};type Test=Box<Pair<{x:number},{x:string}>>;"),
+            ("parameter", "function f(p:Pair<{x:number},{y:number}>){}"),
+        ]
+    },
+    **{
+        f"dependent_record_bound_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True},
+                                              "files": ["main.ts"]}),
+                "main.ts": source,
+            },
+        )
+        for kind, source in [
+            ("first", "class C<T,U,V extends T>{}let x:C<{a:number},{b:number},{b:number}>;"),
+            ("second", "class C<T,U,V extends U>{}let x:C<{a:number},{b:number},{b:number}>;"),
+            ("free", "class C<T,U>{}let x:C<{a:number},{b:number}>;"),
+            ("base", "class C<T,U extends T>{}class D extends C<{x:number},{x:string}>{}"),
+            ("primitive", "class C<T,U extends T>{}let x:C<number,string>;"),
+        ]
+    },
+    **{
         f"expression_default_{kind}_{strict}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict},

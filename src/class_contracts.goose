@@ -1508,8 +1508,7 @@ fn check_named_base(checker: Checker&, source: const u8[:], path: const u8[:],
         if parent < 0 { return false; }
         let target = scoped_namespace_member(checker, source, parent, name, true, false, true);
         if target >= 0 && checker.declarations[target].class_declaration {
-            check_alias_arguments(checker, source, path, checker.declarations[target], usage, checker.type_members,
-                                  base.type_start, target, root.start);
+            check_alias_arguments(checker, source, path, checker.declarations[target], usage, base.type_start, target, root.start);
             if top_level { check_private_base_constructor(checker, source, path, target, root, token.end); }
             return false;
         }
@@ -1525,7 +1524,7 @@ fn check_named_base(checker: Checker&, source: const u8[:], path: const u8[:],
     }
     let scope, local = local_type_declaration(checker, name, token.start);
     if local >= 0 && checker.local_classes[local].class_declaration {
-        check_alias_arguments(checker, source, path, checker.local_classes[local], usage, checker.type_members, base.type_start);
+        check_alias_arguments(checker, source, path, checker.local_classes[local], usage, base.type_start);
         return false;
     }
     let scoped = lexical_namespace_member(checker, source, name, true);
@@ -1533,8 +1532,7 @@ fn check_named_base(checker: Checker&, source: const u8[:], path: const u8[:],
     if resolved >= checker.declaration_base && resolved - checker.declaration_base < checker.declarations.len &&
        checker.all_declarations[resolved].class_declaration {
         let declaration .= checker.all_declarations[resolved];
-        check_alias_arguments(checker, source, path, declaration, usage, checker.type_members,
-                              base.type_start, resolved - checker.declaration_base);
+        check_alias_arguments(checker, source, path, declaration, usage, base.type_start, resolved - checker.declaration_base);
         if top_level {
             check_private_base_constructor(checker, source, path, resolved - checker.declaration_base, token, token.end);
         }
