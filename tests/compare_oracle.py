@@ -10658,6 +10658,23 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"noinfer_union_record_{form}_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
+                "main.ts": "declare function f<T extends {x:string}>(a:T,b:" + parameter + "):void;" +
+                           "f({x:'foo'}," + value + ");",
+            },
+        )
+        for form, parameter in [
+            ("return", "NoInfer<T> | (() => NoInfer<T>)"), ("factory", "NoInfer<T> | NoInfer<() => T>"),
+            ("outer", "NoInfer<T | (() => T)>"), ("reversed", "(() => NoInfer<T>) | NoInfer<T>"),
+            ("direct", "NoInfer<T>"),
+        ]
+        for case, value in [("valid", "{x:'bar'}"), ("extra", "{x:'bar',y:42}"), ("leading", "{y:1,x:'bar'}"),
+                            ("only", "{y:2}"), ("two", "{x:'ok',extra:1,last:2}"), ("wrong", "{x:2}"),
+                            ("wrong_first", "{x:3,y:true}"), ("extra_first", "{other:1,x:1}"), ("boolean", "{x:true}")]
+    },
+    **{
         f"noinfer_weak_argument_{mode}_{form}_{case}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),

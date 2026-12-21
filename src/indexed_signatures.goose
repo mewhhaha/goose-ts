@@ -515,6 +515,136 @@ fn append_common_check_type(checker: Checker&, source: const u8[:], syntax: Span
     return true;
 }
 
+// Recognize the object or factory alternatives of a non-inference parameter.
+// The position of NoInfer determines which parts retain the wrapper in errors.
+fn no_infer_record_target(checker: Checker&, source: const u8[:], target: i64, generic: Span,
+                           syntax: Span, record: const u8[:], display: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    let outer = projection_builtin(checker, source, TypeView { syntax: syntax, owner: target }, "NoInfer", 1);
+    var at = if outer { syntax.start + 1 } else { syntax.start };
+    var direct = false;
+    var factory = false;
+    var wrapped_factory = false;
+    while at < syntax.end {
+        let part .= nodes[at];
+        if part.intersection || part.end <= at || part.end > syntax.end { return false; }
+        var binding = contextual_type_span(checker, source, at, part.end);
+        let wrapped = !outer && projection_builtin(checker, source, TypeView { syntax: binding, owner: target }, "NoInfer", 1);
+        if wrapped { binding.start += 1; }
+        if type_parameter_index(source, nodes, generic, binding) == 0 {
+            if direct || (!outer && !wrapped) { return false; }
+            direct = true;
+        } else {
+            let signature = callable_annotation(checker, source, binding.start, binding.end);
+            if factory || signature.generic_count != 0 || signature.parameters.start != signature.parameters.end ||
+               signature.returns.start >= signature.returns.end { return false; }
+            var result = signature.returns;
+            if !outer && !wrapped {
+                if !projection_builtin(checker, source, TypeView { syntax: result, owner: target }, "NoInfer", 1) { return false; }
+                result.start += 1;
+            }
+            if type_parameter_index(source, nodes, generic, result) != 0 { return false; }
+            wrapped_factory = wrapped;
+            factory = true;
+        }
+        at = part.end;
+    }
+    if !direct { return false; }
+    if factory {
+        display.text.append(if wrapped_factory { "NoInfer<() => " } else if outer { "(() => " } else { "(() => NoInfer<" });
+        display.text.append(record);
+        display.text.append(if wrapped_factory { "> | " } else if outer { ") | " } else { ">) | " });
+    }
+    if !outer { display.text.append("NoInfer<"); }
+    display.text.append(record);
+    if !outer { display.text.push('>'); }
+    return true;
+}
+
+fn check_no_infer_record(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                          call: const Expression&, start: i64, target: i64, syntax: Span) {
+    let nodes = checker.type_members;
+    let function .= checker.declarations[target];
+    let generic = Span { start: function.generic_start, end: function.generic_end };
+    let first .= checker.parameters[start];
+    if function.generic_count != 1 || nodes[generic.start].const_parameter ||
+       type_parameter_index(source, nodes, generic, Span { start: first.type_start, end: first.type_end }) != 0 { return; }
+    let expressions = checker.expressions;
+    let argument .= expressions[pipeline_argument(expressions, call, 1)];
+    let initial, _, frozen = const_literal_source(checker, source, expressions, owner, pipeline_argument(expressions, call, 0));
+    let input .= expressions[initial];
+    if frozen || input.kind != ExpressionKind.Object || input.left < 0 { return; }
+    // Literal constraints can preserve narrower types than the widened record.
+    let bound = parameter_constraint(checker, generic.start);
+    if bound.start < bound.end && !(bound.start + 1 == bound.end && spells(source, nodes[bound.start].token, "object")) {
+        if nodes[bound.start].kind != TypeSyntaxKind.Object || nodes[bound.start].base_end != bound.end { return; }
+        var at = bound.start + 1;
+        while at < bound.end {
+            let field .= nodes[at];
+            if field.kind != TypeSyntaxKind.ObjectProperty || field.end != at + 2 { return; }
+            let expected = primitive_type(source, nodes[at + 1].token);
+            let value = object_literal_property(source, expressions, input.left, object_member_name(source, field.token));
+            if value < 0 || (expected != TYPE_STRING && expected != TYPE_NUMBER) { return; }
+            let actual = literal_assignment_field(checker, source, value);
+            if actual.array || actual.types != expected { return; }
+            at = field.end;
+        }
+    }
+    var record = Diagnostics {};
+    if !append_assignment_record(checker, source, AssignmentRecord { literal: input.left }, record) { return; }
+    var display = Diagnostics {};
+    if !no_infer_record_target(checker, source, target, generic, syntax, record.text, display) { return; }
+    // Wrapping the whole union prevents contextual property elaboration.
+    // Compare that argument as a record and keep the first failing key.
+    let whole = nodes[syntax.start].end == syntax.end && nodes[syntax.start + 1].end < syntax.end;
+    var extra = -1;
+    var next = argument.left;
+    while next >= 0 {
+        let field .= expressions[next];
+        if field.left < 0 || field.alternate >= 0 || field.token.kind != TokenKind.Identifier { return; }
+        let property = object_member_name(source, field.token);
+        let value = object_literal_property(source, expressions, input.left, property);
+        if value < 0 {
+            if extra < 0 { extra = next; }
+            if whole { break; }
+        } else {
+            let expected = literal_assignment_field(checker, source, value);
+            let actual = literal_assignment_field(checker, source, field.left);
+            if expected.array || actual.array || (expected.types != TYPE_STRING && expected.types != TYPE_NUMBER) ||
+               (actual.types != TYPE_STRING && actual.types != TYPE_NUMBER && actual.types != TYPE_BOOLEAN) { return; }
+            if expected.types != actual.types {
+                if whole {
+                    var supplied = Diagnostics {};
+                    if !append_assignment_record(checker, source, AssignmentRecord { literal: argument.left }, supplied) { return; }
+                    report_assignment_difference(checker, source, path, argument.token.start, supplied.text, display.text, true);
+                    append_assignment_property_detail(checker, property, primitive_name(actual.types), primitive_name(expected.types));
+                } else {
+                    report_assignment_difference(checker, source, path, field.token.start,
+                                                 primitive_name(actual.types), primitive_name(expected.types), false);
+                }
+                return;
+            }
+        }
+        next = field.right;
+    }
+    if extra < 0 { return; }
+    let token = expressions[extra].token;
+    let key = object_member_name(source, token);
+    var suggestion = source[0..0];
+    var best = (key.len * 2 / 5 + 1) * 10;
+    next = input.left;
+    while next >= 0 {
+        let item .= expressions[next];
+        let name = object_member_name(source, item.token);
+        let score = property_spelling_distance(key, name, best);
+        if score < best { suggestion = name; best = score; }
+        next = item.right;
+    }
+    seek_diagnostic(checker, source, token.start);
+    report_excess_property(checker.diagnostics, path, checker.position, key, display.text, suggestion);
+    checker.failed = true;
+}
+
 // Only direct parameters supply candidates. A trailing NoInfer parameter
 // checks those candidates after substitution, including all intersection keys.
 fn check_no_infer_argument(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -523,6 +653,12 @@ fn check_no_infer_argument(checker: Checker&, source: const u8[:], path: const u
     let formal .= checker.parameters[start + last];
     let nodes = checker.type_members;
     var syntax = Span { start: formal.type_start, end: formal.type_end };
+    if last == 1 && syntax.start < syntax.end &&
+       (nodes[syntax.start].kind == TypeSyntaxKind.Generic || nodes[syntax.start].kind == TypeSyntaxKind.Group) &&
+       checker.expressions[pipeline_argument(checker.expressions, call, 1)].kind == ExpressionKind.Object {
+        check_no_infer_record(checker, source, path, owner, call, start, target, syntax);
+        return;
+    }
     if syntax.start >= syntax.end || (nodes[syntax.start].kind != TypeSyntaxKind.Generic &&
        nodes[syntax.start].kind != TypeSyntaxKind.Object) { return; }
     let function .= checker.declarations[target];
