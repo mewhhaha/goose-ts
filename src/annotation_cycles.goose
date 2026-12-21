@@ -579,6 +579,86 @@ fn annotation_property_key(source: const u8[:], members: const TypeSyntax[:], sp
     return "";
 }
 
+fn own_instance_key(checker: Checker&, source: const u8[:], owner: i64, name: const u8[:]) -> i64 {
+    let first = owner + 1;
+    for index in first..first + checker.declarations[owner].class_member_count {
+        let member .= checker.declarations[index];
+        if !member.static_member && !member.static_block && member.computed_key < 0 &&
+           object_member_name(source, member.name) == name { return index; }
+    }
+    return -1;
+}
+
+// TypeScript 7.1 can resolve an indexed access from the derived class's
+// own members before finishing its bases. A keyof lookup needs all bases.
+fn needs_inherited_keys(checker: Checker&, source: const u8[:], owner: i64, parameter: Token, key: Span) -> bool {
+    let nodes = checker.type_members;
+    let item .= nodes[key.start];
+    if item.end != key.end { return false; }
+    if item.token.kind == TokenKind.String {
+        return !checker.typescript || own_instance_key(checker, source, owner, object_member_name(source, item.token)) < 0;
+    }
+    if item.kind != TypeSyntaxKind.Name || !spells(source, item.token, source[parameter.start..parameter.end]) { return false; }
+    if item.keyof { return item.base_end == item.end; }
+    let property = annotation_property_key(source, nodes, key, parameter, true, false, false);
+    if property.len == 0 { return false; }
+    if !checker.typescript { return true; }
+    let field = own_instance_key(checker, source, owner, property);
+    if field < 0 { return true; }
+    let member .= checker.declarations[field];
+    var at = member.type_start;
+    while at < member.type_end {
+        let token = nodes[at].token;
+        if token.kind != TokenKind.String { return false; }
+        if own_instance_key(checker, source, owner, object_member_name(source, token)) < 0 { return true; }
+        at = nodes[at].end;
+    }
+    return false;
+}
+
+// In D extends B<D>, instantiating B<T>'s own base A<...> can ask for
+// D's inherited keys while the instantiation of A is still pending.
+fn check_base_instantiation(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, origin: i64) {
+    let local = origin - checker.declaration_base;
+    let derived .= checker.declarations[owner];
+    if local < 0 || local >= checker.declarations.len || local == owner || derived.initializer < 0 { return; }
+    let base .= checker.declarations[local];
+    if !base.class_declaration || base.generic_count != 1 || base.initializer < 0 { return; }
+    let site .= checker.expressions[derived.initializer];
+    if site.kind != ExpressionKind.Leaf || site.type_start >= site.type_end { return; }
+    let actual, _ = class_annotation_origin(checker, source, site.type_start, site.type_end);
+    if actual != checker.declaration_base + owner { return; }
+    let outer = direct_class_base(checker, origin, false) - checker.declaration_base;
+    if outer < 0 || outer >= checker.declarations.len || outer == local || outer == owner { return; }
+    let root .= checker.declarations[outer];
+    let parent .= checker.expressions[base.initializer];
+    if !root.class_declaration || root.generic_count != 1 || parent.kind != ExpressionKind.Leaf ||
+       parent.type_start >= parent.type_end { return; }
+    let nodes = checker.type_members;
+    let parameter = nodes[base.generic_start].token;
+    let input .= nodes[parent.type_start];
+    if input.kind != TypeSyntaxKind.Name || input.end != parent.type_end ||
+       !spells(source, input.token, source[parameter.start..parameter.end]) { return; }
+    var array = false;
+    if input.keyof {
+        if input.base_end != input.end { return; }
+    } else {
+        let suffix = input.base_end;
+        if suffix + 1 >= input.end || nodes[suffix].kind != TypeSyntaxKind.IndexSuffix { return; }
+        let end = nodes[suffix].end;
+        array = end + 1 == input.end && nodes[end].kind == TypeSyntaxKind.ArraySuffix;
+        if (!array && end != input.end) ||
+           !needs_inherited_keys(checker, source, owner, parameter, Span { start: suffix + 1, end: end }) { return; }
+    }
+    seek_diagnostic(checker, source, derived.name.start);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append(if array { "TS5115: Instantiations of the following types appear infinitely circular: '" }
+                                    else { "TS5114: Instantiations of type '" });
+    append_token(source, root.name, checker.diagnostics.text);
+    checker.diagnostics.text.append(if array { "', 'Array'.\n" } else { "' appear infinitely circular.\n" });
+    checker.failed = true;
+}
+
 fn check_object_annotation_cycles(checker: Checker&, source: const u8[:], path: const u8[:], declaration: const Declaration&) {
     let members = checker.type_members;
     var shape = declaration_type_shape(members, declaration);

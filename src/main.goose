@@ -79090,7 +79090,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 check_class_cycle(checker, source, input_path, checker.declaration_base + index, false, declaration.name);
                 if recursive_base_default(checker, source, index, class_base) {
                     report_recursive_base(checker, source, input_path, declaration);
-                }
+                } else { check_base_instantiation(checker, source, input_path, index, class_base); }
             }
             let members = declarations[index + 1..index + 1 + declaration.class_member_count];
             if checker.no_implicit_any && (members.len > 1 || declaration.generic_count == 1) {

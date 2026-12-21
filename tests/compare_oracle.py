@@ -10658,6 +10658,22 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"inherited_key_instantiation_{case}_{kind}_{layout}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015"}, "files": ["main.ts"]}),
+                "main.ts": f"class Root<V>{{{field}}} class Other{{a!:'a'|'b';b!:number}} "
+                           f"class Base<T extends {{a:'a'|'b',b:any}}> extends Root<{argument}>{{}} "
+                           f"class Child extends Base<{actual}>{{a!:'a'|'b';b!:number}}",
+            },
+        )
+        for kind, actual in [("self", "Child"), ("other", "Other")]
+        for layout, field in [("empty", ""), ("field", "q!:V")]
+        for case, argument in [
+            ("property", "T['a']"), ("keys", "keyof T"), ("values", "T[keyof T]"),
+            ("nested", "T[T['a']]"), ("array", "T['a'][]"), ("identity", "T"),
+        ]
+    },
+    **{
         f"recursive_base_default_{case}_{kind}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015"}, "files": ["main.ts"]}),
