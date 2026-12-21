@@ -1362,6 +1362,84 @@ fn parameter_constraint(checker: Checker&, index: i64) -> Span {
     return Span { start: index + 1, end: checker.type_members[index].base_end };
 }
 
+// A parameter used as a default is checked through its constraint. In
+// the other direction the default must work for every instantiation.
+fn check_parameter_fallback(checker: Checker&, source: const u8[:], path: const u8[:], first: i64, at: i64) {
+    let nodes = checker.type_members;
+    let bound = parameter_constraint(checker, at);
+    let fallback = Span { start: nodes[at].base_end, end: nodes[at].end };
+    if bound.start >= bound.end || !signature_atom(checker, fallback) { return; }
+    let token = nodes[fallback.start].token;
+    let primitive = primitive_type(source, token);
+    let input = primitive == TYPE_UNKNOWN;
+    if input && !primitive_constraint(source, nodes, bound.start, bound.end) { return; }
+    if !input && (!signature_atom(checker, bound) || primitive == TYPE_NEVER) { return; }
+    let name = object_member_name(source, if input { token } else { nodes[bound.start].token });
+    let previous = find_type_parameter(nodes, source, name, first, at);
+    if previous < 0 { return; }
+    let prior = parameter_constraint(checker, previous);
+    if prior.start < prior.end && !primitive_constraint(source, nodes, prior.start, prior.end) { return; }
+    let constraint = resolve_annotation(checker, source, checker.declarations, nodes, prior.start, prior.end);
+    let target = if input { resolve_annotation(checker, source, checker.declarations, nodes, bound.start, bound.end) }
+                 else { TYPE_UNKNOWN };
+    if input && (target == TYPE_UNKNOWN || (constraint != TYPE_UNKNOWN &&
+       assignable(constraint, target, checker.strict_null_checks))) { return; }
+    seek_diagnostic(checker, source, token.start);
+    let message = checker.diagnostics;
+    append_diagnostic_position(message, path, checker.position);
+    message.text.append("TS2344: Type '");
+    if input { message.text.append(name); } else { append_type(message, primitive); }
+    message.text.append("' does not satisfy the constraint '");
+    if input { append_type(message, target); } else { message.text.append(name); }
+    message.text.append("'.\n");
+    if !input {
+        var display = Diagnostics {};
+        if constraint != TYPE_UNKNOWN && assignable(primitive, constraint, checker.strict_null_checks) {
+            append_type(display, constraint);
+        }
+        append_parameter_mismatch(message, primitive_name(primitive), name, display.text);
+    } else if constraint != TYPE_UNKNOWN {
+        message.text.append("  Type '");
+        append_type(message, constraint);
+        message.text.append("' is not assignable to type '");
+        append_type(message, target);
+        message.text.append("'.\n");
+        append_union_mismatch(message, constraint, target, false, "", "  ");
+    }
+    checker.failed = true;
+}
+
+fn check_dependent_defaults(checker: Checker&, source: const u8[:], path: const u8[:], declaration: const Declaration&) {
+    let nodes = checker.type_members;
+    let parameters = Span { start: declaration.generic_start, end: declaration.generic_end };
+    var at = parameters.start;
+    var ordinal = 0;
+    while at < parameters.end {
+        let parameter .= nodes[at];
+        if parameter.base_end < parameter.end {
+            let value .= nodes[parameter.base_end];
+            // A reference to the enclosing type only needs this default
+            // when its arity is valid and it omits the current argument.
+            if (declaration.alias || declaration.class_declaration) &&
+               (value.kind == TypeSyntaxKind.Name || value.kind == TypeSyntaxKind.Generic) &&
+               value.arguments <= ordinal && value.arguments >= required_type_arguments(nodes, parameters) &&
+               spells(source, value.token, object_member_name(source, declaration.name)) &&
+               !type_parameter_in(nodes, source, object_member_name(source, value.token), parameters.start, parameters.end) {
+                seek_diagnostic(checker, source, value.token.start);
+                append_diagnostic_position(checker.diagnostics, path, checker.position);
+                checker.diagnostics.text.append("TS2716: Type parameter '");
+                append_token(source, parameter.token, checker.diagnostics.text);
+                checker.diagnostics.text.append("' has a circular default.\n");
+                checker.failed = true;
+            } else if at > parameters.start {
+                check_parameter_fallback(checker, source, path, parameters.start, at);
+            }
+        }
+        at = parameter.end;
+        ordinal += 1;
+    }
+}
+
 fn merge_parameter_group(checker: Checker&, source: const u8[:], group: const i64[:]) {
     var longest = group[0];
     var shortest = checker.declarations[longest].generic_count;

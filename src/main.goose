@@ -22600,16 +22600,24 @@ fn structural_inference_inputs(checker: Checker&, source: const u8[:], owner: i6
 
 fn call_parameter_bound(checker: Checker&, source: const u8[:], generics: Span, call: const Expression&, annotation: Span) -> Span {
     let nodes = checker.type_members;
-    let ordinal = type_parameter_index(source, nodes, generics, annotation);
+    var ordinal = type_parameter_index(source, nodes, generics, annotation);
     let empty = Span { start: 0, end: 0 };
     if ordinal < 0 { return empty; }
     if ordinal < call.type_arguments { return explicit_call_type_argument(nodes, call, ordinal); }
     var index = generics.start;
     for i in ordinal { index = nodes[index].end; }
-    let parameter .= nodes[index];
-    if call.type_arguments > 0 && parameter.base_end < parameter.end {
-        return Span { start: parameter.base_end, end: parameter.end };
+    // Once explicit arguments are present, omitted arguments use their
+    // defaults. Each reference in a chain must move to an earlier parameter.
+    while call.type_arguments > 0 && nodes[index].base_end < nodes[index].end {
+        let fallback = Span { start: nodes[index].base_end, end: nodes[index].end };
+        let prior = type_parameter_index(source, nodes, generics, fallback);
+        if prior < 0 || prior >= ordinal { return fallback; }
+        if prior < call.type_arguments { return explicit_call_type_argument(nodes, call, prior); }
+        ordinal = prior;
+        index = generics.start;
+        for _ in ordinal { index = nodes[index].end; }
     }
+    let parameter .= nodes[index];
     if index + 1 >= parameter.base_end { return empty; }
     return Span { start: index + 1, end: parameter.base_end };
 }
@@ -29866,7 +29874,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     context = bound;
                     expected = resolve_annotation(checker, source, declarations, checker.type_members, bound.start, bound.end);
                     if local_signature && !rest_argument { allows_undefined = checker.parameters[slot].optional; }
-                    if base_argument && allows_undefined && expected != TYPE_UNKNOWN { expected |= TYPE_UNDEFINED; }
+                    if allows_undefined && expected != TYPE_UNKNOWN && (base_argument || checker.strict_null_checks) {
+                        expected |= TYPE_UNDEFINED;
+                    }
                 } else if checker.strict_null_checks && (actual == TYPE_NULL || actual == TYPE_UNDEFINED) &&
                           local_signature && local_generic && generic_count == 1 && !local_overload && !rest_parameter &&
                           !base_argument && call.alternate == 1 && expected == TYPE_UNKNOWN &&
@@ -79834,6 +79844,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         checker.generic_start = declaration.generic_start;
         checker.generic_end = declaration.generic_end;
         check_type_names(checker, source, input_path, declaration.generic_start, declaration.generic_end);
+        if declaration.generic_count > 0 { check_dependent_defaults(checker, source, input_path, declaration); }
         if program.check_declaration_types { check_exposed_class(checker, source, input_path, index, current_class); }
         if declaration.class_declaration {
             check_commonjs_class_name(checker, source, input_path, declaration);

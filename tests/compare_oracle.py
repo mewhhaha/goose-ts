@@ -10658,6 +10658,56 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"generic_fallback_{kind}_{variant}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True},
+                                              "files": ["main.ts"]}),
+                "main.ts": prefix + parameters + suffix,
+            },
+        )
+        for kind, prefix, suffix in [
+            ("function", "declare function F<", ">():void;"),
+            ("interface", "interface F<", ">{}"),
+            ("class", "class F<", ">{}"),
+            ("alias", "type F<", ">={};"),
+        ]
+        for variant, parameters in [
+            ("open", "T,U extends number=T"),
+            ("compatible", "T extends number,U extends number=T"),
+            ("different", "T extends string,U extends number=T"),
+            ("union", "T extends string|number,U extends number=T"),
+            ("arbitrary", "T,U extends T=number"),
+            ("subtype", "T extends number,U extends T=number"),
+            ("same", "T,U extends T=T"),
+        ]
+    },
+    **{
+        f"generic_fallback_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True},
+                                              "files": ["main.ts"]}),
+                "main.ts": source,
+            },
+        )
+        for kind, source in [
+            ("recursive", "interface Ref<T=Ref>{}"),
+            ("array", "class Ref<T=Ref[]>{}"),
+            ("partial", "type Ref<T,U=Ref<T>>={};"),
+            ("required", "interface Ref<T,U=Ref>{}"),
+            ("supplied", "interface Ref<T=Ref<string>>{}"),
+            ("invalid", "interface Ref<T=T>{}"),
+            ("call", "declare function f<T,U=T>(x?:U):void;f<number>('a');"),
+            ("chain", "declare function f<T,U=T,V=U>(x?:V):void;f<string>(1);"),
+            ("nullable", "declare function f<T,U=T>(x?:U):void;f<number>(null);"),
+            ("boolean", "declare function f<T,U=T>(x?:U):void;f<boolean>(1);"),
+            ("union_input", "declare function f<T,U=T,V=U>(x?:V):void;f<string|number>(true);"),
+            ("required_input", "declare function f<T,U=T>(x:U):void;f<boolean>(1);"),
+            ("direct_input", "declare function f<T>(x?:T):void;f<number>(null);"),
+            ("override", "declare function f<T,U=T>(x?:U):void;f<number,string>('a');"),
+            ("omitted", "declare function f<T,U=T>(x?:U):void;f<number>();"),
+        ]
+    },
+    **{
         f"dependent_record_bound_{kind}_{variant}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True},
