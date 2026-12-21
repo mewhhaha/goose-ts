@@ -10658,6 +10658,40 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"variance_output_{kind}_{strict}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True,
+                                                "strictFunctionTypes": strict}, "files": ["main.ts"]}),
+                "main.ts": declaration,
+            },
+        )
+        for kind, declaration in [
+            ("consumer", "interface Handler<out T>{run:(item:T)=>void}"),
+            ("producer", "interface Handler<out T>{make:()=>T}"),
+            ("method", "interface Handler<out T>{run(item:T):void}"),
+            ("unrelated", "interface Handler<out T>{run:(item:string)=>void}"),
+            ("both", "interface Handler<in out T>{run:(item:T)=>void}"),
+            ("alias", "type Handler<out T>={run:(item:T)=>void};"),
+            ("mixed", "interface Handler<out V>{make:()=>V;run:(item:V)=>void}"),
+            ("ordinary", "interface Handler<T>{make:()=>T;run:(item:T)=>void}"),
+        ]
+        for strict in (True, False)
+    },
+    **{
+        f"variance_output_wrapper_{kind}_{direction}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True,
+                                                "declaration": True}, "files": ["main.ts"]}),
+                "main.ts": "interface Base{run():void}class Child implements Base{run(){}extra(){}}"
+                           f"interface Handler<out T>{{{field}}}interface Box<T>{{handler:Handler<T>}}"
+                           "declare let a:Box<Base>,b:Box<Child>;" + statement,
+            },
+        )
+        for kind, field in [("producer", "make:()=>T"), ("method", "run(item:T):void"),
+                            ("consumer", "run:(item:T)=>void"), ("mixed", "make:()=>T;run:(item:T)=>void")]
+        for direction, statement in [("up", "a=b;"), ("down", "b=a;"), ("both", "a=b;b=a;")]
+    },
+    **{
         f"generic_tuple_component_{kind}_{operation}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),

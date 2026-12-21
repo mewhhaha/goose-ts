@@ -2193,6 +2193,26 @@ fn check_pick_arguments(checker: Checker&, source: const u8[:], path: const u8[:
     return true;
 }
 
+// A required property of type Output<T> passes its declared covariance
+// through the enclosing interface, even if Output itself has a variance error.
+fn covariant_container(checker: Checker&, source: const u8[:], index: i64) -> bool {
+    let wrapper .= checker.declarations[index];
+    if !wrapper.interface_type || wrapper.generic_count != 1 { return false; }
+    let nodes = checker.type_members;
+    if nodes[wrapper.generic_start].covariant { return true; }
+    let span = declaration_type_shape(nodes, wrapper);
+    if span.start + 3 != span.end || nodes[span.start].kind != TypeSyntaxKind.ObjectProperty ||
+       nodes[span.start].optional || nodes[span.start].end != span.end { return false; }
+    let inner .= nodes[span.start+1];
+    if inner.kind != TypeSyntaxKind.Generic || inner.arguments != 1 || inner.keyof || inner.base_end != span.end ||
+       nodes[span.start+2].kind != TypeSyntaxKind.Name || nodes[span.start+2].keyof ||
+       !spells(source, nodes[span.start+2].token, object_member_name(source, nodes[wrapper.generic_start].token)) { return false; }
+    let site = local_record_declaration(checker, source, Span { start: span.start + 1, end: span.end }, index);
+    if site < 0 { return false; }
+    let output .= checker.declarations[site];
+    return output.interface_type && output.generic_count == 1 && nodes[output.generic_start].covariant;
+}
+
 fn check_container_records(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           target: Span, value: i64, offset: i64, argument: bool) -> bool {
     if target.start + 2 != target.end { return false; }
@@ -2216,6 +2236,24 @@ fn check_container_records(checker: Checker&, source: const u8[:], path: const u
         return check_pick_arguments(checker, source, path, owner, first, target.start, offset, argument);
     }
     var container = RecordContainer { generic: target.start };
+    if index >= 0 && owner >= 0 && !argument && checker.has_class_binding &&
+       covariant_container(checker, source, index) &&
+       local_record_declaration(checker, source, Span { start: first, end: last }, owner) == index &&
+       uses_declared_operand_type(checker, saved_flow_slot(checker, source, checker.declarations[owner],
+                                  checker.expressions, value), value) {
+        let contract, _ = class_annotation_origin(checker, source, first + 1, last);
+        let instance, _ = class_annotation_origin(checker, source, target.start + 1, target.end);
+        let limit = checker.declaration_base + checker.declarations.len;
+        if contract >= checker.declaration_base && contract < limit && instance >= checker.declaration_base && instance < limit {
+            let a .= checker.all_declarations[contract];
+            let b .= checker.all_declarations[instance];
+            if a.interface_type && b.class_declaration && a.generic_count == 0 && b.generic_count == 0 &&
+               !contains(checker.augmentation_heads, contract) &&
+               missing_interface_fields(checker, source, path, offset, instance, contract, true,
+                   object_member_name(source, a.name), object_member_name(source, b.name), declaration_type_shape(nodes, a),
+                   false, FieldArrayContext.None, -1, target.start) { return true; }
+        }
+    }
     if index >= 0 && !exposes_record_argument(checker, source, index) {
         // For T & { ... }, compare T first, accounting for fields contributed
         // by the object. Its members may refer back to the alias itself.
@@ -6519,7 +6557,7 @@ enum FieldArrayContext { None, Literal, Mutable, ToReadonly, Readonly }
 fn missing_interface_fields(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
                             instance: i64, contract: i64, to_class: bool, from: const u8[:], to: const u8[:], shape: Span,
                             implementation: bool = false, context: FieldArrayContext = FieldArrayContext.None,
-                            literal: i64 = -1) -> bool {
+                            literal: i64 = -1, generic: i64 = -1) -> bool {
     let members = checker.type_members;
     let first = if contract < 0 { shape.start } else { interface_heritage_end(members, shape.start, shape.end) };
     var parent = -1;
@@ -6637,7 +6675,15 @@ fn missing_interface_fields(checker: Checker&, source: const u8[:], path: const 
         }
     }
     let array = context != FieldArrayContext.None && context != FieldArrayContext.Literal;
-    if array {
+    if generic >= 0 {
+        if nested { return false; }
+        let container = RecordContainer { generic: generic };
+        var left = Diagnostics {};
+        var right = Diagnostics {};
+        append_record_container(checker, source, container, from, left, false);
+        append_record_container(checker, source, container, to, right, true);
+        report_assignment_difference(checker, source, path, offset, left.text, right.text, false);
+    } else if array {
         if nested { return false; }
         var left = Diagnostics {};
         var right = Diagnostics {};
@@ -6662,7 +6708,7 @@ fn missing_interface_fields(checker: Checker&, source: const u8[:], path: const 
     let supplied = if nested && !to_class { class_display_name(checker, base) } else { from };
     let expected = if nested && to_class { class_display_name(checker, base) } else { to };
     report_missing_required_properties(checker.diagnostics, path, checker.position, supplied, expected, source,
-                                       result.missing[..shown], result.count - shown, nested || implementation || array);
+                                       result.missing[..shown], result.count - shown, nested || implementation || array || generic >= 0);
     checker.failed = true;
     return true;
 }

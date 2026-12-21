@@ -262,6 +262,75 @@ fn append_signature_mismatch(checker: Checker&, source: const u8[:], a: Span, b:
     detail.text.append("'.\n");
 }
 
+// Function properties consume their parameter types contravariantly
+// under strictFunctionTypes. Method declarations remain bivariant.
+fn check_output_parameter(checker: Checker&, source: const u8[:], path: const u8[:], declaration: const Declaration&) {
+    let nodes = checker.type_members;
+    if !checker.strict_function_types || declaration.generic_count != 1 ||
+       !nodes[declaration.generic_start].covariant || declaration.type_start >= declaration.type_end { return; }
+    let open = scan(source, declaration.name.end);
+    let modifier = scan(source, open.end);
+    if !spells(source, open, "<") || !spells(source, modifier, "out") { return; }
+    var fields = declaration_type_shape(nodes, declaration);
+    if !declaration.interface_type {
+        if nodes[fields.start].kind != TypeSyntaxKind.Object || nodes[fields.start].base_end != fields.end { return; }
+        fields.start += 1;
+    }
+    let parameter = object_member_name(source, nodes[declaration.generic_start].token);
+    var at = fields.start;
+    while at < fields.end {
+        let field .= nodes[at];
+        let start = at + 1;
+        at = field.end;
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.optional || field.token.kind != TokenKind.Identifier ||
+           !scan_spells(source, field.token.end, ":") || start >= at || nodes[start].kind != TypeSyntaxKind.Function { continue; }
+        let signature = callable_annotation(checker, source, start, at);
+        let arg = signature.parameters.start;
+        if signature.generic_count != 0 || arg + 2 != signature.parameters.end || nodes[arg].rest || nodes[arg].optional ||
+           nodes[arg].token.kind != TokenKind.Identifier || spells(source, nodes[arg].token, "this") ||
+           !signature_atom(checker, Span { start: arg + 1, end: arg + 2 }) ||
+           !spells(source, nodes[arg+1].token, parameter) || !signature_atom(checker, signature.returns) { continue; }
+        let result = nodes[signature.returns.start].token;
+        if primitive_type(source, result) == TYPE_UNKNOWN { continue; }
+        let name = object_member_name(source, declaration.name);
+        let input = object_member_name(source, nodes[arg].token);
+        seek_diagnostic(checker, source, modifier.start);
+        let message = checker.diagnostics;
+        append_diagnostic_position(message, path, checker.position);
+        message.text.append("TS2636: Type '");
+        message.text.append(name);
+        message.text.append("<sub-");
+        message.text.append(parameter);
+        message.text.append(">' is not assignable to type '");
+        message.text.append(name);
+        message.text.append("<super-");
+        message.text.append(parameter);
+        message.text.append(">' as implied by variance annotation.\n  Types of property '");
+        append_token(source, field.token, message.text);
+        message.text.append("' are incompatible.\n    Type '(");
+        message.text.append(input);
+        message.text.append(": sub-");
+        message.text.append(parameter);
+        message.text.append(") => ");
+        append_token(source, result, message.text);
+        message.text.append("' is not assignable to type '(");
+        message.text.append(input);
+        message.text.append(": super-");
+        message.text.append(parameter);
+        message.text.append(") => ");
+        append_token(source, result, message.text);
+        message.text.append("'.\n    ");
+        append_parameter_conflict(source, nodes[arg].token, nodes[arg].token, message);
+        message.text.append("        Type 'super-");
+        message.text.append(parameter);
+        message.text.append("' is not assignable to type 'sub-");
+        message.text.append(parameter);
+        message.text.append("'.\n");
+        checker.failed = true;
+        return;
+    }
+}
+
 fn append_parameter_conflict(source: const u8[:], supplied: Token, expected: Token, detail: Diagnostics&) {
     detail.text.append("  Types of parameters '");
     append_token(source, supplied, detail.text);
