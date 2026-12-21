@@ -14281,9 +14281,61 @@ fn check_template_key_assignment(checker: Checker&, source: const u8[:], path: c
     return true;
 }
 
+// Readonly preserves optionality, including when it wraps a Partial.
+fn utility_parameter(checker: Checker&, source: const u8[:], syntax: Span, display: Diagnostics&) -> i64, bool {
+    var current = syntax;
+    var partial = false;
+    while current.start + 1 < current.end {
+        let head .= checker.type_members[current.start];
+        if head.arguments != 1 { return -1, false; }
+        let operand = property_utility_operand(checker, source, current, true);
+        if operand.start >= operand.end { return -1, false; }
+        partial = partial || spells(source, head.token, "Partial");
+        append_token(source, head.token, display.text);
+        display.text.push('<');
+        current = operand;
+    }
+    let parameter = index_type_parameter(checker, source, current.start, current.end);
+    if parameter < 0 { return -1, false; }
+    append_token(source, checker.type_members[current.start].token, display.text);
+    for _ in current.start - syntax.start { display.text.push('>'); }
+    return parameter, partial;
+}
+
+fn check_readonly_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                             target: Span, value: i64, offset: i64) -> bool {
+    let input = ungroup(checker.expressions, value);
+    let expression .= checker.expressions[input];
+    if expression.kind != ExpressionKind.Leaf || expression.token.kind != TokenKind.Identifier { return false; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, input);
+    if first < 0 || first + 1 >= last { return false; }
+    var wanted = Diagnostics {};
+    let parameter, optional = utility_parameter(checker, source, target, wanted);
+    if parameter < 0 || optional { return false; }
+    var supplied = Diagnostics {};
+    let other, partial = utility_parameter(checker, source, Span { start: first, end: last }, supplied);
+    if other != parameter || !partial { return false; }
+    var exact = false;
+    if checker.exact_optional_property_types && checker.strict_null_checks {
+        let bound = parameter_constraint(checker, parameter);
+        let start, end = object_member_span(checker, source, checker.declarations, bound.start, bound.end);
+        var at = start;
+        while at < end {
+            let field .= checker.type_members[at];
+            if field.optional && exact_optional_key(checker, source, field) { exact = true; break; }
+            at = field.end;
+        }
+    }
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, false, exact);
+    return true;
+}
+
 fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               first: i64, last: i64, value: i64, actual: u8, offset: i64, constant: bool = false) -> bool {
     if first < 0 || last <= first { return false; }
+    if owner >= 0 && value >= 0 && checker.type_members[first].kind == TypeSyntaxKind.Generic &&
+       spells(source, checker.type_members[first].token, "Readonly") &&
+       check_readonly_assignment(checker, source, path, owner, Span { start: first, end: last }, value, offset) { return true; }
     if owner >= 0 && value >= 0 && first + 1 == last &&
        (checker.type_members[first].kind == TypeSyntaxKind.Query || actual == TYPE_UNKNOWN) &&
        check_self_return_assignment(checker, source, path, owner, first, value, actual, offset) { return true; }

@@ -10658,6 +10658,32 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"readonly_partial_{case}_{mode}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", **options}, "files": ["main.ts"]}),
+                "main.ts": "export {};" + prelude + "function f<T" + bound + ">(x:" + source + "){" + body + "}",
+            },
+        )
+        for mode, options in [
+            ("strict", {"strict": True}), ("loose", {"strict": False}),
+            ("exact", {"strict": True, "exactOptionalPropertyTypes": True}),
+        ]
+        for case, prelude, bound, source, body in [
+            ("direct", "", "", "Partial<T>", "let y:Readonly<T>=x;"),
+            ("write", "", " extends object", "Readonly<Partial<T>>", "let y!:Readonly<T>;y=x;"),
+            ("nested", "", " extends any[]", "Partial<Readonly<T>>", "let y:Readonly<Readonly<T>>=x;"),
+            ("repeated", "", " extends string", "Partial<Partial<T>>", "let y:Readonly<T>=x;"),
+            ("optional", "", " extends {a:number,b?:string}", "Partial<T>", "let y:Readonly<T>=x;"),
+            ("undefined", "", " extends {a?:undefined}", "Partial<T>", "let y:Readonly<T>=x;"),
+            ("required", "", " extends {id:number}", "Partial<T>", "let y:Readonly<T>=x;"),
+            ("preserved", "", "", "Readonly<T>", "let y:Readonly<Readonly<T>>=x;"),
+            ("optional_target", "", "", "Partial<T>", "let y:Readonly<Partial<T>>=x;"),
+            ("reverse", "", "", "Readonly<T>", "let y:Partial<T>=x;"),
+            ("local_source", "type Partial<X>=X;", "", "Partial<T>", "let y:Readonly<T>=x;"),
+            ("local_target", "type Readonly<X>=Partial<X>;", "", "Partial<T>", "let y:Readonly<T>=x;"),
+        ]
+    },
+    **{
         f"generic_index_map_{kind}_{case}_{modifier}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True, "declaration": True}, "files": ["main.ts"]}),
