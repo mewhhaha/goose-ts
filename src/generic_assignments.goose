@@ -14201,6 +14201,9 @@ fn check_template_key_assignment(checker: Checker&, source: const u8[:], path: c
 fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               first: i64, last: i64, value: i64, actual: u8, offset: i64, constant: bool = false) -> bool {
     if first < 0 || last <= first { return false; }
+    if owner >= 0 && value >= 0 && first + 1 == last &&
+       (checker.type_members[first].kind == TypeSyntaxKind.Query || actual == TYPE_UNKNOWN) &&
+       check_self_return_assignment(checker, source, path, owner, first, value, actual, offset) { return true; }
     if owner >= 0 && value >= 0 &&
        ((first + 2 == last && checker.type_members[first].kind == TypeSyntaxKind.Template) ||
         (first + 1 == last && checker.type_members[first].kind == TypeSyntaxKind.Name &&

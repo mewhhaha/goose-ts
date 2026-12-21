@@ -632,6 +632,101 @@ fn string_overloads(checker: Checker&, source: const u8[:], owner: i64, value: i
     return Span { start: first, end: end };
 }
 
+// A return query on the function itself denotes the callable value. Keep
+// the recursive edge as typeof and expose only the public overloads.
+fn self_return_query(checker: Checker&, source: const u8[:], function: const Declaration&) -> bool {
+    if !function.function_declaration || function.class_member || function.namespace_owner >= 0 ||
+       function.generic_count != 0 || function.generator || function.async_function ||
+       function.type_start + 1 != function.type_end { return false; }
+    let query .= checker.type_members[function.type_start];
+    return query.kind == TypeSyntaxKind.Query && !query.keyof && query.base_end == function.type_end &&
+           spells(source, query.token, object_member_name(source, function.name));
+}
+
+fn append_self_return_signature(checker: Checker&, source: const u8[:], index: i64,
+                                display: Diagnostics&, returning: bool) -> bool {
+    if index < 0 || !self_return_query(checker, source, checker.declarations[index]) { return false; }
+    let function .= checker.declarations[index];
+    let name = object_member_name(source, function.name);
+    if get(checker.namespace_declarations, name) != null {
+        if !returning { return false; }
+        display.text.append("typeof ");
+        display.text.append(name);
+        return true;
+    }
+    var fields = Diagnostics {};
+    if !function_write_fields(checker, source, -1, name, "", fields) || (!returning && fields.text.len > 0) {
+        return false;
+    }
+    let overload = checker.values[index].first_overload;
+    let first = if overload >= 0 { overload } else { index };
+    let last = if overload >= 0 && !function.ambient { index } else { index + 1 };
+    if first >= last { return false; }
+    let object = first + 1 < last || fields.text.len > 0;
+    if object { display.text.append("{ "); }
+    for i in first..last {
+        let part .= checker.declarations[i];
+        if !spells(source, part.name, name) || !self_return_query(checker, source, part) ||
+           !append_local_function_signature(checker, source, part, object, display, false, true) { return false; }
+        if object { display.text.append("; "); }
+    }
+    if fields.text.len > 0 { display.text.append(fields.text); display.text.append("; "); }
+    if object { display.text.push('}'); }
+    return true;
+}
+
+fn callable_missing_class_field(checker: Checker&, source: const u8[:], origin: i64) -> bool {
+    var current = origin;
+    for _ in 24 {
+        if current < checker.declaration_base || current >= checker.declaration_base + checker.declarations.len {
+            return false;
+        }
+        let class .= checker.all_declarations[current];
+        for &member in checker.all_declarations[current + 1..current + 1 + class.class_member_count] {
+            if member.static_member || member.static_block || member.computed_key >= 0 || member.function_declaration ||
+               member.name.kind != TokenKind.Identifier || scan_spells(source, member.name.end, "?") { continue; }
+            let key = object_member_name(source, member.name);
+            if !function_library_property(checker.libraries, key) && !object_prototype_property(key) { return true; }
+        }
+        current = direct_class_base(checker, current, false);
+    }
+    return false;
+}
+
+fn check_self_return_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                target: i64, value: i64, actual: u8, offset: i64) -> bool {
+    let annotation .= checker.type_members[target];
+    if annotation.kind == TypeSyntaxKind.Query {
+        if checker.declarations[owner].type_start != target || actual == TYPE_UNKNOWN ||
+           (actual & (actual - 1)) != 0 || (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) ||
+           (actual & (TYPE_STRING | TYPE_NUMBER | TYPE_BOOLEAN | TYPE_NULLISH | TYPE_BIGINT)) == 0 { return false; }
+        var expected = Diagnostics {};
+        if !append_self_return_signature(checker, source, owner, expected, true) { return false; }
+        report_assignment_difference(checker, source, path, offset, primitive_name(actual), expected.text, false);
+        return true;
+    }
+    if annotation.kind != TypeSyntaxKind.Name || annotation.keyof || annotation.token.kind != TokenKind.Identifier {
+        return false;
+    }
+    let expressions = checker.expressions;
+    let input = ungroup(expressions, value);
+    let node .= expressions[input];
+    if node.kind != ExpressionKind.Leaf && (node.kind != ExpressionKind.Call || node.construct || node.optional ||
+       node.type_arguments != 0) { return false; }
+    let callee = if node.kind == ExpressionKind.Call { node.left } else { input };
+    let index = result_function_target(checker, source, expressions, owner, callee);
+    if index < 0 || !self_return_query(checker, source, checker.declarations[index]) { return false; }
+    let name = object_member_name(source, annotation.token);
+    if !contains_sorted_name("boolean number string", name) {
+        let class, _, _ = assignment_class(checker, source, Span { start: target, end: target + 1 });
+        if !callable_missing_class_field(checker, source, class) { return false; }
+    }
+    var supplied = Diagnostics {};
+    if !append_self_return_signature(checker, source, index, supplied, false) { return false; }
+    report_assignment_difference(checker, source, path, offset, supplied.text, name, false);
+    return true;
+}
+
 fn append_declared_overloads(checker: Checker&, source: const u8[:], signatures: Span, display: Diagnostics&) -> bool {
     let multiple = signatures.start + 1 < signatures.end;
     if multiple { display.text.append("{ "); }

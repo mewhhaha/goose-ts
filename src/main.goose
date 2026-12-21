@@ -33559,7 +33559,8 @@ fn append_iterator_union(checker: Checker&, source: const u8[:], value: Iterator
 // Distinguish a generator function from the iterable returned by calling it.
 // Only infer a signature here for straight-line bodies with known values.
 fn append_local_function_signature(checker: Checker&, source: const u8[:], declaration: const Declaration&,
-                                   method: bool, display: Diagnostics&, callback: bool = false) -> bool {
+                                   method: bool, display: Diagnostics&, callback: bool = false,
+                                   self_query: bool = false) -> bool {
     if declaration.generic_count != 0 || declaration.async_function ||
        (declaration.body < 0 && declaration.type_start == declaration.type_end) { return false; }
     display.text.push('(');
@@ -33597,6 +33598,11 @@ fn append_local_function_signature(checker: Checker&, source: const u8[:], decla
                                        parameter.optional && checker.strict_null_checks, display) { return false; }
     }
     display.text.append(if method { "): " } else { ") => " });
+    if self_query {
+        display.text.append("typeof ");
+        append_token(source, declaration.name, display.text);
+        return true;
+    }
     if declaration.type_start < declaration.type_end {
         let result = Span { start: declaration.type_start, end: declaration.type_end };
         return append_jsx_prop_annotation(checker, source, checker.declarations, result, false, display);

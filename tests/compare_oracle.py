@@ -10658,6 +10658,24 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"self_return_query_{kind}_{result}_{target}_{strict}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict},
+                                              "files": ["main.ts"]}),
+                "main.ts": "class C{private value=1;}class D extends C{}" + overload +
+                           "function fun(x:string,items:string[]):typeof fun{return " + result + ";}"
+                           "const r:" + ty + '=fun("hi",[]);',
+            },
+        )
+        for kind, overload in [
+            ("plain", ""), ("single", 'function fun(x:"hi",items:string[]):typeof fun;'),
+            ("multiple", 'function fun(x:"hi",items:string[]):typeof fun;function fun(x:"bye",items:string[]):typeof fun;')
+        ]
+        for result in ["null", "undefined", "fun", "0"]
+        for target, ty in [("derived", "D"), ("self", "typeof fun")]
+        for strict in [True, False]
+    },
+    **{
         f"inherited_intersection_pick_{order}_{kind}_{option}_{optional}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", **flags},
