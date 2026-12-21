@@ -2213,20 +2213,137 @@ fn covariant_container(checker: Checker&, source: const u8[:], index: i64) -> bo
     return output.interface_type && output.generic_count == 1 && nodes[output.generic_start].covariant;
 }
 
+// Variance annotations apply to anonymous object and mapped types. Follow
+// forwarding aliases before deciding whether the annotation is legal.
+// An invalid annotation does not change the underlying assignment relation.
+enum VarianceTarget { Unknown, Invalid, Identity, Covariant }
+
+fn variance_reference_target(checker: Checker&, source: const u8[:], index: i64) -> VarianceTarget {
+    let nodes = checker.type_members;
+    var site = index;
+    for depth in 32 {
+        let alias .= checker.declarations[site];
+        if !alias.alias || alias.generic_count != 1 { break; }
+        if alias.interface_type {
+            if exposes_record_argument(checker, source, site) { return VarianceTarget.Covariant; }
+            return VarianceTarget.Invalid;
+        }
+        let span = Span { start: alias.type_start, end: alias.type_end };
+        if span.start >= span.end { break; }
+        let node .= nodes[span.start];
+        let name = object_member_name(source, nodes[alias.generic_start].token);
+        if node.keyof || node.kind == TypeSyntaxKind.Conditional { return VarianceTarget.Invalid; }
+        if node.kind == TypeSyntaxKind.Name && spells(source, node.token, name) {
+            if node.base_end == span.end { return VarianceTarget.Identity; }
+            if node.base_end + 1 == span.end && nodes[node.base_end].kind == TypeSyntaxKind.ArraySuffix {
+                return VarianceTarget.Covariant;
+            }
+            return VarianceTarget.Invalid;
+        }
+        if node.base_end != span.end { break; }
+        if node.kind == TypeSyntaxKind.Tuple {
+            if span.start + 3 == span.end && !nodes[span.start+1].optional && !nodes[span.start+1].rest &&
+               signature_atom(checker, Span { start: span.start + 2, end: span.end }) &&
+               spells(source, nodes[span.start+2].token, name) { return VarianceTarget.Covariant; }
+            return VarianceTarget.Invalid;
+        }
+        if node.kind != TypeSyntaxKind.Generic || node.arguments != 1 ||
+           !signature_atom(checker, Span { start: span.start + 1, end: span.end }) ||
+           !spells(source, nodes[span.start+1].token, name) { break; }
+        if (spells(source, node.token, "Array") || spells(source, node.token, "ReadonlyArray")) &&
+           unshadowed_standard_type(checker, source, node.token) { return VarianceTarget.Covariant; }
+        site = local_record_declaration(checker, source, span, site);
+        if site < 0 || site == index { break; }
+    }
+    return VarianceTarget.Unknown;
+}
+
+fn check_alias_variance(checker: Checker&, source: const u8[:], path: const u8[:], index: i64) {
+    let alias .= checker.declarations[index];
+    if alias.interface_type || alias.generic_count != 1 { return; }
+    let open = scan(source, alias.name.end);
+    let modifier = scan(source, open.end);
+    if !spells(source, open, "<") || modifier.start >= checker.type_members[alias.generic_start].token.start ||
+       (!spells(source, modifier, "in") && !spells(source, modifier, "out")) ||
+       variance_reference_target(checker, source, index) == VarianceTarget.Unknown { return; }
+    seek_diagnostic(checker, source, modifier.start);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append("TS2637: Variance annotations are only supported in type aliases for object, function, constructor, and mapped types.\n");
+    checker.failed = true;
+}
+
+fn check_forwarded_literals(checker: Checker&, source: const u8[:], path: const u8[:], index: i64,
+                            from: Span, to: Span, offset: i64) -> bool {
+    let input = Span { start: from.start + 1, end: from.end };
+    let target = Span { start: to.start + 1, end: to.end };
+    if !discriminant_literals(checker, source, input) || !discriminant_literals(checker, source, target) { return false; }
+    let relation = variance_reference_target(checker, source, index);
+    if relation != VarianceTarget.Identity && relation != VarianceTarget.Covariant { return false; }
+    let nodes = checker.type_members;
+    let kind = nodes[input.start].token.kind;
+    if kind != TokenKind.Number && kind != TokenKind.String { return false; }
+    for i in input.start..input.end {
+        if nodes[i].token.kind != kind { return false; }
+    }
+    var supplied = Diagnostics {};
+    var wanted = Diagnostics {};
+    var detail = Diagnostics {};
+    if !describe_literal_target(checker, source, target, wanted) { return false; }
+    if input.start + 1 == input.end {
+        if literal_target_accepts(checker, source, target, nodes[input.start].token) ||
+           !describe_literal_target(checker, source, input, supplied) { return false; }
+    } else if !incompatible_literal_choices(checker, source, input, target, supplied, detail, FlowFact {}, input) {
+        return false;
+    }
+    if relation == VarianceTarget.Identity {
+        report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, false);
+    } else {
+        var left = Diagnostics {};
+        var right = Diagnostics {};
+        append_record_container(checker, source, RecordContainer { generic: from.start }, supplied.text, left, false);
+        append_record_container(checker, source, RecordContainer { generic: to.start }, wanted.text, right, true);
+        report_assignment_difference(checker, source, path, offset, left.text, right.text, false);
+        checker.diagnostics.text.append("  Type '");
+        checker.diagnostics.text.append(supplied.text);
+        checker.diagnostics.text.append("' is not assignable to type '");
+        checker.diagnostics.text.append(wanted.text);
+        checker.diagnostics.text.append("'.\n");
+    }
+    if detail.text.len > 0 {
+        if relation == VarianceTarget.Covariant { checker.diagnostics.text.append("  "); }
+        checker.diagnostics.text.append("  Type '");
+        checker.diagnostics.text.append(detail.text);
+        checker.diagnostics.text.append("' is not assignable to type '");
+        checker.diagnostics.text.append(wanted.text);
+        checker.diagnostics.text.append("'.\n");
+    }
+    return true;
+}
+
 fn check_container_records(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           target: Span, value: i64, offset: i64, argument: bool) -> bool {
-    if target.start + 2 != target.end { return false; }
+    if target.start < 0 || target.start + 2 > target.end { return false; }
     let nodes = checker.type_members;
     let to .= nodes[target.start];
     if to.kind != TypeSyntaxKind.Generic || to.arguments != 1 || to.keyof || to.base_end != target.end { return false; }
     let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, value);
-    if first + 2 != last { return false; }
+    if first < 0 || first + 2 > last { return false; }
     let from .= nodes[first];
     let name = source[to.token.start..to.token.end];
     if from.kind != TypeSyntaxKind.Generic || from.arguments != 1 || from.keyof || from.base_end != last ||
        !spells(source, from.token, name) || local_type_alias(checker, name, from.token.start) >= 0 ||
        local_type_alias(checker, name, to.token.start) >= 0 || declared_type_parameter(checker, source, name) { return false; }
     let index = local_record_declaration(checker, source, target, owner);
+    if index >= 0 && !checker.declarations[index].interface_type && owner >= 0 && !argument &&
+       discriminant_literals(checker, source, Span { start: first + 1, end: last }) {
+        let input = Span { start: first, end: last };
+        let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, value);
+        let fact = if slot >= 0 { flow_at(checker, slot, value) } else { FlowFact {} };
+        if fact.value < 0 && fact.literal_start == fact.literal_end && uses_declared_operand_type(checker, slot, value) &&
+           local_record_declaration(checker, source, input, owner) == index &&
+           check_forwarded_literals(checker, source, path, index, input, target, offset) { return true; }
+    }
+    if first + 2 != last || target.start + 2 != target.end { return false; }
     if index < 0 {
         if name != "Promise" || !unshadowed_standard_type(checker, source, to.token) { return false; }
     } else if owner >= 0 && fixed_pick_alias(checker, source, checker.declarations[index]) {
@@ -14537,6 +14654,18 @@ fn check_readonly_assignment(checker: Checker&, source: const u8[:], path: const
 fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               first: i64, last: i64, value: i64, actual: u8, offset: i64, constant: bool = false) -> bool {
     if first < 0 || last <= first { return false; }
+    // An identity alias resolves to its argument before record checking.
+    // Preserve the literal choices lost in its primitive type mask.
+    if owner >= 0 && value >= 0 && (actual == TYPE_NUMBER || actual == TYPE_STRING) &&
+       checker.type_members[first].kind == TypeSyntaxKind.Generic &&
+       discriminant_literals(checker, source, Span { start: first + 1, end: last }) {
+        let index = ungroup(checker.expressions, value);
+        let item .= checker.expressions[index];
+        if item.kind == ExpressionKind.Leaf && item.token.kind == TokenKind.Identifier &&
+           check_container_records(checker, source, path, owner, Span { start: first, end: last }, index, offset, false) {
+            return true;
+        }
+    }
     if owner >= 0 && value >= 0 && checker.type_members[first].kind == TypeSyntaxKind.Generic &&
        spells(source, checker.type_members[first].token, "Readonly") &&
        check_readonly_assignment(checker, source, path, owner, Span { start: first, end: last }, value, offset) { return true; }

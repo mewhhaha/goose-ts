@@ -80284,6 +80284,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             check_intrinsic_alias(checker, source, input_path, declaration.name, declaration.type_start, declaration.type_end,
                                   declaration.generic_count == 1, !is_module && declaration.namespace_owner < 0);
             if declaration.generic_count > 0 {
+                check_alias_variance(checker, source, input_path, index);
                 check_output_parameter(checker, source, input_path, declaration);
                 check_conditional_return_cycle(checker, source, input_path, declaration);
             } else if !declaration.interface_type && !checker.alias_states[index].circular {

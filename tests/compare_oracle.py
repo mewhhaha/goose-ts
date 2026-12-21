@@ -10658,6 +10658,53 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"variance_reference_{kind}_{variant}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True},
+                                              "files": ["main.ts"]}),
+                "main.ts": declaration + "type Inner<U>=Base<U>;type Wrap<" + modifier + "V>=Inner<V>;"
+                           "declare let x:Wrap<" + left + ">,y:Wrap<" + right + ">;x=y;y=x;",
+            },
+        )
+        for kind, declaration in [
+            ("identity", "type Base<T>=T;"),
+            ("record", "interface Base<T>{value:T}"),
+            ("array", "type Base<T>=T[];"),
+            ("tuple", "type Base<T>=[T];"),
+        ]
+        for variant, modifier, left, right in [
+            ("invariant", "in out ", "1", "1|2"),
+            ("in", "in ", "1|2", "2|3"),
+            ("out", "out ", '"x"', '"x"|"z"'),
+            ("ordinary", "", "1", "2"),
+            ("reordered", "in out ", "2|1", "1|2"),
+        ]
+    },
+    **{
+        f"variance_reference_annotation_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True},
+                                              "files": ["main.ts"]}),
+                "main.ts": source,
+            },
+        )
+        for kind, source in [
+            ("constraint", "type Base<T extends number>=T;type Wrap<in out V extends number>=Base<V>;"
+                           "declare let x:Wrap<1>,y:Wrap<1|2>;x=y;y=x;"),
+            ("direct", "type Wrap<in out V>=V;"),
+            ("readonly", "type Wrap<in out V>=ReadonlyArray<V>;"),
+            ("object", "type Base<T>={value:T};type Wrap<in out V>=Base<V>;"),
+            ("mapped", "type Wrap<in out V>={[K in keyof V]:V[K]};"),
+            ("function", "type Wrap<in out V>=(v:V)=>V;"),
+            ("constructor", "type Wrap<in out V>=new()=>V;"),
+            ("keyof", "type Wrap<in out V>=keyof V;"),
+            ("union", "type Wrap<in out V>=V|string;"),
+            ("conditional", "type Wrap<in out V>=V extends {}?V:never;"),
+            ("empty", "interface Base<T>{}type Wrap<in out V>=Base<V>;"
+                      "declare let x:Wrap<1>,y:Wrap<1|2>;x=y;y=x;"),
+        ]
+    },
+    **{
         f"variance_output_{kind}_{strict}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True,
