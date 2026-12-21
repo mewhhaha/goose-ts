@@ -2431,6 +2431,13 @@ fn check_namespace_query_assignment(checker: Checker&, source: const u8[:], path
     let to = get(checker.symbols, name);
     if (from != null && !declarations[from].namespace_declaration && !declarations[from].qualified_import) ||
        (to != null && !declarations[to].namespace_declaration && !declarations[to].qualified_import) { return false; }
+    return missing_namespace_exports(checker, source, path, target, actual, offset);
+}
+
+// A negative source denotes an empty object literal.
+fn missing_namespace_exports(checker: Checker&, source: const u8[:], path: const u8[:],
+                             target: i64, actual: i64, offset: i64) -> bool {
+    let declarations = checker.declarations;
     var missing: Span[5] = default<Span[5]>();
     var count = 0;
     for &fragment, parent in declarations {
@@ -2444,10 +2451,12 @@ fn check_namespace_query_assignment(checker: Checker&, source: const u8[:], path
             if !exported_namespace_child(declarations, child) || !namespace_child_binding(child) || child.alias ||
                (child.namespace_declaration && !instantiated_namespace(checker, source, current)) { continue; }
             let key = object_member_name(source, child.name);
-            if object_prototype_property(key) ||
-               scoped_namespace_member(checker, source, actual, key, false, false, true) >= 0 { continue; }
-            let nested = scoped_namespace_member(checker, source, actual, key, false, true, true);
-            if nested >= 0 && instantiated_namespace(checker, source, nested) { continue; }
+            if object_prototype_property(key) { continue; }
+            if actual >= 0 {
+                if scoped_namespace_member(checker, source, actual, key, false, false, true) >= 0 { continue; }
+                let nested = scoped_namespace_member(checker, source, actual, key, false, true, true);
+                if nested >= 0 && instantiated_namespace(checker, source, nested) { continue; }
+            }
             var duplicate = false;
             for slot in 0..count {
                 if slot >= missing.len { break; }
@@ -2460,8 +2469,11 @@ fn check_namespace_query_assignment(checker: Checker&, source: const u8[:], path
     }
     if count == 0 { return false; }
     var supplied = Diagnostics {};
-    supplied.text.append("typeof ");
-    append_token(source, declarations[actual].name, supplied.text);
+    if actual < 0 { supplied.text.append("{}"); }
+    else {
+        supplied.text.append("typeof ");
+        append_token(source, declarations[actual].name, supplied.text);
+    }
     var expected = Diagnostics {};
     expected.text.append("typeof ");
     append_token(source, declarations[target].name, expected.text);
@@ -15368,9 +15380,45 @@ fn check_function_property_write(checker: Checker&, source: const u8[:], path: c
     return true;
 }
 
+fn check_namespace_object_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                target: i64, value: i64, offset: i64) -> bool {
+    let expressions = checker.expressions;
+    let object .= expressions[ungroup(expressions, value)];
+    if object.kind != ExpressionKind.Object { return false; }
+    let declarations = checker.declarations;
+    let parent = local_namespace_receiver(checker, source, declarations[owner], expressions, owner, target);
+    if parent < 0 || !instantiated_namespace(checker, source, parent) { return false; }
+    if object.left < 0 { return missing_namespace_exports(checker, source, path, parent, -1, offset); }
+    var failed = false;
+    var next = object.left;
+    while next >= 0 {
+        let member .= expressions[next];
+        next = member.right;
+        if member.alternate >= 0 || member.left < 0 || spells(source, member.token, "...") { continue; }
+        let key = object_member_name(source, member.token);
+        let binding = scoped_namespace_member(checker, source, parent, key, false, false, true);
+        if binding < 0 { continue; }
+        let field .= declarations[binding];
+        if field.function_declaration || field.class_declaration || field.type_start + 1 != field.type_end { continue; }
+        let syntax .= checker.type_members[field.type_start];
+        if syntax.kind != TypeSyntaxKind.Name || syntax.keyof { continue; }
+        let expected = primitive_type(source, syntax.token);
+        if expected != TYPE_STRING && expected != TYPE_BOOLEAN && expected != TYPE_NUMBER { continue; }
+        let given = check_expression(checker, source, "", declarations, expressions, owner, member.left, false);
+        if given == TYPE_UNKNOWN || assignable(given, expected, checker.strict_null_checks) { continue; }
+        seek_diagnostic(checker, source, member.token.start);
+        report_type_mismatch(checker.diagnostics, path, checker.position, given, expected);
+        checker.failed = true;
+        failed = true;
+    }
+    return failed;
+}
+
 fn check_typed_member_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                             target: i64, value: i64, actual: u8, offset: i64, expected_type: u8) -> bool {
     let expressions = checker.expressions;
+    if checker.namespace_declarations.count > 0 && expected_type == TYPE_UNKNOWN && owner >= 0 && value >= 0 &&
+       check_namespace_object_write(checker, source, path, owner, target, value, offset) { return true; }
     if expected_type == TYPE_UNKNOWN && check_nullish_class_write(checker, source, path, owner, target, actual, offset) {
         return true;
     }

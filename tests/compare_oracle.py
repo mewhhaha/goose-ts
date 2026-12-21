@@ -10658,6 +10658,32 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"parenthesized_write_{case}_{depth}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015"}, "files": ["main.ts"]}),
+                "main.ts": before + "(" * depth + target + ")" * depth + "=" + value + ";" + after,
+            },
+        )
+        for depth in (0, 1, 2)
+        for ns in ["namespace N{export namespace B{export var x:number;}}"]
+        for pair in ["namespace N{export namespace B{export var x:number,y:string;}}"]
+        for case, before, target, value, after in [
+            ("variable", "let x:number;", "x", '"s"', ""),
+            ("parameter", "function f(x:number){", "x", "true", "}"),
+            ("constant", "const x:number=1;", "x", "2", ""),
+            ("function", "function x(){}", "x", "1", ""),
+            ("namespace", ns, "N", "{}", ""),
+            ("nested", ns, "N.B", '{x:"s"}', ""),
+            ("receiver", ns, "(N).B", "{x:true}", ""),
+            ("compatible", ns, "N.B", "{x:1}", ""),
+            ("missing", ns, "N.B", "{}", ""),
+            ("both_missing", pair, "N.B", "{}", ""),
+            ("two_fields", pair, "N.B", '{x:"s",y:2}', ""),
+            ("shadow", ns + "function f(N:any){", "N.B", '{x:"s"}', "}"),
+            ("local", ns + "function f(){let N:any;", "N.B", "{}", "}"),
+        ]
+    },
+    **{
         f"array_union_complexity_{case}_{size}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),

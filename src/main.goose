@@ -47411,7 +47411,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         checker.failed = true;
     } else if (mismatch || default_mismatch) && code != 2540 && (code != 2542 || index_class >= 0) &&
        !(collection.readonly && collection.positional) {
-        let offset = if asserted || property {
+        let offset = if asserted || property || (!projected && operator == '=' && expressions[statement.child].kind == ExpressionKind.Group) {
             expression_start(expressions, statement.child)
         } else { token.start };
         seek_diagnostic(checker, source, offset);
