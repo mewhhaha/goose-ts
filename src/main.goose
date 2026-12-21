@@ -30061,6 +30061,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
        checker.diagnostics.text.len == before_arguments {
         check_returned_argument(checker, source, path, owner, call, callee_index);
     }
+    if report && owner >= 0 && checker.enclosing_class_generics.start < checker.enclosing_class_generics.end &&
+       !call.construct && !call.optional && !call.spread_arguments && call.type_arguments == 0 && call.alternate == 1 &&
+       callee.kind == ExpressionKind.Property && !callee.optional && checker.diagnostics.text.len == before_arguments {
+        check_chained_return(checker, source, path, owner, callee, pipeline_argument(expressions, call, 0));
+    }
     if report && owner >= MERGE_DEPTH_LIMIT - 1 && checker.aliases.count > 0 && !call.construct && !call.optional &&
        !call.spread_arguments && call.type_arguments == 0 && call.alternate == 1 &&
        callee.kind == ExpressionKind.Property && !callee.optional && expressions[callee.left].kind == ExpressionKind.Leaf {
@@ -47623,6 +47628,11 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         let token = expression_operator(source, scan(source, statement.assignment_operator_start));
         check_bigint_operator(checker, source, path, expressions, statement.child, statement.expression,
                               left, right, source[token.start..token.end]);
+    }
+    if report && owner >= 0 && expected == TYPE_UNKNOWN && code == 0 && !projected && !update && operator == '=' &&
+       checker.enclosing_class_generics.start < checker.enclosing_class_generics.end &&
+       target_expression.kind == ExpressionKind.Property && !target_expression.optional {
+        expected = chained_property_type(checker, source, owner, target_expression);
     }
     let target = if !record_target && !accessor_target && index_signature < 0 && collection.annotation < 0 && collection.frozen < 0 && !collection.readonly &&
                     reads_target && !logical && code == 0 && left != TYPE_UNKNOWN { left } else { expected };

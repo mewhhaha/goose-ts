@@ -10658,6 +10658,33 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"chained_bound_{kind}_{variant}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict},
+                                              "files": ["main.ts"]}),
+                "main.ts": (
+                    "interface Item{value:number} class Chain<" + bound + ">{constructor(public data:T){}"
+                    "next<S extends T>(cb:(x:T)=>S):Chain<S>{let t!:T;let s!:S;" + expression + ";throw 0;}}"
+                ),
+            },
+        )
+        for kind, bound, strict in [
+            ("free", "T", False), ("named", "T extends Item", True),
+            ("inline", "T extends {value:number}", False), ("primitive", "T extends string", True),
+        ]
+        for variant, expression in [
+            ("widen", "(new Chain(s)).next(v=>t)"),
+            ("narrow", "(new Chain(t)).next(v=>s)"),
+            ("identity", "(new Chain(s)).next(t=>t)"),
+            ("block", "(new Chain(s)).next(v=>{return t;})"),
+            ("forward", "(new Chain(t)).next(v=>s).next(v=>v).next(()=>t)"),
+            ("stable", "(new Chain(s)).next(v=>s).next(v=>s)"),
+            ("write", "(new Chain(t)).next(v=>s).next(v=>s).data.value=''"),
+            ("valid_write", "(new Chain(s)).next(v=>s).data.value=1"),
+        ]
+        if "write" not in variant or kind in ("named", "inline")
+    },
+    **{
         f"returned_argument_{kind}_{variant}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True},

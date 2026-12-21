@@ -11641,6 +11641,134 @@ fn inferred_primitive_result(checker: Checker&, source: const u8[:], owner: i64,
     return types;
 }
 
+// A method <S extends T>(f: (x: T) => S): C<S> replaces the receiver's
+// type argument with each callback result. Keep the parameter identity
+// for the next call, projecting to the bound only for a property write.
+fn chained_method_input(checker: Checker&, source: const u8[:], owner: i64, receiver: i64,
+                        property: const u8[:]) -> i64, i64 {
+    let method .= checker.declarations[owner];
+    if method.static_member || method.generic_count != 1 || method.parameter_start + 1 != method.parameter_end ||
+       method.rest_parameter { return -1, -1; }
+    let class = implicit_this_class(checker, source, owner);
+    if class < 0 || checker.declarations[class].generic_count != 1 { return -1, -1; }
+    let nodes = checker.type_members;
+    let outer = checker.enclosing_class_generics;
+    let inner = Span { start: method.generic_start, end: method.generic_end };
+    if type_parameter_index(source, nodes, outer, parameter_constraint(checker, inner.start)) != 0 ||
+       spells(source, nodes[inner.start].token, object_member_name(source, nodes[outer.start].token)) { return -1, -1; }
+    let origin, args = class_annotation_origin(checker, source, method.type_start, method.type_end);
+    if origin != checker.declaration_base + class || type_parameter_index(source, nodes, inner, args) != 0 { return -1, -1; }
+    let cb .= checker.parameters[method.parameter_start];
+    let signature = callable_annotation(checker, source, cb.type_start, cb.type_end);
+    let slot = signature.parameters.start;
+    if signature.generic_count != 0 || slot + 2 != signature.parameters.end ||
+       type_parameter_index(source, nodes, outer, Span { start: slot + 1, end: slot + 2 }) != 0 ||
+       type_parameter_index(source, nodes, inner, signature.returns) != 0 { return -1, -1; }
+    let name = object_member_name(source, method.name);
+    var constructor = -1;
+    for i in class + 1..class + 1 + checker.declarations[class].class_member_count {
+        let member .= checker.declarations[i];
+        if is_constructor(source, member) {
+            if constructor >= 0 || member.parameter_start + 1 != member.parameter_end || member.rest_parameter { return -1, -1; }
+            constructor = member.parameter_start;
+        } else if i != owner && !member.static_member && spells(source, member.name, name) { return -1, -1; }
+    }
+    if constructor < 0 { return -1, -1; }
+    let field .= checker.parameters[constructor];
+    if (property.len > 0 && (!field.property || !spells(source, field.name, property))) ||
+       type_parameter_index(source, nodes, outer, Span { start: field.type_start, end: field.type_end }) != 0 { return -1, -1; }
+    let expressions = checker.expressions;
+    var index = receiver;
+    var result = -1;
+    // Walk back to the constructor. An identity callback forwards the
+    // previous argument, so the first non-identity result wins.
+    while index >= 0 {
+        let call .= expressions[ungroup(expressions, index)];
+        if call.kind != ExpressionKind.Call || call.optional || call.spread_arguments ||
+           call.alternate != 1 || call.type_arguments != 0 { return -1, -1; }
+        let input = pipeline_argument(expressions, call, 0);
+        if call.construct {
+            if class_value_origin(checker, source, expressions, owner, call.left) != origin { return -1, -1; }
+            if result >= 0 { return result, slot; }
+            if expressions[input].kind != ExpressionKind.Leaf { return -1, -1; }
+            let annotation = literal_reference_annotation(checker, source, owner, input);
+            return assignment_type_parameter(checker, source, annotation.start, annotation.end), slot;
+        }
+        let callee .= expressions[call.left];
+        if callee.kind != ExpressionKind.Property || callee.optional || !spells(source, callee.token, name) { return -1, -1; }
+        let output = chained_callback_result(checker, source, owner, input);
+        if output == -1 { return -1, -1; }
+        if result < 0 && output >= 0 { result = output; }
+        index = callee.left;
+    }
+    return -1, -1;
+}
+
+// Return the parameter index, -1 for an unknown result, or -2 for identity.
+fn chained_callback_result(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> i64 {
+    let expressions = checker.expressions;
+    let arrow .= expressions[index];
+    if arrow.kind != ExpressionKind.Arrow || arrow.async_function || arrow.generator ||
+       arrow.generic_start != arrow.generic_end || arrow.type_start != arrow.type_end { return -1; }
+    let body = sole_return_expression(checker, arrow);
+    if body < 0 { return -1; }
+    let value = ungroup(expressions, body);
+    if expressions[value].kind != ExpressionKind.Leaf { return -1; }
+    if arrow.right >= 0 {
+        let parameter .= expressions[arrow.right];
+        if parameter.right >= 0 || parameter.left != parameter.alternate || parameter.optional || parameter.rest ||
+           parameter.binding >= 0 || parameter.default_value >= 0 { return -1; }
+        if spells(source, expressions[value].token, object_member_name(source, parameter.token)) { return -2; }
+    }
+    let annotation = literal_reference_annotation(checker, source, owner, value);
+    return assignment_type_parameter(checker, source, annotation.start, annotation.end);
+}
+
+fn check_chained_return(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                        callee: const Expression&, input: i64) {
+    let method .= checker.declarations[owner];
+    if !spells(source, callee.token, object_member_name(source, method.name)) { return; }
+    let outer = checker.enclosing_class_generics.start;
+    if chained_callback_result(checker, source, owner, input) != outer { return; }
+    let target, slot = chained_method_input(checker, source, owner, callee.left, "");
+    if target < 0 || target != method.generic_start { return; }
+    let nodes = checker.type_members;
+    let from = object_member_name(source, nodes[outer].token);
+    let to = object_member_name(source, nodes[target].token);
+    let bound = parameter_constraint(checker, outer);
+    var constraint = Diagnostics {};
+    if bound.start < bound.end && !append_jsx_prop_annotation(checker, source, checker.declarations, bound, false, constraint) { return; }
+    let arrow .= checker.expressions[input];
+    if arrow.body < 0 {
+        report_assignment_difference(checker, source, path, expression_start(checker.expressions, arrow.left), from, to, false);
+    } else {
+        var actual = Diagnostics {};
+        var expected = Diagnostics {};
+        if arrow.right < 0 { actual.text.append("() => "); actual.text.append(from); }
+        else { append_unary_candidate(source, checker.expressions[arrow.right].token, to, from, actual); }
+        append_unary_candidate(source, nodes[slot].token, to, to, expected);
+        report_assignment_difference(checker, source, path, expression_start(checker.expressions, input), actual.text, expected.text, true);
+        append_assignment_detail(checker.diagnostics, from, to);
+        checker.diagnostics.text.append("  ");
+    }
+    append_parameter_mismatch(checker.diagnostics, from, to, constraint.text);
+}
+
+fn chained_property_type(checker: Checker&, source: const u8[:], owner: i64, target: const Expression&) -> u8 {
+    let field .= checker.expressions[ungroup(checker.expressions, target.left)];
+    if field.kind != ExpressionKind.Property || field.optional { return TYPE_UNKNOWN; }
+    let receiver = ungroup(checker.expressions, field.left);
+    let call .= checker.expressions[receiver];
+    if call.kind != ExpressionKind.Call || call.construct { return TYPE_UNKNOWN; }
+    let parameter, _ = chained_method_input(checker, source, owner, receiver, object_member_name(source, field.token));
+    if parameter < 0 || (parameter != checker.enclosing_class_generics.start &&
+       parameter != checker.declarations[owner].generic_start) { return TYPE_UNKNOWN; }
+    let bound = parameter_constraint(checker, checker.enclosing_class_generics.start);
+    let start, end = property_annotation_named(checker, source, checker.declarations,
+        object_member_name(source, target.token), bound.start, bound.end);
+    return resolve_annotation(checker, source, checker.declarations, checker.type_members, start, end);
+}
+
 // Resolve a returned local function <V extends U>(value: V) in the
 // instantiation of the enclosing method <U>(seed: U).
 fn returned_argument_bound(checker: Checker&, source: const u8[:], owner: i64, callee: i64) -> u8 {
