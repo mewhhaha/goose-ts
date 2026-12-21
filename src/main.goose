@@ -54559,6 +54559,63 @@ struct InheritedProperty {
     partial: bool = false,
 }
 
+fn report_recursive_base(checker: Checker&, source: const u8[:], path: const u8[:], part: const Declaration&) {
+    seek_diagnostic(checker, source, part.name.start);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append("TS2310: Type '");
+    append_declared_generic_name(checker, source, part, checker.diagnostics);
+    checker.diagnostics.text.append("' recursively references itself as a base type.\n");
+    checker.failed = true;
+}
+
+// Instantiating a default such as T["p"] or keyof T needs T's members.
+// When T is the derived class, those members depend on this very base.
+fn recursive_base_default(checker: Checker&, source: const u8[:], owner: i64, origin: i64) -> bool {
+    let derived .= checker.declarations[owner];
+    let local = origin - checker.declaration_base;
+    if local < 0 || local >= checker.declarations.len || local == owner || derived.initializer < 0 { return false; }
+    let base .= checker.declarations[local];
+    let site .= checker.expressions[derived.initializer];
+    if !base.class_declaration || base.generic_count < 2 || site.kind != ExpressionKind.Leaf ||
+       site.type_start >= site.type_end { return false; }
+    let nodes = checker.type_members;
+    var parameter = base.generic_start;
+    var argument = site.type_start;
+    while argument < site.type_end && parameter < base.generic_end {
+        let next = nodes[argument].argument_end;
+        if next <= argument || next > site.type_end { return false; }
+        parameter = nodes[parameter].end;
+        argument = next;
+    }
+    while parameter < base.generic_end {
+        let omitted .= nodes[parameter];
+        if omitted.base_end >= omitted.end { return false; }
+        var index = omitted.base_end;
+        while index < omitted.end {
+            let part .= nodes[index];
+            if part.kind == TypeSyntaxKind.Name &&
+               ((part.keyof && part.base_end == part.end) ||
+                (part.base_end < part.end && nodes[part.base_end].kind == TypeSyntaxKind.IndexSuffix)) {
+                var formal = base.generic_start;
+                argument = site.type_start;
+                while argument < site.type_end {
+                    let next = nodes[argument].argument_end;
+                    if spells(source, nodes[formal].token, source[part.token.start..part.token.end]) {
+                        let actual, _ = class_annotation_origin(checker, source, argument, next);
+                        if actual == checker.declaration_base + owner { return true; }
+                        break;
+                    }
+                    formal = nodes[formal].end;
+                    argument = next;
+                }
+            }
+            index = part.end;
+        }
+        parameter = omitted.end;
+    }
+    return false;
+}
+
 fn report_interface_cycle(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, direct: bool) {
     let merged = checker.declarations[owner].member_start;
     let last = if merged >= 0 { checker.declarations.len } else { owner + 1 };
@@ -54579,12 +54636,7 @@ fn report_interface_cycle(checker: Checker&, source: const u8[:], path: const u8
             }
             if base >= end { continue; }
         }
-        seek_diagnostic(checker, source, part.name.start);
-        append_diagnostic_position(checker.diagnostics, path, checker.position);
-        checker.diagnostics.text.append("TS2310: Type '");
-        append_declared_generic_name(checker, source, part, checker.diagnostics);
-        checker.diagnostics.text.append("' recursively references itself as a base type.\n");
-        checker.failed = true;
+        report_recursive_base(checker, source, path, part);
     }
 }
 
@@ -79036,6 +79088,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             class_base = if heritage == null { -1 } else { heritage.base };
             if class_base >= 0 && !declaration.anonymous {
                 check_class_cycle(checker, source, input_path, checker.declaration_base + index, false, declaration.name);
+                if recursive_base_default(checker, source, index, class_base) {
+                    report_recursive_base(checker, source, input_path, declaration);
+                }
             }
             let members = declarations[index + 1..index + 1 + declaration.class_member_count];
             if checker.no_implicit_any && (members.len > 1 || declaration.generic_count == 1) {

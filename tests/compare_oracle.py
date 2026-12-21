@@ -10658,6 +10658,22 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"recursive_base_default_{case}_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015"}, "files": ["main.ts"]}),
+                "main.ts": "class Other{p!:string} class A<X>{r!:X} "
+                           f"class B<T extends {{p:any}}, U={default}> extends A<U>{{}} "
+                           f"class D extends B<{args}>{{p!:string}}",
+            },
+        )
+        for kind, args in [("self", "D"), ("explicit", "D,string"), ("other", "Other")]
+        for case, default in [
+            ("property", "T['p']"), ("keys", "keyof T"), ("values", "T[keyof T]"),
+            ("element", "T['p'][]"), ("union", "T['p']|string"), ("identity", "T"),
+            ("array", "T[]"), ("array_keys", "keyof T[]"), ("deferred", "{v:T['p']}"),
+        ]
+    },
+    **{
         f"self_callback_return_{case}_{kind}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),
