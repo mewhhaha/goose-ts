@@ -487,6 +487,142 @@ fn check_indexed_pair(checker: Checker&, source: const u8[:], path: const u8[:],
     return true;
 }
 
+// In { [P in K]: Identity<T>[] }, inference through a homomorphic map
+// has lower priority than a direct T argument. Check the selected property
+// against the widened value after both arguments have been inferred.
+fn check_mapped_array_argument(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                               call: const Expression&, start: i64, generic: Span) {
+    let nodes = checker.type_members;
+    let object .= checker.parameters[start];
+    let first = object.type_start;
+    if first + 5 >= object.type_end || nodes[first].kind != TypeSyntaxKind.Mapped ||
+       nodes[first].keyof || nodes[first].base_end != object.type_end ||
+       nodes[first+1].kind != TypeSyntaxKind.MappedKey || !scan_spells(source, nodes[first].token.end, "[") { return; }
+    let key .= checker.parameters[start+1];
+    let value .= checker.parameters[start+2];
+    if type_parameter_index(source, nodes, generic, Span { start: key.type_start, end: key.type_end }) != 0 ||
+       type_parameter_index(source, nodes, generic, Span { start: value.type_start, end: value.type_end }) != 1 ||
+       type_parameter_index(source, nodes, generic, Span { start: first+2, end: first+3 }) != 0 ||
+       nodes[generic.start].end + 1 != generic.end { return; }
+    let close = scan(source, nodes[first+2].token.end);
+    if !spells(source, close, "]") || scan_spells(source, close.end, "-") { return; }
+    let element = inference_projection(checker, source, nodes, first+3, object.type_end);
+    if element.kind != InferenceShapeKind.Array || element.start + 2 != element.end ||
+       nodes[element.start].kind != TypeSyntaxKind.Generic || nodes[element.start].arguments != 1 ||
+       type_parameter_index(source, nodes, generic, Span { start: element.start+1, end: element.end }) != 1 { return; }
+    let target = type_view_declaration(checker, source, TypeView {
+        syntax: Span { start: element.start, end: element.end }, owner: owner,
+    });
+    if target < 0 { return; }
+    let alias .= checker.declarations[target];
+    if !alias.alias || alias.generic_count != 1 ||
+       !homomorphic_identity(checker, source, alias, declaration_type_shape(nodes, alias)) { return; }
+    let expressions = checker.expressions;
+    let input = pipeline_argument(expressions, call, 0);
+    let property .= expressions[pipeline_argument(expressions, call, 1)];
+    let item .= expressions[pipeline_argument(expressions, call, 2)];
+    if expressions[input].kind != ExpressionKind.Leaf || property.kind != ExpressionKind.Leaf ||
+       property.token.kind != TokenKind.String || item.kind != ExpressionKind.Leaf { return; }
+    let inferred = literal_type(source, item.token);
+    if inferred != TYPE_NUMBER && inferred != TYPE_STRING && inferred != TYPE_BOOLEAN { return; }
+    let name = object_member_name(source, property.token);
+    // A key outside its constraint fails at the key argument. It cannot
+    // select a property for inference from the object.
+    var accepted = false;
+    for i in generic.start+1..nodes[generic.start].base_end {
+        let part .= nodes[i];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.end != i+1 { return; }
+        if spells(source, part.token, "string") ||
+           (part.token.kind == TokenKind.String && object_member_name(source, part.token) == name) ||
+           (spells(source, part.token, "PropertyKey") && unshadowed_standard_type(checker, source, part.token)) {
+            accepted = true;
+        }
+    }
+    if !accepted { return; }
+    let begin, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input);
+    let left, right = object_member_span(checker, source, checker.declarations, begin, end);
+    if left >= right { return; }
+    let named = nodes[begin].kind == TypeSyntaxKind.Name && begin + 1 == end;
+    if !named && nodes[begin].kind != TypeSyntaxKind.Object { return; }
+    let implicit = checker.strict_null_checks && !checker.exact_optional_property_types;
+    var supplied = Diagnostics {};
+    if named { append_token(source, nodes[begin].token, supplied.text); }
+    else { supplied.text.append("{ "); }
+    var selected = -1;
+    var at = left;
+    while at < right {
+        let field .= nodes[at];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.end != at + 3 || field.token.kind != TokenKind.Identifier ||
+           nodes[at+1].kind != TypeSyntaxKind.Name || nodes[at+1].keyof || nodes[at+2].kind != TypeSyntaxKind.ArraySuffix ||
+           !keyword_type(source, nodes[at+1].token) || field.readonly_start >= 0 { return; }
+        if spells(source, field.token, name) { selected = at; }
+        if !named {
+            append_token(source, field.token, supplied.text);
+            supplied.text.append(if field.optional { "?: " } else { ": " });
+            append_token(source, nodes[at+1].token, supplied.text);
+            supplied.text.append("[]");
+            if field.optional && implicit { supplied.text.append(" | undefined"); }
+            supplied.text.append("; ");
+        }
+        at = field.end;
+    }
+    if selected < 0 { return; }
+    if !named { supplied.text.push('}'); }
+    let actual = nodes[selected+1].token;
+    let optional = nodes[selected].optional;
+    let wanted_optional = nodes[first+1].optional;
+    let missing = optional && !wanted_optional;
+    let primitive = primitive_type(source, actual);
+    let same = spells(source, actual, "any") ||
+               (primitive != TYPE_UNKNOWN && assignable(primitive, inferred, checker.strict_null_checks));
+    if same && !missing { return; }
+    var from = Diagnostics {};
+    var to = Diagnostics {};
+    append_token(source, actual, from.text);
+    if inferred == TYPE_BOOLEAN {
+        append_token(source, nodes[element.start].token, to.text);
+        to.text.append("<boolean>");
+    } else { append_type(to, inferred); }
+    let a = from.text.len;
+    let b = to.text.len;
+    from.text.append("[]");
+    to.text.append("[]");
+    if implicit && optional { from.text.append(" | undefined"); }
+    if implicit && wanted_optional { to.text.append(" | undefined"); }
+    var expected = Diagnostics {};
+    expected.text.append("{ ");
+    expected.text.append(name);
+    expected.text.append(if wanted_optional { "?: " } else { ": " });
+    expected.text.append(to.text);
+    expected.text.append("; }");
+    report_assignment_difference(checker, source, path, expressions[call.right].token.start, supplied.text, expected.text,
+                                 true, optional && wanted_optional && checker.exact_optional_property_types);
+    if same && !implicit {
+        checker.diagnostics.text.append("  Property '");
+        checker.diagnostics.text.append(name);
+        checker.diagnostics.text.append("' is optional in type '");
+        checker.diagnostics.text.append(supplied.text);
+        checker.diagnostics.text.append("' but required in type '");
+        checker.diagnostics.text.append(expected.text);
+        checker.diagnostics.text.append("'.\n");
+        return;
+    }
+    // The target label includes its optional read type, but a required
+    // source compares directly with the defined array constituent.
+    if !optional { to.text.resize(b+2); }
+    append_assignment_property_detail(checker, name, from.text, to.text);
+    checker.diagnostics.text.append("    ");
+    if implicit && missing {
+        append_assignment_detail(checker.diagnostics, "undefined", to.text);
+        return;
+    }
+    if implicit && optional {
+        append_assignment_detail(checker.diagnostics, from.text[..a+2], to.text[..b+2]);
+        checker.diagnostics.text.append("      ");
+    }
+    append_assignment_detail(checker.diagnostics, from.text[..a], to.text[..b]);
+}
+
 // Evaluate keyof a conditional key remapping for primitive property types.
 // With strict null checks an optional read includes undefined, so the two
 // directions of the extends test can select different keys.

@@ -10658,6 +10658,51 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"mapped_array_input_{case}_{mode}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict,
+                                            "exactOptionalPropertyTypes": exact}, "files": ["main.ts"]}),
+                "main.ts": "type Lower<T>={[P in keyof T]:T[P]};"
+                           "declare function add<K extends string|number|symbol,T>(obj:{[P in K]" + flag +
+                           ":Lower<T>[]},key:K,value:T):void;"
+                           "const data:{x?:number[];y?:string[]}={};add(data,'" + key + "'," + value + ");",
+            },
+        )
+        for mode, strict, exact in [("strict", True, False), ("loose", False, False), ("exact", True, True)]
+        for case, flag, key, value in [
+            ("number", "?", "x", "1"), ("string", "?", "y", "'hi'"),
+            ("wrong_number", "?", "y", "1"), ("wrong_string", "?", "x", "'hi'"),
+            ("boolean", "?", "x", "true"), ("required", "", "x", "1"),
+            ("required_wrong", "", "y", "2"),
+        ]
+    },
+    **{
+        f"mapped_array_required_source_{case}_{mode}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict,
+                                            "exactOptionalPropertyTypes": exact}, "files": ["main.ts"]}),
+                "main.ts": "type Wrap<X>={[P in keyof X]:X[P]};"
+                           "declare function add<K extends string,V>(obj:{[P in K]?:Array<Wrap<V>>},key:K,value:V):void;"
+                           "declare const data:{x:" + element + "[]};add(data,'x'," + value + ");",
+            },
+        )
+        for mode, strict, exact in [("strict", True, False), ("loose", False, False), ("exact", True, True)]
+        for case, element, value in [("different", "number", "'hi'"), ("same", "string", "'hi'"),
+                                     ("boolean", "number", "false"), ("null", "null", "1"),
+                                     ("unknown", "unknown", "1"), ("any", "any", "1")]
+    },
+    **{
+        f"mapped_array_key_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
+                "main.ts": "type Wrap<X>={[P in keyof X]:X[P]};"
+                           "declare function add<K extends " + bound + ",V>(obj:{[P in K]?:Wrap<V>[]},key:K,value:V):void;"
+                           "declare const data:{x:number[]};add(data,'x','bad');",
+            },
+        )
+        for case, bound in [("number", "number"), ("union", "'x'|'y'"), ("property", "PropertyKey")]
+    },
+    **{
         f"redeclared_map_{case}_{modifier}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True,

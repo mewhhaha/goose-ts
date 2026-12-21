@@ -29779,6 +29779,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
        call.type_arguments == 0 && call.alternate == 3 && callee.kind == ExpressionKind.Leaf &&
        !local_overload && checker.diagnostics.text.len == before_arguments {
         check_factory_parameter(checker, source, path, owner, call, inference_start);
+        if local_generic && local_signature && generic_count == 2 && parameter_count == 3 && !rest_parameter &&
+           !invalid_arrow_constraint && checker.diagnostics.text.len == before_arguments {
+            check_mapped_array_argument(checker, source, path, owner, call, parameter_start, arrow_generic);
+        }
     }
     if checker.inference_arguments.len > inference_start {
         if report { check_inference_arguments(checker, source, path, owner, inference_start); }
