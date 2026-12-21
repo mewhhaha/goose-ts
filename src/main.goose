@@ -17735,6 +17735,24 @@ recursive fn save_assignment_flow(checker: Checker&, source: const u8[:], functi
         let binding = checker.module_flow_declarations[slot - checker.module_flow_slots.start];
         if binding >= 0 {
             let declaration .= checker.declarations[binding];
+            // A literal write replaces the tuple element's initial refinement,
+            // even when writing to a const is diagnosed separately.
+            let declared = checker.values[binding].annotation;
+            if simple && right >= 0 && (declared & TYPE_NULLISH) != 0 && nullable_array_binding(checker, binding) {
+                let input = ungroup(expressions, right);
+                if expressions[input].kind == ExpressionKind.Leaf {
+                    let literal = if undefined_guard(checker, source, function, expressions, input) { TYPE_UNDEFINED }
+                                  else { literal_type(source, expressions[input].token) };
+                    if literal != TYPE_UNKNOWN {
+                        let mask = if (declared & literal) != 0 { literal } else { declared };
+                        let value = checker.flow_values.len;
+                        checker.flow_values.push(FlowValue { kind: FlowValueKind.Narrow, left: -1, mask: mask });
+                        checker.expression_writes += 1;
+                        write_flow(checker, slot, FlowFact { assigned: true, value: value });
+                        return;
+                    }
+                }
+            }
             // Even a rejected write to a constant ends a typeof refinement.
             if declaration.type_start + 1 == declaration.type_end &&
                spells(source, checker.type_members[declaration.type_start].token, "any") {
@@ -46478,16 +46496,46 @@ fn nullable_unknown_object(checker: Checker&, source: const u8[:], owner: i64, i
            narrow_nullish_type(checker, source, owner, flow.left, TYPE_NULL) != 0;
 }
 
-fn unchecked_array_binding(checker: Checker&, declaration: const Declaration&) -> bool {
-    return checker.strict_null_checks && checker.no_unchecked_indexed_access && declaration.binding_leaf &&
-           declaration.binding_pattern >= 0 && checker.expressions[declaration.binding_pattern].kind == ExpressionKind.Array;
+fn nullable_array_binding(checker: Checker&, index: i64) -> bool {
+    let declaration .= checker.declarations[index];
+    return checker.strict_null_checks && declaration.binding_leaf && declaration.binding_pattern >= 0 &&
+           checker.expressions[declaration.binding_pattern].kind == ExpressionKind.Array &&
+           (checker.no_unchecked_indexed_access || (checker.values[index].annotation & TYPE_NULLISH) != 0);
+}
+
+// Keep the declared element type for future assignments. A fresh tuple
+// initializer can narrow a read until the first write to this binding.
+fn initial_tuple_binding(checker: Checker&, source: const u8[:], index: i64) -> u8 {
+    let declaration .= checker.declarations[index];
+    let expressions = checker.expressions;
+    let declared = checker.values[index].annotation;
+    if (declared & TYPE_NULLISH) == 0 || declaration.initializer < 0 { return TYPE_UNKNOWN; }
+    let input .= expressions[ungroup(expressions, declaration.initializer)];
+    if input.kind != ExpressionKind.Array { return TYPE_UNKNOWN; }
+    let tuple = contextual_type_span(checker, source, declaration.type_start, declaration.type_end);
+    if tuple.start >= tuple.end || checker.type_members[tuple.start].kind != TypeSyntaxKind.Tuple ||
+       checker.type_members[tuple.start].base_end != tuple.end { return TYPE_UNKNOWN; }
+    let slot = tuple_binding_position(source, expressions, declaration.binding_pattern, declaration.name.start);
+    if slot < 0 { return TYPE_UNKNOWN; }
+    var at = input.left;
+    for i in slot {
+        if at < 0 || spells(source, expressions[at].token, "...") { return TYPE_UNKNOWN; }
+        at = expressions[at].right;
+    }
+    if at < 0 { return declared & TYPE_UNDEFINED; }
+    let item .= expressions[at];
+    if item.left < 0 || spells(source, item.token, "...") { return TYPE_UNKNOWN; }
+    let value = ungroup(expressions, item.left);
+    if expressions[value].kind != ExpressionKind.Leaf { return TYPE_UNKNOWN; }
+    if undefined_guard(checker, source, declaration, expressions, value) { return declared & TYPE_UNDEFINED; }
+    return declared & literal_type(source, expressions[value].token);
 }
 
 fn array_binding_read(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> bool {
     let local = local_reference(checker, index);
     if local >= 0 {
         let pattern = checker.locals[local].binding_root;
-        return pattern >= 0 && checker.expressions[pattern].kind == ExpressionKind.Array;
+        return checker.no_unchecked_indexed_access && pattern >= 0 && checker.expressions[pattern].kind == ExpressionKind.Array;
     }
     if owner < 0 { return false; }
     let token = checker.expressions[index].token;
@@ -46495,7 +46543,7 @@ fn array_binding_read(checker: Checker&, source: const u8[:], owner: i64, index:
     if find_parameter(checker, source, checker.declarations[owner], name) >= 0 ||
        arrow_parameter(checker, source, checker.expressions, owner, name) >= 0 { return false; }
     let origin = flow_value_binding(checker, source, checker.declarations[owner], name);
-    return origin >= 0 && unchecked_array_binding(checker, checker.declarations[origin]);
+    return origin >= 0 && nullable_array_binding(checker, origin);
 }
 
 fn check_nullish_access(checker: Checker&, source: const u8[:], path: const u8[:],
@@ -46523,8 +46571,8 @@ fn check_nullish_access(checker: Checker&, source: const u8[:], path: const u8[:
             return;
         }
     }
-    let types = if root.kind == ExpressionKind.Leaf && checker.no_unchecked_indexed_access &&
-                   (known & TYPE_UNDEFINED) != 0 && array_binding_read(checker, source, owner, index) {
+    let types = if root.kind == ExpressionKind.Leaf && (known & TYPE_NULLISH) != 0 &&
+                   array_binding_read(checker, source, owner, index) {
         // The element type accounts for defaults. Apply guards and writes
         // at this read, including for module-level destructuring.
         let slot = saved_flow_slot(checker, source, declarations[owner], expressions, index);
@@ -47062,11 +47110,23 @@ recursive fn check_assignment_pattern(checker: Checker&, source: const u8[:], pa
                 element_type = union_types(element_type, TYPE_UNDEFINED);
             }
         }
+        var primitive = TYPE_UNKNOWN;
+        if target.kind == ExpressionKind.Object && initializer >= 0 && literal.kind == ExpressionKind.Leaf {
+            primitive = literal_type(source, literal.token);
+            if primitive == TYPE_UNKNOWN && annotation.start + 1 == annotation.end {
+                primitive = annotation_member_type(source, checker.type_members[annotation.start].token);
+            }
+            if boxed_binding_name(checker, primitive).len == 0 { primitive = TYPE_UNKNOWN; }
+        }
         var element = literal.left;
         var position = 0;
         var next = target.left;
         while next >= 0 {
             let member .= expressions[next];
+            if primitive != TYPE_UNKNOWN && member.left >= 0 && !spells(source, member.token, "...") {
+                let key = binding_key_token(expressions, member);
+                if key.kind != TokenKind.End { primitive_binding_member(checker, source, path, key, primitive); }
+            }
             if member.alternate >= 0 {
                 check_expression(checker, source, path, declarations, expressions, owner, member.alternate, true);
                 if target.kind == ExpressionKind.Object && binding_key_token(expressions, member).kind == TokenKind.End {
@@ -78708,7 +78768,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     }
     if !prepare_slots {
         for &declaration, index in declarations {
-            if unchecked_array_binding(checker, declaration) || regexp_result_binding(checker, source, index) {
+            if nullable_array_binding(checker, index) || regexp_result_binding(checker, source, index) {
                 prepare_slots = true;
                 break;
             }
@@ -78752,7 +78812,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 flow_slots += 1;
                 continue;
             }
-            if unchecked_array_binding(checker, declaration) && spells(source, declaration.keyword, "const") {
+            if nullable_array_binding(checker, index) && spells(source, declaration.keyword, "const") {
                 checker.values[index].module_flow_slot = flow_slots as i32;
                 checker.module_flow_declarations.push(index);
                 flow_slots += 1;
@@ -79024,7 +79084,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                                     declaration.type_start, declaration.type_end));
             let primitive_union = (types != TYPE_UNKNOWN && (types & (types - 1)) != 0) ||
                 (types == TYPE_UNKNOWN && object_union_primitive(source, type_members, declaration.type_start, declaration.type_end) != TYPE_UNKNOWN);
-            let inferred_nullable = unchecked_array_binding(checker, declaration) || regexp_result_binding(checker, source, index);
+            let inferred_nullable = nullable_array_binding(checker, index) || regexp_result_binding(checker, source, index);
             let tracked = !declaration.binding_leaf && declaration.binding_pattern < 0 &&
                           (checker.values[index].guarded_receiver || callable || empty || uninitialized || nullable || literals || primitive_union);
             if (inferred_nullable || tracked) &&
@@ -79118,6 +79178,13 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     let slot = checker.values[first].module_flow_slot as i64;
                     if mutable_module_slot(checker, slot) {
                         write_flow(checker, slot, FlowFact { assigned: true });
+                    }
+                } else if declaration.binding_leaf && checker.values[index].module_flow_slot >= 0 && nullable_array_binding(checker, index) {
+                    let mask = initial_tuple_binding(checker, source, index);
+                    if mask != TYPE_UNKNOWN {
+                        let value = checker.flow_values.len;
+                        checker.flow_values.push(FlowValue { kind: FlowValueKind.Narrow, left: -1, mask: mask });
+                        write_flow(checker, checker.values[index].module_flow_slot as i64, FlowFact { assigned: true, value: value });
                     }
                 } else if declaration.initializer >= 0 {
                     // A guard sees the initializer's inferred subset until the

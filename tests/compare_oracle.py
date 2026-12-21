@@ -10658,6 +10658,29 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"destructured_member_{kind}_{operation}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
+                "main.ts": "function f(){let x:any;({" + pattern + "}=" + value + ");}",
+            },
+        )
+        for kind, value in [("number", "0"), ("boolean", "true"), ("string", "'s'")]
+        for operation, pattern in [("simple", "x"), ("key", '["x"]:x'), ("computed", '["x"+""]:x'),
+                                   ("index", "[1+2]:x"), ("prototype", "toString:x"), ("length", "length:x")]
+    },
+    **{
+        f"destructured_member_tuple_{kind}_{operation}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
+                "main.ts": "type Pair=[string,string?];declare const p:Pair;" + decl + body,
+            },
+        )
+        for kind, decl in [("omitted", "let [k,v]:Pair=['x'];"), ("present", "let [k,v]:Pair=['x','y'];"),
+                           ("binding", "let [k,v]:Pair=p;"), ("default", "let [k,v='']:Pair=p;"),
+                           ("constant", "const [k,v]:Pair=p;"), ("fixed", "const [k,v]:Pair=['x'];")]
+        for operation, body in [("read", "v.toUpperCase();"), ("assign", "v='';v.toUpperCase();")]
+    },
+    **{
         f"computed_callback_binding_{kind}_{target}_{int(strict)}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),

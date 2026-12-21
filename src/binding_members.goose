@@ -750,6 +750,12 @@ fn check_computed_binding(checker: Checker&, source: const u8[:], path: const u8
                 numeric = boxed[..] == "String";
             }
         }
+    } else if catch_receiver.len == 0 && value >= 0 && expressions[ungroup(expressions, value)].kind == ExpressionKind.Leaf {
+        let primitive = literal_type(source, expressions[ungroup(expressions, value)].token);
+        let name = boxed_binding_name(checker, primitive);
+        if name.len == 0 || global_binding(checker, name).has_type || contains(checker.aliases, name) { return; }
+        boxed.append(name);
+        numeric = primitive == TYPE_STRING;
     } else if catch_receiver.len == 0 && (value < 0 || expressions[value].kind != ExpressionKind.Object) { return; }
     for kind in [TYPE_NUMBER, TYPE_STRING] {
         if (types & kind) == 0 || (numeric && kind == TYPE_NUMBER) { continue; }
