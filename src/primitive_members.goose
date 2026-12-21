@@ -1183,11 +1183,11 @@ fn check_class_primitive_member(checker: Checker&, source: const u8[:], path: co
 }
 
 fn report_missing_union_member(checker: Checker&, source: const u8[:], path: const u8[:], token: Token,
-                               union_name: const u8[:], missing: const u8[:]) {
+                               union_name: const u8[:], missing: const u8[:], suggestion: const u8[:] = "") {
     let name = object_member_name(source, token);
     seek_diagnostic(checker, source, token.start);
     let message = checker.diagnostics;
-    report_missing_property(message, path, checker.position, name, union_name);
+    report_missing_property(message, path, checker.position, name, union_name, suggestion);
     message.text.append("  Property '");
     message.text.append(name);
     message.text.append("' does not exist on type '");
@@ -1457,7 +1457,9 @@ fn ambient_union_receiver(checker: Checker&, source: const u8[:], owner: i64, ro
         else { return false; }
     }
     if access < 0 { return false; }
-    let member .= expressions[ungroup(expressions, access)];
+    access = ungroup(expressions, access);
+    if expressions[access].kind == ExpressionKind.Call { access = ungroup(expressions, expressions[access].left); }
+    let member .= expressions[access];
     if (member.kind != ExpressionKind.Property && member.kind != ExpressionKind.Element) ||
        ungroup(expressions, member.left) != root { return false; }
     let target = module_value_reference(checker, source, expressions, owner, root);
@@ -1467,30 +1469,80 @@ fn ambient_union_receiver(checker: Checker&, source: const u8[:], owner: i64, ro
            unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, root);
 }
 
+// A spelling suggestion must be available on every constituent, even if
+// the closest spelling on the first interface is local to that interface.
+fn common_union_suggestion(checker: Checker&, source: const u8[:], annotation: Span, first: i64,
+                          key: const u8[:]) -> const u8[:] {
+    let nodes = checker.type_members;
+    let fields = declaration_type_shape(nodes, checker.all_declarations[first]);
+    var closest = -1;
+    var distance = (key.len * 2 / 5 + 1) * 10;
+    var at = fields.start;
+    while at < fields.end {
+        let field .= nodes[at];
+        if field.end <= at || field.end > fields.end { return ""; }
+        if field.kind == TypeSyntaxKind.ObjectProperty {
+            let candidate = object_member_name(source, field.token);
+            let score = property_spelling_distance(key, candidate, distance);
+            if score < distance {
+                let presence, _ = object_property_presence(checker, source, checker.declarations, annotation, candidate, 16);
+                if presence == PropertyPresence.Present { closest = at; distance = score; }
+            }
+        }
+        at = field.end;
+    }
+    return if closest < 0 { "" } else { object_member_name(source, nodes[closest].token) };
+}
+
 fn check_ambient_union_property(checker: Checker&, source: const u8[:], path: const u8[:], annotation: Span,
-                               token: Token, access: i64 = -1) -> bool {
+                               token: Token, access: i64 = -1, alias: const u8[:] = "", primitive: bool = false) -> bool {
     let key = object_member_name(source, token);
     var origins: i64[>..<] = [];
+    var literals: Token[>..<] = [];
+    var pending: Span[>..<] = [];
+    pending.push(annotation);
     var missing = -1;
     var present = false;
-    for at in annotation.start..annotation.end {
-        let name = checker.type_members[at].token;
-        let binding = type_view_target(checker, source, annotation_scope(checker, name), object_member_name(source, name));
-        if binding < 0 || !checker.declarations[binding].interface_type || checker.declarations[binding].generic_count != 0 {
-            return false;
-        }
-        let origin = checker.declaration_base + binding;
-        if !insert_union_class(checker, source, origins, origin) { return false; }
-        let presence, _, _ = named_union_property(checker, source, Span { start: at, end: at+1 }, key);
-        if presence == PropertyPresence.Unknown { return false; }
-        if presence == PropertyPresence.Present { present = true; }
-        else if missing < 0 || compare(object_member_name(source, name),
-                                      object_member_name(source, checker.all_declarations[missing].name)) < 0 {
-            missing = origin;
+    var next = 0;
+    while next < pending.len {
+        let span = pending[next];
+        next += 1;
+        for at in span.start..span.end {
+            let part .= checker.type_members[at];
+            if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.end != at+1 { return false; }
+            let name = part.token;
+            if name.kind == TokenKind.String {
+                if access >= 0 || global_binding(checker, "String").has_type || contains(checker.aliases, "String") { return false; }
+                literals.push(name);
+                continue;
+            }
+            if name.kind != TokenKind.Identifier { return false; }
+            let binding = type_view_target(checker, source, annotation_scope(checker, name), object_member_name(source, name));
+            if binding < 0 || checker.declarations[binding].generic_count != 0 { return false; }
+            if !checker.declarations[binding].interface_type {
+                let nested = contextual_type_span(checker, source, at, at+1);
+                if nested.start + 1 >= nested.end || pending.len >= 16 { return false; }
+                for prior in pending { if prior.start == nested.start { return false; } }
+                pending.push(nested);
+                continue;
+            }
+            let origin = checker.declaration_base + binding;
+            if !insert_union_class(checker, source, origins, origin) { return false; }
+            let presence, _, _ = named_union_property(checker, source, Span { start: at, end: at+1 }, key);
+            if presence == PropertyPresence.Unknown { return false; }
+            if presence == PropertyPresence.Present { present = true; }
+            else if missing < 0 || compare(object_member_name(source, name),
+                                          object_member_name(source, checker.all_declarations[missing].name)) < 0 {
+                missing = origin;
+            }
         }
     }
-    if !present || missing < 0 { return false; }
+    if primitive != (origins.len == 0) || origins.len + literals.len < 2 { return false; }
+    if access >= 0 && !present { return false; }
+    let string_missing = literals.len > 0 && !contains_sorted_name(STRING_MEMBERS, key);
+    if !string_missing && missing < 0 { return false; }
     var display = Diagnostics {};
+    if literals.len > 0 && !append_sorted_string_literals(source, literals, display) { return false; }
     append_union_classes(checker, source, origins, display);
     if access >= 0 {
         seek_diagnostic(checker, source, expression_start(checker.expressions, access));
@@ -1498,8 +1550,15 @@ fn check_ambient_union_property(checker: Checker&, source: const u8[:], path: co
         checker.failed = true;
         return true;
     }
-    report_missing_union_member(checker, source, path, token, display.text,
-                                object_member_name(source, checker.all_declarations[missing].name));
+    var absent = Diagnostics {};
+    if string_missing {
+        if !append_jsx_string_literal(source, literals[0], absent) { return false; }
+    } else { append_token(source, checker.all_declarations[missing].name, absent.text); }
+    let suggestion = if primitive { primitive_suggestion(key, STRING_MEMBERS) }
+                     else if literals.len == 0 { common_union_suggestion(checker, source, annotation, origins[0], key) }
+                     else { "" };
+    report_missing_union_member(checker, source, path, token, if alias.len > 0 { alias } else { display.text[..] },
+                                absent.text, suggestion);
     return true;
 }
 
@@ -1510,6 +1569,15 @@ fn check_structural_member(checker: Checker&, source: const u8[:], path: const u
     let name = source[token.start..token.end];
     if object_prototype_property(name) { return false; }
     if declared.start < declared.end && check_class_primitive_member(checker, source, path, owner, receiver, declared, token) { return true; }
+    if declared.start < declared.end && alias.len == 0 && checker.type_members[declared.start].kind == TypeSyntaxKind.Name {
+        let resolved = contextual_type_span(checker, source, declared.start, declared.end);
+        if resolved.start + 1 < resolved.end && checker.type_members[resolved.start].end < resolved.end &&
+           ambient_union_receiver(checker, source, owner, ungroup(checker.expressions, receiver)) {
+            let label = if declared.start + 1 == declared.end { object_member_name(source, checker.type_members[declared.start].token) }
+                        else { "" };
+            if check_ambient_union_property(checker, source, path, resolved, token, -1, label) { return true; }
+        }
+    }
     let untyped = declared.start == declared.end || (declared.start + 1 == declared.end &&
                   (spells(source, checker.type_members[declared.start].token, "any") ||
                    spells(source, checker.type_members[declared.start].token, "unknown")));
@@ -1591,11 +1659,7 @@ fn check_structural_member(checker: Checker&, source: const u8[:], path: const u
                 if !named {
                     let root = ungroup(checker.expressions, receiver);
                     let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, root);
-                    if !direct_object_union(checker, source, annotation) { return false; }
-                    if slot < 0 || is_module_flow_slot(checker, slot) {
-                        return alias.len == 0 && filter_index < 0 && ambient_union_receiver(checker, source, owner, root) &&
-                               check_ambient_union_property(checker, source, path, annotation, token);
-                    }
+                    if slot < 0 || is_module_flow_slot(checker, slot) || !direct_object_union(checker, source, annotation) { return false; }
                     named = true;
                 }
                 let presence, replacement, indexed = named_union_property(checker, source, span, name);
@@ -2194,6 +2258,15 @@ fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8
     }
     if missing == TYPE_UNKNOWN { return; }
     if node.kind == ExpressionKind.Leaf && node.token.kind == TokenKind.Identifier {
+        if types == TYPE_STRING && ambient_union_receiver(checker, source, owner, receiver) {
+            let declared = literal_reference_annotation(checker, source, owner, receiver);
+            let span = contextual_type_span(checker, source, declared.start, declared.end);
+            if string_literal_union_annotation(source, checker.type_members, span.start, span.end) {
+                let alias = if declared.start + 1 == declared.end { object_member_name(source, checker.type_members[declared.start].token) }
+                            else { "" };
+                if check_ambient_union_property(checker, source, path, span, token, -1, alias, true) { return; }
+            }
+        }
         let local = local_reference(checker, receiver);
         if local >= 0 && checker.locals[local].catch_parameter && !checker.unknown_catch { return; }
         if checker.has_enum_bindings {

@@ -10658,6 +10658,20 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"union_property_presence_{kind}_{operation}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015"}, "files": ["main.ts"]}),
+                "main.ts": "interface A{inAll:string;notInB:string;notInC:string}" +
+                           "interface B{inAll:boolean;onlyInB:number;notInC:string}interface C{inAll:number;notInB:string}" +
+                           "type AB=A|B;type ABC=C|AB;declare const x:" + union + ";x." + field + ";",
+            },
+        )
+        for kind, union in [("literal", "'foo'|'bar'"), ("mixed", "B|'foo'"), ("strings", "'foo'|'bar'|B"),
+                            ("alias", "AB"), ("nested", "ABC")]
+        for operation, field in [("absent", "nope()"), ("length", "length"), ("only", "onlyInB"), ("shared", "inAll"),
+                                 ("partial", "notInB"), ("typo", "notInD"), ("prototype", "toString()")]
+    },
+    **{
         f"readonly_union_write_narrowed_{kind}_{case}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015"}, "files": ["main.ts"]}),
