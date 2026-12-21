@@ -5453,7 +5453,12 @@ fn template_signature_keys(checker: Checker&, source: const u8[:], signature: Ca
     if p + 3 != signature.parameters.end || nodes[p].end != p + 3 || nodes[p].optional || nodes[p].rest ||
        spells(source, nodes[p].token, "this") || nodes[g].base_end != nodes[g].end ||
        !single_template_parameter(checker, source, Span { start: p + 1, end: p + 3 }, nodes[g].token) { return false; }
-    let constraint = parameter_constraint(checker, g);
+    return template_constraint_keys(checker, source, parameter_constraint(checker, g), keys, display);
+}
+
+fn template_constraint_keys(checker: Checker&, source: const u8[:], constraint: Span,
+                            keys: Token[>..<]&, display: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
     for at in constraint.start..constraint.end {
         let item .= nodes[at];
         if item.intersection || item.end != at + 1 || item.kind != TypeSyntaxKind.Name || item.keyof ||
@@ -5470,10 +5475,65 @@ fn append_parameter_template(source: const u8[:], name: Token, display: Diagnost
     display.text.append("}`");
 }
 
+fn template_index_includes_any(checker: Checker&, source: const u8[:], at: i64, keys: const Token[:]) -> bool {
+    let first, last = object_member_span(checker, source, checker.declarations, at, at + 1);
+    for key in keys {
+        let start, end = own_property_annotation(checker, source, object_member_name(source, key), first, last);
+        if signature_atom(checker, Span { start: start, end: end }) &&
+           spells(source, checker.type_members[start].token, "any") { return true; }
+    }
+    return false;
+}
+
+// Comparing M[K] with M[`${K}`] only needs a key relation when selecting
+// a different property can actually change the result.
+fn template_index_depends_on_key(checker: Checker&, source: const u8[:], input: Span, output: Span,
+                                 parameter: Token, keys: const Token[:]) -> bool {
+    let nodes = checker.type_members;
+    let at = output.start;
+    if input.start + 3 != input.end || at + 4 != output.end || keys.len < 2 ||
+       nodes[at].kind != TypeSyntaxKind.Name || nodes[at].keyof || nodes[at].base_end != at + 1 ||
+       !spells(source, nodes[at].token, object_member_name(source, nodes[input.start].token)) ||
+       nodes[at + 1].kind != TypeSyntaxKind.IndexSuffix ||
+       !single_template_parameter(checker, source, Span { start: at + 2, end: output.end }, parameter) { return false; }
+    let first, last = object_member_span(checker, source, checker.declarations, at, at + 1);
+    var prior = -1;
+    var different = false;
+    for key in keys {
+        if key.kind != TokenKind.String { return false; }
+        let start, end = own_property_annotation(checker, source, object_member_name(source, key), first, last);
+        if !signature_atom(checker, Span { start: start, end: end }) { return false; }
+        let token = nodes[start].token;
+        if spells(source, token, "any") { continue; }
+        let literal = plain_discriminant_literal(source, token);
+        if !literal && !contains_sorted_name("boolean number string", object_member_name(source, token)) { return false; }
+        if prior >= 0 {
+            let other = nodes[prior].token;
+            if literal != plain_discriminant_literal(source, other) { return false; }
+            if literal {
+                if !discriminant_literal_equal(source, token, other) { different = true; }
+            } else if !spells(source, other, object_member_name(source, token)) { different = true; }
+        }
+        prior = start;
+    }
+    return different;
+}
+
+fn append_template_key_detail(message: Diagnostics&, template: const u8[:], domain: const u8[:],
+                               first: const u8[:], indent: const u8[:]) {
+    message.text.append(indent);
+    append_assignment_detail(message, domain, template);
+    if first.len < domain.len {
+        message.text.append(indent);
+        message.text.append("  ");
+        append_assignment_detail(message, first, template);
+    }
+}
+
 // Contextual instantiation uses the target parameter when its bound fits.
 // Otherwise the source falls back to its own constraint. Compare the resulting
 // string keys, retaining the declared constraint order in the outer signature.
-fn check_template_signature(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+fn check_template_signature(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64, value: i64,
                             target: Span, signature: CallableAnnotation, expected: CallableAnnotation) -> bool {
     var accepted: Token[>..<] = [];
     var required: Token[>..<] = [];
@@ -5492,8 +5552,14 @@ fn check_template_signature(checker: Checker&, source: const u8[:], path: const 
             break;
         }
     }
-    if missing.text.len == 0 { return false; }
     let nodes = checker.type_members;
+    let generic = nodes[expected.generics.start].token;
+    if missing.text.len == 0 {
+        for key in accepted { if key.kind != TokenKind.String { return false; } }
+        if !template_index_depends_on_key(checker, source, signature.returns, expected.returns, generic, required) {
+            return false;
+        }
+    }
     let constraint = parameter_constraint(checker, signature.generics.start);
     var bound = Diagnostics {};
     for at in constraint.start..constraint.end {
@@ -5520,10 +5586,41 @@ fn check_template_signature(checker: Checker&, source: const u8[:], path: const 
         supplied.text.push(']');
     } else if !append_signature_atom(checker, source, signature.returns, supplied) { return false; }
     var argument = Diagnostics {};
-    append_parameter_template(source, nodes[expected.generics.start].token, argument);
-    report_assignment_difference(checker, source, path, offset, supplied.text,
+    append_parameter_template(source, generic, argument);
+    // An any-valued source index makes the signature's erased return any.
+    // In this case TypeScript attaches the error to the function expression.
+    let erased_any = missing.text.len == 0 && template_index_includes_any(checker, source, ret, accepted);
+    let position = if erased_any && value >= 0 { checker.expressions[value].token.start } else { offset };
+    report_assignment_difference(checker, source, path, position, supplied.text,
                                  object_member_name(source, nodes[target.start].token), false);
     let message = checker.diagnostics;
+    if missing.text.len == 0 {
+        let key = object_member_name(source, generic);
+        let map_name = object_member_name(source, nodes[ret].token);
+        var from = Diagnostics {};
+        var to = Diagnostics {};
+        from.text.append(map_name);
+        from.text.push('[');
+        from.text.append(key);
+        from.text.push(']');
+        to.text.append(map_name);
+        to.text.push('[');
+        to.text.append(argument.text);
+        to.text.push(']');
+        append_assignment_detail(message, from.text, to.text);
+        message.text.append("  ");
+        if erased_any && template_index_includes_any(checker, source, ret, required) {
+            append_assignment_detail(message, from.text, "never");
+            message.text.append("    ");
+            append_assignment_detail(message, "any", "never");
+            return true;
+        }
+        append_assignment_detail(message, key, argument.text);
+        var first = Diagnostics {};
+        append_jsx_string_literal(source, required[0], first);
+        append_template_key_detail(message, argument.text, right.text, first.text, "    ");
+        return true;
+    }
     append_parameter_conflict(source, param, nodes[expected.parameters.start].token, message);
     message.text.append("  ");
     append_assignment_detail(message, argument.text, left.text);
@@ -5631,7 +5728,7 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
             check_conditional_signature(checker, source, path, offset, signature, expected)) { return true; }
         if !construct && !constructor && signature.generic_count == 1 && expected.generic_count == 1 &&
            ((!argument && signature_atom(checker, target) && checker.type_members[input.start].kind == TypeSyntaxKind.GenericFunction &&
-             check_template_signature(checker, source, path, offset, target, signature, expected)) ||
+             check_template_signature(checker, source, path, offset, value, target, signature, expected)) ||
             check_generic_rest_assignment(checker, source, path, offset, argument, input, target, signature, expected) ||
             check_mapped_signature_assignment(checker, source, path, offset, argument, input, target, signature, expected)) {
             return true;

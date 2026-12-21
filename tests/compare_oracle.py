@@ -10658,6 +10658,47 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"template_key_relation_any_{count}_{write}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "esnext", "strict": True},
+                                              "files": ["main.ts"]}),
+                "main.ts": 'interface Items{a:any;b:string;c:boolean;}'
+                           'declare const f:<T extends "a"|"b"|"c">(x:`${T}`)=>Items[T];'
+                           "type Fn=<U extends " + bound + ">(y:`${U}`)=>Items[`${U}`];" + body,
+            },
+        )
+        for count, bound in enumerate(['"a"|"b"', '"b"|"c"', '"a"|"b"|"c"'])
+        for write, body in [("initialize", "const target:Fn=f;"), ("later", "let target:Fn;target=f;")]
+    },
+    **{
+        f"template_key_relation_{kind}_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "esnext", "strict": True},
+                                              "files": ["main.ts"]}),
+                "main.ts": "function use<Key extends " + bound + ">(x:Key,y:`${Key}`){" + body + "}",
+            },
+        )
+        for kind, bound in [("single", '"a"'), ("union", '"c"|"a"|"b"'), ("string", "string")]
+        for case, body in [("forward", "const r:`${Key}`=x;"), ("reverse", "const r:Key=y;"),
+                           ("asserted", 'const r:Key="" as `${Key}`;'), ("same", "const r:`${Key}`=y;"),
+                           ("later", "let r:Key;r=y;"), ("unchanged", "const r:Key=x;")]
+    },
+    **{
+        f"template_key_relation_index_{kind}_{count}_{key}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "esnext", "strict": True},
+                                              "files": ["main.ts"]}),
+                "main.ts": "interface Items{" + fields + "}"
+                           'declare const f:<T extends "a"|"b">(x:`${T}`)=>Items[T];'
+                           "type Fn=<U extends " + bound + ">(y:`${U}`)=>Items[" + index + "];const r:Fn=f;",
+            },
+        )
+        for kind, fields in [("literal", 'a:"A";b:"B";'), ("same", "a:1;b:1;"),
+                             ("primitive", "a:number;b:string;"), ("index", "[key:string]:number;")]
+        for count, bound in enumerate(['"a"', '"b"|"a"'])
+        for key, index in [("direct", "U"), ("template", "`${U}`")]
+    },
+    **{
         f"template_signature_constraint_{kind}_{count}_{write}_{strict}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "esnext", "strict": True,

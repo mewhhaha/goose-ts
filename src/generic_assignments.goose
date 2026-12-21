@@ -14142,9 +14142,72 @@ fn check_method_input_assignment(checker: Checker&, source: const u8[:], path: c
                                       Span { start: call.type_start, end: call.type_end }, offset);
 }
 
+// K and `${K}` retain different identities even with a finite string
+// constraint. In the reverse direction each value fits the constraint,
+// but may be outside the subtype chosen by the caller.
+fn check_template_key_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                 target: Span, value: i64, offset: i64) -> bool {
+    let node .= checker.expressions[ungroup(checker.expressions, value)];
+    var input = Span { start: node.type_start, end: node.type_end };
+    if node.kind == ExpressionKind.Leaf {
+        let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, value);
+        input = Span { start: start, end: end };
+    } else if node.kind != ExpressionKind.TypeAssertion { return false; }
+    if input.start < 0 || input.start >= input.end { return false; }
+    let reverse = target.start + 1 == target.end;
+    let plain = if reverse { target } else { input };
+    let wrapped = if reverse { input } else { target };
+    let nodes = checker.type_members;
+    if !signature_atom(checker, plain) ||
+       !single_template_parameter(checker, source, wrapped, nodes[plain.start].token) { return false; }
+    let parameter = assignment_type_parameter(checker, source, plain.start, plain.end);
+    if parameter < 0 { return false; }
+    let constraint = parameter_constraint(checker, parameter);
+    var domain = Diagnostics {};
+    var first = Diagnostics {};
+    if signature_atom(checker, constraint) && spells(source, nodes[constraint.start].token, "string") {
+        domain.text.append("string");
+        first.text.append("string");
+    } else {
+        var keys: Token[>..<] = [];
+        if !template_constraint_keys(checker, source, constraint, keys, domain) { return false; }
+        for key in keys { if key.kind != TokenKind.String { return false; } }
+        append_jsx_string_literal(source, keys[0], first);
+    }
+    let name = object_member_name(source, nodes[parameter].token);
+    var wrapped_name = Diagnostics {};
+    append_parameter_template(source, nodes[parameter].token, wrapped_name);
+    let message = checker.diagnostics;
+    if !reverse {
+        report_assignment_difference(checker, source, path, offset, name, wrapped_name.text, false);
+        append_template_key_detail(message, wrapped_name.text, domain.text, first.text, "");
+        return true;
+    }
+    report_assignment_difference(checker, source, path, offset, wrapped_name.text, name, false);
+    append_parameter_mismatch(message, wrapped_name.text, name, domain.text);
+    message.text.append("  ");
+    append_assignment_detail(message, domain.text, name);
+    message.text.append("    ");
+    append_parameter_mismatch(message, domain.text, name, domain.text);
+    if first.text.len < domain.text.len {
+        message.text.append("      ");
+        append_assignment_detail(message, first.text, name);
+        message.text.append("        ");
+        append_parameter_mismatch(message, first.text, name, domain.text);
+    }
+    return true;
+}
+
 fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               first: i64, last: i64, value: i64, actual: u8, offset: i64, constant: bool = false) -> bool {
     if first < 0 || last <= first { return false; }
+    if owner >= 0 && value >= 0 &&
+       ((first + 2 == last && checker.type_members[first].kind == TypeSyntaxKind.Template) ||
+        (first + 1 == last && checker.type_members[first].kind == TypeSyntaxKind.Name &&
+         index_type_parameter(checker, source, first, last) >= 0)) &&
+       check_template_key_assignment(checker, source, path, owner, Span { start: first, end: last }, value, offset) {
+        return true;
+    }
     if checker.has_class_binding && owner >= 0 && value >= 0 && first + 1 == last &&
        check_method_input_assignment(checker, source, path, owner, first, value, offset) { return true; }
     if owner >= 0 && value >= 0 && checker.type_members[first].kind == TypeSyntaxKind.Generic &&
