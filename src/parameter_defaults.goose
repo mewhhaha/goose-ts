@@ -10,6 +10,25 @@ struct ParameterDefault {
     checked_optionality: bool = false,
 }
 
+// Only supply a callback context when its inputs can be resolved here.
+// Named and generic inputs may need substitutions from an enclosing call.
+fn default_callback_context(checker: Checker&, source: const u8[:], value: i64, target: Span) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    if target.start >= target.end || checker.expressions[ungroup(checker.expressions, value)].kind != ExpressionKind.Arrow ||
+       checker.type_members[target.start].kind != TypeSyntaxKind.Function { return empty; }
+    let parameters = callable_annotation(checker, source, target.start, target.end).parameters;
+    var at = parameters.start;
+    if at >= parameters.end { return empty; }
+    while at < parameters.end {
+        let item .= checker.type_members[at];
+        if item.rest || at + 1 >= item.end || !primitive_constraint(source, checker.type_members, at + 1, item.end) {
+            return empty;
+        }
+        at = item.end;
+    }
+    return target;
+}
+
 fn later_parameter(checker: Checker&, source: const u8[:], active: ParameterDefault, name: const u8[:]) -> bool {
     let expressions = checker.expressions;
     if active.arrow >= 0 {

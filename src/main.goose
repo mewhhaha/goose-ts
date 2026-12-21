@@ -25704,6 +25704,18 @@ fn simple_arrow_result(checker: Checker&, source: const u8[:], arrow: const Expr
     var param = arrow.right;
     while param >= 0 {
         let item .= expressions[param];
+        // The call can be checked before the function body. A returned
+        // defaulted parameter keeps its widened type even on a bad call.
+        if !coalesce && item.binding < 0 && !item.rest && item.default_value >= 0 &&
+           spells(source, item.token, source[input.token.start..input.token.end]) {
+            let initial .= expressions[ungroup(expressions, item.default_value)];
+            if initial.kind != ExpressionKind.Leaf { return TYPE_UNKNOWN; }
+            let inferred = literal_type(source, initial.token);
+            if inferred != TYPE_NUMBER && inferred != TYPE_STRING && inferred != TYPE_BOOLEAN { return TYPE_UNKNOWN; }
+            if item.left == item.alternate { return inferred; }
+            let written = resolve_annotation(checker, source, checker.declarations, checker.type_members, item.left, item.alternate);
+            return written & ~TYPE_UNDEFINED;
+        }
         if item.binding < 0 && !item.rest && item.left < item.alternate && item.default_value < 0 &&
            spells(source, item.token, source[input.token.start..input.token.end]) {
             let types = resolve_annotation(checker, source, checker.declarations, checker.type_members, item.left, item.alternate);
@@ -42120,7 +42132,6 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                parameter.left == parameter.alternate && (!checker.typescript || !context) {
                 check_implicit_binding_elements(checker, source, path, expressions, parameter.binding, parameter.default_value);
             }
-            if context && !checker.type_members[contextual].rest { contextual = checker.type_members[contextual].end; }
             // Accessor signatures in a type are checked with their containing declaration.
             if !expression.type_accessor {
                 check_type_names(checker, source, path, parameter.left, parameter.alternate);
@@ -42133,26 +42144,32 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                                       parameter.alternate, parameter.optional);
             }
             if parameter.default_value >= 0 {
+                // A written annotation takes precedence over the contextual
+                // signature, including for callbacks inside the initializer.
+                let inherit = context && parameter.left == parameter.alternate && parameter.binding < 0 &&
+                              !parameter.rest && !checker.type_members[contextual].rest;
+                let target = if inherit { Span { start: contextual + 1, end: checker.type_members[contextual].end } }
+                             else { Span { start: parameter.left, end: parameter.alternate } };
+                let optional = parameter.optional || (inherit && checker.type_members[contextual].optional);
                 let saved_default = checker.parameter_default;
                 checker.parameter_default = ParameterDefault {
                     owner: owner, arrow: index, parameter: next, value: parameter.default_value,
                     infer: parameter.left == parameter.alternate && !context,
                     name: Span { start: parameter.token.start, end: parameter.token.end },
                 };
+                let callback_type = default_callback_context(checker, source, parameter.default_value, target);
                 let actual = check_expression(checker, source, path, declarations, expressions,
-                                              owner, parameter.default_value, report);
+                                              owner, parameter.default_value, report, callback_type);
                 checker.parameter_default = saved_default;
-                if report && parameter.binding < 0 && !parameter.rest && parameter.left < parameter.alternate &&
-                   !(parameter.optional && actual == TYPE_UNDEFINED) {
-                    // The initializer must satisfy the written type even
-                    // when the function expression has a contextual signature.
+                if report && parameter.binding < 0 && !parameter.rest && target.start < target.end &&
+                   !(optional && actual == TYPE_UNDEFINED) {
                     var expected = resolve_annotation(checker, source, declarations, checker.type_members,
-                                                      parameter.left, parameter.alternate);
-                    if parameter.optional && checker.strict_null_checks && expected != TYPE_UNKNOWN {
+                                                      target.start, target.end);
+                    if optional && checker.strict_null_checks && expected != TYPE_UNKNOWN {
                         expected = union_types(expected, TYPE_UNDEFINED);
                     }
                     let offset = parameter.token.start;
-                    if !check_annotated_assignment(checker, source, path, owner, parameter.left, parameter.alternate,
+                    if !check_annotated_assignment(checker, source, path, owner, target.start, target.end,
                                                    parameter.default_value, actual, offset) &&
                        expected != TYPE_UNKNOWN && actual != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
                         seek_diagnostic(checker, source, offset);
@@ -42166,6 +42183,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                                            IterationKind.DefaultParameter, parameter.binding);
                 }
             }
+            if context && !checker.type_members[contextual].rest { contextual = checker.type_members[contextual].end; }
             next = parameter.right;
             position += 1;
         }

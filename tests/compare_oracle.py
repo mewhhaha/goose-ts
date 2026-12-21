@@ -10658,6 +10658,38 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"expression_default_{kind}_{strict}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict},
+                                              "files": ["main.ts"]}),
+                "main.ts": source,
+            },
+        )
+        for kind, source in [
+            ("omitted", "var f=function(a=3){return a;};var s:string=f();"),
+            ("bad_call", "var f=function(a=3){return a;};var s:string=f('');"),
+            ("arrow", "let f=(a='')=>a;let n:number=f('ok');"),
+            ("valid", "const f=(a=true)=>a;const b:boolean=f();"),
+            ("written", "const f=(a:string=3)=>a;const n:number=f();"),
+            ("callback", "var f=function(a:(s:string)=>any=s=><number>s){};"),
+            ("callback_as", "const f=(a:(s:number)=>any=(s)=>s as string)=>{};"),
+            ("context", "var f:(a:number)=>void=function(a=''){};"),
+            ("second", "const f:(x:number,a:string)=>void=(x,a=3)=>{};"),
+            ("nullable", "const f:(a:number)=>void=(a=null)=>{};"),
+            ("optional", "const f:(a?:number)=>void=(a=undefined)=>{};"),
+            ("union", "const f:(a:number|string)=>void=(a=true)=>{};"),
+            ("optional_union", "const f:(a?:number|string)=>void=(a=true)=>{};"),
+            ("nested", "var f:(a:(s:string)=>any)=>void=function(a=s=><number>s){};"),
+            ("nested_valid", "const f:(a:(s:string)=>any)=>void=(a=s=>s)=>{};"),
+            ("nested_arrow", "const f:(a:(s:boolean)=>any)=>void=(a=s=>s as string)=>{};"),
+            ("nested_pair", "const f=(a:(s:string,n:number)=>any=(s,n)=>n as string)=>{};"),
+            ("nested_generic", "const f=<T,>(a:(v:number)=>any=v=>v as string)=>{};"),
+            ("nested_member", "const f=(a:(s:string)=>any=s=>s.other)=>{};"),
+            ("nested_convert", "const f=(a:(s:string)=>any=s=>s.toUpperCase())=>{};"),
+        ]
+        for strict in (True, False)
+    },
+    **{
         f"variance_reference_{kind}_{variant}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True},
