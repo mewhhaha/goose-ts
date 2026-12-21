@@ -42480,6 +42480,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                    (expected == TYPE_UNKNOWN && append_nullish_library_target(checker, source, asserted_context, left, display)) ||
                    (expected == TYPE_UNKNOWN && structural_target(checker, source, asserted_context) &&
                     (append_assertion_target(checker, source, owner, asserted_context, display) ||
+                     append_asserted_signature(checker, source, asserted_context, display) ||
                      append_jsx_prop_annotation(checker, source, declarations, asserted_context, false, display))) {
                     seek_diagnostic(checker, source, offset);
                     report_unrelated_assertion(checker.diagnostics, path, checker.position, left, expected, "", display.text);
@@ -47584,7 +47585,8 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                     annotation_error = check_inferred_constructor_write(checker, source, path, owner, target_index, statement.expression);
                 }
                 if !annotation_error {
-                    annotation_error = check_inferred_parameter_write(checker, source, path, owner, target_index, statement.expression) ||
+                    annotation_error = check_asserted_signature_write(checker, source, path, owner, target_index, statement.expression) ||
+                                       check_inferred_parameter_write(checker, source, path, owner, target_index, statement.expression) ||
                                        check_string_overload_write(checker, source, path, owner, target_index, statement.expression) ||
                                        check_declared_function_write(checker, source, path, owner, target_index, statement.expression) ||
                                        check_generic_function_write(checker, source, path, owner, target_index, statement.expression);

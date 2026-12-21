@@ -3186,6 +3186,19 @@ fn assignment_signature(checker: Checker&, source: const u8[:], annotation: Span
     return callable_annotation(checker, source, span.start, span.end), false, false;
 }
 
+fn append_asserted_signature(checker: Checker&, source: const u8[:], syntax: Span, display: Diagnostics&) -> bool {
+    let node .= checker.type_members[syntax.start];
+    if node.kind != TypeSyntaxKind.Object || node.base_end != syntax.end { return false; }
+    let signature, construct, abstract_target = assignment_signature(checker, source, syntax);
+    if signature.returns.start >= signature.returns.end || abstract_target { return false; }
+    var text = Diagnostics {};
+    if construct { text.text.append("new "); }
+    let _, count = append_simple_signature(checker, source, signature, text, false, true);
+    if count < 0 { return false; }
+    display.text.append(text.text);
+    return true;
+}
+
 struct FunctionResultDisplay {
     start: i64 = -1,
     primitive: u8 = TYPE_UNKNOWN,
@@ -3661,6 +3674,15 @@ fn append_noncallable_target(checker: Checker&, source: const u8[:], owner: i64,
     if head.kind != TypeSyntaxKind.Name && head.kind != TypeSyntaxKind.Object { return false; }
     let record = annotated_record(checker, source, owner, target.start, target.end);
     var at = record.fields.start;
+    if head.kind == TypeSyntaxKind.Object && at < record.fields.end && nodes[at].kind == TypeSyntaxKind.IndexSignature {
+        let field .= nodes[at];
+        if field.end != record.fields.end || field.arguments != 1 || field.invalid_index_parameter ||
+           field.base_end + 1 != field.end || primitive_type(source, nodes[field.base_end].token) == TYPE_UNKNOWN { return false; }
+        let key = broad_index_keys(source, nodes, at + 1, field.base_end);
+        if key != TYPE_NUMBER && key != TYPE_STRING { return false; }
+        info.index_type = key;
+        return append_jsx_prop_annotation(checker, source, checker.declarations, target, false, display);
+    }
     var required = false;
     var weak = at < record.fields.end;
     // A fresh function already shares the built-in members of its target.
@@ -3980,6 +4002,29 @@ fn queried_constructor_interface(checker: Checker&, source: const u8[:], owner: 
         index = checker.type_members[index].end;
     }
     return -1;
+}
+
+// A write checks the asserted type of the initializer even when the binding
+// has no annotation. A lone call or construct member acts as a function type.
+fn check_asserted_signature_write(checker: Checker&, source: const u8[:], path: const u8[:],
+                                  owner: i64, index: i64, value: i64) -> bool {
+    let expressions = checker.expressions;
+    let offset = expressions[index].token.start;
+    let initializer = prior_variable_initializer(checker, source, expressions, owner, index, offset, false);
+    if initializer < 0 { return false; }
+    let initial .= expressions[initializer];
+    if initial.kind != ExpressionKind.TypeAssertion || initial.type_start >= initial.type_end { return false; }
+    var target = Span { start: initial.type_start, end: initial.type_end };
+    let nodes = checker.type_members;
+    let head .= nodes[target.start];
+    if head.base_end != target.end { return false; }
+    if head.kind == TypeSyntaxKind.Object {
+        let first, last = object_member_span(checker, source, checker.declarations, target.start, target.end);
+        if first >= last || nodes[first].end != last { return false; }
+        if nodes[first].kind == TypeSyntaxKind.Function { target = Span { start: first, end: last }; }
+        else if nodes[first].kind != TypeSyntaxKind.IndexSignature { return false; }
+    } else if head.kind != TypeSyntaxKind.Function { return false; }
+    return check_signature_assignment(checker, source, path, owner, target, value, TYPE_UNKNOWN, offset);
 }
 
 // A mutable binding keeps the inferred constructor or instance type across

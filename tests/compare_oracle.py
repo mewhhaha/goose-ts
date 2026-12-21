@@ -10658,6 +10658,21 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"asserted_signature_{kind}_{operation}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),
+                "main.ts": "function g(s:string){}" + body.replace("@", signature),
+            },
+        )
+        for kind, signature in [("function", "()=>number"), ("call", "{():number}"), ("new", "{new():number}"),
+                                ("number", "{[n:number]:number}"), ("string", "{[key:string]:string}")]
+        for operation, strict, body in [
+            ("angle", True, "var x=<@>null;x=g;"), ("as", True, "let x=undefined as @;x=g;"),
+            ("local", True, "function test(){let x=null as @;x=g;}"), ("loose", False, "var x=<@>null;x=g;"),
+            ("unknown", True, "var x=null as unknown as @;x=g;"), ("clean", True, "let x={} as @;"),
+        ]
+    },
+    **{
         f"union_property_presence_{kind}_{operation}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015"}, "files": ["main.ts"]}),
