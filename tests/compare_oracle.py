@@ -10658,6 +10658,42 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"circular_indexed_{kind}_{variant}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True,
+                                                                  "declaration": True}, "files": ["main.ts"]}),
+                "main.ts": declaration + '{x:Rec<K>[K];y:number;};declare let r:Rec<' + key + '>;' + access,
+            },
+        )
+        for kind, declaration in [
+            ("alias", 'type Rec<K extends "x"|"y">='),
+            ("interface", 'interface Rec<K extends "x"|"y">'),
+        ]
+        for variant, key, access in [
+            ("dot", '"x"', "let t=r.x;"), ("bracket", '"x"', 'r["x"];'),
+            ("union", '"x"|"y"', "r.x;"), ("twice", '"x"', "r.x;r.x;"),
+            ("other", '"y"', "r.x;"), ("plain", '"x"', "r.y;"),
+            ("any", "any", "r.x;"), ("deferred", '"x"', ""),
+        ]
+    },
+    **{
+        f"circular_indexed_constraint_{kind}_{variant}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015"}, "files": ["main.ts"]}),
+                "main.ts": "interface A{x:number};" + declaration.replace("@", bound),
+            },
+        )
+        for kind, declaration in [
+            ("function", "function f<T extends @>(){}"), ("type", "type F<T extends @>=T;"),
+            ("class", "class C<T extends @>{}"),
+        ]
+        for variant, bound in [
+            ("union", 'A|T["x"]'), ("first", 'T["x"]|A'), ("intersection", 'A&T["x"]'),
+            ("self", 'T["x"]'), ("two", 'A|T["x"]|T["y"]'), ("array", 'T["x"][]'),
+            ("keys", "T[keyof T]"), ("ordinary", 'A|A["x"]'),
+        ]
+    },
+    **{
         f"chained_bound_{kind}_{variant}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict},

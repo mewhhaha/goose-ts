@@ -125,7 +125,14 @@ fn check_parameter_index(checker: Checker&, source: const u8[:], path: const u8[
     let parameter = index_parameter_binding(checker, source, name);
     if parameter < 0 || mapped_key_in(source, name, mapped) ||
        inferred_type_in(source, name, suffix - start - 1, inferred) { return false; }
-    let bound = parameter_constraint(checker, parameter);
+    var bound = parameter_constraint(checker, parameter);
+    // A direct self-index in a union or intersection cannot use the
+    // constraint currently being resolved as evidence for its own key.
+    if suffix > bound.start && suffix < bound.end && members[suffix].end == head.end {
+        var part = bound.start;
+        while part < suffix - 1 && members[part].end > part { part = members[part].end; }
+        if part == suffix - 1 { bound.end = bound.start; }
+    }
     let reported = check_first_parameter_key(checker, source, path, start, suffix, bound, mapped, inferred);
     if members[suffix].end < head.end { check_parameter_index_chain(checker, source, path, start, suffix, bound, mapped); }
     return reported;

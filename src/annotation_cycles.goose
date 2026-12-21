@@ -734,6 +734,53 @@ fn needs_inherited_keys(checker: Checker&, source: const u8[:], owner: i64, para
     return false;
 }
 
+// A field of type R<K>[K] forces its own instantiation only if the
+// selected key is in the actual argument. Other fields remain usable.
+fn check_recursive_index_read(checker: Checker&, source: const u8[:], path: const u8[:],
+                              receiver: Span, key: Token, offset: i64) {
+    let nodes = checker.type_members;
+    let head .= nodes[receiver.start];
+    if head.kind != TypeSyntaxKind.Generic || head.keyof || head.arguments != 1 ||
+       head.end != receiver.end || head.base_end != receiver.end { return; }
+    let name = object_member_name(source, key);
+    var selected = false;
+    for i in receiver.start + 1..receiver.end {
+        let part .= nodes[i];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.end != i + 1 ||
+           part.token.kind != TokenKind.String { return; }
+        if object_member_name(source, part.token) == name { selected = true; }
+    }
+    if !selected { return; }
+    let origin = local_record_declaration(checker, source, receiver, checker.type_owner);
+    if origin < 0 { return; }
+    let alias .= checker.declarations[origin];
+    if alias.generic_count != 1 || (!alias.alias && !alias.interface_type) { return; }
+    let shape = declaration_type_shape(nodes, alias);
+    var i = shape.start;
+    if !alias.interface_type {
+        if i >= shape.end || nodes[i].kind != TypeSyntaxKind.Object || nodes[i].base_end != shape.end { return; }
+        i += 1;
+    }
+    while i < shape.end {
+        let field .= nodes[i];
+        i = field.end;
+        if field.kind != TypeSyntaxKind.ObjectProperty || object_member_name(source, field.token) != name { continue; }
+        let first = field.base_end;
+        if first + 4 != field.end || field.object_accessor != 0 { return; }
+        let value .= nodes[first];
+        if value.kind != TypeSyntaxKind.Generic || value.arguments != 1 || value.keyof ||
+           value.base_end != first + 2 || value.end != field.end || nodes[first + 2].kind != TypeSyntaxKind.IndexSuffix ||
+           !spells(source, value.token, object_member_name(source, alias.name)) { return; }
+        let parameters = Span { start: alias.generic_start, end: alias.generic_end };
+        if type_parameter_index(source, nodes, parameters, Span { start: first + 1, end: first + 2 }) == 0 &&
+           type_parameter_index(source, nodes, parameters, Span { start: first + 3, end: field.end }) == 0 &&
+           first_circular_instantiation(checker, source, receiver.start, 2589) {
+            report_instantiation_depth(checker, source, path, offset);
+        }
+        return;
+    }
+}
+
 // A circular instantiation is diagnosed at the first use of its argument
 // list. Uses with invalid arguments still get their own constraint errors.
 fn first_circular_instantiation(checker: Checker&, source: const u8[:], usage: i64, code: i64) -> bool {

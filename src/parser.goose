@@ -6963,7 +6963,9 @@ fn circular_constraint(source: const u8[:], members: const TypeSyntax[:], first:
             if node.end <= at { break; }
             let child = at + 1;
             at = node.end;
-            if node.keyof || (node.base_end < node.end && members[node.base_end].kind == TypeSyntaxKind.ArraySuffix) { continue; }
+            // An outer array defers resolution even when its element is
+            // itself indexed, as in T extends T["item"][].
+            if node.keyof || (node.base_end < node.end && members[node.end - 1].kind == TypeSyntaxKind.ArraySuffix) { continue; }
             if node.kind == TypeSyntaxKind.Group && node.end == node.base_end {
                 at = child;
                 continue;
@@ -7002,8 +7004,14 @@ fn check_parameter_list(parser: Parser&, source: const u8[:], first: i64) {
         let parameter = parser.type_members[at];
         let key = circular_mapped_key(source, parser.type_members, at);
         if key >= 0 || (parameter.base_end > at + 1 && circular_constraint(source, parser.type_members, first, at)) {
+            // In T["p"] | A the indexed property has a shorter diagnostic
+            // span than the constraint, even though both start at T.
+            let head .= parser.type_members[at + 1];
+            let indexed = head.end < parameter.base_end && head.base_end < head.end &&
+                          parser.type_members[head.base_end].kind == TypeSyntaxKind.IndexSuffix;
             parser.grammar.push(GrammarIssue { start: parser.type_members[at + 1].token.start,
-                                               code: 2313, first_name: parameter.token.start });
+                                               code: 2313, first_name: parameter.token.start,
+                                               property: if indexed { head.base_end } else { -1 } });
             if key >= 0 {
                 parser.grammar.push(GrammarIssue { start: parser.type_members[key + 1].token.start,
                                                    code: 2313, first_name: parser.type_members[key].token.start });

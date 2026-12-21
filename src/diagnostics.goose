@@ -436,6 +436,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
             else { message.text.append("TS1005: '{' expected.\n"); }
         },
         2313 => {
+            if issue.property >= 0 && message.track_entries { message.entries[message.entries.len - 1].extended_span = true; }
             message.text.append("TS2313: Type parameter '");
             append_token(source, scan(source, issue.first_name), message.text);
             message.text.append("' has a circular constraint.\n");

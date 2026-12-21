@@ -43199,6 +43199,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 if field.start < field.end {
                     let types = resolve_annotation(checker, source, declarations, checker.type_members, field.start, field.end);
                     property = member_value_after_narrowing(checker, source, expressions, owner, index, types);
+                } else if report {
+                    check_recursive_index_read(checker, source, path, receiver_annotation, key, expression_start(expressions, expression.left));
                 }
             }
         }
