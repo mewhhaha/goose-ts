@@ -10658,6 +10658,22 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"nested_callback_candidates_{mode}_{case}_{value}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),
+                "main.ts": "declare function f<A,B>(arg:A,a:(p:A)=>B,b:(q:A)=>B):B;declare var seed:(i:string)=>boolean;" +
+                           "var result=f(seed,(first:(x:string)=>" + one + ")=>" + body + ",(last:(y:string)=>" + two + ")=>2);",
+            },
+        )
+        for mode, strict in [("strict", True), ("loose", False)]
+        for case, one, two in [
+            ("both", "string", "string"), ("first", "string", "boolean"), ("second", "boolean", "string"),
+            ("different", "string", "number"), ("compatible", "boolean", "boolean"),
+        ]
+        for value, body in [("number", "(n:Object)=>1"), ("string", "(n:string)=>'s'"),
+                            ("boolean", "(n:number)=>true"), ("plain", "'s'"), ("matching", "1")]
+    },
+    **{
         f"constructor_property_arity_{kind}_{mode}_{case}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),

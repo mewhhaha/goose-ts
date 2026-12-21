@@ -2244,6 +2244,127 @@ fn check_partial_rest_callback(checker: Checker&, source: const u8[:], path: con
     return true;
 }
 
+fn unary_candidate(checker: Checker&, source: const u8[:], syntax: Span, display: Diagnostics&) -> u8, u8 {
+    let nodes = checker.type_members;
+    if syntax.start >= syntax.end || nodes[syntax.start].kind != TypeSyntaxKind.Function {
+        return TYPE_UNKNOWN, TYPE_UNKNOWN;
+    }
+    let signature = callable_annotation(checker, source, syntax.start, syntax.end);
+    let p = signature.parameters.start;
+    if p + 2 != signature.parameters.end || nodes[p].optional || nodes[p].rest ||
+       !signature_atom(checker, Span { start: p+1, end: nodes[p].end }) ||
+       !signature_atom(checker, signature.returns) { return TYPE_UNKNOWN, TYPE_UNKNOWN; }
+    let input = primitive_type(source, nodes[p+1].token);
+    let result = primitive_type(source, nodes[signature.returns.start].token);
+    if (input != TYPE_NUMBER && input != TYPE_STRING && input != TYPE_BOOLEAN) ||
+       (result != TYPE_NUMBER && result != TYPE_STRING && result != TYPE_BOOLEAN) { return TYPE_UNKNOWN, TYPE_UNKNOWN; }
+    let _, count = append_simple_signature(checker, source, signature, display);
+    if count != 1 { return TYPE_UNKNOWN, TYPE_UNKNOWN; }
+    return input, result;
+}
+
+fn unary_arrow_parameter(expressions: const Expression[:], arrow: const Expression&) -> i64 {
+    if arrow.kind != ExpressionKind.Arrow || arrow.generator || arrow.async_function || arrow.right < 0 ||
+       arrow.generic_start != arrow.generic_end || arrow.type_start != arrow.type_end || arrow.body >= 0 ||
+       arrow.left < 0 { return -1; }
+    let parameter .= expressions[arrow.right];
+    if parameter.right >= 0 || parameter.optional || parameter.rest || parameter.default_value >= 0 ||
+       parameter.binding >= 0 || parameter.left >= parameter.alternate { return -1; }
+    return arrow.right;
+}
+
+fn append_unary_candidate(source: const u8[:], parameter: Token, input: const u8[:], output: const u8[:],
+                          display: Diagnostics&) {
+    display.text.push('(');
+    append_token(source, parameter, display.text);
+    display.text.append(": ");
+    display.text.append(input);
+    display.text.append(") => ");
+    display.text.append(output);
+}
+
+// For (A, (A) => B, (A) => B), the seed and the two annotated callback
+// inputs contribute candidates for A. Compare those before checking B.
+fn check_paired_callback_candidates(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                    call: const Expression&, first_formal: Token, last_formal: Token) {
+    let expressions = checker.expressions;
+    let seed = pipeline_argument(expressions, call, 0);
+    if expressions[seed].kind != ExpressionKind.Leaf || expressions[seed].token.kind != TokenKind.Identifier { return; }
+    let left .= expressions[pipeline_argument(expressions, call, 1)];
+    let right .= expressions[pipeline_argument(expressions, call, 2)];
+    let a = unary_arrow_parameter(expressions, left);
+    let b = unary_arrow_parameter(expressions, right);
+    if a < 0 || b < 0 { return; }
+    let first .= expressions[a];
+    let last .= expressions[b];
+    var direct = Diagnostics {};
+    var earlier = Diagnostics {};
+    var later = Diagnostics {};
+    let domain, initial = unary_candidate(checker, source, literal_reference_annotation(checker, source, owner, seed), direct);
+    if domain == TYPE_UNKNOWN { return; }
+    let domain_a, one = unary_candidate(checker, source, Span { start: first.left, end: first.alternate }, earlier);
+    let domain_b, two = unary_candidate(checker, source, Span { start: last.left, end: last.alternate }, later);
+    if domain_a != domain || domain_b != domain { return; }
+    let returned .= expressions[ungroup(expressions, left.left)];
+    let other .= expressions[ungroup(expressions, right.left)];
+    if other.kind != ExpressionKind.Leaf { return; }
+    let output = literal_type(source, other.token);
+    if output != TYPE_NUMBER && output != TYPE_STRING && output != TYPE_BOOLEAN { return; }
+    var inferred = Diagnostics {};
+    if returned.kind == ExpressionKind.Arrow {
+        // A callback returned as the candidate for B retains its literal result.
+        let inner = unary_arrow_parameter(expressions, returned);
+        if inner < 0 { return; }
+        let item .= expressions[inner];
+        let result .= expressions[ungroup(expressions, returned.left)];
+        if result.kind != ExpressionKind.Leaf { return; }
+        let types = literal_type(source, result.token);
+        if types != TYPE_NUMBER && types != TYPE_STRING && types != TYPE_BOOLEAN { return; }
+        var parameter = Diagnostics {};
+        if !append_signature_atom(checker, source, Span { start: item.left, end: item.alternate }, parameter) { return; }
+        var literal = Diagnostics {};
+        append_numeric_or_literal(source, result.token, false, literal);
+        if literal.text.len == 0 { return; }
+        append_unary_candidate(source, item.token, parameter.text, literal.text, inferred);
+    } else {
+        if returned.kind != ExpressionKind.Leaf { return; }
+        let types = literal_type(source, returned.token);
+        if types != TYPE_NUMBER && types != TYPE_STRING && types != TYPE_BOOLEAN { return; }
+        if one == initial && two == initial && types == output { return; }
+        append_type(inferred, types);
+    }
+    if checker.strict_function_types && initial != one && initial != two {
+        let expected: const u8[:] = if one == two { later.text[..] } else { earlier.text[..] };
+        report_assignment_difference(checker, source, path, expressions[call.right].token.start, direct.text, expected, true);
+        append_assignment_detail(checker.diagnostics, primitive_name(initial), primitive_name(one));
+        return;
+    }
+    // Bivariant inference retains the last equivalent candidate, including
+    // its parameter names. Strict inference prefers the direct argument.
+    let input: const u8[:] = if checker.strict_function_types { direct.text[..] } else if two == initial { later.text[..] }
+                             else if one == initial { earlier.text[..] } else { direct.text[..] };
+    let use_first = one != initial;
+    let supplied_input: const u8[:] = if use_first { earlier.text[..] } else { later.text[..] };
+    let name = if use_first { first.token } else { last.token };
+    let formal = if use_first { first_formal } else { last_formal };
+    let arg = expressions[call.right].right;
+    let offset = expressions[if use_first { arg } else { expressions[arg].right }].token.start;
+    var actual = Diagnostics {};
+    var expected = Diagnostics {};
+    append_unary_candidate(source, name, supplied_input, if use_first { inferred.text[..] } else { primitive_name(output) }, actual);
+    append_unary_candidate(source, formal, input, inferred.text, expected);
+    report_assignment_difference(checker, source, path, offset, actual.text, expected.text, true);
+    if use_first || two != initial {
+        append_parameter_conflict(source, name, formal, checker.diagnostics);
+        checker.diagnostics.text.append("  ");
+        append_assignment_detail(checker.diagnostics, input, supplied_input);
+        checker.diagnostics.text.append("    ");
+        append_assignment_detail(checker.diagnostics, primitive_name(initial), primitive_name(if use_first { one } else { two }));
+    } else {
+        append_assignment_detail(checker.diagnostics, primitive_name(output), inferred.text);
+    }
+}
+
 // For (x: A, f: (p: A) => B, y: B), a context-sensitive callback is
 // checked after the direct arguments have supplied their candidates.
 // An explicit callback parameter can instead fix A contravariantly.
@@ -2263,8 +2384,18 @@ fn check_direct_callback_candidates(checker: Checker&, source: const u8[:], path
        type_parameter_index(source, nodes, generic, signature.returns) != 1 { return; }
     if call.alternate == 3 {
         let last .= checker.parameters[start+2];
-        if last.optional || last.default_value >= 0 ||
-           type_parameter_index(source, nodes, generic, Span { start: last.type_start, end: last.type_end }) != 1 { return; }
+        if last.optional || last.default_value >= 0 { return; }
+        if last.type_start < last.type_end && nodes[last.type_start].kind == TypeSyntaxKind.Function {
+            let other = callable_annotation(checker, source, last.type_start, last.type_end);
+            let q = other.parameters.start;
+            if q < other.parameters.end && !nodes[q].optional && !nodes[q].rest && nodes[q].end == other.parameters.end &&
+               type_parameter_index(source, nodes, generic, Span { start: q+1, end: other.parameters.end }) == 0 &&
+               type_parameter_index(source, nodes, generic, other.returns) == 1 {
+                check_paired_callback_candidates(checker, source, path, owner, call, nodes[p].token, nodes[q].token);
+            }
+            return;
+        }
+        if type_parameter_index(source, nodes, generic, Span { start: last.type_start, end: last.type_end }) != 1 { return; }
     }
     let expressions = checker.expressions;
     let first = pipeline_argument(expressions, call, 0);
