@@ -734,6 +734,47 @@ fn needs_inherited_keys(checker: Checker&, source: const u8[:], owner: i64, para
     return false;
 }
 
+// Instantiating C<[...T, X]> inside C<T> recursively substitutes the
+// enclosing T into an inline homomorphic rest parameter. A named mapping
+// has its own parameter binding and does not create that dependency.
+fn check_mapped_rest_instantiation(checker: Checker&, source: const u8[:], path: const u8[:],
+                                   owner: i64, call: const Expression&) {
+    let nodes = checker.type_members;
+    let start = call.type_start;
+    if start + 3 > call.type_end || nodes[start].kind != TypeSyntaxKind.Tuple ||
+       nodes[start].base_end != call.type_end || nodes[start].keyof { return; }
+    let class = implicit_this_class(checker, source, owner);
+    if class < 0 || checker.declarations[class].generic_count != 1 ||
+       class_value_origin(checker, source, checker.expressions, owner, call.left) != checker.declaration_base + class { return; }
+    let enclosing = Span { start: checker.declarations[class].generic_start, end: checker.declarations[class].generic_end };
+    var i = start + 1;
+    while i < call.type_end {
+        let part .= nodes[i];
+        if part.kind != TypeSyntaxKind.TupleElement || part.end <= i { return; }
+        if part.rest && type_parameter_index(source, nodes, enclosing, Span { start: i + 1, end: part.end }) == 0 {
+            let binding = index_type_parameter(checker, source, i + 1, part.end);
+            if binding < 0 || binding == enclosing.start { break; }
+        }
+        i = part.end;
+    }
+    if i >= call.type_end { return; }
+    let ctor, _, _ = local_constructor(checker, source, checker.declarations, checker.expressions, class);
+    if ctor <= class || ctor > class + checker.declarations[class].class_member_count { return; }
+    let signature .= checker.declarations[ctor];
+    if !signature.rest_parameter || signature.parameter_end != signature.parameter_start + 1 { return; }
+    let rest .= checker.parameters[signature.parameter_start];
+    let first = rest.type_start;
+    if first + 3 >= rest.type_end { return; }
+    let map .= nodes[first];
+    let keys .= nodes[first + 2];
+    if map.kind != TypeSyntaxKind.Mapped || map.base_end != rest.type_end || map.keyof ||
+       nodes[first + 1].kind != TypeSyntaxKind.MappedKey || keys.kind != TypeSyntaxKind.Name || !keys.keyof ||
+       keys.end != first + 3 || !spells(source, keys.token, object_member_name(source, nodes[enclosing.start].token)) { return; }
+    let close = scan(source, keys.token.end);
+    if !spells(source, close, "]") { return; }
+    report_instantiation_depth(checker, source, path, call.token.start);
+}
+
 // A field of type R<K>[K] forces its own instantiation only if the
 // selected key is in the actual argument. Other fields remain usable.
 fn check_recursive_index_read(checker: Checker&, source: const u8[:], path: const u8[:],

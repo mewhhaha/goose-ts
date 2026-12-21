@@ -10658,6 +10658,66 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"mapped_rest_instantiation_binding_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True},
+                                              "files": ["main.ts"]}),
+                "main.ts": (
+                    "class Wrap<T extends unknown[]>{constructor(...xs:{[K in keyof T]:T[K]}){} " + method +
+                    "{const xs:T=null!;return new Wrap<[...T,number]>(...xs,1);}}"
+                ),
+            },
+        )
+        for kind, method in [
+            ("shadow", "add<T extends unknown[]>()"), ("static", "static add<T extends unknown[]>()"),
+            ("other", "add<U extends unknown[]>()"), ("outer", "add()"),
+        ]
+    },
+    **{
+        f"mapped_rest_instantiation_{kind}_{variant}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True},
+                                              "files": ["main.ts"]}),
+                "main.ts": (
+                    "class Wrap<T extends " + bound + ">{readonly xs!:T;constructor(...xs:" + rest + "){}"
+                    "add(){return new Wrap<" + argument + ">(" + values + ");}}"
+                ),
+            },
+        )
+        for kind, bound, rest in [
+            ("object", "readonly unknown[]", "{[K in keyof T]:{bar:T[K]}}"),
+            ("identity", "unknown[]", "{[K in keyof T]:T[K]}"),
+            ("constant", "any[]", "{[K in keyof T]:number}"),
+            ("optional", "readonly any[]", "{[K in keyof T]?:T[K]}"),
+        ]
+        for variant, argument, values in [
+            ("append", "[...T,number]", "...this.xs,1"),
+            ("prepend", "[number,...T]", "1,...this.xs"),
+            ("spread", "[...T]", "...this.xs"),
+            ("empty", "[...T,number]", ""),
+            ("fixed", "[number]", "{bar:1}" if kind == "object" else "1"),
+        ]
+    },
+    **{
+        f"mapped_rest_instantiation_control_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True},
+                                              "files": ["main.ts"]}),
+                "main.ts": (
+                    "type Box<T extends unknown[]>={[K in keyof T]:{bar:T[K]}};"
+                    "class Wrap<T extends unknown[]>{xs!:Box<T>;constructor(...xs:" + rest + "){}" +
+                    "add(){return new Wrap<" + argument + ">(" + values + ");}}"
+                ),
+            },
+        )
+        for kind, rest, argument, values in [
+            ("alias", "Box<T>", "[...T,number]", "...this.xs,{bar:1}"),
+            ("array", "any[]", "[...T,number]", "...this.xs,{bar:1}"),
+            ("direct", "{[K in keyof T]:{bar:T[K]}}", "T", "...this.xs"),
+            ("concrete", "{[K in keyof T]:{bar:T[K]}}", "any[]", "...this.xs"),
+        ]
+    },
+    **{
         f"circular_indexed_{kind}_{variant}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True,

@@ -29989,6 +29989,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         next = argument.right;
         index += 1;
     }
+    if report && owner >= 0 && call.construct && call.type_arguments == 1 && !invalid_generic_arity &&
+       declarations[owner].class_member && !declarations[owner].static_member &&
+       checker.diagnostics.text.len == before_arguments {
+        check_mapped_rest_instantiation(checker, source, path, owner, call);
+    }
     if report && never_rest && !invalid_arrow_types && !call.construct && call.alternate >= required &&
        checker.diagnostics.text.len == before_arguments {
         let start = checker.mapped_display.text.len;
