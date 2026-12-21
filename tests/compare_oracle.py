@@ -10658,6 +10658,22 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"overloaded_object_callback_{form}_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
+                "main.ts": declaration.replace("@", "(s:string):number;(fn:(s:" + ty + ")=>{a:number;b:number}):string;") +
+                           "f(x=>({" + fields + "}));",
+            },
+        )
+        for form, declaration in [("inline", "declare var f:{@};"), ("named", "interface F{@}declare const f:F;")]
+        for case, ty, fields in [
+            ("empty", "string", ""), ("missing", "string", "a:blah"), ("unresolved", "string", "a:blah,b:3"),
+            ("valid", "string", "a:x.length,b:2"), ("incomplete", "number", "a:x"),
+            ("wrong", "string", "a:x,b:2"), ("literal", "number", "a:'bad',b:2"),
+            ("property", "number", "a:x.bad,b:2"), ("extra", "string", "a:1,b:2,c:3"),
+        ]
+    },
+    **{
         f"direct_callback_candidate_{form}_{case}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),

@@ -3470,6 +3470,51 @@ fn callable_annotation(checker: Checker&, source: const u8[:], start: i64, end: 
     };
 }
 
+// A primitive overload cannot accept an arrow. Use the remaining signature
+// for contextual typing even when the returned object is missing fields.
+fn object_callback_overload(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            call: const Expression&, first: i64, end: i64, report: bool, contextual: u8&) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let nodes = checker.type_members;
+    if first >= end || nodes[first].kind != TypeSyntaxKind.Function || spells(source, nodes[first].token, "new") { return empty; }
+    let second = nodes[first].end;
+    if second >= end || nodes[second].kind != TypeSyntaxKind.Function || nodes[second].end != end ||
+       spells(source, nodes[second].token, "new") { return empty; }
+    let initial = callable_annotation(checker, source, first, second);
+    let a = initial.parameters.start;
+    if a+2 != initial.parameters.end || nodes[a].end != a+2 || nodes[a].rest || nodes[a].optional ||
+       nodes[a+1].kind != TypeSyntaxKind.Name || nodes[a+1].keyof ||
+       (primitive_type(source, nodes[a+1].token) & (TYPE_STRING | TYPE_NUMBER | TYPE_BOOLEAN)) == 0 { return empty; }
+    let final = callable_annotation(checker, source, second, end);
+    let b = final.parameters.start;
+    if b+1 >= final.parameters.end || nodes[b].end != final.parameters.end || nodes[b].rest || nodes[b].optional ||
+       nodes[b+1].kind != TypeSyntaxKind.Function { return empty; }
+    let callback = callable_annotation(checker, source, b+1, final.parameters.end);
+    let p = callback.parameters.start;
+    let result = callback.returns;
+    if p+2 != callback.parameters.end || nodes[p].end != p+2 || nodes[p].rest || nodes[p].optional ||
+       nodes[p+1].kind != TypeSyntaxKind.Name || nodes[p+1].keyof || result.start >= result.end ||
+       nodes[result.start].kind != TypeSyntaxKind.Object || nodes[result.start].base_end != result.end { return empty; }
+    let input = primitive_type(source, nodes[p+1].token);
+    if input != TYPE_STRING && input != TYPE_NUMBER && input != TYPE_BOOLEAN { return empty; }
+    let expressions = checker.expressions;
+    let arrow .= expressions[pipeline_argument(expressions, call, 0)];
+    if arrow.kind != ExpressionKind.Arrow || arrow.generator || arrow.async_function || arrow.body >= 0 ||
+       arrow.left < 0 || arrow.right < 0 || arrow.type_start != arrow.type_end || arrow.generic_start != arrow.generic_end { return empty; }
+    let param .= expressions[arrow.right];
+    if param.right >= 0 || param.binding >= 0 || param.optional || param.rest || param.default_value >= 0 ||
+       param.left != param.alternate {
+        return empty;
+    }
+    let body .= expressions[ungroup(expressions, arrow.left)];
+    if body.kind != ExpressionKind.Object { return empty; }
+    let selected = Span { start: second, end: end };
+    if report && check_overload_object_result(checker, source, path, owner, arrow, param.token, input, result) {
+        contextual = input;
+    }
+    return selected;
+}
+
 fn single_object_call_signature(checker: Checker&, source: const u8[:], fields: Span, construct: bool = false) -> Span {
     let empty = Span { start: 0, end: 0 };
     var signature = empty;
@@ -27550,6 +27595,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     }
     var annotation_parameter = -1;
     var annotation_end = 0;
+    var overload_input = TYPE_UNKNOWN;
     var generic_method_start = -1;
     var interface_generics = Span { start: 0, end: 0 };
     var interface_argument = Span { start: 0, end: 0 };
@@ -27878,6 +27924,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 // separated from value parameters before contextual typing.
                 first = single.start;
                 last = single.end;
+            } else if call.alternate == 1 && !call.spread_arguments && call.type_arguments == 0 &&
+                      callee.kind == ExpressionKind.Leaf && !checker.javascript {
+                signature = object_callback_overload(checker, source, path, owner, call, begin, end, report, overload_input);
             }
         }
         if report && checker.strict_null_checks && !call.optional && callee.kind == ExpressionKind.Leaf &&
@@ -29121,6 +29170,13 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
             let previous_result = checker.contextual_result;
             if dynamic_import { checker.contextual_result = ungroup(expressions, argument.left); }
+            if overload_input != TYPE_UNKNOWN {
+                // Overload applicability compares the inferred return structurally.
+                // Only the input is contextual for the callback body.
+                array_context.parameters = 1;
+                array_context.element = overload_input;
+                input_context = Span { start: 0, end: 0 };
+            }
             actual = check_expression(checker, source, path, declarations, expressions, owner, argument.left, report,
                                       input_context, array_context, imported_context, imported_object, input_types);
             checker.contextual_result = previous_result;

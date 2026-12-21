@@ -824,12 +824,74 @@ fn inherited_requirements(checker: Checker&, source: const u8[:], owner: i64, sh
     return true;
 }
 
+fn check_overload_object_result(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                arrow: const Expression&, param: Token, input: u8, result: Span) -> bool {
+    let expressions = checker.expressions;
+    let body .= expressions[ungroup(expressions, arrow.left)];
+    let fields = Span { start: result.start+1, end: result.end };
+    var display = Diagnostics {};
+    display.text.push('{');
+    var at = body.left;
+    while at >= 0 {
+        let entry .= expressions[at];
+        if entry.left < 0 || entry.alternate >= 0 || entry.token.kind != TokenKind.Identifier { return false; }
+        let key = object_member_name(source, entry.token);
+        let first, last = own_property_annotation(checker, source, key, fields.start, fields.end);
+        var expected = TYPE_UNKNOWN;
+        if first != last {
+            if first+1 != last || checker.type_members[first].kind != TypeSyntaxKind.Name { return false; }
+            expected = primitive_type(source, checker.type_members[first].token);
+            if expected != TYPE_STRING && expected != TYPE_NUMBER && expected != TYPE_BOOLEAN { return false; }
+        }
+        let value = ungroup(expressions, entry.left);
+        let item .= expressions[value];
+        let name = object_member_name(source, param);
+        var actual = TYPE_UNKNOWN;
+        if item.kind == ExpressionKind.Leaf {
+            actual = literal_type(source, item.token);
+            if spells(source, item.token, name) { actual = input; }
+            else if actual == TYPE_UNKNOWN && (item.token.kind != TokenKind.Identifier || local_reference(checker, value) >= 0 ||
+                     module_value_reference(checker, source, expressions, owner, value) >= 0) { return false; }
+        } else if item.kind == ExpressionKind.Property && expressions[item.left].kind == ExpressionKind.Leaf &&
+                  spells(source, expressions[item.left].token, name) {
+            let member = object_member_name(source, item.token);
+            if input == TYPE_STRING && member == "length" { actual = TYPE_NUMBER; }
+            else if object_prototype_property(member) || contains_sorted_name(primitive_members(input), member) { return false; }
+        } else { return false; }
+        if expected != TYPE_UNKNOWN && actual != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
+            begin_last_overload_error(checker, source, path, entry.token.start);
+            checker.diagnostics.text.append("Type '");
+            append_type(checker.diagnostics, actual);
+            checker.diagnostics.text.append("' is not assignable to type '");
+            append_type(checker.diagnostics, expected);
+            checker.diagnostics.text.append("'.\n");
+            return true;
+        }
+        display.text.push(' ');
+        display.text.append(key);
+        display.text.append(": ");
+        // An unresolved value recovers to any. Checking the callback body
+        // still reports the original name or property error independently.
+        if actual == TYPE_UNKNOWN { display.text.append("any"); }
+        else { append_type(display, actual); }
+        display.text.push(';');
+        at = entry.right;
+    }
+    if body.left >= 0 { display.text.push(' '); }
+    display.text.push('}');
+    let supplied = AssignmentRecord { literal: body.left, empty_literal: body.left < 0 };
+    let wanted = AssignmentRecord { fields: fields, site: result.start };
+    check_missing_record_fields(checker, source, path, supplied, wanted, expression_start(expressions, arrow.left),
+                                Span { start: 0, end: 0 }, false, true, true, false, RecordContainer {}, -1, null, display.text);
+    return true;
+}
+
 fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: const u8[:],
                                supplied: AssignmentRecord, wanted: AssignmentRecord, offset: i64,
                                union: Span = Span { start: 0, end: 0 }, argument: bool = false,
                                overload: bool = false, report: bool = true, indexed: bool = false,
                                container: RecordContainer = RecordContainer {}, receiver: i64 = -1,
-                               parameter_detail: Diagnostics? = null) -> bool {
+                               parameter_detail: Diagnostics? = null, supplied_label: const u8[:] = "") -> bool {
     let members = checker.type_members;
     // An index signature constrains property values without guaranteeing a
     // named property. Call and construct signatures likewise add no fields.
@@ -950,7 +1012,8 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
     if merged_assignment_record(checker, source, supplied) { return false; }
     var left = Diagnostics {};
     var right = Diagnostics {};
-    if receiver >= 0 {
+    if supplied_label.len > 0 { right.text.append(supplied_label); }
+    else if receiver >= 0 {
         // A method receives the widened object, including its sibling signatures.
         if !append_closed_index_object(checker, source, checker.expressions, receiver, false, right, 8,
                                        supplied.literal_owner, "", true) { return false; }
