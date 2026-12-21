@@ -80195,10 +80195,10 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         var async_payload = Span { start: 0, end: 0 };
         var invalid_then = false;
         if declaration.function_declaration {
-            // Ambient classes can omit the types of their private signatures.
+            // A private signature can be ambient through its class or its own modifier.
             // A bodyless overload in an implemented class still needs types.
-            let check_signature = checker.no_implicit_any && !(declaration.class_member && current_class >= 0 &&
-                                  declarations[current_class].ambient && private_binding(source, declaration.statement_start, declaration.name));
+            let check_signature = checker.no_implicit_any && !(declaration.ambient_signature &&
+                                  private_binding(source, declaration.statement_start, declaration.name));
             if check_signature && declaration.ambient && declaration.body < 0 && declaration.type_start == declaration.type_end &&
                (!declaration.class_member || (declaration.accessor == 0 && declaration.abstract_start < 0 &&
                 (declaration.static_member || !spells(source, declaration.name, "constructor")))) {

@@ -2495,6 +2495,13 @@ CASES = {
         "}\n"
         "class Implementation { private f(x); private f(x: any) {} private g(y) {} }\n"
     ),
+    "implicit_any_private_ambient_members": (
+        "class C {\n"
+        "  declare #hidden(arg); declare private run({x}, ...rest);\n"
+        "  declare static #check(arg: Missing); declare public go(y);\n"
+        "  #overload(x); #overload(x: any) {}\n"
+        "}\n"
+    ),
     "implicit_any_class_fields":
         'class C { missing; optional?; static shared; assigned; conditional;\n'
         '  constructor(ok: boolean) { this.assigned = 1; if (ok) this.conditional = "done"; }\n'

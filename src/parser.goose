@@ -99,6 +99,7 @@ struct Declaration {
     accessor: u8 = 0,
     async_function: bool = false,
     ambient: bool = false,
+    ambient_signature: bool = false,
     namespace_declaration: bool = false,
     namespace_dotted: bool = false,
     namespace_explicit_exports: bool = false,
@@ -8304,6 +8305,9 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                 }
                 let overload_star = if generator && !constructor_name && !invalid_modifier &&
                     (abstract_start < 0 || declaration.abstract_start >= 0) { generator_start } else { -1 };
+                // parse_function also marks bodyless overloads as ambient.
+                // Keep the original declaration context for signature checks.
+                member.ambient_signature = member.ambient;
                 if !parse_function(parser, source, member, optional, false, invalid_modifier, overload_star) { return false; }
             } else {
                 if auto_accessor && optional_start >= 0 && parser.grammar.len == modifier_issues {
