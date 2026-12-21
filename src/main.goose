@@ -47051,28 +47051,79 @@ fn builtin_instanceof_target(checker: Checker&, source: const u8[:], declaration
            !contains(checker.imports, name);
 }
 
-// An empty, unmerged class instance has neither a call/construct signature
-// nor a Symbol.hasInstance method. Do not equate its type with its constructor.
-fn empty_instanceof_target(checker: Checker&, source: const u8[:], expressions: const Expression[:],
-                           owner: i64, index: i64) -> bool {
-    let receiver = expressions[ungroup(expressions, index)];
-    if receiver.kind != ExpressionKind.Leaf || receiver.token.kind != TokenKind.Identifier ||
-       spells(source, receiver.token, "this") { return false; }
-    let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
-    if start >= end { return false; }
-    let origin, _ = class_annotation_origin(checker, source, start, end);
+// Inheritance and merging can supply call signatures or Symbol.hasInstance.
+// Only instance members contribute to the type of the constructed object.
+fn plain_instanceof_class(checker: Checker&, source: const u8[:], origin: i64) -> bool {
     let local = origin - checker.declaration_base;
     if local < 0 || local >= checker.declarations.len { return false; }
-    let declaration = checker.declarations[local];
-    return declaration.class_declaration && !declaration.ambient && declaration.class_member_count == 0 &&
-           declaration.initializer < 0 && !merged_class_declaration(checker, source, local, false);
+    let declaration .= checker.declarations[local];
+    if !declaration.class_declaration || declaration.ambient || declaration.initializer >= 0 ||
+       merged_class_declaration(checker, source, local, false) { return false; }
+    for i in local + 1..local + 1 + declaration.class_member_count {
+        let member .= checker.declarations[i];
+        if !member.static_member && member.computed_key >= 0 { return false; }
+    }
+    return true;
+}
+
+fn plain_instanceof_target(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                           owner: i64, value: i64) -> bool {
+    let index = ungroup(expressions, value);
+    let receiver .= expressions[index];
+    if receiver.kind == ExpressionKind.Object { return receiver.left < 0; }
+    if receiver.kind == ExpressionKind.Call && receiver.construct {
+        return plain_instanceof_class(checker, source, class_value_origin(checker, source, expressions, owner, receiver.left));
+    }
+    if receiver.kind != ExpressionKind.Leaf || receiver.token.kind != TokenKind.Identifier ||
+       spells(source, receiver.token, "this") { return false; }
+    // Keep positive structural guards, including typeof "function". A
+    // negative typeof test alone does not make an object callable.
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, index);
+    if slot >= 0 {
+        var at = flow_at(checker, slot, index).value;
+        while at >= 0 {
+            let flow .= checker.flow_values[at];
+            if flow.kind == FlowValueKind.Assignment || flow.kind == FlowValueKind.ModuleInitializer { break; }
+            if flow.kind != FlowValueKind.Narrow || flow.structural || flow.right != -1 { return false; }
+            at = flow.left;
+        }
+    }
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+    return plain_instanceof_annotation(checker, source, start, end);
+}
+
+fn plain_instanceof_annotation(checker: Checker&, source: const u8[:], start: i64, end: i64) -> bool {
+    if start >= end { return false; }
+    let span = contextual_type_span(checker, source, start, end);
+    if span.start + 1 == span.end {
+        let node .= checker.type_members[span.start];
+        if node.kind == TypeSyntaxKind.Object && node.base_end == span.end && !node.keyof { return true; }
+        if signature_atom(checker, span) && (spells(source, node.token, "object") || spells(source, node.token, "unknown") ||
+           (spells(source, node.token, "Object") && unshadowed_standard_type(checker, source, node.token))) { return true; }
+    }
+    let origin, _ = class_annotation_origin(checker, source, start, end);
+    return plain_instanceof_class(checker, source, origin);
+}
+
+fn track_instanceof_target(checker: Checker&, source: const u8[:], expressions: const Expression[:], value: i64) -> bool {
+    let target = ungroup(expressions, value);
+    let rhs .= expressions[target];
+    if rhs.kind != ExpressionKind.Leaf || rhs.token.kind != TokenKind.Identifier || local_reference(checker, target) >= 0 {
+        return false;
+    }
+    let binding = get(checker.symbols, source[rhs.token.start..rhs.token.end]);
+    if binding == null { return false; }
+    let variable .= checker.declarations[binding];
+    if !plain_instanceof_annotation(checker, source, variable.type_start, variable.type_end) { return false; }
+    checker.values[binding].guarded_receiver = true;
+    return true;
 }
 
 fn check_instanceof_operand(checker: Checker&, source: const u8[:], path: const u8[:],
                             expressions: const Expression[:], owner: i64, index: i64, types: u8, left: bool) {
     if types == TYPE_NEVER { return; }
     if types == TYPE_UNKNOWN && symbol_source(checker, source, owner, index) == SymbolSource.None &&
-       (left || !empty_instanceof_target(checker, source, expressions, owner, index)) { return; }
+       (left || !plain_instanceof_target(checker, source, expressions, owner, index)) { return; }
     seek_diagnostic(checker, source, expression_start(expressions, index));
     report_instanceof_operand(checker.diagnostics, path, checker.position, left);
     checker.failed = true;
@@ -79022,6 +79073,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 let spread = test.kind == ExpressionKind.ObjectMember && spells(source, test.token, "...");
                 let presence = test.kind == ExpressionKind.Binary && spells(source, test.token, "in");
                 let instance = test.kind == ExpressionKind.Binary && spells(source, test.token, "instanceof");
+                // A guard on a module binding can make it a valid instanceof target.
+                if instance && track_instanceof_target(checker, source, expressions, test.right) { receiver_flow = true; }
                 // String mappings need the literal learned by a guard even
                 // when the module binding's primitive mask stays string.
                 var string_test = -1;

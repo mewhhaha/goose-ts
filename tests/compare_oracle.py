@@ -2089,6 +2089,23 @@ CASES = {
         '    const scopedOK = {} instanceof Scoped;\n'
         '}\n'
     ),
+    "instanceof_object_rhs_instances": (
+        'class Plain { run() {} }\n'
+        'declare const x: any, plain: Plain, empty: {}, boxed: Object, obj: object;\n'
+        'x instanceof plain; x instanceof (empty); x instanceof boxed; x instanceof obj;\n'
+        'x instanceof new Plain(); x instanceof Plain; 1 instanceof {};\n'
+    ),
+    "instanceof_object_rhs_guards": (
+        'class Plain { f() {} }\n'
+        'declare let value: any, plain: Plain, input: unknown;\n'
+        'value instanceof input;\n'
+        'if (typeof plain === "function") value instanceof plain; else value instanceof plain;\n'
+        'if (typeof input === "function") value instanceof input;\n'
+        'function test(x: any, obj: object, f: () => void, ctor: new () => object) {\n'
+        '  x instanceof obj; x instanceof f; x instanceof ctor;\n'
+        '  if (typeof obj === "function") return x instanceof obj;\n'
+        '}\n'
+    ),
     "boxed_number_addition": (
         'export {};\n'
         'declare const a: Number;\n'
