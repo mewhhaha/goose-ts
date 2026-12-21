@@ -10658,6 +10658,39 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"generic_tuple_component_{kind}_{operation}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
+                "main.ts": f"type A<T>={left};type B<T>={right};function f<U>(x:A<U>,y:B<U>){{{body}}}",
+            },
+        )
+        for kind, left, right in [
+            ("expanding", "[number,A<{p:T}>]", "[42,B<{p:T}>]"),
+            ("recursive", "[string,A<T>]", "['ok',B<T>]"),
+            ("second", "[T,1]", "[T,2]"),
+            ("single", "[boolean]", "[true]"),
+            ("optional", "[number?,T?]", "[42?,T?]"),
+            ("optional_boolean", "[number?,T?]", "[boolean?,T?]"),
+            ("optional_literal", "[T,boolean?]", "[T,'x'?]"),
+            ("optional_frozen", "readonly [42?]", "readonly [boolean?]"),
+            ("optional_mutable", "readonly [boolean?,T?]", "[number?,T?]"),
+            ("readonly", "readonly [number,T]", "[42,T]"),
+            ("compatible", "[number,T]", "[number,T]"),
+        ]
+        for operation, body in [("forward", "y=x;"), ("reverse", "x=y;"), ("initializer", "const z:B<U>=x;")]
+    },
+    **{
+        f"generic_tuple_component_argument_{source}_{target}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
+                "main.ts": "type A<T>=[T,number];type B<T>=[T,42];"
+                           f"declare const x:A<{source}>;declare function f(y:B<{target}>):void;f(x);",
+            },
+        )
+        for source in ["string", "number", "any"]
+        for target in ["string", "number", "any"]
+    },
+    **{
         f"bounded_class_member_{kind}_{operation}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": False}, "files": ["main.ts"]}),

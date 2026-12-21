@@ -9098,13 +9098,96 @@ fn variadic_tuple_target(checker: Checker&, source: const u8[:], context: Span) 
                              frozen: spells(source, head.token, "readonly") };
 }
 
+fn generic_tuple_shape(checker: Checker&, source: const u8[:], owner: i64, span: Span) -> AssignmentTuple, i64 {
+    let nodes = checker.type_members;
+    if span.start < 0 || span.start + 2 != span.end { return AssignmentTuple {}, -1; }
+    let head .= nodes[span.start];
+    if head.kind != TypeSyntaxKind.Generic || head.arguments != 1 || head.base_end != span.end ||
+       head.end != span.end || head.keyof || head.intersection || nodes[span.start+1].kind != TypeSyntaxKind.Name ||
+       nodes[span.start+1].token.kind != TokenKind.Identifier { return AssignmentTuple {}, -1; }
+    let site = type_view_declaration(checker, source, TypeView { syntax: span, owner: owner });
+    if site < 0 { return AssignmentTuple {}, -1; }
+    let alias .= checker.declarations[site];
+    if !alias.alias || alias.generic_count != 1 || alias.type_start >= alias.type_end { return AssignmentTuple {}, -1; }
+    let tuple .= nodes[alias.type_start];
+    if tuple.kind != TypeSyntaxKind.Tuple || tuple.base_end != alias.type_end || tuple.keyof { return AssignmentTuple {}, -1; }
+    let body = Span { start: alias.type_start, end: alias.type_end };
+    return tuple_shape(checker, source, body, span.start, spells(source, tuple.token, "readonly")), alias.generic_start;
+}
+
+// Compare the prefix before following any recursive tail. A primitive
+// mismatch here is conclusive even when the tail grows on each expansion.
+fn generic_tuple_difference(checker: Checker&, source: const u8[:], from: AssignmentTuple, to: AssignmentTuple,
+                            left_parameter: i64, right_parameter: i64, detail: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    var left = from.syntax.start + 1;
+    var right = to.syntax.start + 1;
+    for pos in to.fixed {
+        let a .= nodes[left];
+        let b .= nodes[right];
+        if a.optional != b.optional || a.end != left + 2 || b.end != right + 2 ||
+           nodes[left+1].kind != TypeSyntaxKind.Name || nodes[right+1].kind != TypeSyntaxKind.Name ||
+           nodes[left+1].keyof || nodes[right+1].keyof { return false; }
+        let x = if spells(source, nodes[left+1].token, object_member_name(source, nodes[left_parameter].token)) {
+            from.alias + 1
+        } else { left + 1 };
+        let y = if spells(source, nodes[right+1].token, object_member_name(source, nodes[right_parameter].token)) {
+            to.alias + 1
+        } else { right + 1 };
+        let l = nodes[x].token;
+        let r = nodes[y].token;
+        left = a.end;
+        right = b.end;
+        if discriminant_literal_equal(source, l, r) || spells(source, l, "any") || spells(source, r, "any") { continue; }
+        let actual = annotation_member_type(source, l);
+        let expected = annotation_member_type(source, r);
+        let supported = TYPE_NUMBER | TYPE_STRING | TYPE_BOOLEAN;
+        if (actual & supported) == 0 || (expected & supported) == 0 { return false; }
+        let input = Span { start: x, end: x + 1 };
+        let target = Span { start: y, end: y + 1 };
+        if actual == expected && (primitive_type(source, r) != TYPE_UNKNOWN ||
+           literal_target_accepts(checker, source, target, l)) { continue; }
+        let optional = a.optional && checker.strict_null_checks && !checker.exact_optional_property_types;
+        append_tuple_assertion_position(detail, to.fixed, pos);
+        detail.text.append("  ");
+        append_signature_mismatch(checker, source, input, target, optional, optional, detail, false);
+        if optional {
+            detail.text.append(if to.fixed > 1 { "      " } else { "    " });
+            // Explain the failing constituent against the optional target.
+            append_signature_mismatch(checker, source, input, target, false, true, detail, true);
+        }
+        return true;
+    }
+    return false;
+}
+
+fn check_generic_tuple_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                  context: Span, input: i64, offset: i64, argument: bool) -> bool {
+    let to, target = generic_tuple_shape(checker, source, owner, context);
+    if target < 0 || to.unbounded || to.fixed == 0 { return false; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, input);
+    let from, supplied = generic_tuple_shape(checker, source, owner, Span { start: first, end: last });
+    if supplied < 0 || supplied == target || from.unbounded || from.fixed != to.fixed ||
+       from.required != to.required { return false; }
+    let immutable = from.frozen && !to.frozen;
+    var detail = Diagnostics {};
+    if !immutable && !generic_tuple_difference(checker, source, from, to, supplied, target, detail) { return false; }
+    var a = Diagnostics {};
+    var b = Diagnostics {};
+    append_tuple_projection(source, checker.type_members, first, a);
+    append_tuple_projection(source, checker.type_members, context.start, b);
+    return report_tuple_difference(checker, source, path, offset, a, b, detail, immutable, argument);
+}
+
 fn check_tuple_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, context: Span,
                           array: AssignmentArray, input: i64, offset: i64, argument: bool) -> bool {
     var to = assignment_tuple(checker, source, context, array);
     let variadic = to.syntax.start >= to.syntax.end;
     if variadic {
         to = variadic_tuple_target(checker, source, context);
-        if to.syntax.start >= to.syntax.end { return false; }
+        if to.syntax.start >= to.syntax.end {
+            return check_generic_tuple_assignment(checker, source, path, owner, context, input, offset, argument);
+        }
     }
     let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, input);
     var from = AssignmentTuple {};
