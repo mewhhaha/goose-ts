@@ -56271,6 +56271,10 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
             if (declaration.alias || declaration.class_declaration || declaration.enum_declaration) &&
                (declaration.generic_count > 0 || syntax.kind == TypeSyntaxKind.Generic || checker.alias_states[alias].parameter_source >= 0) {
                 check_alias_arguments(checker, source, path, declaration, syntax, members, index + 1, alias);
+                if declaration.alias && !declaration.interface_type && declaration.generic_count == 2 &&
+                   syntax.kind == TypeSyntaxKind.Generic && syntax.arguments == 2 {
+                    check_mapped_property_cycle(checker, source, path, declaration, start + index);
+                }
             }
             continue;
         }

@@ -267,6 +267,141 @@ fn reaches_tuple_arguments(source: const u8[:], nodes: const TypeSyntax[:], firs
     return false;
 }
 
+// An indexed mapped type forces its property type. A function return or
+// object field defers that evaluation and can safely refer to the alias.
+fn mapped_cycle_value(checker: Checker&, source: const u8[:], alias: const Declaration&, parameters: Span,
+                      start: i64, end: i64, other: i64) -> const u8[:] {
+    let nodes = checker.type_members;
+    var at = start;
+    var display = "any";
+    if nodes[at].kind == TypeSyntaxKind.Generic && nodes[at].arguments == 1 && nodes[at].base_end == end &&
+       nodes[at].end == end && !nodes[at].keyof {
+        let name = object_member_name(source, nodes[at].token);
+        if !standard_type(checker.libraries, name) || contains(checker.aliases, name) || contains(checker.imports, name) {
+            return "";
+        }
+        if name == "Array" { display = "any[]"; }
+        else if name == "ReadonlyArray" { display = "readonly any[]"; }
+        else if name == "Promise" { display = "Promise<any>"; }
+        else { return ""; }
+        at += 1;
+    }
+    let call .= nodes[at];
+    if call.kind != TypeSyntaxKind.Generic || call.arguments != 2 || call.keyof || call.base_end != at + 3 ||
+       !spells(source, call.token, object_member_name(source, alias.name)) { return ""; }
+    for i in 2 {
+        if type_parameter_index(source, nodes, parameters, Span { start: at + 1 + i, end: at + 2 + i }) != i { return ""; }
+    }
+    if call.base_end == end { return display; }
+    if at != start || call.base_end + 1 != end { return ""; }
+    if nodes[end - 1].kind == TypeSyntaxKind.ArraySuffix { return "any[]"; }
+    if type_parameter_index(source, nodes, parameters, Span { start: end - 1, end: end }) == other { return "any"; }
+    return "";
+}
+
+fn check_mapped_property_cycle(checker: Checker&, source: const u8[:], path: const u8[:],
+                               alias: const Declaration&, usage: i64) {
+    let nodes = checker.type_members;
+    let first = alias.type_start;
+    if first < 0 || first + 9 > alias.type_end || usage + 2 >= nodes.len { return; }
+    let mapped = if nodes[first].kind == TypeSyntaxKind.Mapped { first } else { first + 1 };
+    let map .= nodes[mapped];
+    let end = map.base_end;
+    if map.kind != TypeSyntaxKind.Mapped || map.keyof || map.intersection || end < mapped + 6 ||
+       map.end != end + 2 || nodes[end].kind != TypeSyntaxKind.IndexSuffix ||
+       nodes[mapped + 1].kind != TypeSyntaxKind.MappedKey || !scan_spells(source, nodes[mapped + 2].token.end, "]") { return; }
+    let parameters = Span { start: alias.generic_start, end: alias.generic_end };
+    let key = type_parameter_index(source, nodes, parameters, Span { start: mapped + 2, end: mapped + 3 });
+    if key < 0 || type_parameter_index(source, nodes, parameters, Span { start: end + 1, end: map.end }) != key { return; }
+    let value = if mapped == first { map.end } else { first };
+    if alias.type_end != map.end + (if mapped == first { 1 } else { 0 }) || nodes[value].intersection ||
+       type_parameter_index(source, nodes, parameters, Span { start: value, end: value + 1 }) != 1 - key { return; }
+    let split = nodes[usage + 1].argument_end;
+    let limit = nodes[usage].base_end;
+    if split <= usage + 1 || split >= limit || limit > nodes.len { return; }
+    let keys = if key == 0 { Span { start: usage + 1, end: split } } else { Span { start: split, end: limit } };
+    let item = if key == 0 { split } else { usage + 1 };
+    if nodes[item].kind != TypeSyntaxKind.Name || nodes[item].keyof || nodes[item].argument_end != item + 1 ||
+       !keyword_type(source, nodes[item].token) { return; }
+    var literals: Token[>..<] = [];
+    for index in keys.start..keys.end {
+        let part .= nodes[index];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.end != index + 1 ||
+           part.token.kind != TokenKind.String { return; }
+        literals.push(part.token);
+    }
+    let marker .= nodes[mapped + 1];
+    let member = mapped_cycle_value(checker, source, alias, parameters, mapped + 3, end, 1 - key);
+    // Passing the mapped parameter back specializes the cycle to one
+    // key at a time, even when the caller supplied a union.
+    let call = mapped + 3;
+    let other = call + 2 - key;
+    let projected = member.len == 0 && end == call + 3 && nodes[call].kind == TypeSyntaxKind.Generic &&
+        nodes[call].arguments == 2 && !nodes[call].keyof && nodes[call].base_end == end &&
+        spells(source, nodes[call].token, object_member_name(source, alias.name)) &&
+        type_parameter_index(source, nodes, parameters, Span { start: other, end: other + 1 }) == 1 - key &&
+        nodes[call + 1 + key].kind == TypeSyntaxKind.Name && !nodes[call + 1 + key].keyof &&
+        spells(source, nodes[call + 1 + key].token, object_member_name(source, marker.token));
+    if member.len == 0 && !projected { return; }
+    let modifier = scan(source, map.token.end);
+    let readonly = spells(source, modifier, "readonly");
+    if !readonly && !spells(source, modifier, "[") { return; }
+    var labels = Diagnostics {};
+    if !append_sorted_string_literals(source, literals, labels) { return; }
+    // The error belongs to the first use of each distinct instantiation.
+    let site = InferenceDiagnostic { code: 2615, slot: usage };
+    if contains(checker.reported_inferences, site) { return; }
+    if checker.reported_inferences.count > 0 {
+        for prior in 0..nodes.len {
+            if nodes[prior].kind != TypeSyntaxKind.Generic || nodes[prior].base_end - prior != limit - usage ||
+               !spells(source, nodes[prior].token, object_member_name(source, alias.name)) ||
+               !contains(checker.reported_inferences, InferenceDiagnostic { code: 2615, slot: prior }) { continue; }
+            var same = true;
+            for i in 1..limit - usage {
+                if object_member_name(source, nodes[prior + i].token) != object_member_name(source, nodes[usage + i].token) {
+                    same = false;
+                }
+            }
+            if same { return; }
+        }
+    }
+    insert(checker.reported_inferences, site, true);
+    seek_diagnostic(checker, source, nodes[usage].token.start);
+    let message = checker.diagnostics;
+    for i in literals.len {
+        let name = object_member_name(source, literals[i]);
+        if i > 0 && name == object_member_name(source, literals[i - 1]) { continue; }
+        append_diagnostic_position(message, path, checker.position);
+        message.text.append("TS2615: Type of property '");
+        let token = scan(name, 0);
+        let quote = !(token.kind == TokenKind.Identifier && token.start == 0 && token.end == name.len) &&
+                    !numeric_index_name(name);
+        if quote { message.text.push('"'); }
+        message.text.append(name);
+        if quote { message.text.push('"'); }
+        message.text.append("' circularly references itself in mapped type '");
+        message.text.append(if readonly { "{ readonly [" } else { "{ [" });
+        append_token(source, marker.token, message.text);
+        message.text.append(" in ");
+        if projected {
+            message.text.push('"');
+            message.text.append(name);
+            message.text.push('"');
+        } else { message.text.append(labels.text); }
+        message.text.append(if marker.optional { "]?: " } else { "]: " });
+        if projected {
+            append_token(source, alias.name, message.text);
+            message.text.push('<');
+            append_token(source, if key == 0 { marker.token } else { nodes[item].token }, message.text);
+            message.text.append(", ");
+            append_token(source, if key == 1 { marker.token } else { nodes[item].token }, message.text);
+            message.text.push('>');
+        } else { message.text.append(member); }
+        message.text.append("; }'.\n");
+    }
+    checker.failed = true;
+}
+
 fn check_alias_argument_cycle(checker: Checker&, source: const u8[:], path: const u8[:], name: Token, first: i64, last: i64) {
     if first >= last || checker.javascript { return; }
     let nodes = checker.type_members;

@@ -10658,6 +10658,28 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"mapped_property_cycle_{case}_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015"}, "files": ["main.ts"]}),
+                "main.ts": "type Fold<A,K extends string>=A|{" + field + "}[K];" +
+                           "type Result=Fold<number," + key + ">;type Again=Fold<number," + key + ">;",
+            },
+        )
+        for kind, key in [("literal", "'name'"), ("union", "'z'|'a'"), ("broad", "string"),
+                          ("quoted", "'a-b'"), ("numeric", "'0'")]
+        for case, field in [
+            ("direct", "[P in K]:Fold<A,K>"),
+            ("projected", "[P in K]:Fold<A,P>"),
+            ("optional", "[Prop in K]?:Fold<A,K>"),
+            ("readonly", "readonly [P in K]:Fold<A,K>"),
+            ("array", "[P in K]:Fold<A,K>[]"),
+            ("promise", "[P in K]:Promise<Fold<A,K>>"),
+            ("deferred", "[P in K]:()=>Fold<A,K>"),
+            ("object", "[P in K]:{value:Fold<A,K>}"),
+            ("plain", "[P in K]:A"),
+        ]
+    },
+    **{
         f"wrapped_interface_assignment_{case}_{kind}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),
