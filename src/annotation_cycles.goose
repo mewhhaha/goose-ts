@@ -734,6 +734,75 @@ fn needs_inherited_keys(checker: Checker&, source: const u8[:], owner: i64, para
     return false;
 }
 
+// Instantiating a base can require the derived interface's own members.
+// Follow a direct argument alias, but leave references nested in an
+// object or array deferred until that member is actually requested.
+fn check_interface_argument_cycle(checker: Checker&, source: const u8[:], path: const u8[:],
+                                  owner: i64, base: i64, reference: Span) -> bool {
+    let derived .= checker.declarations[owner];
+    let parent .= checker.declarations[base];
+    let nodes = checker.type_members;
+    if parent.generic_count != 1 || !parent.alias || derived.generic_count != 0 ||
+       reference.end != reference.start + 2 || nodes[reference.start].kind != TypeSyntaxKind.Generic { return false; }
+    let argument = Span { start: reference.start + 1, end: reference.end };
+    if !signature_atom(checker, argument) { return false; }
+    let origin = local_record_declaration(checker, source, argument, owner);
+    if origin < 0 { return false; }
+    if origin != owner {
+        let alias .= checker.declarations[origin];
+        let first = alias.type_start;
+        if !alias.alias || alias.interface_type || alias.generic_count != 0 || first >= alias.type_end ||
+           nodes[first].kind != TypeSyntaxKind.Name || nodes[first].end != alias.type_end ||
+           local_record_declaration(checker, source, Span { start: first, end: first + 1 }, origin) != owner { return false; }
+        let indexed = first + 3 == alias.type_end && nodes[first + 1].kind == TypeSyntaxKind.IndexSuffix &&
+                        nodes[first + 2].kind == TypeSyntaxKind.Name;
+        if indexed || (nodes[first].keyof && first + 1 == alias.type_end) {
+            report_recursive_base(checker, source, path, derived);
+            if !checker.alias_states[origin].circular {
+                seek_diagnostic(checker, source, alias.name.start);
+                report_circular_alias(checker.diagnostics, path, checker.position, object_member_name(source, alias.name));
+            }
+            if indexed && !parent.interface_type && nodes[first + 2].token.kind == TokenKind.String {
+                // A circular base contributes no inherited properties.
+                let key = nodes[first + 2].token;
+                let shape = declaration_type_shape(nodes, derived);
+                let own = Span { start: reference.end, end: shape.end };
+                let name = object_member_name(source, key);
+                if shape.start == reference.start && interface_heritage_end(nodes, shape.start, shape.end) == reference.end &&
+                   keyof_fields_presence(checker, source, own, name) == PropertyPresence.Missing {
+                    seek_diagnostic(checker, source, key.start);
+                    report_missing_property(checker.diagnostics, path, checker.position, name, object_member_name(source, derived.name));
+                }
+            }
+            return true;
+        }
+        if first + 1 != alias.type_end { return false; }
+    }
+    // Passing the interface itself is legal unless a top-level mapped
+    // constituent must enumerate its keys to form the base.
+    if parent.interface_type { return false; }
+    var i = parent.type_start;
+    while i < parent.type_end {
+        let part .= nodes[i];
+        if part.end <= i || (i != parent.type_start && !part.intersection) { return false; }
+        if part.kind == TypeSyntaxKind.Mapped && part.base_end == part.end && i + 3 < part.end &&
+           nodes[i + 1].kind == TypeSyntaxKind.MappedKey && nodes[i + 2].kind == TypeSyntaxKind.Name &&
+           nodes[i + 2].keyof && nodes[i + 2].end == i + 3 &&
+           spells(source, nodes[i + 2].token, object_member_name(source, nodes[parent.generic_start].token)) {
+            let key = nodes[i + 1].token;
+            let separator = scan(source, key.end);
+            let bound = scan(source, separator.end);
+            seek_diagnostic(checker, source, bound.start);
+            report_grammar_issue(checker.diagnostics, path, checker.position, source,
+                GrammarIssue { start: bound.start, code: 2313, first_name: key.start });
+            report_recursive_base(checker, source, path, derived);
+            return true;
+        }
+        i = part.end;
+    }
+    return false;
+}
+
 // Instantiating C<[...T, X]> inside C<T> recursively substitutes the
 // enclosing T into an inline homomorphic rest parameter. A named mapping
 // has its own parameter binding and does not create that dependency.

@@ -55471,6 +55471,10 @@ fn check_interface_heritage(checker: Checker&, source: const u8[:], path: const 
             let partial = current.partial || operand.start != index;
             let base = local_record_declaration(checker, source, operand, current.declaration);
             if partial && (base < 0 || !checker.declarations[base].interface_type) { index = next; continue; }
+            if base >= 0 && !partial && simple && !circular && current.branch < 0 &&
+               check_interface_argument_cycle(checker, source, path, owner, base, operand) {
+                circular = true;
+            }
             if base >= 0 && checker.declarations[base].class_declaration {
                 for slot in 2 {
                     if signatures[slot] >= 0 { continue; }

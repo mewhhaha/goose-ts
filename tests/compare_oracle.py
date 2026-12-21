@@ -10658,6 +10658,39 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"circular_heritage_{kind}_{variant}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True,
+                                                                  "declaration": True}, "files": ["main.ts"]}),
+                "main.ts": declaration + "interface Y extends Base<Alias>{a:string;};type Alias=" + argument + ";",
+            },
+        )
+        for kind, declaration in [
+            ("object", "type Base<T>={value:T};"), ("interface", "interface Base<T>{value:T}"),
+            ("unused", "type Base<T>={value:number};"), ("optional", "type Base<T>={value?:T};"),
+        ]
+        for variant, argument in [
+            ("keys", "keyof Y"), ("index", "Y[keyof Y]"), ("own", 'Y["a"]'),
+            ("self", "Y"), ("object", "{data:Y[keyof Y]}"), ("array", "Y[keyof Y][]"),
+        ]
+    },
+    **{
+        f"circular_heritage_map_{kind}_{variant}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True},
+                                              "files": ["main.ts"]}),
+                "main.ts": "type M<T>=" + mapping + ";interface Y extends M<Y>{" + field + "};",
+            },
+        )
+        for kind, mapping in [
+            ("mapped", "{[K in keyof T]:string}"), ("nested", "{v:{[K in keyof T]:string}}"),
+            ("intersection", "{[K in keyof T]:string}&{b:string}"),
+            ("second", "{b:string}&{[K in keyof T]:string}"), ("identity", "{[K in keyof T]:T[K]}"),
+            ("optional", "{[K in keyof T]?:string}&{b:string}"),
+        ]
+        for variant, field in [("empty", ""), ("literal", 'a:"";'), ("pair", "a:string;z:string;")]
+    },
+    **{
         f"mapped_rest_instantiation_binding_{kind}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True},
