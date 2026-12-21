@@ -14677,6 +14677,110 @@ fn interface_returns_parameter(checker: Checker&, source: const u8[:], declarati
     return spells(source, head.token, object_member_name(source, nodes[declaration.generic_start].token));
 }
 
+// For B<U> extending A<A<U>>, compare the first field exposing the
+// substitution before expanding any recursive references to A or B.
+fn check_inherited_interface_field(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                   target: Span, supplied: Span, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let argument = object_member_name(source, nodes[target.start + 1].token);
+    if nodes[target.start + 1].kind != TypeSyntaxKind.Name || nodes[supplied.start + 1].kind != TypeSyntaxKind.Name ||
+       nodes[target.start + 1].keyof || nodes[supplied.start + 1].keyof ||
+       !spells(source, nodes[supplied.start + 1].token, argument) { return false; }
+    let parameter = assignment_type_parameter(checker, source, target.start + 1, target.end);
+    if parameter >= 0 {
+        if nodes[parameter].base_end != parameter + 1 ||
+           assignment_type_parameter(checker, source, supplied.start + 1, supplied.end) != parameter { return false; }
+    } else if argument != "number" && argument != "string" && argument != "boolean" { return false; }
+    let left = local_record_declaration(checker, source, target, owner);
+    let right = local_record_declaration(checker, source, supplied, owner);
+    if left < 0 || right < 0 || left == right { return false; }
+    for local in [left, right] {
+        let item .= checker.declarations[local];
+        if !item.interface_type || item.generic_count != 1 || contains(checker.augmentation_heads, checker.declaration_base + local) {
+            return false;
+        }
+    }
+    let shape = declaration_type_shape(nodes, checker.declarations[left]);
+    let reverse = interface_heritage_end(nodes, shape.start, shape.end) != shape.start;
+    let root = if reverse { right } else { left };
+    let derived = if reverse { left } else { right };
+    let base .= checker.declarations[root];
+    let child .= checker.declarations[derived];
+    let fields = declaration_type_shape(nodes, base);
+    let members = declaration_type_shape(nodes, child);
+    let first = members.start;
+    let end = interface_heritage_end(nodes, first, members.end);
+    if fields.start == fields.end || interface_heritage_end(nodes, fields.start, fields.end) != fields.start ||
+       (end != first + 3 && end != first + 2) { return false; }
+    let wrapped = end == first + 3;
+    if !wrapped && !reverse { return false; }
+    for at in first..end - 1 {
+        if nodes[at].kind != TypeSyntaxKind.Generic || nodes[at].keyof || nodes[at].arguments != 1 || nodes[at].base_end != end ||
+           local_record_declaration(checker, source, Span { start: at, end: end }, derived) != root { return false; }
+    }
+    if type_parameter_index(source, nodes, Span { start: child.generic_start, end: child.generic_end },
+                            Span { start: end - 1, end: end }) != 0 { return false; }
+    if end < members.end && (nodes[end].kind != TypeSyntaxKind.ObjectProperty || nodes[end].end != members.end ||
+       nodes[end].optional || nodes[end].object_accessor != 0) { return false; }
+    var conflict = -1;
+    var index = fields.start;
+    while index < fields.end {
+        let field .= nodes[index];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.object_accessor != 0 || field.base_end >= field.end ||
+           (end < members.end && object_member_name(source, field.token) == object_member_name(source, nodes[end].token)) {
+            return false;
+        }
+        if conflict < 0 {
+            let annotation = Span { start: field.base_end, end: field.end };
+            if type_parameter_index(source, nodes, Span { start: base.generic_start, end: base.generic_end }, annotation) == 0 {
+                conflict = index;
+            } else if instance_primitive_argument(checker, source, annotation) == TYPE_UNKNOWN { return false; }
+        }
+        index = field.end;
+    }
+    if conflict < 0 { return false; }
+    var from = Diagnostics {};
+    var to = Diagnostics {};
+    if !append_jsx_prop_annotation(checker, source, checker.declarations, supplied, false, from) ||
+       !append_jsx_prop_annotation(checker, source, checker.declarations, target, false, to) { return false; }
+    if reverse && end < members.end {
+        let token = nodes[end].token;
+        let missing = [Span { start: token.start, end: token.end }];
+        seek_diagnostic(checker, source, offset);
+        report_missing_required_properties(checker.diagnostics, path, checker.position, from.text, to.text, source, missing[..]);
+        checker.failed = true;
+        return true;
+    }
+    let name = object_member_name(source, nodes[conflict].token);
+    if reverse {
+        if !wrapped || nodes[conflict].optional { return false; }
+        report_assignment_difference(checker, source, path, offset, from.text, to.text, false);
+        append_assignment_property_detail(checker, name, argument, from.text);
+        return true;
+    }
+    let optional = nodes[conflict].optional && checker.strict_null_checks;
+    if optional && checker.exact_optional_property_types { return false; }
+    report_assignment_difference(checker, source, path, offset, from.text, to.text, false);
+    if optional {
+        var actual = Diagnostics {};
+        var expected = Diagnostics {};
+        actual.text.append(to.text);
+        actual.text.append(" | undefined");
+        expected.text.append(argument);
+        expected.text.append(" | undefined");
+        append_assignment_property_detail(checker, name, actual.text, expected.text);
+        checker.diagnostics.text.append("    ");
+        append_assignment_detail(checker.diagnostics, to.text, if argument == "boolean" { expected.text } else { argument });
+    } else {
+        append_assignment_property_detail(checker, name, to.text, argument);
+    }
+    if parameter >= 0 {
+        checker.diagnostics.text.append(if optional { "      " } else { "    " });
+        append_parameter_mismatch(checker.diagnostics, to.text, argument, "");
+    }
+    return true;
+}
+
 fn check_interface_arguments(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                              first: i64, value: i64, offset: i64) -> bool {
     let nodes = checker.type_members;
@@ -14684,11 +14788,15 @@ fn check_interface_arguments(checker: Checker&, source: const u8[:], path: const
     let index = ungroup(expressions, value);
     if expressions[index].kind != ExpressionKind.Leaf || nodes[first].keyof || nodes[first].arguments != 1 ||
        nodes[first].base_end != first + 2 { return false; }
-    let target = assignment_type_parameter(checker, source, first + 1, first + 2);
-    if target < 0 { return false; }
     let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
     if start < 0 || end != start + 2 || nodes[start].kind != TypeSyntaxKind.Generic ||
        nodes[start].keyof || nodes[start].arguments != 1 || nodes[start].base_end != end { return false; }
+    if !spells(source, nodes[first].token, object_member_name(source, nodes[start].token)) {
+        return check_inherited_interface_field(checker, source, path, owner, Span { start: first, end: first + 2 },
+                                               Span { start: start, end: end }, offset);
+    }
+    let target = assignment_type_parameter(checker, source, first + 1, first + 2);
+    if target < 0 { return false; }
     let supplied = assignment_type_parameter(checker, source, start + 1, end);
     if supplied < 0 || supplied == target { return false; }
     let local = local_record_declaration(checker, source, Span { start: first, end: first + 2 }, owner);

@@ -10658,6 +10658,29 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"wrapped_interface_assignment_{case}_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),
+                "main.ts": "interface Box<T>{" + fields + "} interface Nested<U> extends Box<" + base + ">{" +
+                           extra + "}" + ("function f<T>(){" + body + "}" if kind == "T" else body),
+            },
+        )
+        for kind in ["T", "number", "string", "boolean"]
+        for case, fields, base, extra, use, strict in [
+            ("recursive", "value:T;next:Box<T>;owner:Nested<T>", "Box<U>", "id:string", "a=b;", True),
+            ("initializer", "flag:boolean;data:T", "Box<U>", "", "const c:Box<@>=b;", True),
+            ("optional", "value?:T", "Box<U>", "", "a=(b);", True),
+            ("loose", "value?:T", "Box<U>", "id:string", "a=b;", False),
+            ("missing", "value:T", "Box<U>", "id:string", "b=a;", True),
+            ("reverse", "value:T", "Box<U>", "", "b=a;", True),
+            ("compatible", "value:T;next:Box<T>", "U", "id:string", "a=b;", True),
+            ("unused", "flag:boolean", "Box<U>", "", "a=b;", True),
+        ]
+        for declarations in ["var a!:Box<@>;var b!:Nested<@>;" if kind == "T" else
+                             "declare var a:Box<@>;declare var b:Nested<@>;"]
+        for body in [(declarations + use).replace("@", kind)]
+    },
+    **{
         f"delegated_next_literal_binding_{kind}_{case}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "esnext"}, "files": ["main.ts"]}),

@@ -47157,7 +47157,10 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                 check_array_assignment(checker, source, path, owner, context, statement.expression,
                                                        assigned, target_expression.token.start) ||
                 check_signature_assignment(checker, source, path, owner, context,
-                                           statement.expression, assigned, target_expression.token.start);
+                                           statement.expression, assigned, target_expression.token.start) ||
+                (statement.expression >= 0 && start >= 0 && end == start + 2 &&
+                 checker.type_members[start].kind == TypeSyntaxKind.Generic &&
+                 check_interface_arguments(checker, source, path, owner, start, statement.expression, target_expression.token.start));
         } else if slot < 0 || slot >= checker.parameters.len || !checker.parameters[slot].optional {
             annotation_error = check_annotated_assignment(checker, source, path, owner, start, end,
                                                          statement.expression, assigned, target_expression.token.start);
