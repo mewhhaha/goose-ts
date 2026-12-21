@@ -10658,6 +10658,23 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"query_alias_element_{case}_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
+                "main.ts": template.format(annotation),
+            },
+        )
+        for kind, template in [("value_first", "declare const x:{};type R=typeof x;"),
+                               ("alias_first", "type R=typeof x;var x:{};"),
+                               ("deferred", "var x:{};type R=typeof x[];")]
+        for case, annotation in [
+            ("array", "R[]"), ("nested", "(R | string)[][]"), ("generic", "Array<R>"),
+            ("readonly", "readonly R[]"), ("generic_readonly", "ReadonlyArray<R>"),
+            ("tuple", "[string,R[]]"), ("labeled", "[a:R,b?:R]"), ("union", "R[]|number"),
+            ("function", "(() => R)[]"), ("object", "[number,{x:R}]"),
+        ]
+    },
+    **{
         f"conditional_infer_identity_{case}_{kind}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),

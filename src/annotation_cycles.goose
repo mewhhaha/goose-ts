@@ -387,6 +387,36 @@ fn check_conditional_return_cycle(checker: Checker&, source: const u8[:], path: 
     }
 }
 
+// Resolving a variable's type needs its union constituents and array or
+// tuple elements immediately. Object properties and function results can
+// defer the reference until after the type query has resolved.
+recursive fn query_needs_alias(checker: Checker&, source: const u8[:], name: const u8[:],
+                               first: i64, last: i64, remaining: i64) -> bool {
+    if remaining == 0 { return false; }
+    let nodes = checker.type_members;
+    var at = first;
+    while at < last {
+        let part .= nodes[at];
+        if part.end <= at || part.end > last || part.base_end > part.end || part.keyof { return false; }
+        if part.kind == TypeSyntaxKind.Name && spells(source, part.token, name) { return true; }
+        if part.kind == TypeSyntaxKind.Group || (part.kind == TypeSyntaxKind.Generic && part.arguments == 1 &&
+           (spells(source, part.token, "Array") || spells(source, part.token, "ReadonlyArray")) &&
+           unshadowed_standard_type(checker, source, part.token)) {
+            if query_needs_alias(checker, source, name, at + 1, part.base_end, remaining - 1) { return true; }
+        } else if part.kind == TypeSyntaxKind.Tuple {
+            var item = at + 1;
+            while item < part.base_end {
+                let element .= nodes[item];
+                if element.kind != TypeSyntaxKind.TupleElement || element.end <= item || element.end > part.base_end { return false; }
+                if query_needs_alias(checker, source, name, item + 1, element.end, remaining - 1) { return true; }
+                item = element.end;
+            }
+        }
+        at = part.end;
+    }
+    return false;
+}
+
 // Resolve a direct alias-to-value cycle in either declaration order. A query
 // on a function alone can defer its return type. ReturnType or a call needs
 // that type while the alias is still being resolved.
@@ -426,13 +456,14 @@ fn check_alias_query_cycle(checker: Checker&, source: const u8[:], path: const u
     } else if variable == utility { return false; }
     let declaration .= checker.declarations[target];
     let start = declaration.type_start;
-    if declaration.type_end != start + 1 || nodes[start].kind != TypeSyntaxKind.Name || nodes[start].keyof ||
-       !spells(source, nodes[start].token, source[alias.name.start..alias.name.end]) { return false; }
+    let name = source[alias.name.start..alias.name.end];
     if !declaration.function_declaration {
-        if !variable || target != binding { return false; }
+        if !variable || target != binding || !query_needs_alias(checker, source, name, start, declaration.type_end, 24) { return false; }
         circular_annotation(checker, source, path, value.name);
         return true;
     }
+    if declaration.type_end != start + 1 || nodes[start].kind != TypeSyntaxKind.Name || nodes[start].keyof ||
+       !spells(source, nodes[start].token, name) { return false; }
     if declaration.namespace_owner >= 0 || declaration.class_member || checker.values[target].first_overload >= 0 ||
        type_parameter_index(source, nodes, Span { start: declaration.generic_start, end: declaration.generic_end },
                             Span { start: start, end: declaration.type_end }) >= 0 { return false; }
