@@ -972,6 +972,175 @@ fn check_mapped_callback_inputs(checker: Checker&, source: const u8[:], path: co
     return rejected;
 }
 
+// A method taking Pick<X, K> infers K from the fresh argument. When X
+// is S & Props<T>, the key still needs to satisfy the unknown S[K].
+fn inherits_key_pick(checker: Checker&, source: const u8[:], child: i64, base: i64, name: const u8[:]) -> bool {
+    let derived .= checker.all_declarations[child];
+    for &member in checker.all_declarations[child + 1..child + 1 + derived.class_member_count] {
+        if !member.static_member && (member.computed_key >= 0 || object_member_name(source, member.name) == name) {
+            return false;
+        }
+    }
+    let index = unique_instance_method(checker, source, IteratorClass { origin: base }, name);
+    if index < 0 { return false; }
+    let parent .= checker.all_declarations[base];
+    let method .= checker.all_declarations[index];
+    if parent.generic_count != 1 || method.generic_count != 1 || method.parameter_start + 1 != method.parameter_end ||
+       method.rest_parameter { return false; }
+    let nodes = checker.type_members;
+    let bound = parameter_constraint(checker, method.generic_start);
+    let parameter .= checker.parameters[method.parameter_start];
+    let at = parameter.type_start;
+    let receiver = object_member_name(source, nodes[parent.generic_start].token);
+    return bound.start + 1 == bound.end && nodes[bound.start].kind == TypeSyntaxKind.Name &&
+           nodes[bound.start].keyof && spells(source, nodes[bound.start].token, receiver) &&
+           at + 3 == parameter.type_end && nodes[at].kind == TypeSyntaxKind.Generic && nodes[at].arguments == 2 &&
+           nodes[at].base_end == parameter.type_end && !nodes[at].keyof && spells(source, nodes[at].token, "Pick") &&
+           unshadowed_standard_type(checker, source, nodes[at].token) && spells(source, nodes[at + 1].token, receiver) &&
+           spells(source, nodes[at + 2].token, object_member_name(source, nodes[method.generic_start].token));
+}
+
+fn append_pick_intersection(display: Diagnostics&, index: const u8[:], type_name: const u8[:],
+                            leading: bool, optional: bool) {
+    if leading { display.text.append(index); display.text.append(" & "); }
+    if optional { display.text.push('('); }
+    display.text.append(type_name);
+    if optional { display.text.append(" | undefined)"); }
+    if !leading { display.text.append(" & "); display.text.append(index); }
+}
+
+fn append_pick_failure(message: Diagnostics&, type_name: const u8[:], bound: const u8[:],
+                       index: const u8[:], intersection: const u8[:], leading: bool, property_error: bool) {
+    var depth = if property_error && bound.len == 0 { 1 } else { 2 };
+    if bound.len > 0 {
+        message.text.append("    ");
+        append_assignment_detail(message, bound, intersection);
+        depth += 1;
+        if !leading {
+            message.text.append("      ");
+            append_assignment_detail(message, bound, type_name);
+            message.text.append("        ");
+            append_parameter_mismatch(message, bound, type_name, bound);
+            depth += 2;
+        }
+    }
+    let from = if leading && bound.len > 0 { bound } else { type_name };
+    for _ in depth { message.text.append("  "); }
+    append_assignment_detail(message, from, index);
+    for _ in depth + 1 { message.text.append("  "); }
+    append_parameter_mismatch(message, from, index, "");
+}
+
+fn check_inherited_pick_argument(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                 callee: const Expression&, object: const Expression&) {
+    let expressions = checker.expressions;
+    let root = ungroup(expressions, callee.left);
+    if object.left < 0 || expressions[root].kind != ExpressionKind.Leaf ||
+       !spells(source, expressions[root].token, "this") { return; }
+    let member .= expressions[object.left];
+    if member.right >= 0 || member.left < 0 || member.alternate >= 0 || member.token.kind != TokenKind.Identifier { return; }
+    let value = ungroup(expressions, member.left);
+    if expressions[value].kind != ExpressionKind.Leaf || expressions[value].token.kind != TokenKind.Identifier { return; }
+    let shape = class_property_receiver(checker, source, expressions, owner, root);
+    let child = shape.origin;
+    if shape.static || child < checker.declaration_base || child >= checker.declaration_base + checker.declarations.len { return; }
+    let local .= checker.all_declarations[child];
+    if !local.class_declaration || local.initializer < 0 || local.generic_count < 2 { return; }
+    let reference .= expressions[ungroup(expressions, local.initializer)];
+    let at = reference.type_start;
+    let nodes = checker.type_members;
+    if reference.kind != ExpressionKind.Leaf || at + 3 != reference.type_end ||
+       nodes[at].argument_end != reference.type_end { return; }
+    let leading = nodes[at].kind == TypeSyntaxKind.Name;
+    let state = if leading { at } else { at + 2 };
+    let props = if leading { at + 1 } else { at };
+    if !nodes[if leading { props } else { state }].intersection ||
+       !signature_atom(checker, Span { start: state, end: state + 1 }) ||
+       nodes[props].kind != TypeSyntaxKind.Generic || nodes[props].keyof || nodes[props].base_end != props + 2 ||
+       !signature_atom(checker, Span { start: props + 1, end: props + 2 }) { return; }
+    let base = direct_class_base(checker, child, false);
+    if base < 0 || !inherits_key_pick(checker, source, child, base, object_member_name(source, callee.token)) { return; }
+    let state_name = object_member_name(source, nodes[state].token);
+    let type_name = object_member_name(source, nodes[props + 1].token);
+    let open = find_type_parameter(nodes, source, state_name, local.generic_start, local.generic_end);
+    let param = find_type_parameter(nodes, source, type_name, local.generic_start, local.generic_end);
+    if open < 0 || param < 0 || open == param || nodes[open].base_end != open + 1 { return; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, value);
+    if first < 0 || first + 1 != last || assignment_type_parameter(checker, source, first, last) != param { return; }
+    let key = object_member_name(source, member.token);
+    let prop_name = object_member_name(source, nodes[props].token);
+    let declaration = type_view_target(checker, source, annotation_scope(checker, nodes[props].token), prop_name);
+    if declaration < 0 { return; }
+    let record .= checker.declarations[declaration];
+    if !record.interface_type || record.generic_count != 1 { return; }
+    let fields = declaration_type_shape(nodes, record);
+    let start, end = own_property_annotation(checker, source, key, fields.start, fields.end);
+    if !signature_atom(checker, Span { start: start, end: end }) ||
+       !spells(source, nodes[start].token, object_member_name(source, nodes[record.generic_start].token)) { return; }
+    let constraint = parameter_constraint(checker, param);
+    var bound = Diagnostics {};
+    if constraint.start < constraint.end {
+        if !signature_atom(checker, constraint) { return; }
+        let token = nodes[constraint.start].token;
+        let name = object_member_name(source, token);
+        if !contains_sorted_name("number string", name) {
+            let origin = type_view_target(checker, source, annotation_scope(checker, token), name);
+            if origin < 0 || !checker.declarations[origin].class_declaration ||
+               checker.declarations[origin].class_member_count != 0 || checker.declarations[origin].initializer >= 0 { return; }
+        }
+        bound.text.append(name);
+    }
+    var domain = Diagnostics {};
+    if leading { domain.text.append(state_name); domain.text.append(" & "); }
+    domain.text.append(prop_name);
+    domain.text.push('<');
+    domain.text.append(type_name);
+    domain.text.push('>');
+    if !leading { domain.text.append(" & "); domain.text.append(state_name); }
+    var index = Diagnostics {};
+    index.text.append(state_name);
+    index.text.append("[\"");
+    index.text.append(key);
+    index.text.append("\"]");
+    var intersection = Diagnostics {};
+    append_pick_intersection(intersection, index.text, type_name, leading, false);
+    var wanted = Diagnostics {};
+    let message = checker.diagnostics;
+    let property_error = nodes[start - 1].optional && checker.strict_null_checks;
+    if property_error {
+        var optional = Diagnostics {};
+        append_pick_intersection(optional, index.text, type_name, leading, true);
+        if checker.exact_optional_property_types { wanted.text.append(optional.text); }
+        else {
+            wanted.text.push('(');
+            wanted.text.append(domain.text);
+            wanted.text.append(")[\"");
+            wanted.text.append(key);
+            wanted.text.append("\"] | undefined");
+        }
+        report_assignment_difference(checker, source, path, member.token.start, type_name, wanted.text, false);
+        if bound.text.len > 0 { append_assignment_detail(message, bound.text, optional.text); }
+        if !checker.exact_optional_property_types { return; }
+        if bound.text.len > 0 { message.text.append("  "); }
+        append_assignment_detail(message, type_name, intersection.text);
+    } else {
+        var supplied = Diagnostics {};
+        supplied.text.append("{ ");
+        supplied.text.append(key);
+        supplied.text.append(": ");
+        supplied.text.append(type_name);
+        supplied.text.append("; }");
+        wanted.text.append("Pick<");
+        wanted.text.append(domain.text);
+        wanted.text.append(", \"");
+        wanted.text.append(key);
+        wanted.text.append("\">");
+        report_assignment_difference(checker, source, path, object.token.start, supplied.text, wanted.text, true);
+        append_assignment_property_detail(checker, key, type_name, intersection.text);
+    }
+    append_pick_failure(message, type_name, bound.text, index.text, intersection.text, leading, property_error);
+}
+
 // A single object argument can supply both T (from T[]) and K (from
 // K extends keyof T). Check the inferred key before reporting missing
 // fields on the instantiated interface.

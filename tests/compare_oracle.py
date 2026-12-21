@@ -10658,6 +10658,23 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"inherited_intersection_pick_{order}_{kind}_{option}_{optional}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", **flags},
+                                              "files": ["main.ts"]}),
+                "main.ts": "class Root<X>{update<K extends keyof X>(p:Pick<X,K>) {}}"
+                           "interface Props<V>{value" + ("?" if optional else "") + ":V}"
+                           "class Base{}class Child<T " + bound + ",S> extends Root<" + domain + ">{"
+                           "set(value:T){this.update({value});}}",
+            },
+        )
+        for order, domain in [("leading", "S & Props<T>"), ("trailing", "Props<T> & S"), ("plain", "Props<T>")]
+        for kind, bound in [("base", "extends Base"), ("primitive", "extends string"), ("free", "")]
+        for option, flags in [("strict", {"strict": True}), ("loose", {"strict": False}),
+                              ("exact", {"strict": True, "exactOptionalPropertyTypes": True})]
+        for optional in [True, False]
+    },
+    **{
         f"template_key_relation_any_{count}_{write}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "esnext", "strict": True},

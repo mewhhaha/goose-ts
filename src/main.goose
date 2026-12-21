@@ -29065,7 +29065,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         if report && checker.has_class_binding && callee.kind == ExpressionKind.Property && !call.construct &&
            !call.spread_arguments && call.type_arguments == 0 && call.alternate == 1 &&
            checker.diagnostics.text.len == before_arguments {
-            check_method_callback_bound(checker, source, path, owner, callee, expressions[ungroup(expressions, argument.left)]);
+            let input .= expressions[ungroup(expressions, argument.left)];
+            if owner >= 0 && input.kind == ExpressionKind.Object && !call.optional && !callee.optional {
+                check_inherited_pick_argument(checker, source, path, owner, callee, input);
+            } else { check_method_callback_bound(checker, source, path, owner, callee, input); }
         }
         if report && owner >= 0 && callee.kind == ExpressionKind.Property && !callee.optional && !call.construct &&
            !call.optional && !call.spread_arguments && call.type_arguments > 0 && call.alternate == 2 && index == 1 &&
