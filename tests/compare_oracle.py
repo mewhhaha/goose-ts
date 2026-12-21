@@ -10658,6 +10658,23 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"awaited_fulfillment_cycle_{case}_{kind}_{strict}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "esnext", "strictNullChecks": strict},
+                                              "files": ["main.ts"]}),
+                "main.ts": "interface A{" + member.replace("@", "B") + "}interface B{" +
+                           member.replace("@", final) + "}type Result=Awaited<" + value + ">;",
+            },
+        )
+        for strict in [False, True]
+        for case, member in [("method", "then(cb:(value:@)=>void):void;"),
+                             ("property", "then:(cb:(value:@)=>void)=>void;"),
+                             ("optional", "then?(cb:(value:@)=>void):void;"),
+                             ("extra", "then(cb:(value:@,other:number)=>void):void;")]
+        for kind, final, value in [("self", "B", "B"), ("mutual", "A", "A"), ("finite", "number", "A"),
+                                   ("promise", "A", "Promise<A>"), ("union", "A", "A|number")]
+    },
+    **{
         f"indexed_alias_cycle_{case}_{kind}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015"}, "files": ["main.ts"]}),

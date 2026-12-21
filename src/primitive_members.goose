@@ -665,7 +665,11 @@ fn conditional_merge_display(source: const u8[:], expressions: const Expression[
 let MERGE_DEPTH_LIMIT: i64 = 100 / 2;
 
 fn report_merge_depth(checker: Checker&, source: const u8[:], path: const u8[:], receiver: i64) {
-    seek_diagnostic(checker, source, expression_start(checker.expressions, receiver));
+    report_instantiation_depth(checker, source, path, expression_start(checker.expressions, receiver));
+}
+
+fn report_instantiation_depth(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64) {
+    seek_diagnostic(checker, source, offset);
     append_diagnostic_position(checker.diagnostics, path, checker.position);
     checker.diagnostics.text.append("TS2589: Type instantiation is excessively deep and possibly infinite.\n");
     checker.failed = true;

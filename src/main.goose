@@ -33196,6 +33196,71 @@ fn invalid_async_return(checker: Checker&, source: const u8[:], path: const u8[:
     return true;
 }
 
+// Awaited follows the first argument of the fulfillment callback, regardless
+// of the return type of then. Stop at an ordinary value or a deferred shape.
+fn circular_awaited_value(checker: Checker&, source: const u8[:], input: Span) -> bool {
+    let nodes = checker.type_members;
+    var value = input;
+    var owner = checker.type_owner;
+    var seen: i64[>..<] = [];
+    while value.start < value.end {
+        let head .= nodes[value.start];
+        if head.keyof || head.end != value.end || head.base_end != value.end { return false; }
+        if head.kind == TypeSyntaxKind.Generic && head.arguments == 1 && seen.len == 0 &&
+           spells(source, head.token, "Promise") && unshadowed_standard_type(checker, source, head.token) {
+            value.start += 1;
+            continue;
+        }
+        if head.kind != TypeSyntaxKind.Name || value.start + 1 != value.end || keyword_type(source, head.token) ||
+           declared_type_parameter(checker, source, object_member_name(source, head.token)) { return false; }
+        let local = local_record_declaration(checker, source, value, owner);
+        if local < 0 { return false; }
+        for previous in seen { if previous == local { return true; } }
+        let declaration .= checker.declarations[local];
+        if !declaration.alias || declaration.generic_count != 0 ||
+           contains(checker.augmentation_heads, checker.declaration_base + local) { return false; }
+        var fields = declaration_type_shape(nodes, declaration);
+        if fields.start >= fields.end { return false; }
+        if !declaration.interface_type {
+            if nodes[fields.start].kind != TypeSyntaxKind.Object || nodes[fields.start].base_end != fields.end { return false; }
+            fields.start += 1;
+        }
+        let start, end = own_property_annotation(checker, source, "then", fields.start, fields.end);
+        if start >= end || nodes[start - 1].optional || nodes[start - 1].object_accessor != 0 { return false; }
+        let overload, last = own_property_annotation(checker, source, "then", end, fields.end);
+        if overload < last { return false; }
+        let method = callable_annotation(checker, source, start, end);
+        let resolve = method.parameters.start;
+        if method.generic_count != 0 || resolve >= method.parameters.end || nodes[resolve].rest ||
+           (nodes[resolve].optional && checker.strict_null_checks) { return false; }
+        let callback = callable_annotation(checker, source, resolve + 1, nodes[resolve].end);
+        let first = callback.parameters.start;
+        if callback.generic_count != 0 || first >= callback.parameters.end || nodes[first].rest ||
+           (nodes[first].optional && checker.strict_null_checks) { return false; }
+        seen.push(local);
+        owner = local;
+        value = Span { start: first + 1, end: nodes[first].end };
+    }
+    return false;
+}
+
+fn check_awaited_cycle(checker: Checker&, source: const u8[:], path: const u8[:], usage: i64) {
+    let nodes = checker.type_members;
+    let end = nodes[usage].base_end;
+    var at = usage + 1;
+    var circular = false;
+    while at < end {
+        let part .= nodes[at];
+        if part.end <= at || part.end > end || part.intersection || part.kind == TypeSyntaxKind.Conditional ||
+           (part.kind == TypeSyntaxKind.Name && (spells(source, part.token, "any") || spells(source, part.token, "unknown"))) {
+            return;
+        }
+        if circular_awaited_value(checker, source, Span { start: at, end: part.end }) { circular = true; }
+        at = part.end;
+    }
+    if circular { report_instantiation_depth(checker, source, path, nodes[usage].token.start); }
+}
+
 // Async generators yield the value passed to a thenable's fulfillment callback.
 fn awaited_yield_class(checker: Checker&, source: const u8[:], origin: i64) -> i64 {
     var instance = origin;
@@ -56295,6 +56360,8 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                 seek_diagnostic(checker, source, token.start);
                 report_alias_argument_count(checker.diagnostics, path, checker.position, label, minimum, maximum);
                 checker.failed = true;
+            } else if count == 1 && index + 1 < members.len && name == "Awaited" {
+                check_awaited_cycle(checker, source, path, start + index);
             } else if count == 1 && index + 1 < members.len &&
                       (name == "Parameters" || name == "ReturnType" || name == "ConstructorParameters") {
                 check_class_utility_constraint(checker, source, path, start + index, name == "ConstructorParameters");
