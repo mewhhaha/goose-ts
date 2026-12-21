@@ -38008,6 +38008,18 @@ fn jsx_union_is_any(checker: Checker&, source: const u8[:], span: Span) -> bool 
     return any;
 }
 
+recursive fn append_signature_parameter(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
+                                        parameter: i64, display: Diagnostics&, depth: i64) -> bool {
+    let item .= checker.type_members[parameter];
+    if item.rest { display.text.append("..."); }
+    append_token(source, item.token, display.text);
+    if item.optional { display.text.push('?'); }
+    display.text.append(": ");
+    let span = Span { start: parameter + 1, end: item.end };
+    let nullable = checker.strict_null_checks && item.optional && !item.initialized;
+    return append_jsx_prop_annotation(checker, source, declarations, span, nullable, display, depth);
+}
+
 recursive fn append_jsx_prop_annotation(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                         annotation: Span, add_undefined: bool, display: Diagnostics&, depth: i64 = 24,
                                         method: bool = false) -> bool {
@@ -38122,16 +38134,9 @@ recursive fn append_jsx_prop_annotation(checker: Checker&, source: const u8[:], 
         display.text.push('(');
         var parameter = first + 1;
         while parameter < last && checker.type_members[parameter].kind == TypeSyntaxKind.SignatureParameter {
-            let item .= checker.type_members[parameter];
             if parameter > first + 1 { display.text.append(", "); }
-            if item.rest { display.text.append("..."); }
-            append_token(source, item.token, display.text);
-            if item.optional { display.text.push('?'); }
-            display.text.append(": ");
-            let span = Span { start: parameter + 1, end: item.end };
-            if !append_jsx_prop_annotation(checker, source, declarations, span, item.optional && !item.initialized,
-                                           display, depth - 1) { return false; }
-            parameter = item.end;
+            if !append_signature_parameter(checker, source, declarations, parameter, display, depth - 1) { return false; }
+            parameter = checker.type_members[parameter].end;
         }
         display.text.append(if method { "): " } else { ") => " });
         if !append_jsx_prop_annotation(checker, source, declarations, Span { start: parameter, end: last },

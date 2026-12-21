@@ -10658,6 +10658,26 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"never_rest_assignment_{case}_{mode}_{strict}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),
+                "main.ts": "function f<T extends any[]>(){const a:" + left + "=()=>{};const b:" + right + "=a;}",
+            },
+        )
+        for case, params in [
+            ("generic", "x:string,...rest:T"), ("fixed", "x:number,y:string"), ("optional", "x?:string"),
+            ("array", "...rest:number[]"), ("empty", ""), ("never", "x:string,...rest:never"),
+            ("never_array", "...rest:never[]"),
+        ]
+        for regular, bottom in [("(" + params + ")=>void", "(...args:never)=>void")]
+        for mode, left, right in [
+            ("direct", regular, bottom), ("reverse", bottom, regular),
+            ("callback", "(cb:" + regular + ")=>void", "(fn:" + bottom + ")=>void"),
+            ("reversed_callback", "(fn:" + bottom + ")=>void", "(cb:" + regular + ")=>void"),
+        ]
+        for strict in [True, False]
+    },
+    **{
         f"inherited_signature_scope_{kind}_{outer}_{case}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015"}, "files": ["main.ts"]}),

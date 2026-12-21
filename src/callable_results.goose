@@ -5730,6 +5730,78 @@ fn check_template_signature(checker: Checker&, source: const u8[:], path: const 
     return true;
 }
 
+// A rest parameter of type never rejects the entire parameter tuple.
+// A single array rest supplies the array itself, without a tuple wrapper.
+fn append_rest_tuple(checker: Checker&, source: const u8[:], parameters: Span, tuple: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    if parameters.start >= parameters.end { return false; }
+    if nodes[parameters.start].rest {
+        let item = Span { start: parameters.start + 1, end: parameters.end };
+        return item.start < item.end && nodes[item.end - 1].kind == TypeSyntaxKind.ArraySuffix &&
+               append_jsx_prop_annotation(checker, source, checker.declarations, item, false, tuple);
+    }
+    tuple.text.push('[');
+    var at = parameters.start;
+    while at < parameters.end {
+        let param .= nodes[at];
+        let item = Span { start: at + 1, end: param.end };
+        if param.initialized || spells(source, param.token, "this") || item.start >= item.end { return false; }
+        if at != parameters.start { tuple.text.append(", "); }
+        if param.rest && (param.end != parameters.end || never_rest_type(checker, source, item.start, item.end)) {
+            return false;
+        }
+        if !append_signature_parameter(checker, source, checker.declarations, at, tuple, 24) { return false; }
+        at = param.end;
+    }
+    tuple.text.push(']');
+    return true;
+}
+
+fn check_never_rest_assignment(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                               argument: bool, input: Span, target: Span, signature: CallableAnnotation,
+                               expected: CallableAnnotation) -> bool {
+    let nodes = checker.type_members;
+    let x = signature.parameters.start;
+    let y = expected.parameters.start;
+    if x >= signature.parameters.end || y >= expected.parameters.end ||
+       nodes[input.start].kind != TypeSyntaxKind.Function || nodes[target.start].kind != TypeSyntaxKind.Function {
+        return false;
+    }
+    // Callback inputs reverse the parameter comparison once more. Even
+    // bivariant outer signatures must accept the callback's full argument list.
+    let nested = !nodes[x].rest && !nodes[y].rest && !nodes[x].optional && !nodes[y].optional &&
+                 nodes[x].end == signature.parameters.end && nodes[y].end == expected.parameters.end &&
+                 x + 1 < nodes[x].end && y + 1 < nodes[y].end &&
+                 nodes[x + 1].kind == TypeSyntaxKind.Function && nodes[y + 1].kind == TypeSyntaxKind.Function &&
+                 !spells(source, nodes[x + 1].token, "new") && !spells(source, nodes[y + 1].token, "new");
+    var accepts = signature.parameters;
+    var supplied = expected.parameters;
+    if nested {
+        accepts = callable_annotation(checker, source, y + 1, nodes[y].end).parameters;
+        supplied = callable_annotation(checker, source, x + 1, nodes[x].end).parameters;
+    } else if !checker.strict_function_types { return false; }
+    let rest = accepts.start;
+    if rest + 2 != accepts.end || !nodes[rest].rest || nodes[rest].end != accepts.end ||
+       !signature_atom(checker, Span { start: rest + 1, end: accepts.end }) ||
+       !spells(source, nodes[rest + 1].token, "never") { return false; }
+    var tuple = Diagnostics {};
+    var left = Diagnostics {};
+    var right = Diagnostics {};
+    if !append_rest_tuple(checker, source, supplied, tuple) ||
+       !append_jsx_prop_annotation(checker, source, checker.declarations, input, false, left) ||
+       !append_jsx_prop_annotation(checker, source, checker.declarations, target, false, right) { return false; }
+    report_assignment_difference(checker, source, path, offset, left.text, right.text, argument);
+    let message = checker.diagnostics;
+    if nested {
+        append_parameter_conflict(source, nodes[x].token, nodes[y].token, message);
+        message.text.append("  ");
+    }
+    append_parameter_conflict(source, nodes[rest].token, nodes[supplied.start].token, message);
+    message.text.append(if nested { "    " } else { "  " });
+    append_assignment_detail(message, tuple.text, "never");
+    return true;
+}
+
 fn check_signature_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                target: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                                element: Span = Span { start: 0, end: 0 }) -> bool {
@@ -5818,6 +5890,10 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
         signature = resolved;
         constructor = creates;
         abstract_source = abstract_input;
+        if !construct && !constructor && signature.generic_count == 0 && expected.generic_count == 0 &&
+           check_never_rest_assignment(checker, source, path, offset, argument, input, target, signature, expected) {
+            return true;
+        }
         if !argument && !construct && !constructor && signature.generic_count == 1 && expected.generic_count == 1 &&
            checker.type_members[input.start].kind == TypeSyntaxKind.GenericFunction &&
            checker.type_members[target.start].kind == TypeSyntaxKind.GenericFunction &&
