@@ -44072,6 +44072,7 @@ fn check_local_declaration(checker: Checker&, source: const u8[:], path: const u
     if checker.no_implicit_any && state.circular {
         seek_diagnostic(checker, source, name.start);
         report_circular_value(checker.diagnostics, path, checker.position, text, false);
+        report_callback_cycle(checker, source, path, owner, declaration.initializer, index);
         checker.failed = true;
     }
     if declaration.type_start < declaration.type_end && declaration.binding_pattern < 0 && !declaration.parameter_binding &&
@@ -51817,6 +51818,56 @@ fn mark_inference_cycle(checker: Checker&, start: i64) {
     }
 }
 
+// A generic call can need its callback's return type even if the outer
+// signature has a fixed result. A contextual any or void discards that edge.
+fn circular_callback(checker: Checker&, source: const u8[:], owner: i64, initializer: i64, local: i64 = -1) -> i64 {
+    if initializer < 0 { return -1; }
+    let expressions = checker.expressions;
+    let call .= expressions[ungroup(expressions, initializer)];
+    if call.kind != ExpressionKind.Call || call.construct || call.optional || call.spread_arguments ||
+       call.alternate != 1 || call.right < 0 || call.type_arguments > 1 { return -1; }
+    let index = ungroup(expressions, expressions[call.right].left);
+    let arrow .= expressions[index];
+    let result = inferred_arrow_return(checker, arrow);
+    if result < 0 || arrow.right >= 0 || arrow.alternate >= 0 || arrow.generic_start != arrow.generic_end { return -1; }
+    let returned = ungroup(expressions, result);
+    if expressions[returned].kind != ExpressionKind.Leaf { return -1; }
+    if local >= 0 {
+        if local_reference(checker, returned) != local { return -1; }
+    } else if module_value_reference(checker, source, expressions, owner, returned) != owner { return -1; }
+    let target = module_value_reference(checker, source, expressions, owner, call.left);
+    if target < 0 || checker.values[target].first_overload >= 0 { return -1; }
+    let declaration .= checker.declarations[target];
+    if !declaration.function_declaration || declaration.generic_count != 1 || declaration.rest_parameter ||
+       declaration.parameter_end != declaration.parameter_start + 1 { return -1; }
+    let formal .= checker.parameters[declaration.parameter_start];
+    let signature = callable_annotation(checker, source, formal.type_start, formal.type_end);
+    var span = signature.returns;
+    if span.start >= span.end || signature.generic_count != 0 { return -1; }
+    let parameter = checker.type_members[declaration.generic_start].token;
+    if span.end == span.start + 1 &&
+       spells(source, checker.type_members[span.start].token, source[parameter.start..parameter.end]) {
+        if call.type_arguments == 0 { return index; }
+        span = Span { start: call.type_start, end: call.type_end };
+    }
+    span = contextual_type_span(checker, source, span.start, span.end);
+    if span.start >= span.end { return -1; }
+    let item .= checker.type_members[span.start];
+    if item.kind != TypeSyntaxKind.Name || item.end != span.end || item.keyof ||
+       (item.base_end == item.end && (spells(source, item.token, "any") || spells(source, item.token, "void"))) {
+        return -1;
+    }
+    return index;
+}
+
+fn report_callback_cycle(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                         initializer: i64, local: i64 = -1) {
+    let callback = circular_callback(checker, source, owner, initializer, local);
+    if callback < 0 { return; }
+    seek_diagnostic(checker, source, checker.expressions[callback].token.start);
+    report_circular_value(checker.diagnostics, path, checker.position, "", true);
+}
+
 fn hides_primitive_initializer(checker: Checker&, source: const u8[:], first: i64, last: i64) -> bool {
     if first >= last { return false; }
     // An invalid initializer does not replace an explicitly declared object type.
@@ -51967,6 +52018,10 @@ recursive fn infer_local(checker: Checker&, source: const u8[:], declarations: c
             } else { Span { start: 0, end: 0 } };
             actual = check_expression(checker, source, "", declarations, expressions,
                                       owner, declaration.initializer, false, context);
+            if declaration.type_start == declaration.type_end &&
+               circular_callback(checker, source, owner, declaration.initializer, index) >= 0 {
+                mark_inference_cycle(checker, checker.local_states[index].stack_index);
+            }
         }
         checker.value_stack.pop();
         checker.local_states[index].stack_index = -1;
@@ -52548,6 +52603,10 @@ recursive fn infer_value(checker: Checker&, source: const u8[:],
         }
         inferred = check_expression(checker, source, "", declarations, expressions,
                                     owner, declaration.initializer, false, context);
+        if declaration.type_start == declaration.type_end && module_variable_declaration(source, declaration) &&
+           circular_callback(checker, source, owner, declaration.initializer) >= 0 {
+            mark_inference_cycle(checker, checker.values[owner].stack_index);
+        }
     }
     checker.value_stack.pop();
     checker.values[owner].stack_index = -1;
@@ -79254,6 +79313,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             seek_diagnostic(checker, source, name.start);
             report_circular_value(checker.diagnostics, input_path, checker.position,
                                   source[name.start..name.end], declaration.function_declaration);
+            if !declaration.function_declaration && !declaration.binding_leaf {
+                report_callback_cycle(checker, source, input_path, index, declaration.initializer);
+            }
             checker.failed = true;
         }
         if declaration.alias || (!declaration.class_member && module_variable_declaration(source, declaration)) {

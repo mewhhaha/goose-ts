@@ -10658,6 +10658,36 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"self_callback_return_{case}_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),
+                "main.ts": f"declare function f{generic}(cb:()=>{result}):string;" + use,
+            },
+        )
+        for kind, strict in [("strict", True), ("loose", False)]
+        for case, generic, result, use in [
+            ("direct", "<T>", "T", "const a=f(()=>a);"),
+            ("block", "<T>", "T", "let a=f(()=>{return (a);});"),
+            ("anonymous", "<T>", "T", "var a=f(function(){return a;});"),
+            ("local", "<T>", "T", "function g(){const a=f(()=>a);}"),
+            ("fixed", "<T>", "string", "const a=f(()=>a);"),
+            ("unknown", "<T>", "unknown", "const a=f(()=>a);"),
+            ("array", "<T>", "T[]", "const a=f(()=>a);"),
+            ("explicit", "<T>", "T", "const a=f<string>(()=>a);"),
+            ("explicit_any", "<T>", "T", "const a=f<any>(()=>a);"),
+            ("explicit_void", "<T>", "T", "const a=f<void>(()=>a);"),
+            ("alias_any", "<T>", "R", "type R=any;const a=f(()=>a);"),
+            ("alias_void", "<T>", "R", "type R=void;const a=f(()=>a);"),
+            ("alias_fixed", "<T>", "R", "type R=string;const a=f(()=>a);"),
+            ("plain", "", "string", "const a=f(()=>a);"),
+            ("any", "<T>", "any", "const a=f(()=>a);"),
+            ("void", "<T>", "void", "const a=f(()=>a);"),
+            ("annotated", "<T>", "T", "const a:string=f(()=>a);"),
+            ("return", "<T>", "T", "const a=f(():string=>a);"),
+            ("independent", "<T>", "T", "const a=f(()=>1);"),
+        ]
+    },
+    **{
         f"query_alias_element_{case}_{kind}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
