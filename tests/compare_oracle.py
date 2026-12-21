@@ -10658,6 +10658,29 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"es2015_core_members_{mode}_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "lib": libs, "strict": True}, "files": ["main.ts"]}),
+                "main.ts": source,
+            },
+        )
+        for mode, libs in [("base", ["es5"]), ("core", ["es5", "es2015.core"]), ("iterable", ["es5", "es2015.iterable"])]
+        for case, source in [
+            ("array", "function f(){return Array.from(arguments);}Array.of(42);"),
+            ("math", "Math.sign(-1);Math.cbrt(2);Math.imul(2, 3);"),
+            ("regexp", "var reg=new RegExp('s');reg.flags;/s/.unicode;"),
+            ("regexp_called", "let re=RegExp('ab');re.sticky;"),
+            ("regexp_any", "let re:any=/ab/;re.flags;"),
+            ("regexp_local", "function f(){let re=/abc/;re.unicode;}"),
+            ("string", "var text='abc';text.includes('b');'foo'.startsWith('a');"),
+            ("function", "function f(){}f.name;"),
+            ("signature", "function f(x:number):string{return '';}f.name;"),
+            ("shadow", "function f(Array:any,Math:any,RegExp:any){Array.from(0);Math.sign(1);new RegExp('s').flags;}"),
+            ("augment", "interface ArrayConstructor {from(data:number[]):number[]} Array.from([1]);"),
+            ("merged", "function f(){}namespace f {export const name='';} f.name;"),
+        ]
+    },
+    **{
         f"intl_es2020_constructor_{case}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": target, "strict": True}, "files": ["main.ts"]}),

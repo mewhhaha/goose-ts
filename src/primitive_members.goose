@@ -27,6 +27,7 @@ fn array_member_library(name: const u8[:]) -> i64, const u8[:] {
 }
 
 fn string_member_library(name: const u8[:]) -> i64, const u8[:] {
+    if contains_sorted_name("codePointAt endsWith includes normalize repeat startsWith", name) { return LIB_ES2015_CORE, "es2015"; }
     if name == "padStart" || name == "padEnd" { return LIB_STRING_PAD, "es2017"; }
     if name == "trimStart" || name == "trimEnd" || name == "trimLeft" || name == "trimRight" { return LIB_STRING_TRIM, "es2019"; }
     if name == "matchAll" { return LIB_STRING_MATCH_ALL, "es2020"; }
@@ -84,6 +85,17 @@ fn check_buffer_member(checker: Checker&, source: const u8[:], path: const u8[:]
     checker.failed = true;
 }
 
+fn regexp_library_receiver(checker: Checker&, source: const u8[:], owner: i64, receiver: i64) -> bool {
+    let expressions = checker.expressions;
+    if builtin_instance_receiver(checker, source, checker.declarations, expressions, owner, receiver, "RegExp") { return true; }
+    // Both RegExp(pattern) and new RegExp(pattern) produce a RegExp, even for a mutable binding.
+    let initial = inferred_regexp_source(checker, source, owner, receiver);
+    let value .= expressions[if initial < 0 { receiver } else { ungroup(expressions, initial) }];
+    if value.kind == ExpressionKind.Leaf { return value.token.kind == TokenKind.RegExp; }
+    return value.kind == ExpressionKind.Call &&
+           standard_static_receiver(checker, source, checker.declarations, expressions, owner, value.left, "RegExp");
+}
+
 fn check_library_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                         input: i64, token: Token) {
     let libraries = checker.libraries;
@@ -95,6 +107,8 @@ fn check_library_member(checker: Checker&, source: const u8[:], path: const u8[:
     let array_flag, array_year = array_member_library(name);
     let string = text_flag != 0 && (libraries & text_flag) == 0 &&
                  string_receiver(checker, source, checker.declarations, expressions, owner, receiver);
+    let regexp = (libraries & LIB_ES2015_CORE) == 0 && (name == "flags" || name == "unicode" || name == "sticky") &&
+                 regexp_library_receiver(checker, source, owner, receiver);
     var typed = TypedArraySource {};
     var array = AssignmentArray {};
     if !string && array_flag != 0 && (libraries & array_flag) == 0 {
@@ -105,7 +119,41 @@ fn check_library_member(checker: Checker&, source: const u8[:], path: const u8[:
     }
     var display = Diagnostics {};
     var year = "";
-    if name == "values" || name == "entries" || name == "getOwnPropertyDescriptors" || name == "groupBy" {
+    if (libraries & LIB_ES2015_CORE) == 0 && (name == "from" || name == "of") {
+        // The iterable overload can supply Array.from independently of the array-like overload.
+        if (name == "from" && (libraries & LIB_ITERABLE) != 0) ||
+           !standard_static_receiver(checker, source, checker.declarations, expressions, owner, receiver, "Array") ||
+           global_binding(checker, "ArrayConstructor").has_type || contains(checker.interface_heads, "ArrayConstructor") { return; }
+        display.text.append("ArrayConstructor");
+        year = "es2015";
+    } else if (libraries & LIB_ES2015_CORE) == 0 &&
+              contains_sorted_name("acosh asinh atanh cbrt clz32 cosh expm1 fround hypot imul log10 log1p log2 sign sinh tanh trunc", name) {
+        if !standard_static_receiver(checker, source, checker.declarations, expressions, owner, receiver, "Math") ||
+           global_binding(checker, "Math").has_type || contains(checker.interface_heads, "Math") { return; }
+        display.text.append("Math");
+        year = "es2015";
+    } else if regexp {
+        if global_binding(checker, "RegExp").has_type || contains(checker.interface_heads, "RegExp") { return; }
+        display.text.append("RegExp");
+        year = "es2015";
+    } else if (libraries & LIB_ES2015_CORE) == 0 && name == "name" {
+        // Without Function.name the diagnostic uses the callable's own signature.
+        if global_binding(checker, "Function").has_type || contains(checker.interface_heads, "Function") { return; }
+        let target = module_value_reference(checker, source, expressions, owner, receiver);
+        if target < 0 { return; }
+        let declaration .= checker.declarations[target];
+        let binding = object_member_name(source, declaration.name);
+        if contains(checker.namespace_declarations, binding) || declaration.namespace_owner >= 0 { return; }
+        var value = receiver;
+        if !declaration.function_declaration {
+            if declaration.initializer < 0 || declaration.type_start < declaration.type_end { return; }
+            value = ungroup(expressions, declaration.initializer);
+            if expressions[value].kind != ExpressionKind.Arrow { return; }
+        }
+        var fields = Diagnostics {};
+        if !function_write_fields(checker, source, -1, binding, name, fields) || fields.text.len > 0 ||
+           !append_function_value(checker, source, owner, value, display) { return; }
+    } else if name == "values" || name == "entries" || name == "getOwnPropertyDescriptors" || name == "groupBy" {
         let group = name == "groupBy";
         if (libraries & (if group { LIB_OBJECT_GROUP_BY } else { LIB_OBJECT_ENUMERATION })) != 0 ||
            !standard_static_receiver(checker, source, checker.declarations, expressions, owner, receiver, "Object") ||
