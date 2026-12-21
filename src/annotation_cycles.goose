@@ -616,6 +616,61 @@ fn needs_inherited_keys(checker: Checker&, source: const u8[:], owner: i64, para
     return false;
 }
 
+fn report_base_instantiation_cycle(checker: Checker&, source: const u8[:], path: const u8[:], derived: Token,
+                                   base: Token, utility: const u8[:], exclude: bool = false) {
+    seek_diagnostic(checker, source, derived.start);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append(if utility.len > 0 { "TS5115: Instantiations of the following types appear infinitely circular: '" }
+                                    else { "TS5114: Instantiations of type '" });
+    append_token(source, base, checker.diagnostics.text);
+    if utility.len > 0 {
+        checker.diagnostics.text.append("', '");
+        checker.diagnostics.text.append(utility);
+        checker.diagnostics.text.append(if exclude { "', 'Exclude'.\n" } else { "'.\n" });
+    } else { checker.diagnostics.text.append("' appear infinitely circular.\n"); }
+    checker.failed = true;
+}
+
+// Pick and Omit retain the displayed alias of the mapped type. Omit
+// also instantiates Exclude when it forms the remaining set of keys.
+fn check_base_utility_cycle(checker: Checker&, source: const u8[:], path: const u8[:], derived: Token, root: Token,
+                            parameter: Token, argument: Span) {
+    let nodes = checker.type_members;
+    let site .= nodes[argument.start];
+    if site.base_end != argument.end || site.keyof { return; }
+    let name = source[site.token.start..site.token.end];
+    var span = argument;
+    var generic = parameter;
+    if site.arguments == 1 {
+        let actual .= nodes[argument.start + 1];
+        if actual.kind != TypeSyntaxKind.Name || actual.keyof || actual.base_end != argument.end ||
+           !spells(source, actual.token, source[parameter.start..parameter.end]) ||
+           (!checker.is_module && standard_type(checker.libraries, name)) { return; }
+        let index = type_view_target(checker, source, annotation_scope(checker, site.token), name);
+        if index < 0 { return; }
+        let alias .= checker.declarations[index];
+        if !alias.alias || alias.interface_type || alias.generic_count != 1 || alias.type_start >= alias.type_end { return; }
+        generic = nodes[alias.generic_start].token;
+        span = declaration_type_shape(nodes, alias);
+    }
+    let utility .= nodes[span.start];
+    if utility.kind != TypeSyntaxKind.Generic || utility.arguments != 2 || utility.keyof ||
+       utility.base_end != span.end || !unshadowed_standard_type(checker, source, utility.token) { return; }
+    let first .= nodes[span.start + 1];
+    let second = first.argument_end;
+    if first.kind != TypeSyntaxKind.Name || first.base_end != second || second >= span.end ||
+       !spells(source, first.token, source[generic.start..generic.end]) { return; }
+    let omit = spells(source, utility.token, "Omit");
+    let pick = spells(source, utility.token, "Pick");
+    let exclude = spells(source, utility.token, "Exclude");
+    if (!omit && !pick && !exclude) || first.keyof != exclude { return; }
+    let keys .= nodes[second];
+    if pick && (!keys.keyof || !spells(source, keys.token, source[generic.start..generic.end])) { return; }
+    if keys.base_end != span.end || (!keys.keyof && keys.token.kind != TokenKind.String &&
+       !spells(source, keys.token, "never")) { return; }
+    report_base_instantiation_cycle(checker, source, path, derived, root, if exclude { "Exclude" } else { name }, omit);
+}
+
 // In D extends B<D>, instantiating B<T>'s own base A<...> can ask for
 // D's inherited keys while the instantiation of A is still pending.
 fn check_base_instantiation(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, origin: i64) {
@@ -637,6 +692,11 @@ fn check_base_instantiation(checker: Checker&, source: const u8[:], path: const 
     let nodes = checker.type_members;
     let parameter = nodes[base.generic_start].token;
     let input .= nodes[parent.type_start];
+    if input.kind == TypeSyntaxKind.Generic {
+        check_base_utility_cycle(checker, source, path, derived.name, root.name, parameter,
+                                 Span { start: parent.type_start, end: parent.type_end });
+        return;
+    }
     if input.kind != TypeSyntaxKind.Name || input.end != parent.type_end ||
        !spells(source, input.token, source[parameter.start..parameter.end]) { return; }
     var array = false;
@@ -650,13 +710,7 @@ fn check_base_instantiation(checker: Checker&, source: const u8[:], path: const 
         if (!array && end != input.end) ||
            !needs_inherited_keys(checker, source, owner, parameter, Span { start: suffix + 1, end: end }) { return; }
     }
-    seek_diagnostic(checker, source, derived.name.start);
-    append_diagnostic_position(checker.diagnostics, path, checker.position);
-    checker.diagnostics.text.append(if array { "TS5115: Instantiations of the following types appear infinitely circular: '" }
-                                    else { "TS5114: Instantiations of type '" });
-    append_token(source, root.name, checker.diagnostics.text);
-    checker.diagnostics.text.append(if array { "', 'Array'.\n" } else { "' appear infinitely circular.\n" });
-    checker.failed = true;
+    report_base_instantiation_cycle(checker, source, path, derived.name, root.name, if array { "Array" } else { "" });
 }
 
 fn check_object_annotation_cycles(checker: Checker&, source: const u8[:], path: const u8[:], declaration: const Declaration&) {

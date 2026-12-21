@@ -10658,6 +10658,24 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"inherited_utility_cycle_{case}_{kind}_{layout}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015"}, "files": ["main.ts"]}),
+                "main.ts": "class Root<V=any>{x!:number} class Other{p!:number} "
+                           f"type Fields<T>={utility}; class Base<T> extends Root<{argument}>{{}} "
+                           f"class Child extends Base<{actual}>{{p!:number}}",
+            },
+        )
+        for kind, actual in [("self", "Child"), ("other", "Other")]
+        for case, utility in [
+            ("omit_root", "Omit<T,keyof Root>"), ("omit_literal", "Omit<T,'x'>"),
+            ("omit_all", "Omit<T,keyof T>"), ("pick", "Pick<T,keyof T>"),
+            ("exclude", "Exclude<keyof T,'p'>"), ("pick_none", "Pick<T,never>"),
+            ("partial", "Partial<T>"), ("identity", "T"),
+        ]
+        for layout, argument in [("direct", utility), ("alias", "Fields<T>")]
+    },
+    **{
         f"inherited_key_instantiation_{case}_{kind}_{layout}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015"}, "files": ["main.ts"]}),
