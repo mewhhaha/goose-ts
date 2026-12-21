@@ -36909,6 +36909,14 @@ fn check_contextual_record_fields(checker: Checker&, source: const u8[:], path: 
     let value .= checker.expressions[input];
     let empty = value.kind == ExpressionKind.Object && value.left < 0;
     if !empty && (value.kind != ExpressionKind.Leaf || value.token.kind != TokenKind.Identifier) { return false; }
+    if !empty && spells(source, value.token, "this") {
+        var detail = Diagnostics {};
+        if !receiver_missing_members(checker, source, owner, context, detail) { return false; }
+        let name = object_member_name(source, checker.type_members[context.start].token);
+        report_assignment_difference(checker, source, path, offset, "this", name, false);
+        checker.diagnostics.text.append(detail.text);
+        return true;
+    }
     // In T[] the element and array share a syntax node, so resolve the
     // fields using the element span rather than the end of the node.
     let first, last = object_member_span(checker, source, checker.declarations, context.start, context.end);

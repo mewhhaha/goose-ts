@@ -10658,6 +10658,36 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"object_this_{kind}_{variant}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True},
+                                              "files": ["main.ts"]}),
+                "main.ts": (
+                    "namespace M{export interface I{get:()=>Box;" + required + "}"
+                    "export interface Box{value:number;item:I;}"
+                    "export class C" + clause + "{" + member + "get():Box{return " + value + ";}}}"
+                ),
+            },
+        )
+        for kind, required, clause, member in [
+            ("missing", "other:()=>Box;", "", ""),
+            ("implements", "other:()=>Box;", " implements I", ""),
+            ("method", "other():void;", "", ""),
+            ("multiple", "first():number;second():number;", "", ""),
+            ("present", "other():void;", " implements I", "other(){}"),
+            ("optional", "other?():void;", "", ""),
+            ("same_shape", "", "", ""),
+            ("static", "other():void;", "", "static other(){}"),
+        ]
+        for variant, value in [
+            ("return", "{value:1,item:this}"),
+            ("assert", "<Box>({item:this})"),
+            ("as", "({item:this}) as Box"),
+            ("complete", "<Box>({value:1,item:this})"),
+            ("absent", "<Box>({value:1})"),
+        ]
+    },
+    **{
         f"class_assertion_{kind}_{variant}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True},

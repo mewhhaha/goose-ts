@@ -3256,6 +3256,55 @@ fn scalar_assertion_type(source: const u8[:], members: const TypeSyntax[:], span
 
 // Scalar object literals can overlap a target in either direction. Missing
 // fields only prevent the forward comparison, extra fields only the reverse.
+// A method's receiver is displayed as 'this', but its class supplies the
+// members checked against a contextual interface.
+fn receiver_missing_members(checker: Checker&, source: const u8[:], owner: i64, context: Span,
+                            detail: Diagnostics&) -> bool {
+    if checker.declarations[owner].static_member || !signature_atom(checker, context) { return false; }
+    let origin = implicit_this_class(checker, source, owner);
+    if origin < 0 { return false; }
+    let class .= checker.declarations[origin];
+    if class.generic_count > 0 || class.anonymous || contains(checker.augmentation_heads, checker.declaration_base + origin) {
+        return false;
+    }
+    let target = local_record_declaration(checker, source, context, owner);
+    if target < 0 { return false; }
+    let contract .= checker.declarations[target];
+    if !contract.interface_type || contract.generic_count > 0 { return false; }
+    collect_class_members(checker, checker.declaration_base + origin);
+    if !checker.class_members_complete { return false; }
+    let keys = checker.class_members[checker.class_members_range.start..checker.class_members_range.end];
+    let shape = declaration_type_shape(checker.type_members, contract);
+    var missing: Span[5] = default<Span[5]>();
+    var count = 0;
+    var next = shape.start;
+    while next < shape.end {
+        let index = next;
+        let field .= checker.type_members[index];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.end <= index { return false; }
+        next = field.end;
+        if field.optional { continue; }
+        let name = object_member_name(source, field.token);
+        if object_prototype_property(name) { continue; }
+        let prior, _ = own_property_annotation(checker, source, name, shape.start, index);
+        var found = prior > 0;
+        for &key in keys {
+            if !key.static_member && key.name == name { found = true; break; }
+        }
+        if found { continue; }
+        if count < missing.len {
+            let token = type_property_token(source, field);
+            missing[count] = Span { start: token.start, end: token.end };
+        }
+        count += 1;
+    }
+    if count == 0 { return false; }
+    let shown = if count > 5 { 4 } else { count };
+    report_missing_required_properties(detail, "", checker.position, object_member_name(source, class.name),
+                                       object_member_name(source, contract.name), source, missing[..shown], count - shown, true);
+    return true;
+}
+
 fn check_record_assertion(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           literal: const Expression&, target: Span, offset: i64) -> bool {
     if literal.kind != ExpressionKind.Object || literal.left < 0 || target.start >= target.end { return false; }
@@ -3277,10 +3326,13 @@ fn check_record_assertion(checker: Checker&, source: const u8[:], path: const u8
         let node .= expressions[index];
         if node.kind != ExpressionKind.Leaf { return false; }
         let types = literal_type(source, node.token);
-        if types == TYPE_UNKNOWN && !undefined_guard(checker, source, checker.declarations[owner], expressions, index) { return false; }
+        let receiver = !instance && spells(source, node.token, "this");
+        if types == TYPE_UNKNOWN && !receiver &&
+           !undefined_guard(checker, source, checker.declarations[owner], expressions, index) { return false; }
         append_token(source, entry.token, display.text);
         display.text.append(": ");
-        append_type(display, if types == TYPE_UNKNOWN { TYPE_UNDEFINED } else { types });
+        if receiver { display.text.append("this"); }
+        else { append_type(display, if types == TYPE_UNKNOWN { TYPE_UNDEFINED } else { types }); }
         display.text.append("; ");
         field = entry.right;
         size += 1;
@@ -3290,6 +3342,8 @@ fn check_record_assertion(checker: Checker&, source: const u8[:], path: const u8
     var count = 0;
     var shared = 0;
     var conflict = -1;
+    var receiver_target = -1;
+    var receiver_detail = Diagnostics {};
     var from = TYPE_UNKNOWN;
     var to = TYPE_UNKNOWN;
     var at = if instance { class + 1 } else { record.fields.start };
@@ -3312,6 +3366,19 @@ fn check_record_assertion(checker: Checker&, source: const u8[:], path: const u8
             let item = assignment_field(checker, source, record, at);
             if item.array { return false; }
             expected = item.types;
+            if expected == TYPE_UNKNOWN && conflict < 0 && receiver_target < 0 && property.end == at + 2 {
+                let value = object_literal_property(source, expressions, literal.left, object_member_name(source, name));
+                let annotation = Span { start: at + 1, end: property.end };
+                let contract = local_record_declaration(checker, source, annotation, owner);
+                if value < 0 || !spells(source, expressions[ungroup(expressions, value)].token, "this") ||
+                   contract < 0 || !checker.declarations[contract].interface_type || checker.declarations[owner].static_member ||
+                   implicit_this_class(checker, source, owner) < 0 { return false; }
+                receiver_target = at + 1;
+                if receiver_missing_members(checker, source, owner, annotation, receiver_detail) { conflict = name.start; }
+                shared += 1;
+                at = property.end;
+                continue;
+            }
             at = property.end;
         }
         if expected == TYPE_UNKNOWN || name.kind != TokenKind.Identifier { return false; }
@@ -3324,7 +3391,9 @@ fn check_record_assertion(checker: Checker&, source: const u8[:], path: const u8
             continue;
         }
         shared += 1;
-        let types = literal_type(source, expressions[ungroup(expressions, value)].token);
+        let token = expressions[ungroup(expressions, value)].token;
+        if spells(source, token, "this") { return false; }
+        let types = literal_type(source, token);
         let actual = if types == TYPE_UNKNOWN { TYPE_UNDEFINED } else { types };
         if optional && checker.strict_null_checks && !checker.exact_optional_property_types &&
            (actual & TYPE_NULLISH) != 0 { expected |= TYPE_UNDEFINED; }
@@ -3335,7 +3404,11 @@ fn check_record_assertion(checker: Checker&, source: const u8[:], path: const u8
             to = expected;
         }
     }
-    if conflict < 0 && (count == 0 || size == shared) { return true; }
+    // For a partial assertion the reverse comparison must also work.
+    // An interface cannot stand in for the polymorphic receiver.
+    if receiver_target >= 0 && receiver_detail.text.len == 0 {
+        if count == 0 { return false; }
+    } else if conflict < 0 && (count == 0 || size == shared) { return true; }
     var wanted = Diagnostics {};
     if !append_jsx_prop_annotation(checker, source, checker.declarations, target, false, wanted) { return false; }
     seek_diagnostic(checker, source, offset);
@@ -3351,6 +3424,13 @@ fn check_record_assertion(checker: Checker&, source: const u8[:], path: const u8
         let key = scan(source, conflict);
         append_token(source, key, message.text);
         message.text.append("' are incompatible.\n    Type '");
+        if receiver_target >= 0 {
+            message.text.append("this' is not comparable to type '");
+            append_token(source, checker.type_members[receiver_target].token, message.text);
+            message.text.append("'.\n    ");
+            message.text.append(receiver_detail.text);
+            return true;
+        }
         append_type(message, from);
         message.text.append("' is not comparable to type '");
         append_type(message, to);
