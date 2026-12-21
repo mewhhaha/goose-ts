@@ -1319,6 +1319,100 @@ fn check_indexed_intersection(checker: Checker&, source: const u8[:], path: cons
     return error;
 }
 
+// Follow simple parameter bounds until a primitive or an unconstrained
+// parameter is reached. A bound on the target does not make it concrete.
+fn mapped_value_bound(checker: Checker&, source: const u8[:], at: i64, target: i64) -> i64 {
+    let nodes = checker.type_members;
+    var current = at;
+    for _ in 12 {
+        let variable = index_type_parameter(checker, source, current, current + 1);
+        if variable < 0 { return current; }
+        if variable == target { return -1; }
+        let bound = parameter_constraint(checker, variable);
+        if bound.start == bound.end { return current; }
+        if !signature_atom(checker, bound) { return -1; }
+        current = bound.start;
+    }
+    return -1;
+}
+
+fn mapped_value_conflict(checker: Checker&, source: const u8[:], from: i64, to: i64, detail: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    let actual = object_member_name(source, nodes[from].token);
+    let expected = object_member_name(source, nodes[to].token);
+    if actual == expected || actual == "any" || actual == "never" || expected == "any" || expected == "unknown" {
+        return false;
+    }
+    let variable = index_type_parameter(checker, source, to, to + 1);
+    let a = mapped_value_bound(checker, source, from, variable);
+    let b = mapped_value_bound(checker, source, to, -1);
+    if a < 0 || b < 0 { return false; }
+    let left = primitive_type(source, nodes[a].token);
+    let right = primitive_type(source, nodes[b].token);
+    if left == TYPE_NEVER || (left == TYPE_UNKNOWN && index_type_parameter(checker, source, a, a + 1) < 0 &&
+       !spells(source, nodes[a].token, "unknown")) { return false; }
+    let compatible = left != TYPE_UNKNOWN && right != TYPE_UNKNOWN && assignable(left, right, checker.strict_null_checks);
+    if variable >= 0 {
+        if right == TYPE_UNKNOWN && index_type_parameter(checker, source, b, b + 1) < 0 { return false; }
+        variable_mismatch(source, nodes[from].token, nodes[to].token, false, false, "  ", detail,
+                          if compatible { object_member_name(source, nodes[b].token) } else { "" });
+    } else {
+        if compatible || right == TYPE_UNKNOWN { return false; }
+        append_assignment_detail(detail, actual, expected);
+    }
+    return true;
+}
+
+// An open mapped key can require specific properties. A string index
+// supplies a value type for every present key, but guarantees none of them.
+fn check_open_map_index(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                        mapped: Span, dictionary: Span, map_target: bool, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    if mapped.start >= mapped.end || dictionary.start >= dictionary.end ||
+       nodes[dictionary.start].kind != TypeSyntaxKind.Object { return false; }
+    let head .= nodes[mapped.start];
+    let inline_map = head.kind == TypeSyntaxKind.Mapped;
+    if inline_map {
+        if mapped.start + 4 != mapped.end || head.end != mapped.end || head.base_end != mapped.end || head.keyof ||
+           nodes[mapped.start + 1].kind != TypeSyntaxKind.MappedKey || nodes[mapped.start + 1].optional ||
+           !scan_spells(source, head.token.end, "[") ||
+           !signature_atom(checker, Span { start: mapped.end - 1, end: mapped.end }) ||
+           spells(source, nodes[mapped.end - 1].token, object_member_name(source, nodes[mapped.start + 1].token)) {
+            return false;
+        }
+    } else if !required_record_map(checker, source, owner, mapped) { return false; }
+    let key = mapped.end - 2;
+    let variable = index_type_parameter(checker, source, key, key + 1);
+    if variable < 0 { return false; }
+    let bound = parameter_constraint(checker, variable);
+    if !signature_atom(checker, bound) { return false; }
+    let domain = primitive_type(source, nodes[bound.start].token);
+    if domain != TYPE_STRING && domain != TYPE_NUMBER { return false; }
+    let value, kind = assignment_index_value(checker, source, dictionary);
+    if value < 0 || kind != TYPE_STRING { return false; }
+    var detail = Diagnostics {};
+    if !map_target && !mapped_value_conflict(checker, source, mapped.end - 1, value, detail) { return false; }
+    var index_type = Diagnostics {};
+    var map_type = Diagnostics {};
+    if !append_index_target(checker, source, nodes[dictionary.start + 1], kind, index_type) { return false; }
+    if inline_map {
+        map_type.text.append("{ [");
+        append_token(source, nodes[mapped.start + 1].token, map_type.text);
+        map_type.text.append(" in ");
+        append_token(source, nodes[key].token, map_type.text);
+        map_type.text.append("]: ");
+        append_token(source, nodes[mapped.end - 1].token, map_type.text);
+        map_type.text.append("; }");
+    } else if !append_record_map(checker, source, mapped, map_type) { return false; }
+    if map_target {
+        report_assignment_difference(checker, source, path, offset, index_type.text, map_type.text, false);
+    } else {
+        report_assignment_difference(checker, source, path, offset, map_type.text, index_type.text, false);
+        checker.diagnostics.text.append(detail.text);
+    }
+    return true;
+}
+
 fn check_index_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           wanted: Span, input: i64, offset: i64) -> bool {
     let expressions = checker.expressions;
@@ -1329,14 +1423,21 @@ fn check_index_assignment(checker: Checker&, source: const u8[:], path: const u8
     if expressions[index].kind != ExpressionKind.Leaf || expressions[index].token.kind != TokenKind.Identifier {
         return false;
     }
-    if required_record_map(checker, source, owner, wanted) {
+    if checker.type_members[wanted.start].kind == TypeSyntaxKind.Mapped || required_record_map(checker, source, owner, wanted) {
         let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+        if check_open_map_index(checker, source, path, owner, wanted, Span { start: start, end: end }, true, offset) {
+            return true;
+        }
+        if checker.type_members[wanted.start].kind == TypeSyntaxKind.Mapped { return false; }
         return check_record_map_key(checker, source, path, owner, wanted, Span { start: start, end: end }, offset);
     }
     let to, key = assignment_index_value(checker, source, wanted);
     if to < 0 || (key != TYPE_NUMBER && key != TYPE_STRING) { return false; }
     let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
     if first >= last { return false; }
+    if check_open_map_index(checker, source, path, owner, Span { start: first, end: last }, wanted, false, offset) {
+        return true;
+    }
     let from, provided = assignment_index_value(checker, source, Span { start: first, end: last });
     if from < 0 || provided != key { return false; }
     let nodes = checker.type_members;

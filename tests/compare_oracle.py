@@ -10658,6 +10658,27 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"generic_index_map_{kind}_{case}_{modifier}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True, "declaration": True}, "files": ["main.ts"]}),
+                "main.ts": "function f<" + generics + ">(x:{" + prefix + "[key:string]:" + left
+                           + "},y:" + mapping.replace("@", right) + "){x=y;y=x;}",
+            },
+        )
+        for kind, mapping in [("record", "Record<K,@>"), ("inline", "{[P in K]:@}")]
+        for modifier, prefix in [("mutable", ""), ("readonly", "readonly ")]
+        for case, generics, left, right in [
+            ("same", "K extends string,T", "T", "T"),
+            ("independent", "K extends string,T,U", "T", "U"),
+            ("bound", "K extends string,T,U extends T", "T", "U"),
+            ("shared", "K extends string,T extends string,U extends string", "T", "U"),
+            ("primitive", "K extends string,T", "T", "number"),
+            ("different", "K extends string", "string", "number"),
+            ("numeric", "K extends number,T", "T", "T"),
+            ("any", "K extends string,T", "T", "any"),
+        ]
+    },
+    **{
         f"partial_rest_callback_{shape}_{case}_{strict}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strictFunctionTypes": strict}, "files": ["main.ts"]}),
