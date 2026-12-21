@@ -998,6 +998,9 @@ struct ArrayCallbackContext {
     abstract_constructor_map: bool = false,
     nested_literal_rows: bool = false,
     declared_element: i32 = -1,
+    promise_array: i32 = -1,
+    promise_tuple: bool = false,
+    promise_frozen: bool = false,
 }
 
 let EMPTY_ARRAY_CALLBACK_CONTEXT = ArrayCallbackContext {};
@@ -28629,6 +28632,20 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     if then && index == 0 {
                         array_context.element = value;
                         array_context.nested_element = array;
+                        if known && receiver.kind == ExpressionKind.Call && !receiver.construct && !receiver.optional &&
+                           receiver.alternate == 1 && !receiver.spread_arguments && receiver.type_arguments == 0 {
+                            let method .= expressions[ungroup(expressions, receiver.left)];
+                            if method.kind == ExpressionKind.Property && !method.optional && spells(source, method.token, "all") &&
+                               standard_static_receiver(checker, source, declarations, expressions, owner, method.left, "Promise") {
+                                let input, named, frozen = const_literal_source(checker, source, expressions, owner,
+                                                                              expressions[receiver.right].left);
+                                if expressions[input].kind == ExpressionKind.Array {
+                                    array_context.promise_array = input as i32;
+                                    array_context.promise_tuple = frozen || !named;
+                                    array_context.promise_frozen = frozen;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -42419,6 +42436,13 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                             let position = tuple_index_position(source, index.token);
                             if enumeration.kind == IterationElementKind.Entries && position < 2 {
                                 return if position == 0 { enumeration.key } else { enumeration.types };
+                            }
+                            for &scope in checker.arrow_scopes {
+                                if scope.first_parameter == parameter && scope.array_context.promise_array >= 0 {
+                                    let item = promise_result_index(checker, source, path, scope.owner, scope.array_context,
+                                                                    index.token, position, report);
+                                    if item != TYPE_UNKNOWN { return item; }
+                                }
                             }
                         }
                     }

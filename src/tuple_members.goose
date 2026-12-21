@@ -182,6 +182,57 @@ recursive fn binding_tuple_literal(checker: Checker&, source: const u8[:], owner
     return length;
 }
 
+// Promise.all infers a mutable tuple for an inline array or a const
+// assertion. A previously widened array instead has a union element type.
+fn promise_result_index(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                        context: const ArrayCallbackContext&, token: Token, position: i64, report: bool) -> u8 {
+    let expressions = checker.expressions;
+    var next = expressions[context.promise_array].left;
+    var length = 0;
+    var selected = TYPE_UNDEFINED;
+    var types = TYPE_NEVER;
+    var display = Diagnostics {};
+    display.text.push('[');
+    while next >= 0 {
+        let part .= expressions[next];
+        if part.left < 0 || spells(source, part.token, "...") { return TYPE_UNKNOWN; }
+        let item .= expressions[ungroup(expressions, part.left)];
+        var value = item.token;
+        if item.kind == ExpressionKind.Call && !item.construct && !item.optional && item.alternate == 1 &&
+           item.type_arguments == 0 && !item.spread_arguments {
+            let method .= expressions[ungroup(expressions, item.left)];
+            if method.kind != ExpressionKind.Property || method.optional || !spells(source, method.token, "resolve") ||
+               !standard_static_receiver(checker, source, checker.declarations, expressions, owner, method.left, "Promise") {
+                return TYPE_UNKNOWN;
+            }
+            let operand .= expressions[ungroup(expressions, expressions[item.right].left)];
+            if operand.kind != ExpressionKind.Leaf { return TYPE_UNKNOWN; }
+            value = operand.token;
+        } else if item.kind != ExpressionKind.Leaf { return TYPE_UNKNOWN; }
+        let actual = literal_type(source, value);
+        if actual == TYPE_UNKNOWN || (actual == TYPE_NULL && !checker.strict_null_checks) { return TYPE_UNKNOWN; }
+        if length == position { selected = actual; }
+        types = union_types(types, actual);
+        if length > 0 { display.text.append(", "); }
+        if context.promise_frozen && item.kind == ExpressionKind.Leaf {
+            if !assignment_literal_text(source, value, display) { return TYPE_UNKNOWN; }
+        } else { append_type(display, actual); }
+        length += 1;
+        next = part.right;
+    }
+    if !context.promise_tuple {
+        if length == 0 { return TYPE_UNKNOWN; }
+        return if checker.no_unchecked_indexed_access { types | TYPE_UNDEFINED } else { types };
+    }
+    if report && position >= length {
+        display.text.push(']');
+        seek_diagnostic(checker, source, token.start);
+        report_tuple_index_out_of_bounds(checker.diagnostics, path, checker.position, display.text, length, position);
+        checker.failed = true;
+    }
+    return selected;
+}
+
 fn check_frozen_tuple_index(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                            array: i64, key: i64) {
     let expressions = checker.expressions;

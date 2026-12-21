@@ -10658,6 +10658,22 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"promise_all_callback_index_{case}_{kind}_{strict}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "esnext", "strictNullChecks": strict},
+                                              "files": ["main.ts"]}),
+                "main.ts": expr.replace("@", "Promise.resolve(1), 'two'") + ".then(" + callback + ");",
+            },
+        )
+        for strict in [False, True]
+        for kind, expr in [("inline", "Promise.all([@])"), ("const", "const a=[@] as const;Promise.all(a)"),
+                           ("widened", "const a=[@];Promise.all(a)")]
+        for case, callback in [("bounds", "values=>values[2]"), ("string_key", "v=>v['2']"),
+                               ("first", "v=>{const x:string=v[0];}"), ("second", "v=>{const x:number=v[1];}"),
+                               ("both", "v=>{const x:number=v[2];}"), ("annotated", "(v:any)=>v[2]"),
+                               ("reject", "()=>{},err=>err[2]")]
+    },
+    **{
         f"awaited_fulfillment_cycle_{case}_{kind}_{strict}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "esnext", "strictNullChecks": strict},
