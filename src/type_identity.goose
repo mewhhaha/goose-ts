@@ -1169,12 +1169,83 @@ fn signature_union_identity(checker: Checker&, source: const u8[:], syntax: Span
     return true;
 }
 
+// A homomorphic map retains its source parameter even if its value type
+// doesn't mention the parameter. Primitive arguments can reduce the map.
+fn mapped_variable_label(checker: Checker&, source: const u8[:], view: TypeView, display: Diagnostics&) -> i64 {
+    let nodes = checker.type_members;
+    let span = view.syntax;
+    if span.end != span.start + 2 { return -1; }
+    let head .= nodes[span.start];
+    let arg .= nodes[span.start + 1];
+    if head.kind != TypeSyntaxKind.Generic || head.arguments != 1 || head.keyof ||
+       head.end != span.end || head.base_end != span.end || arg.kind != TypeSyntaxKind.Name ||
+       arg.keyof || arg.end != span.end || arg.base_end != span.end { return -1; }
+    let target = type_view_declaration(checker, source, view);
+    if target < 0 { return -1; }
+    if !checker.declarations[target].alias { return -1; }
+    if spells(source, arg.token, "number") || spells(source, arg.token, "string") || spells(source, arg.token, "never") {
+        append_token(source, arg.token, display.text);
+    } else {
+        if !spells(source, arg.token, "any") && !spells(source, arg.token, "unknown") &&
+           !spells(source, arg.token, "boolean") && assignment_type_parameter(checker, source, span.start + 1, span.end) < 0 {
+            return -1;
+        }
+        append_token(source, head.token, display.text);
+        display.text.push('<');
+        append_token(source, arg.token, display.text);
+        display.text.push('>');
+    }
+    return target;
+}
+
+fn homomorphic_key_end(checker: Checker&, source: const u8[:], target: i64) -> i64 {
+    let nodes = checker.type_members;
+    let alias .= checker.declarations[target];
+    let first = alias.type_start;
+    if alias.generic_count != 1 || first + 3 >= alias.type_end { return -1; }
+    let map .= nodes[first];
+    let key .= nodes[first + 1];
+    let keys .= nodes[first + 2];
+    let param = nodes[alias.generic_start].token;
+    if map.kind != TypeSyntaxKind.Mapped || map.keyof || map.end != alias.type_end || map.base_end != map.end ||
+       key.kind != TypeSyntaxKind.MappedKey || keys.kind != TypeSyntaxKind.Name || !keys.keyof ||
+       keys.end != first + 3 || !spells(source, keys.token, source[param.start..param.end]) { return -1; }
+    var close = scan(source, keys.token.end);
+    if spells(source, close, "as") {
+        let rename = scan(source, close.end);
+        if !spells(source, rename, source[key.token.start..key.token.end]) { return -1; }
+        close = scan(source, rename.end);
+    }
+    if !spells(source, close, "]") { return -1; }
+    return close.end;
+}
+
 fn check_redeclared_structure(checker: Checker&, source: const u8[:], path: const u8[:],
                              a: TypeView, b: TypeView, token: Token, name: const u8[:]) {
     if a.syntax.start >= a.syntax.end || b.syntax.start >= b.syntax.end { return; }
     var comparison = IdentityComparison {};
     var before = Diagnostics {};
     var after = Diagnostics {};
+    let mapped = mapped_variable_label(checker, source, a, before);
+    if mapped >= 0 {
+        let end = homomorphic_key_end(checker, source, mapped);
+        if end >= 0 && mapped_variable_label(checker, source, b, after) == mapped {
+            let modifier = scan(source, end);
+            // An optional map of unknown has no required keys. A later
+            // open map can satisfy that declaration. The syntax node
+            // records the question mark even when '-?' removes optionality.
+            if (spells(source, modifier, "?") || spells(source, modifier, "+")) &&
+               spells(source, checker.type_members[a.syntax.start + 1].token, "unknown") &&
+               (spells(source, checker.type_members[b.syntax.start + 1].token, "any") ||
+                assignment_type_parameter(checker, source, b.syntax.start + 1, b.syntax.end) >= 0) { return; }
+            if before.text[..] != after.text[..] {
+                report_redeclared_variable_type(checker, source, path, token, name, TYPE_UNKNOWN, TYPE_UNKNOWN, before.text, after.text);
+            }
+            return;
+        }
+        before.text.clear();
+        after.text.clear();
+    }
     if checker.type_members[a.syntax.start].end < a.syntax.end || checker.type_members[b.syntax.start].end < b.syntax.end {
         let x = named_union_identity(checker, source, a, before);
         let y = named_union_identity(checker, source, b, after);

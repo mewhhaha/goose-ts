@@ -10658,6 +10658,24 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"redeclared_map_{case}_{modifier}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True,
+                                                                "declaration": True}, "files": ["main.ts"]}),
+                "main.ts": "type M<X>={[P in keyof X]" + flag + ":" + value + "};"
+                           "function f<T,U>(){var x:M<" + first + ">;var x:M<" + second + ">;}",
+            },
+        )
+        for modifier, flag in [("plain", ""), ("optional", "?"), ("required", "-?")]
+        for case, first, second, value in [
+            ("forward", "any", "T", "X[P]"), ("reverse", "T", "any", "X[P]"),
+            ("constant", "T", "U", "number"), ("same", "T", "T", "X[P]"),
+            ("empty", "unknown", "T", "X[P]"), ("later_empty", "T", "unknown", "X[P]"),
+            ("primitive", "T", "string", "X[P]"), ("never", "never", "T", "X[P]"),
+            ("boolean", "T", "boolean", "X[P]"), ("same_any", "any", "any", "number"),
+        ]
+    },
+    **{
         f"initializer_return_{case}_{wrapper}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),
