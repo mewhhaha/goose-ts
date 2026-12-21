@@ -1541,8 +1541,14 @@ fn report_untyped_type_arguments(message: Diagnostics&, path: const u8[:], posit
 }
 
 fn report_iterator_method(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                          name: const u8[:], non_callable: bool) {
+                          name: const u8[:], non_callable: bool, asynchronous: bool = false) {
     append_diagnostic_position(message, path, position);
+    if asynchronous {
+        message.text.append("TS2547: The type returned by the '");
+        message.text.append(name);
+        message.text.append("()' method of an async iterator must be a promise for a type with a 'value' property.\n");
+        return;
+    }
     message.text.append(if non_callable { "TS2767: The '" } else { "TS2490: The type returned by the '" });
     message.text.append(name);
     message.text.append(if non_callable { "' property of an iterator must be a method.\n" }

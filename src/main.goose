@@ -33154,7 +33154,10 @@ fn invalid_then_method(checker: Checker&, source: const u8[:], origin: i64) -> b
         then = index;
     }
     if then < 0 { return false; }
-    let method .= checker.all_declarations[then];
+    return invalid_then_signature(checker, source, checker.all_declarations[then]);
+}
+
+fn invalid_then_signature(checker: Checker&, source: const u8[:], method: const Declaration&) -> bool {
     let first = runtime_parameters(source, checker.parameters, method);
     if first == method.parameter_end { return true; }
     let callback .= checker.parameters[first];
@@ -33563,7 +33566,7 @@ fn append_local_function_signature(checker: Checker&, source: const u8[:], decla
     return true;
 }
 
-fn required_iterator_method(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> i64 {
+fn literal_iterator_method(checker: Checker&, source: const u8[:], owner: i64, input: i64, asynchronous: bool) -> i64 {
     if input < 0 { return -1; }
     let expressions = checker.expressions;
     let object .= expressions[ungroup(expressions, input)];
@@ -33571,11 +33574,64 @@ fn required_iterator_method(checker: Checker&, source: const u8[:], owner: i64, 
     let field .= expressions[object.left];
     if field.right >= 0 || field.alternate < 0 || field.left < 0 { return -1; }
     let value .= expressions[field.left];
-    if value.kind != ExpressionKind.ObjectMethod || checker.local_classes[value.alternate].minimum_arguments == 0 { return -1; }
+    if value.kind != ExpressionKind.ObjectMethod { return -1; }
     let key .= expressions[ungroup(expressions, field.alternate)];
-    if key.kind != ExpressionKind.Property || key.optional || !spells(source, key.token, "iterator") ||
+    if key.kind != ExpressionKind.Property || key.optional ||
+       !spells(source, key.token, if asynchronous { "asyncIterator" } else { "iterator" }) ||
        !standard_static_receiver(checker, source, checker.declarations, expressions, owner, key.left, "Symbol") { return -1; }
     return value.alternate;
+}
+
+fn literal_method_object(checker: Checker&, index: i64) -> i64 {
+    let method .= checker.local_classes[index];
+    if method.method_body < 0 || method.async_function || method.generator || method.accessor != 0 ||
+       method.minimum_arguments != 0 || method.type_start != method.type_end { return -1; }
+    let result = sole_return_expression(checker, checker.expressions[method.method_body]);
+    if result < 0 { return -1; }
+    let object = ungroup(checker.expressions, result);
+    return if checker.expressions[object].kind == ExpressionKind.Object { object } else { -1 };
+}
+
+// An async iterator awaits next() before reading value. A synchronous
+// iterator delegated by an async generator still returns its result directly.
+fn check_delegated_object(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                          operand: i64, input: i64, method: i64, asynchronous: bool) {
+    let async_method = if asynchronous { literal_iterator_method(checker, source, owner, input, true) } else { -1 };
+    let factory = if async_method >= 0 { async_method } else { method };
+    if factory < 0 { return; }
+    let expressions = checker.expressions;
+    let iterator = literal_method_object(checker, factory);
+    if iterator < 0 { return; }
+    let next = object_literal_property(source, expressions, expressions[iterator].left, "next");
+    if next < 0 || expressions[next].kind != ExpressionKind.ObjectMethod { return; }
+    let result = literal_method_object(checker, expressions[next].alternate);
+    if result < 0 { return; }
+    let fields = expressions[result].left;
+    var field = fields;
+    while field >= 0 {
+        let item .= expressions[field];
+        if item.alternate >= 0 || spells(source, item.token, "...") { return; }
+        field = item.right;
+    }
+    var invalid = false;
+    if async_method >= 0 {
+        let then = object_literal_property(source, expressions, fields, "then");
+        if then >= 0 {
+            let value .= expressions[ungroup(expressions, then)];
+            if value.kind == ExpressionKind.ObjectMethod {
+                let signature .= checker.local_classes[value.alternate];
+                if signature.accessor != 0 || signature.rest_parameter || signature.generic_count > 0 ||
+                   !invalid_then_signature(checker, source, signature) { return; }
+                invalid = true;
+            } else if value.kind == ExpressionKind.Arrow && value.right < 0 { invalid = true; }
+            else if value.kind != ExpressionKind.Leaf || literal_type(source, value.token) == TYPE_UNKNOWN { return; }
+        }
+    }
+    if !invalid && object_literal_property(source, expressions, fields, "value") >= 0 { return; }
+    seek_diagnostic(checker, source, expression_start(expressions, operand));
+    if invalid { report_invalid_then(checker.diagnostics, path, checker.position, true); }
+    else { report_iterator_method(checker.diagnostics, path, checker.position, "next", false, async_method >= 0); }
+    checker.failed = true;
 }
 
 // Incompatible literal tags reduce an intersection to never. Only carry
@@ -33690,6 +33746,7 @@ fn check_iterator_operand(checker: Checker&, source: const u8[:], path: const u8
     var annotation = Span { start: 0, end: 0 };
     var function = -1;
     var method = -1;
+    var literal = if target.kind == ExpressionKind.Object { index } else { -1 };
     let asynchronous = kind == IterationKind.AsyncYield || kind == IterationKind.ForAwait;
     if types == TYPE_UNKNOWN && class.origin < 0 && label.len == 0 && target.kind == ExpressionKind.Leaf {
         let leaf = ungroup(expressions, index);
@@ -33715,7 +33772,10 @@ fn check_iterator_operand(checker: Checker&, source: const u8[:], path: const u8
             let symbol = module_value_reference(checker, source, expressions, owner, leaf);
             if symbol >= 0 && checker.declarations[symbol].function_declaration &&
                !checker.declarations[symbol].overload_signature { function = symbol; }
-            else { method = required_iterator_method(checker, source, owner, initializer); }
+            else if initializer < 0 && (kind == IterationKind.Yield || kind == IterationKind.AsyncYield) {
+                literal = prior_variable_initializer(checker, source, expressions, owner, leaf,
+                                                     target.token.start, true, false, false, true);
+            } else { literal = initializer; }
         }
         union = iterator_union(checker, source, owner, leaf, first, last);
         if first < last && checker.type_members[first].end == last {
@@ -33728,7 +33788,13 @@ fn check_iterator_operand(checker: Checker&, source: const u8[:], path: const u8
             return;
         }
     }
-    if target.kind == ExpressionKind.Object { method = required_iterator_method(checker, source, owner, index); }
+    if literal >= 0 {
+        method = literal_iterator_method(checker, source, owner, literal, false);
+        if kind == IterationKind.Yield || kind == IterationKind.AsyncYield {
+            check_delegated_object(checker, source, path, owner, index, literal, method, asynchronous);
+        }
+        if method >= 0 && checker.local_classes[method].minimum_arguments == 0 { method = -1; }
+    }
     var inferred = Diagnostics {};
     if class.origin < 0 && label.len == 0 {
         if function >= 0 {

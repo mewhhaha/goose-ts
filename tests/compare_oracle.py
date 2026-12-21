@@ -10658,6 +10658,32 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"delegated_next_literal_binding_{kind}_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "esnext"}, "files": ["main.ts"]}),
+                "main.ts": binding + "={[Symbol.asyncIterator](){return {next(){return {" + fields +
+                           "};}};}};async function* g(){yield* obj;}",
+            },
+        )
+        for kind, binding in [("var", "var obj"), ("let", "let obj"), ("annotated", "var obj:any")]
+        for case, fields in [("method", "then(){}"), ("noncallable", "then:1"), ("result", "value:1")]
+    },
+    **{
+        f"delegated_next_literal_{case}_{kind}_{layout}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "esnext"}, "files": ["main.ts"]}),
+                "main.ts": "const obj={[Symbol." + method + "](){return {next(){return {" + fields +
+                           "};}};}};async function* g(){" + use + "}",
+            },
+        )
+        for kind, method in [("async", "asyncIterator"), ("sync", "iterator")]
+        for layout, use in [("direct", "yield* obj;"), ("group", "yield* (obj);"), ("ordinary", "yield obj;")]
+        for case, fields in [
+            ("method", "then(){}"), ("arrow", "then:()=>{}"), ("primitive", "then(x:string){}"),
+            ("valid", "then(x:(v:any)=>any){}"), ("noncallable", "then:1"), ("result", "done:true,value:1"),
+        ]
+    },
+    **{
         f"inherited_utility_cycle_{case}_{kind}_{layout}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015"}, "files": ["main.ts"]}),
