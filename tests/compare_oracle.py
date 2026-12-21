@@ -10658,6 +10658,21 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"template_signature_constraint_{kind}_{count}_{write}_{strict}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "esnext", "strict": True,
+                                              "strictFunctionTypes": strict}, "files": ["main.ts"]}),
+                "main.ts": "interface Items{" + ";".join(k + ":number" for k in keys) + "}"
+                           "declare const f:<T extends " + "|".join(keys[:2]) + ">(x:`${T}`)=>Items[T];"
+                           "type Fn=<U extends " + "|".join(keys[:count]) + ">(y:`${U}`)=>Items[U];" + body,
+            },
+        )
+        for kind, keys in [("numeric", ["10", "2", "3", "12"]), ("text", ['"dog"', '"cat"', '"fish"', '"bird"'])]
+        for count in [1, 2, 3, 4]
+        for write, body in [("initialize", "const r:Fn=f;"), ("assign", "let r:Fn;r=f;")]
+        for strict in [False, True]
+    },
+    **{
         f"promise_all_callback_index_{case}_{kind}_{strict}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "esnext", "strictNullChecks": strict},
