@@ -10658,6 +10658,22 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"constructor_property_arity_{kind}_{mode}_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),
+                "main.ts": "declare function f<T,U>(a:{factory" + optional + ":" + prefix + "(p:T)=>U}):U;" +
+                           "declare var arg:{factory:" + prefix + signature + "};var result=f(arg);",
+            },
+        )
+        for kind, prefix in [("new", "new "), ("call", "")]
+        for mode, strict, optional in [("strict", True, ""), ("loose", False, ""), ("optional", True, "?")]
+        for case, signature in [
+            ("generic", "<V>(x:V,y:V)=>V"), ("bounded", "<X extends string>(x:X,y:X)=>number"),
+            ("concrete", "(x:string,y:number)=>boolean"), ("three", "(x:number,y:number,z:string)=>void"),
+            ("optional", "(x:boolean,y?:string)=>number"), ("one", "<V>(x:V)=>string"), ("none", "()=>string"),
+        ]
+    },
+    **{
         f"noinfer_union_record_{form}_{case}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": True}, "files": ["main.ts"]}),

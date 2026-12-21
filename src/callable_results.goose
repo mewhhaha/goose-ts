@@ -2502,6 +2502,86 @@ fn check_mapped_selector(checker: Checker&, source: const u8[:], path: const u8[
     return true;
 }
 
+// Type variables owned by the supplied signature are instantiated at their
+// bounds for inference, but remain generic in the source of the diagnostic.
+fn append_inferred_signature_atom(checker: Checker&, source: const u8[:], generic: Span, atom: Span,
+                                  display: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    if !signature_atom(checker, atom) { return false; }
+    let variable = find_type_parameter(nodes, source, object_member_name(source, nodes[atom.start].token),
+                                       generic.start, generic.end);
+    if variable < 0 { return append_signature_atom(checker, source, atom, display); }
+    if nodes[variable].base_end == variable + 1 {
+        display.text.append("unknown");
+        return true;
+    }
+    let bound = Span { start: variable + 1, end: nodes[variable].base_end };
+    if type_parameter_index(source, nodes, generic, bound) >= 0 { return false; }
+    return append_signature_atom(checker, source, bound, display);
+}
+
+fn append_callback_record(source: const u8[:], field: const TypeSyntax&, signature: const u8[:],
+                          undefined: bool, display: Diagnostics&) {
+    display.text.append(if field.readonly_property { "{ readonly " } else { "{ " });
+    append_token(source, field.token, display.text);
+    if field.optional { display.text.push('?'); }
+    display.text.append(if undefined { ": (" } else { ": " });
+    display.text.append(signature);
+    if undefined { display.text.append(") | undefined"); }
+    display.text.append("; }");
+}
+
+fn check_declared_callback_arity(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                generic: Span, context: Span, value: i64) -> bool {
+    let nodes = checker.type_members;
+    let annotation = literal_reference_annotation(checker, source, owner, value);
+    if annotation.start + 2 >= annotation.end || nodes[annotation.start].kind != TypeSyntaxKind.Object ||
+       nodes[annotation.start].base_end != annotation.end || nodes[annotation.start].keyof { return false; }
+    let field .= nodes[annotation.start + 1];
+    let formal .= nodes[context.start + 1];
+    if field.kind != TypeSyntaxKind.ObjectProperty || field.end != annotation.end || field.optional ||
+       formal.kind != TypeSyntaxKind.ObjectProperty || formal.token.kind != TokenKind.Identifier ||
+       field.token.kind != TokenKind.Identifier || !spells(source, field.token, object_member_name(source, formal.token)) ||
+       nodes[context.start + 2].kind != TypeSyntaxKind.Function { return false; }
+    let actual, construct, abstract = assignment_signature(checker, source,
+        Span { start: annotation.start + 2, end: field.end });
+    let target, wanted_constructor, wanted_abstract = assignment_signature(checker, source,
+        Span { start: context.start + 2, end: formal.end });
+    let first = actual.parameters.start;
+    let param = target.parameters.start;
+    if construct != wanted_constructor || abstract || wanted_abstract || first >= actual.parameters.end ||
+       param >= target.parameters.end || nodes[param].end != target.parameters.end || nodes[param].optional ||
+       nodes[param].rest || spells(source, nodes[param].token, "this") { return false; }
+    let input = type_parameter_index(source, nodes, generic, Span { start: param + 1, end: nodes[param].end });
+    let output = type_parameter_index(source, nodes, generic, target.returns);
+    if input < 0 || output < 0 || input == output { return false; }
+    var supplied = Diagnostics {};
+    var wanted = Diagnostics {};
+    if construct {
+        supplied.text.append("new ");
+        wanted.text.append("new ");
+    }
+    let minimum, _ = append_simple_signature(checker, source, actual, supplied, false, true);
+    if minimum <= 1 { return false; }
+    wanted.text.push('(');
+    append_token(source, nodes[param].token, wanted.text);
+    wanted.text.append(": ");
+    if !append_inferred_signature_atom(checker, source, actual.generics,
+        Span { start: first + 1, end: nodes[first].end }, wanted) { return false; }
+    wanted.text.append(") => ");
+    if !append_inferred_signature_atom(checker, source, actual.generics, actual.returns, wanted) { return false; }
+    var record = Diagnostics {};
+    var expected = Diagnostics {};
+    append_callback_record(source, field, supplied.text, false, record);
+    append_callback_record(source, formal, wanted.text,
+        formal.optional && checker.strict_null_checks && !checker.exact_optional_property_types, expected);
+    report_assignment_difference(checker, source, path, checker.expressions[value].token.start, record.text, expected.text, true);
+    append_assignment_property_detail(checker, object_member_name(source, field.token), supplied.text, wanted.text);
+    checker.diagnostics.text.append("    ");
+    append_callback_count_difference(checker, minimum, 1);
+    return true;
+}
+
 // Infer the input and result independently for a single callback property.
 // A generic arrow's own type parameters cannot escape into the target.
 fn check_inferred_callback_arity(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -2509,11 +2589,15 @@ fn check_inferred_callback_arity(checker: Checker&, source: const u8[:], path: c
     let nodes = checker.type_members;
     let expressions = checker.expressions;
     let object .= expressions[ungroup(expressions, value)];
-    if object.kind != ExpressionKind.Object || object.left < 0 || object.object_spread ||
-       generic.start + 2 != generic.end || nodes[generic.start].end != generic.start + 1 ||
+    if generic.start + 2 != generic.end || nodes[generic.start].end != generic.start + 1 ||
        context.start + 2 >= context.end || (nodes[context.start].kind != TypeSyntaxKind.Object &&
        nodes[context.start].kind != TypeSyntaxKind.Mapped) ||
        nodes[context.start].base_end != context.end || nodes[context.start + 1].end != context.end { return false; }
+    if object.kind == ExpressionKind.Leaf && object.token.kind == TokenKind.Identifier &&
+       nodes[context.start].kind == TypeSyntaxKind.Object && !nodes[context.start].keyof {
+        return check_declared_callback_arity(checker, source, path, owner, generic, context, ungroup(expressions, value));
+    }
+    if object.kind != ExpressionKind.Object || object.left < 0 || object.object_spread { return false; }
     let field .= expressions[object.left];
     if field.right >= 0 || field.left < 0 || field.alternate >= 0 || field.token.kind != TokenKind.Identifier { return false; }
     let index = ungroup(expressions, field.left);
