@@ -10658,6 +10658,37 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"recursive_return_inference_{kind}_{int(implicit)}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "noImplicitAny": implicit},
+                                             "files": ["main.ts"]}),
+                "main.ts": body,
+            },
+        )
+        for implicit in [False, True]
+        for kind, body in [
+            ("function", "var f=function(){return f();};"),
+            ("arrow", "var f=()=>f();"),
+            ("block", "let f=()=>{return f();};"),
+            ("named", "var f=function inner(){return f();};"),
+            ("constant", "const f=()=>{return f();};"),
+            ("expression", "const f=()=>f();"),
+            ("annotated", "const f:()=>number=()=>f();"),
+            ("shadow", "var f=(f:()=>number)=>f();"),
+            ("value", "var f=()=>f;"),
+            ("bare", "function f(){return f();}"),
+            ("fallback", "const f=function(){return f()||1;};"),
+            ("nested", "function h(){return f();function f(){return h()||1;}}function f(){return 1;}"),
+            ("mutual", "function h(){function f(){return h();}return f();}"),
+            ("explicit", "function h(){return f();function f():number{return h();}}"),
+            ("getter", "class C{get x(){return this.x;}}"),
+            ("element", 'class C{get x(){return this["x"];}}'),
+            ("static", "class C{static get x(){return this.x;}}"),
+            ("setter", "class C{get x(){return this.x;}set x(v:number){}}"),
+            ("typed", "class C{get x():number{return this.x;}}"),
+        ]
+    },
+    **{
         f"asserted_signature_{kind}_{operation}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),

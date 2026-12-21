@@ -52335,6 +52335,88 @@ fn mark_inference_cycle(checker: Checker&, start: i64) {
     }
 }
 
+// The left operand contributes to the result of these operators, so a call
+// there can depend on the very return type being inferred.
+fn return_dependency_operand(source: const u8[:], expressions: const Expression[:], result: i64) -> i64 {
+    let index = ungroup(expressions, result);
+    let node .= expressions[index];
+    if node.kind == ExpressionKind.Binary && (spells(source, node.token, "+") ||
+       spells(source, node.token, "||") || spells(source, node.token, "&&")) {
+        return ungroup(expressions, node.left);
+    }
+    return index;
+}
+
+fn report_return_dependency(checker: Checker&, source: const u8[:], path: const u8[:], name: Token) {
+    seek_diagnostic(checker, source, name.start);
+    report_circular_value(checker.diagnostics, path, checker.position, object_member_name(source, name), true);
+    checker.failed = true;
+}
+
+fn check_recursive_result(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, parent: i64) {
+    let fn_decl .= checker.declarations[owner];
+    if fn_decl.type_start != fn_decl.type_end || fn_decl.binding_leaf || fn_decl.ambient { return; }
+    let expressions = checker.expressions;
+    if fn_decl.class_member {
+        if fn_decl.accessor != 'g' || fn_decl.body < 0 || paired_accessor(checker, source, parent, fn_decl) >= 0 { return; }
+        let result = sole_block_return(checker, fn_decl.body);
+        if result < 0 { return; }
+        var index = return_dependency_operand(source, expressions, result);
+        if expressions[index].kind == ExpressionKind.Call { index = ungroup(expressions, expressions[index].left); }
+        let key = member_key(expressions, index);
+        if key.start == key.end || object_member_name(source, key) != accessor_name(checker, source, fn_decl) { return; }
+        let receiver .= expressions[ungroup(expressions, expressions[index].left)];
+        if receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "this") {
+            report_return_dependency(checker, source, path, fn_decl.name);
+        }
+        return;
+    }
+    if fn_decl.initializer < 0 || !module_variable_declaration(source, fn_decl) { return; }
+    let arrow .= expressions[ungroup(expressions, fn_decl.initializer)];
+    let result = inferred_arrow_return(checker, arrow);
+    if result < 0 || arrow.right >= 0 { return; }
+    let index = return_dependency_operand(source, expressions, result);
+    let call .= expressions[index];
+    if call.kind != ExpressionKind.Call || call.construct || call.optional { return; }
+    let name = if arrow.alternate >= 0 { expressions[arrow.alternate].token } else { fn_decl.name };
+    let callee .= expressions[ungroup(expressions, call.left)];
+    let named_call = arrow.alternate >= 0 && callee.kind == ExpressionKind.Leaf &&
+                     spells(source, callee.token, source[name.start..name.end]);
+    if !named_call && module_value_reference(checker, source, expressions, owner, call.left) != owner { return; }
+    // Bare calls through a constant self-reference are discarded when
+    // aggregating return statements. Expression bodies have no such step.
+    if arrow.body >= 0 && index == ungroup(expressions, result) && expressions[call.left].kind == ExpressionKind.Leaf &&
+       (named_call || spells(source, fn_decl.keyword, "const")) { return; }
+    report_return_dependency(checker, source, path, name);
+}
+
+// A block function has a local symbol. Include its name in an established
+// cycle when the outer return calls it and its own return calls the outer.
+fn check_nested_return_dependency(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64) {
+    let outer .= checker.declarations[owner];
+    if outer.body < 0 || outer.class_member || !checker.values[owner].circular { return; }
+    let expressions = checker.expressions;
+    var at = checker.statements[outer.body].child;
+    while at >= 0 {
+        let statement .= checker.statements[at];
+        at = statement.next;
+        if statement.kind != StatementKind.Return || statement.expression < 0 { continue; }
+        let call .= expressions[ungroup(expressions, statement.expression)];
+        if call.kind != ExpressionKind.Call || call.construct { return; }
+        let local = local_reference(checker, ungroup(expressions, call.left));
+        if local < 0 || !checker.locals[local].function_binding || checker.locals[local].initializer < 0 { return; }
+        let fn_expr .= expressions[checker.locals[local].initializer];
+        let result = inferred_arrow_return(checker, fn_expr);
+        if result < 0 || fn_expr.binding >= 0 || fn_expr.right >= 0 { return; }
+        let inner .= expressions[return_dependency_operand(source, expressions, result)];
+        if inner.kind == ExpressionKind.Call && !inner.construct &&
+           module_value_reference(checker, source, expressions, owner, inner.left) == owner {
+            report_return_dependency(checker, source, path, checker.locals[local].name);
+        }
+        return;
+    }
+}
+
 // A generic call can need its callback's return type even if the outer
 // signature has a fixed result. A contextual any or void discards that edge.
 fn circular_callback(checker: Checker&, source: const u8[:], owner: i64, initializer: i64, local: i64 = -1) -> i64 {
@@ -79920,8 +80002,12 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                   source[name.start..name.end], declaration.function_declaration);
             if !declaration.function_declaration && !declaration.binding_leaf {
                 report_callback_cycle(checker, source, input_path, index, declaration.initializer);
+            } else if declaration.function_declaration {
+                check_nested_return_dependency(checker, source, input_path, index);
             }
             checker.failed = true;
+        } else if checker.no_implicit_any {
+            check_recursive_result(checker, source, input_path, index, current_class);
         }
         if declaration.alias || (!declaration.class_member && module_variable_declaration(source, declaration)) {
             check_object_annotation_cycles(checker, source, input_path, declaration);
