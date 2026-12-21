@@ -10658,6 +10658,28 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"callback_qualified_parameter_{case}_{body}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "module": "commonjs"}, "files": ["main.ts"]}),
+                "main.ts": prelude + "declare function visit(test:(stat:" + param
+                           + ",name:string)=>boolean):void;visit(" + callback + ");",
+            },
+        )
+        for case, prelude, param in [
+            ("import", 'import fs=require("fs");', "fs.Stats"),
+            ("nested", 'import io=require("node:fs");', "io.nested.Stat"),
+            ("interface", "namespace Files{export interface Info{name:string}}", "Files.Info"),
+            ("class", "namespace Files{export class Info{name=''}}", "Files.Info"),
+            ("record", "namespace Files{export type Info={v:boolean}}", "Files.Info"),
+            ("primitive", "namespace Files{export type Info=string}", "Files.Info"),
+            ("plain", "", "number"),
+        ]
+        for body, callback in [
+            ("empty", "()=>{}"), ("one", "(arg)=>{}"), ("both", "(arg,key)=>{}"),
+            ("async", "async()=>{}"), ("valid", "()=>true"), ("throw", "()=>{throw 0;}"),
+        ]
+    },
+    **{
         f"never_rest_assignment_{case}_{mode}_{strict}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": json.dumps({"compilerOptions": {"target": "es2015", "strict": strict}, "files": ["main.ts"]}),

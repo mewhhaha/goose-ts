@@ -1031,6 +1031,7 @@ struct ContextualTypeArguments {
     sibling_parameters: i64 = -1,
     constraint: Span = Span { start: 0, end: 0 },
     callback_argument: i64 = -1,
+    callback_offset: i64 = -1,
     callback_local: i64 = -1,
     object_function: i64 = -1,
     object_first_argument: i64 = -1,
@@ -28899,6 +28900,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             var input_types = contextual_types;
             if report && overload < 0 && !call.spread_arguments {
                 input_types.callback_argument = ungroup(expressions, argument.left);
+                input_types.callback_offset = argument.token.start;
                 if builtin_promise && call.alternate == 1 && expressions[input_types.callback_argument].kind == ExpressionKind.Arrow {
                     input_types.promise_value = executor_value_type(checker, source, call, expected_result);
                 }

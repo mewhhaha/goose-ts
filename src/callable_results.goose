@@ -40,6 +40,35 @@ struct SignatureScope {
     uninferred: Span = Span { start: 0, end: 0 },
     callback_generic: i64 = -1,
     callback_inference: i64 = -1,
+    callback_names: bool = false,
+}
+
+// A local namespace member prints its declaration name. An unresolved
+// reference still contributes the full path to the callback signature.
+fn append_callback_qualified_name(checker: Checker&, source: const u8[:], span: Span, display: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    if span.start + 1 >= span.end { return false; }
+    let root .= nodes[span.start];
+    if root.kind != TypeSyntaxKind.Qualified || root.keyof || root.base_end != span.end ||
+       root.end != span.end || root.arguments != 0 { return false; }
+    for i in span.start + 1..span.end {
+        if nodes[i].kind != TypeSyntaxKind.QueryProperty { return false; }
+    }
+    let local = local_qualified_member(checker, source, nodes, root.token, span.start + 1, span.end, true);
+    if local >= 0 {
+        let declaration .= checker.declarations[local];
+        if declaration.alias && !declaration.interface_type && declaration.type_start + 1 == declaration.type_end &&
+           signature_atom(checker, Span { start: declaration.type_start, end: declaration.type_end }) &&
+           primitive_type(source, nodes[declaration.type_start].token) != TYPE_UNKNOWN {
+            append_token(source, nodes[declaration.type_start].token, display.text);
+        } else { append_token(source, declaration.name, display.text); }
+    } else {
+        for i in span.start..span.end {
+            if i != span.start { display.text.push('.'); }
+            append_token(source, nodes[i].token, display.text);
+        }
+    }
+    return true;
 }
 
 // Signature parameters shadow interface parameters. Keep the declaration
@@ -126,6 +155,12 @@ recursive fn append_simple_signature(checker: Checker&, source: const u8[:], sig
         }
         let end = if param.rest { param.end - 1 } else { param.end };
         let atom = Span { start: index + 1, end: end };
+        if scope.callback_names && !param.rest && !param.optional &&
+           append_callback_qualified_name(checker, source, atom, display) {
+            count += 1;
+            index = param.end;
+            continue;
+        }
         if nested && !param.optional && !param.rest && atom.start < atom.end &&
            nodes[atom.start].kind == TypeSyntaxKind.Function {
             let callback = callable_annotation(checker, source, atom.start, atom.end);
@@ -2571,9 +2606,11 @@ fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8
         if !arity && at < expected.parameters.end {
             let formal .= nodes[at];
             if formal.rest || formal.optional { variable_parameters = true; }
+            let qualified = context.callback_argument == index && item.left == item.alternate &&
+                            !formal.optional && at + 1 < formal.end && nodes[at + 1].kind == TypeSyntaxKind.Qualified;
             if spells(source, formal.token, "this") || (if formal.rest {
                 formal.end != at + 3 || nodes[at + 2].kind != TypeSyntaxKind.ArraySuffix
-            } else { formal.end != at + 2 }) { return; }
+            } else { formal.end != at + 2 && !qualified }) { return; }
             if item.left < item.alternate {
                 if !item.rest && item.left + 1 != item.alternate { return; }
                 let supplied = annotation_member_type(source, nodes[item.left].token);
@@ -2607,6 +2644,8 @@ fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8
     if arrow.async_function { returned.text.push('>'); }
     let argument = context.callback_argument == index;
     var offset = expression_start(expressions, index);
+    // The arrow expression starts after the async modifier.
+    if argument && arrow.async_function && context.callback_offset >= 0 { offset = context.callback_offset; }
     var selected = -1;
     var logical = false;
     if !argument {
@@ -2663,7 +2702,7 @@ fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8
         generic, inferred = callback_arity_scope(checker, source, context.parameters, expected, arrow);
     }
     let _, maximum = append_simple_signature(checker, source, expected, wanted, false, true,
-        SignatureScope { callback_generic: generic, callback_inference: inferred });
+        SignatureScope { callback_generic: generic, callback_inference: inferred, callback_names: argument && !arity });
     if maximum < 0 { return; }
     if signature_atom(checker, target) {
         wanted.text.clear();
@@ -2687,6 +2726,10 @@ fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8
             } else if !append_signature_atom(checker, source, Span { start: item.left, end: end }, supplied) { return; }
             if item.rest { supplied.text.append("[]"); }
         } else if arity { supplied.text.append("any"); }
+        else if at < expected.parameters.end && nodes[at + 1].kind == TypeSyntaxKind.Qualified {
+            let span = Span { start: at + 1, end: nodes[at].end };
+            if !append_callback_qualified_name(checker, source, span, supplied) { return; }
+        }
         else if at < expected.parameters.end { append_token(source, nodes[at + 1].token, supplied.text); }
         else { return; }
         if !arity && at < expected.parameters.end && !nodes[at].rest { at = nodes[at].end; }
