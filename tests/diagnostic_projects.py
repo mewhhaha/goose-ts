@@ -11887,6 +11887,87 @@ declare function wrap<T>(items?: T[]): Box<T>;
 var box = wrap([{ n: 2 }, { n: 3, extra: "ok" }]);
 box.visit((x, y) => y.n.charAt(0));
 """),
+    "branch_choice_sibling": strict_project("""\
+class Base {}
+class A extends Base { count!: number; }
+class B extends Base { description!: string; }
+declare const a: A, b: B, p: boolean;
+const pick: A = p ? a : b;
+"""),
+    "branch_choice_reversed": strict_project("""\
+class Base {}
+class A extends Base { count!: number; }
+class B extends Base { description!: string; }
+declare const a: A, b: B, p: boolean;
+const pick: B = p ? b : a;
+"""),
+    "branch_choice_base": strict_project("""\
+class Base {}
+class A extends Base { count!: number; }
+class B extends Base { description!: string; }
+declare const a: A, b: B, p: boolean;
+const pick: Base = p ? b : a;
+"""),
+    "branch_choice_union": strict_project("""\
+class Base {}
+class A extends Base { count!: number; }
+class B extends Base { description!: string; }
+declare const a: A, b: B, p: boolean;
+const pick: A | B = p ? b : a;
+"""),
+    "branch_choice_same": strict_project("""\
+class Base {}
+class A extends Base { count!: number; }
+class B extends Base { description!: string; }
+declare const a: A, p: boolean;
+const pick: A = p ? a : a;
+"""),
+    "branch_choice_left": strict_project("""\
+class Model { id!: number; title!: string; }
+declare const flag: boolean;
+const read: (arg: Model) => string = flag ? m => m.id : item => item.title;
+"""),
+    "branch_choice_right": strict_project("""\
+class Model { id!: number; title!: string; }
+declare const flag: boolean;
+const read: (arg: Model) => number = flag ? m => m.id : item => item.title;
+"""),
+    "branch_choice_both": strict_project("""\
+class Model { id!: number; title!: string; }
+declare const flag: boolean;
+const read: (arg: Model) => boolean = flag ? m => m.id : item => item.title;
+"""),
+    "branch_choice_compatible": strict_project("""\
+class Model { id!: number; title!: string; }
+declare const flag: boolean;
+const read: (arg: Model) => string | number = flag ? m => m.id : item => item.title;
+"""),
+    "branch_choice_ignored": strict_project("""\
+class Model { id!: number; title!: string; }
+declare const flag: boolean;
+const read: (arg: Model) => void = flag ? m => m.id : item => item.title;
+"""),
+    "branch_choice_void_left": strict_project("""\
+declare const flag: boolean;
+const f: (arg: Object) => void = flag ? (n: number) => {} : (o: Object) => {};
+"""),
+    "branch_choice_void_right": strict_project("""\
+declare const flag: boolean;
+const f: (arg: Object) => void = flag ? (o: Object) => {} : (n: number) => {};
+"""),
+    "branch_choice_void_ok": strict_project("""\
+declare const flag: boolean;
+const f: (arg: number) => void = flag ? (n: number) => {} : (o: Object) => {};
+"""),
+    "branch_choice_returns": strict_project("""\
+function choose<T, U>(a: T, b: U, flag: boolean): Object { return flag ? a : b; }
+"""),
+    "branch_choice_constrained": strict_project("""\
+function choose<T extends object, U>(a: T, b: U, flag: boolean): Object { return flag ? a : b; }
+"""),
+    "branch_choice_nonnull": strict_project("""\
+function choose<T extends {}, U extends string>(a: T, b: U, flag: boolean): Object { return flag ? a : b; }
+"""),
     "heritage_tag_returned_member": override_project("""\
 class Base { read() {} }
 function make() { return class extends Base { read() {} }; }

@@ -7995,6 +7995,38 @@ fn check_specialized_base_field(checker: Checker&, source: const u8[:], path: co
     return false;
 }
 
+// The conditional keeps both unrelated instance types. Report the first
+// missing requirement against the union, even if the other arm fits.
+fn check_instance_choice(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                         target: i64, node: const Expression&, offset: i64) -> bool {
+    let expressions = checker.expressions;
+    let a = comparison_instance(checker, source, owner, ungroup(expressions, node.right));
+    let b = comparison_instance(checker, source, owner, ungroup(expressions, node.alternate));
+    if a < 0 || b < 0 { return false; }
+    if a == b { return check_instance_assignment(checker, source, path, a, target, offset, false); }
+    let left = get(checker.class_heritage, a);
+    let right = get(checker.class_heritage, b);
+    if left != null && left.base == b { return check_instance_assignment(checker, source, path, b, target, offset, false); }
+    if right != null && right.base == a { return check_instance_assignment(checker, source, path, a, target, offset, false); }
+    if !incompatible_instance(checker, source, a, b) || !incompatible_instance(checker, source, b, a) { return false; }
+    let first = if a < b { a } else { b };
+    let second = if a < b { b } else { a };
+    let failed = if first == target { second } else { first };
+    let fields = compare_class_fields(checker, source, failed, target);
+    if fields.count != 1 || fields.restriction.supplied >= 0 { return false; }
+    let classes = checker.all_declarations;
+    var supplied = Diagnostics {};
+    append_token(source, classes[first].name, supplied.text);
+    supplied.text.append(" | ");
+    append_token(source, classes[second].name, supplied.text);
+    let expected = object_member_name(source, classes[target].name);
+    report_assignment_difference(checker, source, path, offset, supplied.text, expected, false);
+    report_missing_required_properties(checker.diagnostics, path, checker.position,
+                                       object_member_name(source, classes[failed].name), expected,
+                                       source, fields.missing[..1], 0, true);
+    return true;
+}
+
 fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           context: Span, value: i64, offset: i64, argument: bool, inferred: i64 = -1) -> bool {
     if inferred < 0 && context.start >= 0 && context.start < context.end &&
@@ -8014,6 +8046,10 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
         index = ungroup(expressions, expressions[index].right);
     }
     let node .= expressions[index];
+    if node.kind == ExpressionKind.Conditional && !array && !argument && inferred < 0 && owner >= 0 &&
+       comparison_class(checker, source, declared, context) >= 0 {
+        return check_instance_choice(checker, source, path, owner, declared, node, offset);
+    }
     if (node.kind == ExpressionKind.TypeAssertion || context.start + 3 == context.end) &&
        check_instance_conversion(checker, source, path, owner, index, context, offset, argument, false) { return true; }
     if node.kind == ExpressionKind.Call && !node.construct && !argument && !array && declared >= 0 && inferred < 0 {

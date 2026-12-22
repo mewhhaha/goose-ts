@@ -3227,8 +3227,26 @@ fn check_returned_promise_properties(checker: Checker&, source: const u8[:], pat
 // branches against an explicit primitive return type in those cases too.
 fn check_return_branches(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                          input: i64, actual: u8, expected: u8, context: Span) -> bool {
-    if expected == TYPE_UNKNOWN || checker.expressions[ungroup(checker.expressions, input)].kind != ExpressionKind.Conditional {
-        return false;
+    let expressions = checker.expressions;
+    let choice .= expressions[ungroup(expressions, input)];
+    if choice.kind != ExpressionKind.Conditional { return false; }
+    if expected == TYPE_UNKNOWN {
+        // A type parameter on either arm can be too broad for an
+        // object target even when their joined primitive mask is unknown.
+        if !checker.strict_null_checks || owner < 0 || checker.declarations[owner].generic_count == 0 ||
+           context.start < 0 || context.start + 1 != context.end { return false; }
+        let target .= checker.type_members[context.start];
+        if target.kind != TypeSyntaxKind.Object && (!signature_atom(checker, context) ||
+           (!spells(source, target.token, "object") && !(spells(source, target.token, "Object") &&
+            unshadowed_standard_type(checker, source, target.token)))) { return false; }
+        var reported = false;
+        for arm in [choice.right, choice.alternate] {
+            let index = ungroup(expressions, arm);
+            if expressions[index].kind == ExpressionKind.Leaf &&
+               check_parameter_source(checker, source, path, owner, -1, context.start, index,
+                                      expressions[index].token.start, context.end) { reported = true; }
+        }
+        return reported;
     }
     if actual == TYPE_UNKNOWN || assignable(actual, expected, checker.strict_null_checks) {
         if context.start + 1 != context.end { return false; }

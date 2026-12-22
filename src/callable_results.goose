@@ -3328,6 +3328,8 @@ fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8
     }
     if !optional && !logical && !arity && !variable_parameters && !typed_parameters && conflict.text.len == 0 &&
        arrow.body < 0 && arrow.type_start == arrow.type_end {
+        if selected >= 0 && expressions[selected].kind == ExpressionKind.Conditional &&
+           check_contextual_choice(checker, source, path, expected, expressions[selected], index, offset, result) { return; }
         report_assignment_difference(checker, source, path, expression_start(expressions, arrow.left),
                                      returned.text, primitive_name(result), false);
         if !arrow.async_function { append_union_mismatch(checker.diagnostics, actual, result); }
@@ -6375,18 +6377,23 @@ fn check_declared_signature_assignment(checker: Checker&, source: const u8[:], p
     return true;
 }
 
-fn conditional_arrow_arm(checker: Checker&, source: const u8[:], index: i64) -> i64, u8 {
+fn conditional_arrow_arm(checker: Checker&, source: const u8[:], index: i64,
+                         contextual: i64 = -1) -> i64, u8 {
     let expressions = checker.expressions;
     let arrow .= expressions[index];
     if arrow.kind != ExpressionKind.Arrow || arrow.right < 0 || arrow.async_function ||
        arrow.generic_start != arrow.generic_end || arrow.type_start < arrow.type_end { return -1, TYPE_UNKNOWN; }
     let input .= expressions[arrow.right];
-    let span = Span { start: input.left, end: input.alternate };
+    if contextual >= 0 && (input.left != input.alternate || arrow.body >= 0) { return -1, TYPE_UNKNOWN; }
+    let span = if contextual >= 0 { Span { start: contextual, end: contextual + 1 } }
+               else { Span { start: input.left, end: input.alternate } };
     if input.right >= 0 || input.rest || input.optional || input.default_value >= 0 || input.binding >= 0 ||
        !signature_atom(checker, span) { return -1, TYPE_UNKNOWN; }
     if arrow.body >= 0 && checker.statements[arrow.body].child < 0 { return span.start, TYPE_VOID; }
-    let inferred = simple_arrow_result(checker, source, arrow);
-    if inferred != TYPE_UNKNOWN { return span.start, inferred; }
+    if contextual < 0 {
+        let inferred = simple_arrow_result(checker, source, arrow);
+        if inferred != TYPE_UNKNOWN { return span.start, inferred; }
+    }
     let returned = sole_return_expression(checker, arrow);
     if returned < 0 { return -1, TYPE_UNKNOWN; }
     let value .= expressions[ungroup(expressions, returned)];
@@ -6405,6 +6412,65 @@ fn conditional_arrow_arm(checker: Checker&, source: const u8[:], index: i64) -> 
         return span.start, types;
     }
     return -1, TYPE_UNKNOWN;
+}
+
+fn append_choice_signature(source: const u8[:], parameter: Token, input: Token, result: u8, out: Diagnostics&) {
+    out.text.push('(');
+    append_token(source, parameter, out.text);
+    out.text.append(": ");
+    append_token(source, input, out.text);
+    out.text.append(") => ");
+    append_type(out, result);
+}
+
+// For two contextually typed projections the assigning expression is
+// the union of the arrow signatures. Elaborate just the first failing
+// signature, collapsing equal results to one function type.
+fn check_contextual_choice(checker: Checker&, source: const u8[:], path: const u8[:], target: CallableAnnotation,
+                           choice: const Expression&, index: i64, offset: i64, expected: u8) -> bool {
+    let at = target.parameters.start;
+    if at + 2 != target.parameters.end || checker.type_members[at].end != at + 2 { return false; }
+    let expressions = checker.expressions;
+    let a = ungroup(expressions, choice.right);
+    let b = ungroup(expressions, choice.alternate);
+    if a != index && b != index { return false; }
+    let _, first = conditional_arrow_arm(checker, source, a, at + 1);
+    let _, second = conditional_arrow_arm(checker, source, b, at + 1);
+    if first == TYPE_UNKNOWN || second == TYPE_UNKNOWN || first == TYPE_NEVER || second == TYPE_NEVER { return false; }
+    let left = !assignable(first, expected, checker.strict_null_checks);
+    if !left && assignable(second, expected, checker.strict_null_checks) { return false; }
+    let input = checker.type_members[at + 1].token;
+    var wanted = Diagnostics {};
+    let _, size = append_simple_signature(checker, source, target, wanted);
+    if size != 1 { return false; }
+    if index != (if left { a } else { b }) { return true; }
+    var lhs = Diagnostics {};
+    var rhs = Diagnostics {};
+    append_choice_signature(source, expressions[expressions[a].right].token, input, first, lhs);
+    append_choice_signature(source, expressions[expressions[b].right].token, input, second, rhs);
+    let message = checker.diagnostics;
+    if first == second {
+        report_assignment_difference(checker, source, path, offset, lhs.text, wanted.text, false);
+    } else {
+        var union = Diagnostics {};
+        union.text.push('(');
+        union.text.append(lhs.text);
+        union.text.append(") | (");
+        union.text.append(rhs.text);
+        union.text.push(')');
+        report_assignment_difference(checker, source, path, offset, union.text, wanted.text, false);
+        message.text.append("  Type '");
+        message.text.append(if left { lhs.text[..] } else { rhs.text[..] });
+        message.text.append("' is not assignable to type '");
+        message.text.append(wanted.text);
+        message.text.append("'.\n  ");
+    }
+    message.text.append("  Type '");
+    append_type(message, if left { first } else { second });
+    message.text.append("' is not assignable to type '");
+    append_type(message, expected);
+    message.text.append("'.\n");
+    return true;
 }
 
 // Disjoint input domains keep both signatures in the conditional's
@@ -6426,12 +6492,21 @@ fn check_conditional_arrows(checker: Checker&, source: const u8[:], path: const 
     let x, first = conditional_arrow_arm(checker, source, a);
     if x < 0 { return false; }
     let y, second = conditional_arrow_arm(checker, source, b);
-    if y < 0 || !incompatible_signature_atom(checker, source, x, y) ||
-       !incompatible_signature_atom(checker, source, y, x) { return false; }
+    if y < 0 { return false; }
     let expected = at + 1;
-    let left = incompatible_signature_atom(checker, source, expected, x) &&
-                 (checker.strict_function_types || incompatible_signature_atom(checker, source, x, expected));
-    if !left && (!incompatible_signature_atom(checker, source, expected, y) ||
+    // A numeric callback cannot consume an arbitrary Object. Under
+    // strict parameter checking the wider sibling does not repair it.
+    let wide = if spells(source, nodes[x].token, "number") { y } else { x };
+    let numeric = checker.strict_function_types && spells(source, nodes[wide].token, "Object") &&
+                  unshadowed_standard_type(checker, source, nodes[wide].token) &&
+                  spells(source, nodes[if wide == x { y } else { x }].token, "number") &&
+                  (spells(source, nodes[expected].token, "Object") || spells(source, nodes[expected].token, "object"));
+    if !numeric && (!incompatible_signature_atom(checker, source, x, y) ||
+       !incompatible_signature_atom(checker, source, y, x)) { return false; }
+    let left = if numeric { spells(source, nodes[x].token, "number") }
+               else { incompatible_signature_atom(checker, source, expected, x) &&
+                      (checker.strict_function_types || incompatible_signature_atom(checker, source, x, expected)) };
+    if !left && !numeric && (!incompatible_signature_atom(checker, source, expected, y) ||
        (!checker.strict_function_types && !incompatible_signature_atom(checker, source, y, expected))) { return false; }
     let failed = if left { x } else { y };
     var fields = ClassFieldComparison {};
@@ -6447,10 +6522,9 @@ fn check_conditional_arrows(checker: Checker&, source: const u8[:], path: const 
     var wanted = Diagnostics {};
     var supplied = Diagnostics {};
     let _, size = append_simple_signature(checker, source, target, wanted);
-    let first_type = JsxAttributeType { part: -1, types: TYPE_UNKNOWN, result: first };
-    let second_type = JsxAttributeType { part: -1, types: TYPE_UNKNOWN, result: second };
-    if size != 1 || !append_jsx_inferred_arrow(checker, source, checker.declarations, expressions, a, first_type, lhs) ||
-       !append_jsx_inferred_arrow(checker, source, checker.declarations, expressions, b, second_type, rhs) { return false; }
+    if size != 1 { return false; }
+    append_choice_signature(source, expressions[expressions[a].right].token, nodes[x].token, first, lhs);
+    append_choice_signature(source, expressions[expressions[b].right].token, nodes[y].token, second, rhs);
     supplied.text.push('(');
     supplied.text.append(lhs.text);
     supplied.text.append(") | (");
