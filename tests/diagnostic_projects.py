@@ -3636,6 +3636,31 @@ if (values) {
     values.map(n => n.toString());
 }
 """),
+    "mapped_renderer_selected_field": strict_project("""\
+type Entity = { date: Date | null } & ({ id: string } | { id: number });
+type Meta<T> = { [K in keyof T]: { key: K; format?: (v: T[K]) => string } };
+type Row<T> = Meta<T>[keyof Meta<T>];
+const row: Row<Entity> = { key: "date", format: v => v ? v.toString() : "-" };
+const unsafe: Row<Entity> = { key: "date", format: v => v.toISOString() };
+const ambiguous: Row<Entity> = { key: "id", format: v => v.toString() };
+"""),
+    "mapped_renderer_parameter_types": strict_project("""\
+type Data = { size: number; label: string };
+type Field<R> = { [P in keyof R]: { kind: P; show: (x: R[P]) => string } };
+type Render<T> = Field<T>[keyof T];
+const count: Render<Data> = { show: x => x.toUpperCase(), kind: "size" };
+const text: Render<Data> = { kind: "label", show: x => x.toFixed() };
+const valid: Render<Data> = { kind: "size", show: x => x.toFixed() };
+"""),
+    "mapped_renderer_wrapper_suggestions": strict_project("""\
+type Meta<R> = { [K in keyof R]: { key: K; format: (v: R[K]) => string } };
+type Row<T> = Meta<T>[keyof T];
+type Fields = { active: boolean; caption: string };
+const active: Row<Fields> = { key: "active", format: v => v.toStringg() };
+const caption: Row<Fields> = { key: "caption", format: v => v.toLocaleStrin() };
+declare const value: boolean;
+value.valueoff();
+"""),
     "mapped_collection_elements": strict_project("""\
 declare function consume(values: number[]): void;
 const labels: string[] = [1, 2].map(n => [n.toString()]);

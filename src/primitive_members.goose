@@ -2433,7 +2433,11 @@ fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8
     } else { 0 };
     var suggestion = if missing == types && literal == 0 { primitive_suggestion(name, primitive_members(missing)) } else { "" };
     if missing == types && literal == 0 && suggestion.len == 0 {
-        suggestion = primitive_suggestion(name, "toLocaleString toString valueOf");
+        // Only methods redeclared by the wrapper participate in suggestions.
+        let methods = if missing == TYPE_BOOLEAN { "valueOf" }
+                      else if missing == TYPE_STRING { "toString valueOf" }
+                      else { "toLocaleString toString valueOf" };
+        suggestion = primitive_suggestion(name, methods);
     }
     seek_diagnostic(checker, source, token.start);
     report_missing_property(checker.diagnostics, path, checker.position, name, display.text, suggestion);

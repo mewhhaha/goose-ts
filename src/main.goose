@@ -36764,12 +36764,80 @@ fn tagged_object_callback(checker: Checker&, source: const u8[:], owner: i64, fi
     return if selected.file >= 0 { contextual_declared_callback(checker, selected) } else { empty };
 }
 
+// M<T>[keyof M<T>] is a union of the mapped values. A literal in a
+// required K field selects the row before its callback is checked.
+fn mapped_row_callback(checker: Checker&, source: const u8[:], indexed: DeclaredType,
+                       first: i64, name: const u8[:]) -> Span {
+    let empty = Span { start: -1, end: -1 };
+    let nodes = checker.type_members;
+    let at = indexed.syntax.start;
+    let end = indexed.syntax.end;
+    if indexed.file != checker.file_id || indexed.nominal || (end != at + 5 && end != at + 4) ||
+       nodes[at].kind != TypeSyntaxKind.Generic || nodes[at].keyof || nodes[at].arguments != 1 ||
+       nodes[at].base_end != at + 2 || nodes[at].end != end || nodes[at + 1].kind != TypeSyntaxKind.Name ||
+       nodes[at + 1].keyof || nodes[at + 2].kind != TypeSyntaxKind.IndexSuffix ||
+       nodes[at + 2].end != end || !nodes[at + 3].keyof || nodes[end - 1].kind != TypeSyntaxKind.Name ||
+       !spells(source, nodes[end - 1].token, object_member_name(source, nodes[at + 1].token)) { return empty; }
+    if end == at + 5 && (nodes[at + 3].kind != TypeSyntaxKind.Generic || nodes[at + 3].arguments != 1 ||
+       nodes[at + 4].keyof || !spells(source, nodes[at + 3].token, object_member_name(source, nodes[at].token))) {
+        return empty;
+    }
+    let mapped = resolve_declared_type(checker, declared_type_slice(indexed, at, at + 2));
+    let start = mapped.syntax.start;
+    let limit = mapped.syntax.end;
+    if mapped.file != checker.file_id || mapped.nominal || mapped.owner < 0 || start + 4 >= limit ||
+       nodes[start].kind != TypeSyntaxKind.Mapped || nodes[start].base_end != limit ||
+       nodes[start + 1].kind != TypeSyntaxKind.MappedKey || nodes[start + 1].optional ||
+       nodes[start + 2].kind != TypeSyntaxKind.Name || !nodes[start + 2].keyof || nodes[start + 2].end != start + 3 ||
+       nodes[start + 3].kind != TypeSyntaxKind.Object || nodes[start + 3].base_end != limit { return empty; }
+    let alias .= checker.all_declarations[mapped.owner];
+    let object = object_member_name(source, nodes[start + 2].token);
+    let key = object_member_name(source, nodes[start + 1].token);
+    let close = scan(source, nodes[start + 2].token.end);
+    if !alias.alias || alias.generic_count != 1 || !spells(source, nodes[alias.generic_start].token, object) ||
+       key == object || !spells(source, close, "]") { return empty; }
+    let a, b = own_property_annotation(checker, source, name, start + 4, limit);
+    if a >= b || nodes[a].kind != TypeSyntaxKind.Function || nodes[a].end != b { return empty; }
+    let signature = callable_annotation(checker, source, a, b);
+    if signature.generic_count != 0 || signature.parameters.start >= signature.parameters.end { return empty; }
+    let parameter, next = required_object_parameter(checker, source, signature.parameters.start, false);
+    let argument = TypeView { syntax: parameter, owner: mapped.owner - checker.declaration_base };
+    if next != signature.parameters.end || !mapped_source_property(checker, source, argument, object, key) {
+        return empty;
+    }
+    var tag = -1;
+    var field = start + 4;
+    while field < limit {
+        let item .= nodes[field];
+        if item.kind != TypeSyntaxKind.ObjectProperty || item.end <= field { return empty; }
+        if !item.optional && item.end == field + 2 && nodes[field + 1].kind == TypeSyntaxKind.Name &&
+           !nodes[field + 1].keyof && spells(source, nodes[field + 1].token, key) {
+            if tag >= 0 { return empty; }
+            tag = object_literal_property(source, checker.expressions, first, object_member_name(source, item.token));
+            if tag < 0 { return empty; }
+        }
+        field = item.end;
+    }
+    if tag < 0 { return empty; }
+    let literal .= checker.expressions[ungroup(checker.expressions, tag)];
+    if literal.kind != ExpressionKind.Leaf || literal.token.kind != TokenKind.String ||
+       !plain_discriminant_literal(source, literal.token) { return empty; }
+    let receiver = declared_type_slice(mapped, parameter.start, parameter.start + 1);
+    let selected = declared_member(checker, receiver, object_member_name(source, literal.token), -1, 12);
+    let value = selected.annotation;
+    if !selected.present || selected.optional || value.file != checker.file_id || value.bindings >= 0 ||
+       value.syntax.start >= value.syntax.end { return empty; }
+    let offset = checker.imported_context_types.len;
+    push_declared_callback_parameter(checker, value, false, false);
+    insert(checker.callback_type_arguments, offset, value.syntax);
+    return Span { start: offset, end: offset + 1 };
+}
+
 // [K in U["tag"]]: (item: U & { tag: K }) => R
 // Keep both the selected row for member lookup and the intersection
 // for diagnostics. Repeated tags do not identify a unique row.
-fn mapped_tag_callback(checker: Checker&, source: const u8[:], input: DeclaredType, name: const u8[:]) -> Span {
+fn mapped_tag_callback(checker: Checker&, source: const u8[:], view: DeclaredType, name: const u8[:]) -> Span {
     let empty = Span { start: -1, end: -1 };
-    let view = resolve_declared_type(checker, input);
     let nodes = checker.type_members;
     let start = view.syntax.start;
     let end = view.syntax.end;
@@ -37608,7 +37676,11 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                callback_context.start < 0 && property_context.start == property_context.end &&
                object_annotation.start < object_annotation.end {
                 let view = contextual_object_argument(checker, source, owner, object_annotation, contextual_types);
-                callback_context = mapped_tag_callback(checker, source, view, name);
+                let resolved = resolve_declared_type(checker, view);
+                callback_context = mapped_tag_callback(checker, source, resolved, name);
+                if callback_context.start < 0 && !expression.object_spread {
+                    callback_context = mapped_row_callback(checker, source, resolved, expression.left, name);
+                }
                 if callback_context.start < 0 && checker.type_members[object_annotation.start].kind == TypeSyntaxKind.Generic {
                     let bound = contextual_object_argument(checker, source, owner, object_annotation, contextual_types, true);
                     callback_context = tagged_object_callback(checker, source, owner, expression.left, bound, name);
@@ -46951,7 +47023,10 @@ fn check_nullish_access(checker: Checker&, source: const u8[:], path: const u8[:
     if known == TYPE_UNKNOWN && root.kind == ExpressionKind.Leaf && checker.declared_context_scopes > 0 {
         let formal = arrow_parameter(checker, source, expressions, owner, source[root.token.start..root.token.end]);
         let input = declared_callback_type(checker, formal);
-        if input.file == checker.file_id && input.bindings >= 0 && !input.nominal &&
+        // A selected local field may already be concrete, with no remaining
+        // generic bindings. Its callback annotation still carries nullability.
+        if input.file == checker.file_id && !input.nominal &&
+           (input.bindings >= 0 || (formal >= 0 && method_parameter_annotation(checker, expressions, formal) == input.syntax)) &&
            nonnull_declared_type(checker, input).syntax != input.syntax {
             let mask = annotation_nullish_type(checker, source, input.syntax.start, input.syntax.end);
             let slot = saved_flow_slot(checker, source, declarations[owner], expressions, index);
