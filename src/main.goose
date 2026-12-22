@@ -48608,6 +48608,9 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                                     if operator == '=' { owner } else { -1 }, statement.expression);
             }
         }
+        if code == 0 && !annotation_error && operator == '=' && target_expression.kind == ExpressionKind.Leaf &&
+           rhs.kind == ExpressionKind.Arrow && context.start < context.end &&
+           check_queried_signature_union(checker, source, path, owner, statement, context) { return actual; }
         var types = ContextualTypeArguments { assignment_target: statement.child, assignment_value: statement.expression };
         var callback = Span { start: -1, end: -1 };
         var arity = CallbackArityError {};

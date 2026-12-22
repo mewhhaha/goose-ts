@@ -24,6 +24,77 @@ fn console_rest_callback(checker: Checker&, name: const u8[:]) -> Span {
     return Span { start: start, end: checker.imported_context_types.len };
 }
 
+// A typeof constituent refers to the variable's declared signature, even
+// after its value has been narrowed. Keep both return types for the write.
+recursive fn check_queried_signature_union(checker: Checker&, source: const u8[:], path: const u8[:],
+                                          owner: i64, statement: const Statement&, context: Span) -> bool {
+    let nodes = checker.type_members;
+    let second = nodes[context.start].end;
+    if second >= context.end || nodes[second].end != context.end || owner < 0 ||
+       checker.declarations[owner].namespace_owner >= 0 ||
+       (nodes[context.start].kind != TypeSyntaxKind.Query && nodes[second].kind != TypeSyntaxKind.Query) { return false; }
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, statement.expression);
+    let arrow .= expressions[index];
+    if arrow.async_function || arrow.generator || arrow.generic_start != arrow.generic_end ||
+       arrow.type_start != arrow.type_end || arrow.right < 0 || spells(source, arrow.token, "function") { return false; }
+    var next = arrow.right;
+    var count = 0;
+    while next >= 0 {
+        let param .= expressions[next];
+        if param.rest || param.optional || param.left != param.alternate || param.default_value >= 0 ||
+           param.token.kind != TokenKind.Identifier { return false; }
+        count += 1;
+        next = param.right;
+    }
+    var targets: DeclaredType[2] = default<DeclaredType[2]>();
+    for i in 0..2 {
+        let at = if i == 0 { context.start } else { second };
+        let node .= nodes[at];
+        if node.keyof || node.intersection || node.base_end != node.end { return false; }
+        var binding = owner;
+        var span = Span { start: at, end: node.end };
+        if node.kind == TypeSyntaxKind.Query {
+            if node.arguments != 0 || at + 1 != node.end { return false; }
+            let name = source[node.token.start..node.token.end];
+            if contains(checker.imports, name) || visible_local(checker, name) >= 0 ||
+               find_parameter(checker, source, checker.declarations[owner], name) >= 0 ||
+               arrow_parameter(checker, source, expressions, owner, name) >= 0 { return false; }
+            let symbol = get(checker.symbols, name);
+            if symbol == null { return false; }
+            binding = symbol;
+            let value .= checker.declarations[binding];
+            if value.namespace_owner >= 0 || value.type_start >= value.type_end ||
+               !(spells(source, value.keyword, "var") || spells(source, value.keyword, "let") ||
+                 spells(source, value.keyword, "const")) { return false; }
+            span = Span { start: value.type_start, end: value.type_end };
+        }
+        span = contextual_type_span(checker, source, span.start, span.end);
+        if span.start >= span.end { return false; }
+        let head .= nodes[span.start];
+        if head.kind != TypeSyntaxKind.Function || head.keyof || head.end != span.end ||
+           head.base_end != span.end { return false; }
+        let target = DeclaredType { file: checker.file_id, syntax: span, owner: checker.declaration_base + binding };
+        let view, signature = declared_callable_type(checker, target);
+        if view.file != checker.file_id || signature.generic_count != 0 { return false; }
+        let result = contextual_parameter_primitive(checker, declared_type_slice(view, signature.returns.start, signature.returns.end));
+        if result != TYPE_NUMBER && result != TYPE_STRING && result != TYPE_BOOLEAN && result != TYPE_VOID { return false; }
+        let _, maximum = factory_call_arity(nodes, source, signature.parameters);
+        if count > maximum { return false; }
+        targets[i] = target;
+    }
+    if targets[0].syntax.start == targets[1].syntax.start ||
+       !matching_declared_callbacks(checker, targets[0], targets[1]) { return false; }
+    let callback = contextual_declared_callback(checker, targets[0]);
+    if callback.start < 0 { return false; }
+    let types = ContextualTypeArguments { assignment_target: statement.child, assignment_value: statement.expression,
+                                          declared_callback: true };
+    check_expression(checker, source, path, checker.declarations, expressions, owner, statement.expression, true,
+                     context, EMPTY_ARRAY_CALLBACK_CONTEXT, callback, Span { start: 0, end: 0 }, types);
+    check_union_callback_result(checker, source, path, index, expression_start(expressions, statement.child), callback, targets[..]);
+    return true;
+}
+
 fn query_callback_context(checker: Checker&, source: const u8[:], owner: i64, annotation: Span,
                           arrow: const Expression&, result: QueryCallbackResult&) -> Span {
     let absent = Span { start: -1, end: -1 };

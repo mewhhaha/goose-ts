@@ -2100,6 +2100,24 @@ function f(item: { value: string | null }) {
     if (item.value !== null) { const valid: string = item.value; }
 }
 """),
+    "queried_signature_union_return": strict_project("""\
+declare var parse: (n: number, s: string) => number;
+let convert: typeof parse | ((n: number, s: string) => string);
+convert = (x, y) => { return true; };
+convert = (x, y) => { return y; };
+convert = (x, y) => x;
+"""),
+    "queried_signature_union_parameters": strict_project("""\
+declare const first: (n: number) => number;
+let format: ((input: number) => string) | typeof first;
+format = value => value.toUpperCase();
+format = value => true;
+"""),
+    "queried_signature_union_distinct_inputs": strict_project("""\
+declare const first: (n: number) => number;
+let target: typeof first | ((s: string) => string);
+target = value => value;
+"""),
     "ambient_assigned_import_fields": strict_project("""\
 declare module "coords" {
     interface Point { x: number; y: string }
