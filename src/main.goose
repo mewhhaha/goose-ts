@@ -80805,8 +80805,12 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         }
         checker.generic_start = declaration.generic_start;
         checker.generic_end = declaration.generic_end;
-        check_type_names(checker, source, input_path, declaration.generic_start, declaration.generic_end);
-        if declaration.generic_count > 0 { check_dependent_defaults(checker, source, input_path, declaration); }
+        // Non-generic members share their class's parameter range for
+        // lookup. Only the declaration that owns the list checks it.
+        if declaration.generic_count > 0 {
+            check_type_names(checker, source, input_path, declaration.generic_start, declaration.generic_end);
+            check_dependent_defaults(checker, source, input_path, declaration);
+        }
         if program.check_declaration_types { check_exposed_class(checker, source, input_path, index, current_class); }
         if declaration.class_declaration {
             check_commonjs_class_name(checker, source, input_path, declaration);

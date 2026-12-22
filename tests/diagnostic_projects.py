@@ -2827,6 +2827,31 @@ function run(x: number) {
 """,
         },
     ),
+    "class_generic_owner_namespace": strict_project("""\
+class Box<T> {}
+namespace Box {
+    class Inner<U extends T> {
+        value!: U;
+        id!: string;
+        read(input: U): U { return input; }
+    }
+}
+"""),
+    "class_generic_owner_defaults": strict_project("""\
+class Box<T extends Missing = Missing> {
+    item!: T;
+    constructor(public value: T) {}
+    read<U extends T>(input: U): T { return input; }
+}
+"""),
+    "class_generic_owner_method": strict_project("""\
+class Box<T> {
+    item!: T;
+    static invalid: T;
+    method<U extends Missing>(input: U) {}
+    other<V = Missing>(input: V) {}
+}
+"""),
     "class_type_parameters_in_static_members": strict_project("""\
 class Box<T> {
   static item: T = 1;
