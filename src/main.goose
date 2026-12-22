@@ -49670,21 +49670,143 @@ fn check_object_in_key(checker: Checker&, source: const u8[:], path: const u8[:]
     }
 }
 
+// The constraint itself can be a union. Show the failing primitive below
+// the constraint, keeping a literal when it is the only primitive branch.
+fn in_constraint_union(checker: Checker&, source: const u8[:], parameter: i64, detail: Diagnostics&) -> u8 {
+    let nodes = checker.type_members;
+    let end = nodes[parameter].base_end;
+    if end <= parameter + 2 { return TYPE_UNKNOWN; }
+    var mask = TYPE_UNKNOWN;
+    var object = false;
+    var literal = -1;
+    var count = 0;
+    for at in parameter + 1..end {
+        let part .= nodes[at];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.end != at + 1 { return TYPE_UNKNOWN; }
+        if spells(source, part.token, "object") { object = true; continue; }
+        let kind = annotation_member_type(source, part.token);
+        if kind != TYPE_STRING && kind != TYPE_NUMBER && kind != TYPE_BOOLEAN { return TYPE_UNKNOWN; }
+        if part.token.kind == TokenKind.String || part.token.kind == TokenKind.Number { literal = at; }
+        mask |= kind;
+        count += 1;
+    }
+    if mask == TYPE_UNKNOWN { return TYPE_UNKNOWN; }
+    if count == 1 && literal >= 0 {
+        let token = nodes[literal].token;
+        if token.kind == TokenKind.Number { append_token(source, token, detail.text); }
+        else if !append_jsx_string_literal(source, token, detail) { return TYPE_UNKNOWN; }
+    } else { append_type(detail, mask); }
+    if object { detail.text.append(" | object"); }
+    return if (mask & TYPE_STRING) != 0 { TYPE_STRING } else if (mask & TYPE_NUMBER) != 0 { TYPE_NUMBER } else { TYPE_BOOLEAN };
+}
+
+// A bare parameter intersected with another parameter need not be an
+// object. A literal union distributes, so show the first failing branch.
+fn check_in_intersection(checker: Checker&, source: const u8[:], path: const u8[:], declaration: const Declaration&,
+                         span: Span, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let left .= nodes[span.start];
+    let right .= nodes[span.start + 1];
+    if left.kind != TypeSyntaxKind.Name || left.keyof || left.end != span.start + 1 ||
+       right.keyof || right.end != span.end { return false; }
+    let parameter = find_type_parameter(nodes, source, object_member_name(source, left.token),
+                                        declaration.generic_start, declaration.generic_end);
+    if parameter < 0 { return false; }
+    let bound, _, known = assignment_constraint(checker, source, parameter, -1);
+    var constraint = Diagnostics {};
+    if known {
+        if bound != "" && bound != "unknown" && bound != "string" && bound != "number" && bound != "boolean" {
+            return false;
+        }
+    } else if in_constraint_union(checker, source, parameter, constraint) == TYPE_UNKNOWN { return false; }
+    var display = Diagnostics {};
+    append_token(source, left.token, display.text);
+    display.text.append(" & ");
+    let grouped = right.kind == TypeSyntaxKind.Group;
+    let start = span.start + (if grouped { 2 } else { 1 });
+    if start >= span.end { return false; }
+    let union = start + 1 < span.end;
+    if !union && nodes[start].kind == TypeSyntaxKind.Object && nodes[start].end == start + 1 &&
+       known && bound == "" && checker.strict_null_checks {
+        display.text.append("{}");
+        seek_diagnostic(checker, source, offset);
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append("TS2638: Type '");
+        checker.diagnostics.text.append(display.text);
+        checker.diagnostics.text.append("' may represent a primitive value, which is not permitted as the right operand of the 'in' operator.\n");
+        checker.failed = true;
+        return true;
+    }
+    if union { display.text.push('('); }
+    var first = Diagnostics {};
+    for at in start..span.end {
+        let part .= nodes[at];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.end != at + 1 ||
+           (part.intersection && at != span.start + 1) { return false; }
+        if at != start { display.text.append(" | "); }
+        let begin = display.text.len;
+        let kind = annotation_member_type(source, part.token);
+        if kind != TYPE_STRING && kind != TYPE_NUMBER && kind != TYPE_BOOLEAN {
+            if grouped { return false; }
+            let other = find_type_parameter(nodes, source, object_member_name(source, part.token),
+                                            declaration.generic_start, declaration.generic_end);
+            if other < 0 || other == parameter { return false; }
+            let name, _, valid = assignment_constraint(checker, source, other, -1);
+            if valid {
+                if name != "" && name != "unknown" && name != "string" && name != "number" && name != "boolean" {
+                    return false;
+                }
+            } else if in_constraint_union(checker, source, other, constraint) == TYPE_UNKNOWN { return false; }
+        }
+        if part.token.kind == TokenKind.String {
+            if !append_jsx_string_literal(source, part.token, display) { return false; }
+        } else { append_token(source, part.token, display.text); }
+        if at == start && (union || spells(source, part.token, "boolean")) {
+            append_token(source, left.token, first.text);
+            first.text.append(" & ");
+            if spells(source, part.token, "boolean") { first.text.append("false"); }
+            else { first.text.append(display.text[begin..]); }
+        }
+    }
+    if union { display.text.push(')'); }
+    report_assignment_difference(checker, source, path, offset, display.text, "object", false);
+    if first.text.len > 0 { append_assignment_detail(checker.diagnostics, first.text, "object"); }
+    return true;
+}
+
 // A union on the right must satisfy the object requirement for every
 // constituent. Type parameters are displayed in declaration order.
 fn check_in_parameter_union(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, index: i64) -> bool {
     let token = checker.expressions[index].token;
     if owner < 0 || token.kind != TokenKind.Identifier || checker.declarations[owner].generic_count == 0 ||
-       local_reference(checker, index) >= 0 || (checker.saved_facts.len > 0 && checker.saved_facts[index].fact.value >= 0) {
-        return false;
+       local_reference(checker, index) >= 0 { return false; }
+    var flow = if checker.saved_facts.len > 0 { checker.saved_facts[index].fact.value } else { -1 };
+    var excluded = TYPE_UNKNOWN;
+    var object_guard = false;
+    while flow >= 0 {
+        let fact .= checker.flow_values[flow];
+        if fact.kind != FlowValueKind.Narrow || fact.right >= 0 { return false; }
+        if fact.structural && fact.mask == TYPE_NULL && fact.left < 0 && excluded == TYPE_UNKNOWN {
+            object_guard = true;
+            break;
+        }
+        if fact.structural { return false; }
+        let removed = TYPE_ALL & ~fact.mask;
+        if removed != TYPE_STRING && removed != TYPE_NUMBER { return false; }
+        excluded |= removed;
+        flow = fact.left;
     }
     let declaration .= checker.declarations[owner];
     let name = object_member_name(source, token);
     let input = find_parameter(checker, source, declaration, name);
     if input < 0 || arrow_parameter(checker, source, checker.expressions, owner, name) >= 0 { return false; }
     let binding .= checker.parameters[input];
-    if binding.type_start + 1 >= binding.type_end || binding.optional { return false; }
+    if binding.type_start >= binding.type_end || binding.optional { return false; }
     let nodes = checker.type_members;
+    if binding.type_start + 1 < binding.type_end && nodes[binding.type_start + 1].intersection {
+        return !object_guard && excluded == TYPE_UNKNOWN && check_in_intersection(checker, source, path, declaration,
+            Span { start: binding.type_start, end: binding.type_end }, token.start);
+    }
     var parameters: i64[>..<] = [];
     var object = false;
     var primitives = TYPE_UNKNOWN;
@@ -49707,10 +49829,27 @@ fn check_in_parameter_union(checker: Checker&, source: const u8[:], path: const 
         } else { parameters.push(parameter); }
     }
     if parameters.len == 0 { return false; }
+    if object_guard {
+        // typeof null is "object", so an unconstrained type can still be null.
+        if !checker.strict_null_checks { return false; }
+        for parameter in parameters {
+            if nodes[parameter].base_end == parameter + 1 {
+                check_nullish_operand(checker, source, path, checker.expressions, index, TYPE_NULL);
+                return true;
+            }
+        }
+        return false;
+    }
+    if excluded != TYPE_UNKNOWN {
+        if parameters.len != 1 || object || record >= 0 || primitives != excluded ||
+           nodes[parameters[0]].base_end == parameters[0] + 2 { return false; }
+        primitives = TYPE_UNKNOWN;
+    }
     sort(parameters) { a, b => a < b }
     var actual = Diagnostics {};
     var invalid = Diagnostics {};
     var detail = Diagnostics {};
+    var branch = TYPE_UNKNOWN;
     if primitives != TYPE_UNKNOWN {
         append_type(actual, primitives);
         append_type(invalid, if (primitives & TYPE_STRING) != 0 { TYPE_STRING } else { TYPE_NUMBER });
@@ -49727,9 +49866,12 @@ fn check_in_parameter_union(checker: Checker&, source: const u8[:], path: const 
         append_token(source, nodes[parameter].token, actual.text);
         if invalid.text.len > 0 { continue; }
         let bound, _, known = assignment_constraint(checker, source, parameter, -1);
-        if !known { return false; }
-        if bound == "object" || bound == "never" { continue; }
-        if bound != "" && bound != "unknown" {
+        if !known {
+            branch = in_constraint_union(checker, source, parameter, detail);
+            if branch == TYPE_UNKNOWN { return false; }
+        } else if binding.type_start + 1 == binding.type_end { return false; }
+        else if bound == "object" || bound == "never" { continue; }
+        else if bound != "" && bound != "unknown" {
             if bound != "string" && bound != "number" && bound != "boolean" { return false; }
             detail.text.append(bound);
         }
@@ -49747,6 +49889,10 @@ fn check_in_parameter_union(checker: Checker&, source: const u8[:], path: const 
         if detail.text.len > 0 { checker.diagnostics.text.append("  "); }
     }
     if detail.text.len > 0 { append_assignment_detail(checker.diagnostics, detail.text, "object"); }
+    if branch != TYPE_UNKNOWN {
+        checker.diagnostics.text.append(if invalid.text[..] == actual.text[..] { "  " } else { "    " });
+        append_assignment_detail(checker.diagnostics, primitive_name(branch), "object");
+    }
     return true;
 }
 
@@ -64302,16 +64448,65 @@ fn collect_umd_namespace_aliases(program: Program&, file: i64, source: const u8[
     }
 }
 
-// A generator may use an iterator declaration from a different script.
-// Determine which fallback types are needed before checking those scripts.
+// An unannotated rest-only pattern gives a fresh array literal an Iterable
+// context. A leading element (even a hole) instead gives it tuple context.
+recursive fn rest_iterable_context(source: const u8[:], nodes: const Expression[:], pattern: i64, input: i64) -> bool {
+    if input < 0 || pattern < 0 || nodes[pattern].kind != ExpressionKind.Array ||
+       nodes[pattern].type_start != nodes[pattern].type_end { return false; }
+    let element = nodes[pattern].left;
+    if element < 0 { return false; }
+    let value .= nodes[ungroup(nodes, input)];
+    if value.kind == ExpressionKind.ConstAssertion {
+        return rest_iterable_context(source, nodes, pattern, value.left);
+    }
+    if value.kind == ExpressionKind.Conditional {
+        return rest_iterable_context(source, nodes, pattern, value.right) ||
+               rest_iterable_context(source, nodes, pattern, value.alternate);
+    }
+    if value.kind != ExpressionKind.Array { return false; }
+    if spells(source, nodes[element].token, "...") { return nodes[element].right < 0; }
+    var item = element;
+    var actual = value.left;
+    while item >= 0 && actual >= 0 {
+        if spells(source, nodes[item].token, "...") || spells(source, nodes[actual].token, "...") { break; }
+        if rest_iterable_context(source, nodes, nodes[item].left, nodes[actual].left) { return true; }
+        item = nodes[item].right;
+        actual = nodes[actual].right;
+    }
+    return false;
+}
+
+fn needs_iterable_context(program: Program&, parsed: const ParsedFile&) -> bool {
+    let source = program.sources[parsed.source.start..parsed.source.end];
+    let nodes = program.expressions[parsed.expressions.start..parsed.expressions.end];
+    for &item in program.declarations[parsed.declarations.start..parsed.declarations.end] {
+        if !item.binding_leaf && item.type_start == item.type_end &&
+           rest_iterable_context(source, nodes, item.binding_pattern, item.initializer) { return true; }
+    }
+    for &item in program.locals[parsed.locals.start..parsed.locals.end] {
+        if rest_iterable_context(source, nodes, item.binding_pattern, item.initializer) { return true; }
+    }
+    for &item in program.parameters[parsed.parameters.start..parsed.parameters.end] {
+        if item.type_start == item.type_end && rest_iterable_context(source, nodes, item.binding, item.default_value) { return true; }
+    }
+    return false;
+}
+
+// These globals can be supplied independently by declarations in another script.
+let NEED_ITERABLE: i64 = 1;
+let NEED_ITERATOR: i64 = 2;
+let NEED_ASYNC_ITERATOR: i64 = 4;
+
 fn collect_generator_libraries(program: Program&) {
-    // DOM and WebWorker both pull in the sync and async iterator types.
     if (program.libraries & (LIB_DOM | LIB_WORKER)) != 0 { return; }
-    let absent = (LIB_ITERABLE | LIB_ASYNC_ITERABLE) & ~program.libraries;
+    var absent: i64 = 0;
+    if (program.libraries & LIB_ITERABLE) == 0 { absent |= NEED_ITERATOR | NEED_ITERABLE; }
+    if (program.libraries & LIB_ASYNC_ITERABLE) == 0 { absent |= NEED_ASYNC_ITERATOR; }
     if absent == 0 { return; }
     var required: i64 = 0;
     for &parsed in program.parsed {
         if !parsed.check_diagnostics { continue; }
+        if (absent & ~required & NEED_ITERABLE) != 0 && needs_iterable_context(program, parsed) { required |= NEED_ITERABLE; }
         let groups: Span[2] = [parsed.declarations, parsed.local_classes];
         for i in groups.len {
             let span = groups[i];
@@ -64319,12 +64514,12 @@ fn collect_generator_libraries(program: Program&) {
                                else { program.local_classes[span.start..span.end] };
             for &item in declarations {
                 if !item.generator || item.ambient || item.overload_signature { continue; }
-                required |= if item.async_function { LIB_ASYNC_ITERABLE } else { LIB_ITERABLE };
+                required |= if item.async_function { NEED_ASYNC_ITERATOR } else { NEED_ITERATOR };
             }
         }
         for &value in program.expressions[parsed.expressions.start..parsed.expressions.end] {
             if value.kind != ExpressionKind.Arrow || !value.generator { continue; }
-            required |= if value.async_function { LIB_ASYNC_ITERABLE } else { LIB_ITERABLE };
+            required |= if value.async_function { NEED_ASYNC_ITERATOR } else { NEED_ITERATOR };
         }
         if (required & absent) == absent { break; }
     }
@@ -64344,8 +64539,9 @@ fn check_generator_globals(program: Program&, checker: Checker&, parsed: const P
         if (parsed.is_module && !item.global_augmentation) || item.namespace_owner >= 0 ||
            (!item.alias && !item.class_declaration) { continue; }
         let name = source[item.name.start..item.name.end];
-        let library = if name == sync { LIB_ITERABLE } else if name == "AsyncIterableIterator" { LIB_ASYNC_ITERABLE } else { 0 };
-        if (program.generator_libraries & LIB_ITERABLE) != 0 {
+        let library = if name == sync { NEED_ITERATOR } else if name == "AsyncIterableIterator" { NEED_ASYNC_ITERATOR }
+                      else if name == "Iterable" { NEED_ITERABLE } else { 0 };
+        if (program.generator_libraries & NEED_ITERATOR) != 0 {
             let distance = property_spelling_distance(sync, name, best);
             if distance < best {
                 best = distance;
@@ -64370,12 +64566,12 @@ fn check_generator_globals(program: Program&, checker: Checker&, parsed: const P
 fn report_generator_global_types(program: Program&) {
     let missing = program.generator_libraries & ~program.supplied_iterators;
     if missing == 0 { return; }
-    let names: const u8[:][2] = ["AsyncIterableIterator", "IterableIterator"];
-    let libraries: i64[2] = [LIB_ASYNC_ITERABLE, LIB_ITERABLE];
+    let names: const u8[:][3] = ["AsyncIterableIterator", "Iterable", "IterableIterator"];
+    let libraries: i64[3] = [NEED_ASYNC_ITERATOR, NEED_ITERABLE, NEED_ITERATOR];
     for i in names.len {
         if (missing & libraries[i]) == 0 || contains(program.global_bindings, names[i]) { continue; }
         let suggestion = program.iterator_suggestion;
-        if libraries[i] == LIB_ITERABLE && suggestion.end > suggestion.start {
+        if libraries[i] == NEED_ITERATOR && suggestion.end > suggestion.start {
             write_stdout("error TS2552: Cannot find name 'IterableIterator'. Did you mean '");
             write_stdout(program.sources[suggestion.start..suggestion.end]);
             write_stdout("'?\n");

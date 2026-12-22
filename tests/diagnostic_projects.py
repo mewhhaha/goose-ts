@@ -12,6 +12,17 @@ def strict_project(source):
     )
 
 
+def es5_library_project(source):
+    return (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"es2015","lib":["es5"]},"files":["main.ts"]}',
+            "main.ts": source,
+        },
+    )
+
+
 def declaration_check_project(source):
     return (
         ["-p", "tsconfig.json", "--noEmit"],
@@ -11998,6 +12009,100 @@ export {}; function make() { return { self() { return this; } }; }
 """),
     "context_call_property": declaration_check_project("""\
 function make() { return { n: 1, getValue() { return this.n; } }; }
+"""),
+    "context_operand_in_union": es5_library_project("""\
+function f<T extends string | number>(x: T) { "k" in x; }
+"""),
+    "context_operand_in_named": es5_library_project("""\
+function f<T extends object | "hi">(x: T) { "k" in x; }
+"""),
+    "context_operand_in_number": es5_library_project("""\
+function f<T extends number | object>(x: T) { "k" in x; }
+"""),
+    "context_operand_in_mixed": es5_library_project("""\
+function f<T extends boolean | string>(x: T) { "k" in x; }
+"""),
+    "context_operand_in_two": es5_library_project("""\
+function f<T extends string | number, U extends boolean>(x: T | U) { "k" in x; }
+"""),
+    "context_operand_in_guard": es5_library_project("""\
+function f<T extends object, U extends string | number>(x: T | U) {
+    "k" in x;
+    if (typeof x === "object") { "k" in x; }
+}
+"""),
+    "context_operand_in_nullable": es5_library_project("""\
+function f<T>(x: T) { if (typeof x === "object") { "k" in x; } }
+"""),
+    "context_operand_in_nullable_union": es5_library_project("""\
+function f<T extends object, U>(x: T | U) { if (typeof x === "object") { "k" in x; } }
+"""),
+    "context_operand_in_nonnull": es5_library_project("""\
+function f<T>(x: T & {}) { "k" in x; }
+"""),
+    "context_operand_in_checked": es5_library_project("""\
+function f<T>(x: T) { if (x != null && typeof x === "object") { "k" in x; } }
+"""),
+    "context_operand_in_exclude": es5_library_project("""\
+function f<T>(x: T | string | number) {
+    if (typeof x !== "string" && typeof x !== "number") { "k" in x; }
+}
+"""),
+    "context_operand_in_object": es5_library_project("""\
+function f<T extends object>(x: T | number | string) {
+    if (typeof x !== "string" && typeof x !== "number") { "k" in x; }
+}
+"""),
+    "context_operand_in_overlap": es5_library_project("""\
+function f<T extends number, U extends 0 | 1 | 2>(x: T & U) { "k" in x; }
+"""),
+    "context_operand_in_literals": es5_library_project("""\
+function f<T>(x: T & (0 | 1 | 2)) { "k" in x; }
+"""),
+    "context_operand_in_record": es5_library_project("""\
+function f<T extends object, U extends number>(x: T & U) { "k" in x; }
+"""),
+    "context_operand_rest_literal": es5_library_project("""\
+const [...x] = [1];
+"""),
+    "context_operand_rest_const": es5_library_project("""\
+let [...x] = [1] as const;
+"""),
+    "context_operand_rest_nested": es5_library_project("""\
+let [[...x]] = [[1]];
+"""),
+    "context_operand_rest_local": es5_library_project("""\
+function f() { let [...x] = [1]; }
+"""),
+    "context_operand_rest_default": es5_library_project("""\
+function f([...x] = [1]) {}
+"""),
+    "context_operand_rest_head": es5_library_project("""\
+let [a, ...x] = [1, 2];
+"""),
+    "context_operand_rest_hole": es5_library_project("""\
+let [, ...x] = [1, 2];
+"""),
+    "context_operand_rest_typed": es5_library_project("""\
+let [...x]: number[] = [1];
+"""),
+    "context_operand_rest_existing": es5_library_project("""\
+declare var a: number[]; const [...x] = a;
+"""),
+    "context_operand_rest_duplicate": es5_library_project("""\
+let [...x] = [1]; let [...y] = [2];
+"""),
+    "context_operand_rest_arity": es5_library_project("""\
+interface Iterable<T> {} let [...x] = [1];
+"""),
+    "context_operand_rest_alias": es5_library_project("""\
+type Iterable<A, B, C> = {}; let [...x] = [1];
+"""),
+    "context_operand_rest_generators": es5_library_project("""\
+let [...x] = [1]; function* g() { yield 1; }
+"""),
+    "context_operand_rest_with_lib": strict_project("""\
+let [...x] = [1];
 """),
     "operand_kind_interface": strict_project("""\
 interface I {}
