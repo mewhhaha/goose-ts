@@ -10621,6 +10621,33 @@ class Callable {}
 interface Callable { (): void; }
 new Callable()();
 """),
+    "catch_annotation_alias_chain": strict_project("""\
+type Value = Inner;
+type Inner = any;
+try {} catch (e: Value) { e.message; }
+try {} catch ({ message }: Value) { message.trim(); }
+"""),
+    "catch_annotation_alias_unknown": strict_project("""\
+type Failure = unknown;
+try {} catch (e: Failure) { e.message; }
+try {} catch ({ message }: Failure) {}
+try {} catch ([first]: Failure) {}
+try {} catch ({ ...rest }: Failure) {}
+"""),
+    "catch_annotation_alias_shadow": strict_project("""\
+type Value = any;
+function check() {
+    type Value = (unknown);
+    try {} catch (e: (Value)) { e.message; }
+}
+try {} catch (e: Value) { e.message; }
+"""),
+    "catch_annotation_alias_invalid": strict_project("""\
+type Failure = Error;
+type Empty = {};
+try {} catch (e: Failure) {}
+try {} catch ({ message }: Empty) {}
+"""),
     "tag_union_equality_multi": strict_project("""\
 type Message = { kind: "A", data: string } | { kind: "B" | "C", size: number } | { kind: "D" };
 function check(m: Message) {

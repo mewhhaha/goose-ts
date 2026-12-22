@@ -52933,10 +52933,9 @@ fn check_catch_binding(checker: Checker&, source: const u8[:], path: const u8[:]
     let start = if index < 0 { checker.locals[binding.child].type_start } else { expressions[index].type_start };
     let end = if index < 0 { checker.locals[binding.child].type_end } else { expressions[index].type_end };
     if start < end {
-        let token = checker.type_members[start].token;
-        if end == start + 1 && spells(source, token, "any") { return false; }
-        if end != start + 1 || !spells(source, token, "unknown") {
-            seek_diagnostic(checker, source, token.start);
+        if untyped_annotation(checker, source, start, end, false) { return false; }
+        if !annotation_is_unknown(checker, source, Span { start: start, end: end }) {
+            seek_diagnostic(checker, source, checker.type_members[start].token.start);
             report_catch_annotation(checker.diagnostics, path, checker.position);
             checker.failed = true;
             return false;
