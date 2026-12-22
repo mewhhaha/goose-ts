@@ -30820,6 +30820,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         }
         if report && overload >= 0 { check_overload_argument(checker, source, path, overload, index, argument.token, actual); }
         if report && !rejected_argument && actual == TYPE_UNKNOWN && local_signature && signature_known &&
+           overload < 0 && !call.spread_arguments && index < parameter_count && call.alternate >= required &&
+           (maximum < 0 || call.alternate <= maximum) && checker.diagnostics.text.len == argument_start {
+            rejected_argument = check_object_argument_fields(checker, source, path, owner,
+                checker.parameters[parameter_start + index], ungroup(expressions, argument.left));
+        }
+        if report && !rejected_argument && actual == TYPE_UNKNOWN && local_signature && signature_known &&
            overload < 0 && generic_count == 0 && parameter_count > 0 && call.alternate >= required &&
            (maximum < 0 || call.alternate <= maximum) {
             let rest = rest_parameter && index >= parameter_count - 1;

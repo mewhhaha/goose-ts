@@ -6523,6 +6523,47 @@ recursive fn append_argument_array(checker: Checker&, source: const u8[:],
     return true;
 }
 
+// An object binding in an inferred parameter describes a required shape,
+// including when nested in a tuple. Defaults make those members optional.
+fn check_argument_binding_record(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                              pattern: i64, input: i64) -> bool {
+    let expressions = checker.expressions;
+    let value .= expressions[input];
+    if value.object_spread { return false; }
+    var item = value.left;
+    while item >= 0 {
+        let field .= expressions[item];
+        if field.left < 0 || field.alternate >= 0 ||
+           !binding_contains_key(checker, source, owner, pattern, object_member_name(source, field.token)) { return false; }
+        item = field.right;
+    }
+    var missing: Span[>..<] = [];
+    item = expressions[pattern].left;
+    while item >= 0 {
+        let field .= expressions[item];
+        item = field.right;
+        if field.left < 0 || field.alternate >= 0 || field.token.kind != TokenKind.Identifier { return false; }
+        let binding .= expressions[field.left];
+        if binding.kind == ExpressionKind.BindingDefault { continue; }
+        if binding.kind != ExpressionKind.Leaf { return false; }
+        let name = object_member_name(source, field.token);
+        if !object_prototype_property(name) && object_literal_property(source, expressions, value.left, name) < 0 {
+            missing.push(Span { start: field.token.start, end: field.token.end });
+        }
+    }
+    if missing.len == 0 { return false; }
+    var wanted = Diagnostics {};
+    var supplied = Diagnostics {};
+    if !append_binding_target(checker, source, owner, pattern, wanted, 6, false, true) ||
+       !append_closed_index_object(checker, source, expressions, input, false, supplied, 6, owner, "", false, -1, true) {
+        return false;
+    }
+    seek_diagnostic(checker, source, value.token.start);
+    report_missing_required_properties(checker.diagnostics, path, checker.position, supplied.text, wanted.text, source, missing);
+    checker.failed = true;
+    return true;
+}
+
 recursive fn check_tuple_argument_literal(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                           index: i64, target: Span, binding: i64, argument: bool,
                                           display: Diagnostics&, annotated: const u8[:], depth: i64 = 12,
@@ -6624,6 +6665,8 @@ recursive fn check_tuple_argument_literal(checker: Checker&, source: const u8[:]
                 if !append_nested_array(checker, source, value.left, true, display) { return false, incompatible; }
             } else if !append_argument_array(checker, source, child, display, depth) { return false, incompatible; }
         } else if value.kind == ExpressionKind.Object {
+            if nested >= 0 && expressions[nested].kind == ExpressionKind.Object &&
+               check_argument_binding_record(checker, source, path, owner, nested, child) { incompatible = true; }
             if !append_closed_index_object(checker, source, expressions, child, false, display, 6, owner) { return false, incompatible; }
         } else {
             let types = evolving_element(source, expressions, child);
@@ -6731,6 +6774,47 @@ recursive fn check_default_array_elements(checker: Checker&, source: const u8[:]
     }
     return failed || (tuple && (item >= 0 || value >= 0) &&
                       default_tuple_length(checker, source, path, binding, initial, input, argument));
+}
+
+fn check_object_argument_fields(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                formal: const Parameter&, input: i64) -> bool {
+    let expressions = checker.expressions;
+    let value .= expressions[input];
+    if value.kind != ExpressionKind.Object || value.object_spread || formal.rest { return false; }
+    if formal.type_start >= formal.type_end {
+        return formal.binding >= 0 && formal.default_value < 0 && expressions[formal.binding].kind == ExpressionKind.Object &&
+               check_argument_binding_record(checker, source, path, owner, formal.binding, input);
+    }
+    // A class named in an object parameter constrains the property value
+    // even when the signature has unrelated type parameters.
+    if checker.type_members[formal.type_start].kind != TypeSyntaxKind.Object ||
+       checker.type_members[formal.type_start].base_end != formal.type_end { return false; }
+    var item = value.left;
+    var failed = false;
+    while item >= 0 {
+        let field .= expressions[item];
+        item = field.right;
+        if field.left < 0 || field.alternate >= 0 { continue; }
+        let child = ungroup(expressions, field.left);
+        let expression .= expressions[child];
+        let primitive = literal_type(source, expression.token);
+        if !expression.construct && expression.kind != ExpressionKind.Object &&
+           (expression.kind != ExpressionKind.Leaf ||
+            (primitive != TYPE_STRING && primitive != TYPE_NUMBER && primitive != TYPE_BOOLEAN)) { continue; }
+        let start, end = property_annotation(checker, source, checker.declarations, field.token, formal.type_start, formal.type_end);
+        if start + 1 != end { continue; }
+        let context = Span { start: start, end: end };
+        let target, array, _ = assignment_class(checker, source, context);
+        if target < 0 || array { continue; }
+        if expression.construct || expression.kind == ExpressionKind.Object {
+            if check_class_assignment(checker, source, path, owner, context, child, field.token.start, false) { failed = true; }
+        } else if primitive_missing_class_field(checker, source, context, primitive) {
+            report_assignment_difference(checker, source, path, field.token.start, primitive_name(primitive),
+                                         object_member_name(source, checker.type_members[start].token), false);
+            failed = true;
+        }
+    }
+    return failed;
 }
 
 fn check_array_argument_literal(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,

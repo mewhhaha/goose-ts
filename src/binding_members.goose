@@ -581,7 +581,8 @@ fn append_assignment_binding_type(checker: Checker&, source: const u8[:], owner:
 // For a fresh literal the binding pattern supplies an implied object type.
 // Each default makes that property optional, and rest accepts additional keys.
 recursive fn append_binding_target(checker: Checker&, source: const u8[:], owner: i64, pattern: i64,
-                                   display: Diagnostics&, remaining: i64, assignment: bool = false) -> bool {
+                                   display: Diagnostics&, remaining: i64, assignment: bool = false,
+                                   parameter: bool = false) -> bool {
     let expressions = checker.expressions;
     var next = expressions[pattern].left;
     if assignment && next < 0 { display.text.append("{}"); return true; }
@@ -621,6 +622,10 @@ recursive fn append_binding_target(checker: Checker&, source: const u8[:], owner
                     result_any: deferred_binding_return(checker, source, initial, true) };
                 if !append_jsx_inferred_arrow(checker, source, checker.declarations, expressions, index, attribute, display) { return false; }
                 if optional { display.text.push(')'); }
+            } else if parameter && initial.kind == ExpressionKind.Leaf {
+                let types = literal_type(source, initial.token);
+                if types == TYPE_UNKNOWN || (types & TYPE_NULLISH) != 0 { return false; }
+                append_type(display, types);
             } else if initial.kind != ExpressionKind.Leaf || !append_assignment_literal(source, initial.token, display) { return false; }
             if optional { display.text.append(" | undefined"); }
         } else if value.kind == ExpressionKind.Object {
@@ -1016,6 +1021,25 @@ recursive fn check_literal_binding(checker: Checker&, source: const u8[:], path:
     if remaining == 0 { return; }
     let expressions = checker.expressions;
     let value .= expressions[input];
+    if value.kind == ExpressionKind.Array && fresh && !frozen && !assignment &&
+       expressions[pattern].kind == ExpressionKind.Object && !augmented_array(checker) {
+        // An object binding selects named members from the array. Numeric
+        // keys use its index signature, independently of the array length.
+        var display = Diagnostics {};
+        if value.left < 0 && !checker.strict_null_checks { display.text.append("undefined[]"); }
+        else if !append_nested_array(checker, source, value.left, false, display, false, true) { return; }
+        var part = expressions[pattern].left;
+        while part >= 0 {
+            let item .= expressions[part];
+            part = item.right;
+            if item.left < 0 || item.alternate >= 0 || item.token.kind != TokenKind.Identifier ||
+               assignment_default(source, expressions[item.left]) { continue; }
+            let name = object_member_name(source, item.token);
+            if object_prototype_property(name) || contains_sorted_name(ARRAY_MEMBERS, name) { continue; }
+            missing_binding_member(checker, source, path, item.token, display.text);
+        }
+        return;
+    }
     if value.kind != ExpressionKind.Object && value.kind != ExpressionKind.Leaf { return; }
     // check_assignment_pattern already projects primitives and checks
     // computed keys while validating each write, including nested ones.

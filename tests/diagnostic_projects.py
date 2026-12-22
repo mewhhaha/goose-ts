@@ -11999,6 +11999,96 @@ export {}; function make() { return { self() { return this; } }; }
     "context_call_property": declaration_check_project("""\
 function make() { return { n: 1, getValue() { return this.n; } }; }
 """),
+    "binding_input_empty": strict_project("""\
+function f() { const { a, b } = []; }
+"""),
+    "binding_input_numeric": strict_project("""\
+function f() { const { a, b } = [1, 2]; }
+"""),
+    "binding_input_text": strict_project("""\
+class Data { flag!: boolean; }
+function use<T extends Data>({ item }: { item: Data }) {}
+use({ item: "s" });
+"""),
+    "binding_input_index": strict_project("""\
+function f() { const { 0: a, length, push } = [1, 2]; }
+"""),
+    "binding_input_inherited": strict_project("""\
+function f() { const { toString, map } = [1, 2]; }
+"""),
+    "binding_input_augmented": strict_project("""\
+interface Array<T> { extra: T; }
+const { extra } = [1];
+"""),
+    "binding_input_empty_class": strict_project("""\
+class Data { flag!: boolean; }
+class Empty {}
+function use<T extends Data>({ item }: { item: Data }) {}
+use({ item: new Empty() });
+"""),
+    "binding_input_number": strict_project("""\
+class Data { flag!: boolean; }
+function use<T extends Data>({ item }: { item: Data }) {}
+use({ item: 1 });
+"""),
+    "binding_input_empty_object": strict_project("""\
+class Data { flag!: boolean; }
+function use<T extends Data>({ item }: { item: Data }) {}
+use({ item: {} });
+"""),
+    "binding_input_compatible": strict_project("""\
+class Data { flag!: boolean; }
+class Other { flag!: boolean; }
+function use<T extends Data>({ item }: { item: Data }) {}
+use({ item: new Other() });
+"""),
+    "binding_input_exact": strict_project("""\
+class Data { flag!: boolean; }
+function use<T extends Data>({ item }: { item: Data }) {}
+use({ item: new Data() });
+"""),
+    "binding_input_subclass": strict_project("""\
+class Data { flag!: boolean; }
+class Child extends Data {}
+function use<T extends Data>({ item }: { item: Data }) {}
+use({ item: new Child() });
+"""),
+    "binding_input_object": strict_project("""\
+class Data { flag!: boolean; }
+function use<T extends Data>({ item }: { item: Data }) {}
+use({ item: { flag: true } });
+"""),
+    "binding_input_string_array": strict_project("""\
+function f() { const { absent } = ["a"]; }
+"""),
+    "binding_input_direct_missing": strict_project("""\
+function accept({ x, y: c = false }) {}
+accept({ y: true });
+"""),
+    "binding_input_direct_default": strict_project("""\
+function accept({ x, y: c = false }) {}
+accept({ x: 2 });
+"""),
+    "binding_input_nested_missing": strict_project("""\
+function accept([a = 1, [b = "hi", { x, y: c = false }]]) {}
+accept([2, ["ok", { y: false }]]);
+"""),
+    "binding_input_nested_empty": strict_project("""\
+function accept([a = 1, [b = "hi", { x, y: c = false }]]) {}
+accept([2, ["ok", {}]]);
+"""),
+    "binding_input_nested_ok": strict_project("""\
+function accept([a = 1, [b = "hi", { x, y: c = false }]]) {}
+accept([2, ["ok", { x: 1, y: true }]]);
+"""),
+    "binding_input_nested_default": strict_project("""\
+function accept([a = 1, [b = "hi", { x, y: c = false }]]) {}
+accept([2, ["ok", { x: 1 }]]);
+"""),
+    "binding_input_nested_true": strict_project("""\
+function accept([a = 1, [b = "hi", { x, y: c = false }]]) {}
+accept([2, ["ok", { y: true }]]);
+"""),
     "spread_shape_long_binding": strict_project("""\
 const [a, b]: [number, number] = [1, 2, "extra", true];
 """),
