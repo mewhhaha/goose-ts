@@ -888,7 +888,7 @@ enum FlowValueKind { Assignment, ModuleInitializer, Join, Narrow, Loop, MemberNa
 struct FlowValue {
     kind: FlowValueKind,
     left: i64,
-    // Interface declaration selected by a predicate, or -2 - origin for its complement.
+    // Selected interface, or -2 - origin for an excluded interface or class predicate.
     interface_guard: i32 = -1,
     iteration_binding: i32 = -1,
     excluded_literal: i32 = -1,
@@ -16621,9 +16621,10 @@ fn narrow_call_predicate(checker: Checker&, source: const u8[:], function: const
     if argument < 0 { return; }
     let origin = predicate.interface_origin;
     if !truthy && !predicate.exact && !predicate.nullish_complement {
-        if origin >= 0 {
+        let excluded = if origin >= 0 { origin } else { predicate.class_origin };
+        if excluded >= 0 {
             narrow_reference(checker, source, function, expressions, expressions[argument].left, TYPE_ALL,
-                             false, -1, false, -1, -1, -1, -1, -2 - origin);
+                             false, -1, false, -1, -1, -1, -1, -2 - excluded);
         }
         return;
     }
@@ -43072,6 +43073,11 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             }
         }
         if left == TYPE_UNKNOWN && checker.flow_values.len > 0 && checker.published_predicates.count > 0 {
+            if report && expression.kind == ExpressionKind.Property &&
+               exhausted_class_predicates(checker, source, owner, expression.left) {
+                check_primitive_member(checker, source, path, owner, expression.left, TYPE_NEVER, expression.token);
+                return TYPE_UNKNOWN;
+            }
             let mapped, field, optional = narrowed_mapped_field(checker, source, owner, index);
             if field.start < field.end {
                 let types = resolve_annotation(checker, source, declarations, checker.type_members, field.start, field.end);
@@ -47658,7 +47664,8 @@ fn check_instanceof_operand(checker: Checker&, source: const u8[:], path: const 
                             expressions: const Expression[:], owner: i64, index: i64, types: u8, left: bool) {
     if types == TYPE_NEVER { return; }
     if types == TYPE_UNKNOWN && symbol_source(checker, source, owner, index) == SymbolSource.None &&
-       (left || !plain_instanceof_target(checker, source, expressions, owner, index)) { return; }
+       (if left { !exhausted_class_predicates(checker, source, owner, index) }
+        else { !plain_instanceof_target(checker, source, expressions, owner, index) }) { return; }
     seek_diagnostic(checker, source, expression_start(expressions, index));
     report_instanceof_operand(checker.diagnostics, path, checker.position, left);
     checker.failed = true;

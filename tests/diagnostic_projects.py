@@ -2100,6 +2100,43 @@ function f(item: { value: string | null }) {
     if (item.value !== null) { const valid: string = item.value; }
 }
 """),
+    "structural_predicate_class_exhaustion": strict_project("""\
+class A { id!: string }
+class B { id!: number }
+class C { id!: string }
+function isA(x: A | B | C): x is A { return x instanceof A; }
+function isB(x: A | B | C): x is B { return x instanceof B; }
+function read(x: A | B | C) {
+    if (isA(x)) return;
+    if (isB(x)) return;
+    return x.id;
+}
+function nominal(x: A | B | C) {
+    if (x instanceof A || x instanceof B) return;
+    return x.id;
+}
+"""),
+    "structural_predicate_class_assignment": strict_project("""\
+class A { value!: number }
+class C { value!: number; extra!: string }
+declare function isA(x: A | C): x is A;
+function read(x: A | C) {
+    if (isA(x)) return;
+    if (x instanceof C) return x.value;
+    x = new C();
+    return x.value;
+}
+"""),
+    "structural_predicate_class_remaining": strict_project("""\
+class A { value!: number }
+class B { value!: string }
+class C { value!: number }
+declare function isA(x: A | B | C): x is A;
+function read(x: A | B | C) {
+    if (isA(x)) return;
+    return x.value;
+}
+"""),
     "generic_declaration_scope_unresolved": strict_project("""\
 const outer = <T>(x: V, y: X) => {
     function inner<V extends T>() {

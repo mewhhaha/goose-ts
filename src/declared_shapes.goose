@@ -1475,6 +1475,72 @@ fn predicate_interface_origin(checker: Checker&, target: DeclaredType) -> i32 {
     return view.owner as i32;
 }
 
+// A declared predicate excludes structural subtypes. An instanceof test
+// instead depends on the constructor and does not contribute these facts.
+fn class_predicate_covers(checker: Checker&, source: const u8[:], actual: i64, expected: i64) -> bool {
+    if actual == expected { return checker.all_declarations[actual].generic_count == 0; }
+    let required = literal_class_shape(checker, source, expected, true);
+    if required.start >= required.end { return false; }
+    let supplied = literal_class_shape(checker, source, actual, true);
+    if supplied.start >= supplied.end { return false; }
+    for &field in checker.all_declarations[required.start..required.end] {
+        if field.static_member || field.static_block { continue; }
+        let syntax = Span { start: field.type_start, end: field.type_end };
+        let wanted = instance_primitive_argument(checker, source, syntax);
+        if wanted == TYPE_UNKNOWN || wanted == TYPE_NEVER { return false; }
+        var found = false;
+        for &member in checker.all_declarations[supplied.start..supplied.end] {
+            if member.static_member || member.static_block ||
+               !spells(source, member.name, object_member_name(source, field.name)) { continue; }
+            if scan_spells(source, member.name.end, "?") && !scan_spells(source, field.name.end, "?") { return false; }
+            let value = Span { start: member.type_start, end: member.type_end };
+            if instance_primitive_argument(checker, source, value) != wanted { return false; }
+            found = true;
+        }
+        if !found { return false; }
+    }
+    return true;
+}
+
+fn exhausted_class_predicates(checker: Checker&, source: const u8[:], owner: i64, expression: i64) -> bool {
+    if owner < 0 || !checker.has_class_binding || checker.saved_facts.len == 0 { return false; }
+    let index = ungroup(checker.expressions, expression);
+    if index >= checker.saved_facts.len || checker.expressions[index].kind != ExpressionKind.Leaf { return false; }
+    var flow = checker.saved_facts[index].fact.value;
+    var excluded: i32[24] = default<i32[24]>();
+    var count = 0;
+    // Stop at assignments and joins. A guard on just one path cannot
+    // exclude a constituent on every path reaching this read.
+    for depth in excluded.len {
+        if flow < 0 { break; }
+        let value .= checker.flow_values[flow];
+        if value.kind != FlowValueKind.Narrow { break; }
+        flow = value.left;
+        if value.interface_guard >= -1 { continue; }
+        let origin = -2 - value.interface_guard;
+        if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len ||
+           !checker.all_declarations[origin].class_declaration { continue; }
+        excluded[count] = origin;
+        count += 1;
+    }
+    if count == 0 { return false; }
+    let span = literal_reference_annotation(checker, source, owner, index);
+    if span.start + 1 >= span.end { return false; }
+    for at in span.start..span.end {
+        let node .= checker.type_members[at];
+        if node.kind != TypeSyntaxKind.Name || node.end != at + 1 || node.keyof || node.intersection { return false; }
+        let arm, _ = class_annotation_origin(checker, source, at, at + 1);
+        if arm < checker.declaration_base || arm >= checker.declaration_base + checker.declarations.len ||
+           !checker.all_declarations[arm].class_declaration { return false; }
+        var covered = false;
+        for excluded_class in excluded[..count] {
+            if class_predicate_covers(checker, source, arm, excluded_class) { covered = true; break; }
+        }
+        if !covered { return false; }
+    }
+    return true;
+}
+
 fn guarded_interface_arm(checker: Checker&, expression: i64, receiver: DeclaredType) -> DeclaredType {
     let index = ungroup(checker.expressions, expression);
     if index >= checker.saved_facts.len || checker.expressions[index].kind != ExpressionKind.Leaf { return receiver; }
@@ -1487,6 +1553,7 @@ fn guarded_interface_arm(checker: Checker&, expression: i64, receiver: DeclaredT
         let tested = value.interface_guard;
         if tested == -1 { continue; }
         let origin = if tested >= 0 { tested } else { -2 - tested };
+        if checker.all_declarations[origin].class_declaration { continue; }
         let union = resolve_declared_type(checker, receiver);
         if union.file < 0 || union.nominal || union.distributed || union.syntax.start >= union.syntax.end { break; }
         let nodes = declared_type_members(checker, union.file);
