@@ -50527,16 +50527,24 @@ recursive fn check_method_function(checker: Checker&, source: const u8[:], path:
     checker.generator_class = previous_class;
 }
 
-fn decorator_callable(checker: Checker&, source: const u8[:], owner: i64, value: i64) -> CallableArity, i64, i64 {
+fn decorator_callable(checker: Checker&, source: const u8[:], owner: i64, value: i64,
+                      factory_result: Span&) -> CallableArity, i64, i64 {
     let index = ungroup(checker.expressions, value);
     let expression .= checker.expressions[index];
     if expression.kind == ExpressionKind.Call && !expression.construct {
         let binding = module_value_reference(checker, source, checker.expressions, owner, expression.left);
         if binding >= 0 && checker.values[binding].first_overload < 0 {
             let factory .= checker.declarations[binding];
+            let token = checker.expressions[ungroup(checker.expressions, expression.left)].token;
+            let name = source[token.start..token.end];
+            // A local class's decorator can refer to an enclosing block
+            // binding even when the call has no recorded local reference.
             if factory.function_declaration && !factory.overload_signature && factory.type_start < factory.type_end &&
-               lexical_namespace_member(checker, source, source[factory.name.start..factory.name.end], false) < 0 {
-                return annotated_callable_arity(checker, source, Span { start: factory.type_start, end: factory.type_end }), -1, -1;
+               lexical_namespace_member(checker, source, name, false) < 0 &&
+               !local_value_in_type(checker, source, token, name, checker.declarations[owner]) {
+                let result = Span { start: factory.type_start, end: factory.type_end };
+                if factory.generic_count == 0 && !expression.optional { factory_result = result; }
+                return annotated_callable_arity(checker, source, result), -1, -1;
             }
         }
     }
@@ -50840,11 +50848,29 @@ fn decorator_context_property(checker: Checker&, source: const u8[:], expression
 
 // Legacy parameter decorators on a constructor receive undefined in
 // place of the property key passed to a method parameter decorator.
-fn check_constructor_decorator_key(checker: Checker&, source: const u8[:], path: const u8[:], key: i64, offset: i64) {
-    let parameter .= checker.parameters[key];
-    if parameter.optional || parameter.default_value >= 0 || parameter.rest ||
-       parameter.type_start >= parameter.type_end || !checker.strict_null_checks { return; }
-    let annotation = Span { start: parameter.type_start, end: parameter.type_end };
+fn check_constructor_decorator_key(checker: Checker&, source: const u8[:], path: const u8[:],
+                                   first: i64, factory_result: Span, offset: i64) {
+    if !checker.strict_null_checks { return; }
+    var annotation = Span { start: 0, end: 0 };
+    if first >= 0 {
+        let parameter .= checker.parameters[first + 1];
+        if parameter.optional || parameter.default_value >= 0 || parameter.rest { return; }
+        annotation = Span { start: parameter.type_start, end: parameter.type_end };
+    } else {
+        // A factory's returned signature stores its parameters in the type
+        // syntax. An explicit this parameter takes no runtime argument.
+        if factory_result.start >= factory_result.end { return; }
+        let signature = callable_annotation(checker, source, factory_result.start, factory_result.end);
+        if signature.generic_count != 0 { return; }
+        var index = signature.parameters.start;
+        let end = signature.parameters.end;
+        if index < end && spells(source, checker.type_members[index].token, "this") { index = checker.type_members[index].end; }
+        if index >= end { return; }
+        let key = checker.type_members[index].end;
+        if key >= end || checker.type_members[key].optional || checker.type_members[key].rest { return; }
+        annotation = Span { start: key + 1, end: checker.type_members[key].end };
+    }
+    if annotation.start >= annotation.end { return; }
     var display = Diagnostics {};
     var primitives = TYPE_UNKNOWN;
     var symbol = false;
@@ -50926,7 +50952,8 @@ recursive fn check_decorator_list(checker: Checker&, source: const u8[:], path: 
         // Legacy auto-accessors receive a descriptor even though they use
         // the property decorator diagnostic. Ordinary fields do not.
         let arguments = if !legacy || field { 2 } else if signature == 1238 { 1 } else { 3 };
-        let arity, first, binding = decorator_callable(checker, source, owner, decorator.left);
+        var factory_result = Span { start: 0, end: 0 };
+        let arity, first, binding = decorator_callable(checker, source, owner, decorator.left, factory_result);
         if arity.minimum <= arguments && expressions[ungroup(expressions, decorator.left)].kind == ExpressionKind.Arrow {
             context.parameters = arguments;
             context.second_element = TYPE_UNKNOWN;
@@ -50978,8 +51005,8 @@ recursive fn check_decorator_list(checker: Checker&, source: const u8[:], path: 
                                             expression_start(expressions, decorator.left));
             } else if legacy && instance && first >= 0 {
                 check_decorator_receiver(checker, source, path, owner, first, signature, expression_start(expressions, decorator.left));
-            } else if legacy && constructor_parameter && first >= 0 && arity.maximum >= 3 {
-                check_constructor_decorator_key(checker, source, path, first + 1, expression_start(expressions, decorator.left));
+            } else if legacy && constructor_parameter && arity.maximum >= 3 {
+                check_constructor_decorator_key(checker, source, path, first, factory_result, expression_start(expressions, decorator.left));
             }
             if legacy && signature == 1241 && binding >= 0 {
                 check_method_decorator_result(checker, source, path, owner, declaration, declarations[binding],

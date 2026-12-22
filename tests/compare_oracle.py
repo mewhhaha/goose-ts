@@ -8466,6 +8466,48 @@ class Model {
 """,
         },
     ),
+    **{
+        f"parameter_factory_key_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "es2015", "experimentalDecorators": True, "strict": strict,
+                }, "files": ["main.ts"]}),
+                "main.ts": code,
+            },
+        )
+        for name, strict, code in (
+            ("stacked", True, """\
+declare function member(t: Object, k: string | symbol, i: number): void;
+declare function make(n: number): (t: Object, k: string | symbol, i: number) => void;
+class Test {
+    constructor(@member @make(1) value: string, @make(2) ...rest: number[]) {}
+    method(@make(3) value: number) {}
+}
+"""),
+            ("receiver", True, """\
+declare function make(): (this: void, t: Object, k: string, i: number) => void;
+class Test { constructor(@make() value: string) {} }
+"""),
+            ("allowed", True, """\
+declare function make(): (t: Object, k: string | undefined, i: number) => void;
+declare function optional(): (t: Object, k?: string, i?: number) => void;
+class Test { constructor(@make() x: string, @optional() y: number) {} }
+"""),
+            ("loose", False, """\
+declare function make(): (t: Object, k: string, i: number) => void;
+class Test { constructor(@make() value: number) {} }
+"""),
+            ("shadow", True, """\
+declare function make(): (t: Object, k: string, i: number) => void;
+function run() {
+    const make = (): (t: Object, k: undefined, i: number) => void => () => {};
+    class Test { constructor(@make() value: string) {} }
+}
+"""),
+        )
+    },
     "parameter_check_decorator_separator": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
