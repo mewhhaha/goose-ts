@@ -6114,6 +6114,30 @@ fn check_object_prototype(checker: Checker&, source: const u8[:], path: const u8
                           if (types & (TYPE_UNDEFINED | TYPE_VOID)) != 0 { target } else { "object" });
 }
 
+fn inferred_array_write_type(checker: Checker&, source: const u8[:], input: i64) -> u8 {
+    let expressions = checker.expressions;
+    if !checker.no_implicit_any || input >= checker.saved_facts.len ||
+       expressions[input].kind != ExpressionKind.Leaf { return TYPE_UNKNOWN; }
+    let local = local_reference(checker, input);
+    if local < 0 || checker.saved_facts[input].slot != local || checker.saved_facts[input].fact.unreachable {
+        return TYPE_UNKNOWN;
+    }
+    let binding .= checker.locals[local];
+    if binding.type_start < binding.type_end || binding.binding_root >= 0 { return TYPE_UNKNOWN; }
+    if binding.bare_variable && evolving_local_read(checker, source, local, input) {
+        return checker.saved_facts[input].fact.array_write_type;
+    }
+    // A new binding takes the element type at the initializer read.
+    // Later writes can grow the original array independently.
+    if binding.initializer < 0 || binding.initialization_end > expressions[input].token.start { return TYPE_UNKNOWN; }
+    let initial = ungroup(expressions, binding.initializer);
+    if initial >= checker.saved_facts.len || expressions[initial].kind != ExpressionKind.Leaf ||
+       checker.saved_facts[initial].slot < 0 { return TYPE_UNKNOWN; }
+    let types = checker.saved_facts[initial].fact.evolving_elements & TYPE_ALL;
+    if types == TYPE_ALL || (!checker.strict_null_checks && (types & TYPE_NULLISH) != 0) { return TYPE_UNKNOWN; }
+    return types;
+}
+
 fn array_method_signature(checker: Checker&, source: const u8[:], owner: i64,
                           callee: const Expression&, call: const Expression&, name: const u8[:]) -> BuiltinMethodSignature {
     let empty = BuiltinMethodSignature {};
@@ -6125,12 +6149,16 @@ fn array_method_signature(checker: Checker&, source: const u8[:], owner: i64,
        ((name == "with" || name == "toSpliced" || name == "toReversed") && (checker.libraries & LIB_ARRAY_COPY) == 0) {
         return empty;
     }
-    let array = primitive_array_input(checker, source, owner, callee.left);
+    let input = ungroup(checker.expressions, callee.left);
+    var array = primitive_array_input(checker, source, owner, input);
+    if !array.array && (name == "push" || name == "unshift") {
+        let types = inferred_array_write_type(checker, source, input);
+        if types != TYPE_UNKNOWN { array = AssignmentArray { array: true, types: types }; }
+    }
     if !array.array || (array.frozen && mutable_array_method(name)) { return empty; }
     let optional = if checker.strict_null_checks { TYPE_UNDEFINED } else { TYPE_UNKNOWN };
     let number = TYPE_NUMBER | optional;
     var item = array.types;
-    let input = ungroup(checker.expressions, callee.left);
     if input < checker.saved_facts.len {
         let elements = checker.saved_facts[input].fact.evolving_elements & TYPE_ALL;
         if elements != TYPE_UNKNOWN && elements != TYPE_ALL { item = elements; }

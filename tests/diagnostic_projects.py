@@ -11386,6 +11386,152 @@ function read<T extends number | string | undefined, U extends string | null | u
 """,
         },
     ),
+    "local_flow_capture": strict_project("""\
+function outer<T>() {
+    let list: number[] | null;
+    let value: T;
+    let optional: string | undefined;
+    let ready!: string;
+    var file: string;
+    function read() { return [list, value, optional, ready, file]; }
+    return read;
+}
+"""),
+    "local_flow_sibling_write": strict_project("""\
+function outer() {
+    let value: number;
+    function read() { return value; }
+    function write() { value = 2; }
+    return {read, write};
+}
+"""),
+    "local_flow_shadow_write": strict_project("""\
+function outer() {
+    let value: number;
+    function read() { return value; }
+    function write(value: number) { value = 2; }
+    return {read, write};
+}
+"""),
+    "local_flow_update": strict_project("""\
+function outer() {
+    enum Flag { On = 1 }
+    let flags: Flag;
+    let count: number;
+    function update() {
+        flags |= Flag.On;
+        count++;
+        return [flags, count];
+    }
+    return update;
+}
+"""),
+    "local_flow_capture_destructured": strict_project("""\
+function outer() {
+    let value: number;
+    const read = () => value;
+    [value] = [2];
+    return read;
+}
+"""),
+    "local_flow_capture_method": strict_project("""\
+function outer() {
+    let value: number;
+    return { read() { return value.toString(); } };
+}
+"""),
+    "local_flow_push_assigned": strict_project("""\
+function write() {
+    let values;
+    values = [1, "s"];
+    values.push(true);
+    values.push("ok");
+}
+"""),
+    "local_flow_push_snapshot": strict_project("""\
+function write() {
+    let values = [];
+    values.push(1);
+    const numbers = values;
+    values.push("ok");
+    numbers.push("bad");
+    numbers.push(2);
+}
+"""),
+    "local_flow_push_disjoint": strict_project("""\
+function write(flag: boolean) {
+    let values;
+    if (flag) { values = []; values.push(1); }
+    else { values = [true]; }
+    values.push(99);
+}
+"""),
+    "local_flow_push_overlap": strict_project("""\
+function write(flag: boolean) {
+    let values;
+    if (flag) { values = []; values.push(1); }
+    else { values = [1, "s"]; }
+    values.push("ok");
+}
+"""),
+    "local_flow_push_evolving": strict_project("""\
+function write(flag: boolean) {
+    let values;
+    if (flag) { values = []; values.push(1); }
+    else { values = []; values.push(true); }
+    values.push("ok");
+}
+"""),
+    "local_flow_push_reassigned": strict_project("""\
+function write() {
+    let values;
+    values = [1];
+    values = ["s"];
+    values.push(2);
+}
+"""),
+    "local_flow_compare_inherited": strict_project("""\
+interface Point { x: number }
+interface Line extends Point { y: number }
+interface Label { name: string }
+declare let a: Point & Label, b: Line;
+if (a === b || b === a) {}
+else if (a !== b || b !== a) {}
+else if (a == b) {}
+"""),
+    "local_flow_compare_optional": strict_project("""\
+interface Point { x: number }
+interface Line extends Point { y?: number }
+interface Label { name: string }
+declare let a: Point & Label, b: Line;
+a === b;
+"""),
+    "local_flow_compare_shared": strict_project("""\
+interface Point { x: number }
+interface Label { name: string }
+interface Line extends Point, Label { y: number }
+declare let a: Point & Label, b: Line;
+b === a;
+"""),
+    "local_flow_compare_shadow": strict_project("""\
+interface Point { x: number }
+interface Line extends Point { y: number }
+interface Label { name: string }
+function check(a: Point & Label) {
+    type Line = Point & Label;
+    const b: Line = a;
+    return b === a;
+}
+"""),
+    "local_flow_compare_branch": strict_project("""\
+interface Point { x: number }
+interface Line extends Point { y: number }
+interface Label { name: string }
+function compare(a: Point & Label, b: Line) {
+    if (a === b) { return b === a; }
+    return false;
+}
+"""),
     "unary_callback_parameter_order": strict_project("""\
 declare function read<A, B>(value: A, fn: (item: B) => void): void;
 declare function write<B, A>(value: A, fn: (item: B) => void): void;

@@ -853,6 +853,7 @@ struct LocalState {
     immediate_write: i64 = -1,
     last_immediate_write: i64 = -1,
     deferred_write: bool = false,
+    initializing_write: bool = false,
     merged_variable: i32 = -1,
     next_variable: i32 = -1,
     merged_parameter: i32 = -1,
@@ -885,6 +886,9 @@ struct FlowFact {
     // Empty initializers start at never. A write contributes its widened
     // primitive type, or TYPE_ALL when the element is not a known primitive.
     evolving_elements: u8 = TYPE_UNKNOWN,
+    // The element type accepted by push and unshift after a nonempty
+    // literal assignment to an unannotated variable.
+    array_write_type: u8 = TYPE_UNKNOWN,
     boolean_values: u8 = BOOLEAN_BOTH,
     // The last assignment to this binding, or the join of different writes.
     // Narrowing the same value preserves its identity.
@@ -15080,7 +15084,7 @@ recursive fn bind_local_class(checker: Checker&, source: const u8[:], function: 
 }
 
 recursive fn record_guard_binding_write(checker: Checker&, source: const u8[:], function: const Declaration&,
-                                        expressions: const Expression[:], destination: i64) {
+                                        expressions: const Expression[:], destination: i64, initializes: bool = true) {
     if destination < 0 { return; }
     let index = assignment_operand(expressions, destination);
     let target .= expressions[index];
@@ -15091,6 +15095,10 @@ recursive fn record_guard_binding_write(checker: Checker&, source: const u8[:], 
         if arrow >= 0 { insert(checker.guard_binding_writes, expressions[arrow].token.start, target.token.start); }
         if local >= 0 {
             insert(checker.guard_binding_writes, checker.locals[local].name.start, target.token.start);
+            // A nested parameter can hide an outer binding of the same name.
+            if initializes && (arrow < 0 || expressions[arrow].token.start < checker.locals[local].name.start) {
+                checker.local_states[local].initializing_write = true;
+            }
             let scope = checker.local_states[local].function_expression;
             let first = checker.local_states[local].immediate_write;
             if runs_in_current_flow(checker, scope) {
@@ -15115,11 +15123,11 @@ recursive fn record_guard_binding_write(checker: Checker&, source: const u8[:], 
         var index = target.left;
         while index >= 0 {
             let item .= expressions[index];
-            record_guard_binding_write(checker, source, function, expressions, item.left);
+            record_guard_binding_write(checker, source, function, expressions, item.left, initializes);
             index = item.right;
         }
     } else if assignment_default(source, target) {
-        record_guard_binding_write(checker, source, function, expressions, target.left);
+        record_guard_binding_write(checker, source, function, expressions, target.left, initializes);
     }
 }
 
@@ -15212,7 +15220,9 @@ recursive fn bind_expression(checker: Checker&, source: const u8[:], function: c
     bind_expression(checker, source, function, expressions, expression.left);
     checker.immediate_function_expression = previous;
     if expression.kind == ExpressionKind.Assignment || expression.kind == ExpressionKind.Update {
-        record_guard_binding_write(checker, source, function, expressions, expression.left);
+        let operator = assignment_operator(source, expression.token);
+        record_guard_binding_write(checker, source, function, expressions, expression.left,
+                                   operator == '=' || logical_assignment(operator));
     } else if expression.kind == ExpressionKind.Unary && spells(source, expression.token, "delete") && checker.type_owner >= 0 {
         checker.values[checker.type_owner].has_member_write = true;
     }
@@ -15539,7 +15549,8 @@ recursive fn bind_statement(checker: Checker&, source: const u8[:], function: co
         bind_expression(checker, source, function, expressions, statement.expression);
         if statement.kind == StatementKind.Assignment {
             bind_expression(checker, source, function, expressions, statement.child);
-            record_guard_binding_write(checker, source, function, expressions, statement.child);
+            record_guard_binding_write(checker, source, function, expressions, statement.child,
+                                       statement.assignment_operator == '=' || logical_assignment(statement.assignment_operator));
         }
         if statement.kind == StatementKind.If || loop_statement(statement.kind) {
             bind_statement(checker, source, function, expressions, statement.child);
@@ -18035,6 +18046,19 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
                                      false, -1, false, -1, if strict { target as i32 } else { -1 });
                     narrow_optional_chain(checker, source, function, expressions, compared);
                 } else if operand.kind != ExpressionKind.Unary || !spells(source, operand.token, "typeof") {
+                    // Inside the equal branch these objects share a value.
+                    // Subsequent tests no longer see two independent declarations.
+                    let owner = checker.type_owner;
+                    if strict && owner >= 0 && checker.declarations[owner].keyword.start == function.keyword.start &&
+                       operand.kind == ExpressionKind.Leaf && other.kind == ExpressionKind.Leaf &&
+                       operand.token.kind == TokenKind.Identifier && other.token.kind == TokenKind.Identifier {
+                        let a, b, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, target);
+                        let c, d, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, compared);
+                        if disjoint_interface_intersection(checker, source, owner, Span { start: a, end: b }, Span { start: c, end: d }) {
+                            narrow_reference(checker, source, function, expressions, target, TYPE_ALL, true);
+                            narrow_reference(checker, source, function, expressions, compared, TYPE_ALL, true);
+                        }
+                    }
                     // In typeof x === tag only the result string is compared with tag.
                     narrow_equal_reference(checker, source, function, expressions, target, compared, strict);
                     narrow_equal_reference(checker, source, function, expressions, compared, target, strict);
@@ -18630,15 +18654,20 @@ recursive fn save_assignment_flow(checker: Checker&, source: const u8[:], functi
     let assigned = simple || checker.flow_facts[slot].assigned;
     let empty = simple && (evolving_slot(checker, slot) || checker.flow_facts[slot].evolving_elements != TYPE_UNKNOWN) &&
                 empty_array_initializer(expressions, right);
+    var elements = TYPE_UNKNOWN;
+    if simple && !projected && !empty && right >= 0 && slot < checker.locals.len &&
+       evolving_slot(checker, slot) && expressions[ungroup(expressions, right)].kind == ExpressionKind.Array {
+        elements = primitive_array_input(checker, source, checker.type_owner, right).types;
+    }
     write_flow(checker, slot, FlowFact { value: value, assigned: assigned,
                                        evolving_elements: if empty { TYPE_NEVER } else { TYPE_UNKNOWN },
-                                       binding_write: value as i32 });
+                                       array_write_type: elements, binding_write: value as i32 });
 }
 
 fn write_flow(checker: Checker&, slot: i64, fact: FlowFact) {
     let previous = checker.flow_facts[slot];
     if previous.assigned == fact.assigned && previous.value == fact.value && previous.array == fact.array &&
-       previous.evolving_elements == fact.evolving_elements &&
+       previous.evolving_elements == fact.evolving_elements && previous.array_write_type == fact.array_write_type &&
        previous.guarded_members == fact.guarded_members && previous.element_mask == fact.element_mask &&
        previous.boolean_values == fact.boolean_values && previous.literal_start == fact.literal_start &&
        previous.literal_end == fact.literal_end && previous.binding_write == fact.binding_write &&
@@ -18901,6 +18930,22 @@ fn join_switch_discriminants(checker: Checker&, left: i32, right: i32) -> i32 {
     return index;
 }
 
+// Two evolving arrays continue to grow together. A fixed array on
+// either path instead requires a write valid for the resulting union.
+fn joined_array_write_type(left: FlowFact, right: FlowFact) -> u8 {
+    if left.array_write_type == TYPE_UNKNOWN && right.array_write_type == TYPE_UNKNOWN { return TYPE_UNKNOWN; }
+    let a = if left.array_write_type != TYPE_UNKNOWN { left.array_write_type } else { left.evolving_elements & TYPE_ALL };
+    let b = if right.array_write_type != TYPE_UNKNOWN { right.array_write_type } else { right.evolving_elements & TYPE_ALL };
+    if a == TYPE_UNKNOWN || b == TYPE_UNKNOWN || a == TYPE_ALL || b == TYPE_ALL { return TYPE_UNKNOWN; }
+    if a == b { return a; }
+    // A previous disjoint join no longer records its individual arms.
+    if a == TYPE_NEVER || b == TYPE_NEVER { return TYPE_UNKNOWN; }
+    if (a & b) == 0 { return TYPE_NEVER; }
+    // A subtype is absorbed by the wider array. Leave partially
+    // overlapping unions to the full signature comparison.
+    return if (a & b) == a || (a & b) == b { a | b } else { TYPE_UNKNOWN };
+}
+
 fn join_fact(checker: Checker&, left: FlowFact, right: FlowFact, switch_clause: bool = false) -> FlowFact {
     var value = left.value;
     if value != right.value {
@@ -18931,6 +18976,7 @@ fn join_fact(checker: Checker&, left: FlowFact, right: FlowFact, switch_clause: 
                       evolving_elements: if left.evolving_elements != TYPE_UNKNOWN && right.evolving_elements != TYPE_UNKNOWN {
                           left.evolving_elements | right.evolving_elements
                       } else { TYPE_UNKNOWN },
+                      array_write_type: joined_array_write_type(left, right),
                       element_mask: left.element_mask | right.element_mask,
                       boolean_values: left.boolean_values | right.boolean_values,
                       binding_write: if left.binding_write == right.binding_write { left.binding_write } else { value as i32 },
@@ -24480,7 +24526,8 @@ fn constraint_field_present(source: const u8[:], nodes: const TypeSyntax[:], fie
 
 // Only diagnose absent fields when the complete set of inherited properties
 // is known. A shared base contributes each property once.
-fn constraint_interface_fields(checker: Checker&, source: const u8[:], root: i64, fields: i64[>..<]&) -> bool {
+fn constraint_interface_fields(checker: Checker&, source: const u8[:], root: i64, fields: i64[>..<]&,
+                               closed_keys: bool = false) -> bool {
     let nodes = checker.type_members;
     var pending: i64[>..<] = [root];
     var visited: i64[>..<] = [];
@@ -24489,6 +24536,9 @@ fn constraint_interface_fields(checker: Checker&, source: const u8[:], root: i64
         if index < checker.declaration_base || index >= checker.declaration_base + checker.declarations.len { return false; }
         let declaration .= checker.all_declarations[index];
         if !declaration.interface_type || declaration.generic_count != 0 { return false; }
+        if closed_keys && (contains(checker.augmentation_heads, index) ||
+           other_named_interface(checker, source[declaration.name.start..declaration.name.end],
+                                 declaration.name.start, declaration.member_start)) { return false; }
         var seen = false;
         for other in visited {
             if other == index { seen = true; break; }
@@ -24509,7 +24559,7 @@ fn constraint_interface_fields(checker: Checker&, source: const u8[:], root: i64
                        field.token.kind == TokenKind.Number) {
                 let key = object_member_name(source, field.token);
                 if !constraint_field_present(source, nodes, fields, key) { fields.push(at); }
-            } else if field.kind != TypeSyntaxKind.IndexSignature { return false; }
+            } else if closed_keys || field.kind != TypeSyntaxKind.IndexSignature { return false; }
             at = field.end;
         }
         // TypeScript visits each base in heritage order, including its ancestors,
@@ -43289,8 +43339,14 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
                             runs_in_current_flow(checker, checker.local_states[local].function_expression);
         let types = if uninitialized { annotation }
                     else { flow_type(checker, source, declarations, expressions, owner, local, fact.value) };
+        // A later call can observe a write anywhere in the enclosing
+        // function. A read-modify-write alone never initializes a capture.
+        let captured = report && pending && !before && !asserted && checker.strict_null_checks &&
+                       binding.mutable && !binding.function_scoped && binding.type_start < binding.type_end &&
+                       !checker.local_states[local].file_variable && !checker.local_states[local].initializing_write &&
+                       !runs_in_current_flow(checker, checker.local_states[local].function_expression);
         if report && !(checker.local_states[local].file_variable && declarations[owner].function_declaration) &&
-           runs_in_current_flow(checker, checker.local_states[local].function_expression) {
+           (captured || runs_in_current_flow(checker, checker.local_states[local].function_expression)) {
             let assignment_type = if annotation != TYPE_UNKNOWN { annotation }
                                   else if pending && checker.strict_null_checks && binding.binding_source >= 0 &&
                                           types == TYPE_UNKNOWN {
@@ -43305,8 +43361,16 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
             let annotated = binding.type_start < binding.type_end;
             let delayed = before && token.start > binding.name.start &&
                           delayed_initializer_read(checker, binding.initializer, index, annotated);
+            var local_instance = false;
+            if captured && binding.type_start + 1 == binding.type_end {
+                let part .= checker.type_members[binding.type_start];
+                if part.kind == TypeSyntaxKind.Name && !part.keyof {
+                    let name = object_member_name(source, part.token);
+                    local_instance = local_class_type_scope(checker, name, part.token.start) >= 0;
+                }
+            }
             let unassigned = !asserted && !fact.unreachable && (before || pending) &&
-                             (object_iteration || inferred_object || (delayed && !annotated && checker.strict_null_checks) ||
+                             (local_instance || object_iteration || inferred_object || (delayed && !annotated && checker.strict_null_checks) ||
                               requires_assignment(checker, source, binding.type_start, binding.type_end, assignment_type)) &&
                              !has_query_cycle(checker, source, binding.name, binding.type_start, binding.type_end, owner, local);
             if (before && !delayed) || unassigned {
@@ -82197,13 +82261,20 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             let primitive_union = (types != TYPE_UNKNOWN && (types & (types - 1)) != 0) ||
                 (types == TYPE_UNKNOWN && object_union_primitive(source, type_members, declaration.type_start, declaration.type_end) != TYPE_UNKNOWN);
             let inferred_nullable = nullable_array_binding(checker, index) || regexp_result_binding(checker, source, index);
+            // A successful equality check can refine a named intersection
+            // at module scope just as it can inside a function.
+            let intersection = parsed.has_flow && declaration.type_start >= 0 &&
+                               declaration.type_start + 1 < declaration.type_end &&
+                               type_members[declaration.type_start].kind == TypeSyntaxKind.Name &&
+                               type_members[declaration.type_start + 1].intersection;
             let tracked = !declaration.binding_leaf && declaration.binding_pattern < 0 &&
-                          (checker.values[index].guarded_receiver || callable || empty || uninitialized || nullable || literals || primitive_union);
+                          (checker.values[index].guarded_receiver || callable || empty || uninitialized || nullable || literals ||
+                           primitive_union || intersection);
             if (inferred_nullable || tracked) &&
                (spells(source, declaration.keyword, "let") || spells(source, declaration.keyword, "var")) {
                 receiver_flow = receiver_flow || inferred_nullable;
                 checker.module_assignment_flow = checker.module_assignment_flow || callable || empty || uninitialized || nullable || literals ||
-                                                 primitive_union || (checker.strict_null_checks && (types & TYPE_NULLISH) != 0);
+                                                 primitive_union || intersection || (checker.strict_null_checks && (types & TYPE_NULLISH) != 0);
                 checker.values[index].module_flow_slot = flow_slots as i32;
                 checker.module_flow_declarations.push(index);
                 checker.mutable_module_types.push(if boolean { TYPE_BOOLEAN } else if inferred_string { TYPE_STRING } else { types });

@@ -1010,6 +1010,70 @@ fn declared_comparison_operand(checker: Checker&, source: const u8[:], owner: i6
     return Span { start: start, end: end };
 }
 
+// Combine the complete property sets of the interface constituents. A
+// repeated property could reduce the intersection to never.
+fn comparison_interface_fields(checker: Checker&, source: const u8[:], owner: i64,
+                               span: Span, fields: i64[>..<]&) -> bool {
+    let nodes = checker.type_members;
+    for at in span.start..span.end {
+        let part .= nodes[at];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.end != at + 1 ||
+           (at > span.start && !part.intersection) { return false; }
+        let name = object_member_name(source, part.token);
+        if declared_type_parameter(checker, source, name) || local_type_alias(checker, name, part.token.start) >= 0 { return false; }
+        let site = local_record_declaration(checker, source, Span { start: at, end: at + 1 }, owner);
+        var component: i64[>..<] = [];
+        if site < 0 || !constraint_interface_fields(checker, source, checker.declaration_base + site, component, true) {
+            return false;
+        }
+        for field in component {
+            let key = object_member_name(source, nodes[field].token);
+            if constraint_field_present(source, nodes, fields, key) { return false; }
+            fields.push(field);
+        }
+    }
+    return true;
+}
+
+fn missing_comparison_field(source: const u8[:], nodes: const TypeSyntax[:],
+                            from: const i64[:], to: const i64[:]) -> bool {
+    for index in to {
+        let field .= nodes[index];
+        let key = object_member_name(source, field.token);
+        if !field.optional && !object_prototype_property(key) && !constraint_field_present(source, nodes, from, key) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// An intersection and another record cannot be compared if each lacks
+// a required property of the other, including inherited properties.
+fn disjoint_interface_intersection(checker: Checker&, source: const u8[:], owner: i64, a: Span, b: Span) -> bool {
+    if a.start < 0 || b.start < 0 || a.start >= a.end || b.start >= b.end ||
+       (a.start + 1 == a.end && b.start + 1 == b.end) { return false; }
+    var left: i64[>..<] = [];
+    var right: i64[>..<] = [];
+    return comparison_interface_fields(checker, source, owner, a, left) &&
+           comparison_interface_fields(checker, source, owner, b, right) &&
+           missing_comparison_field(source, checker.type_members, left, right) &&
+           missing_comparison_field(source, checker.type_members, right, left);
+}
+
+fn compare_interface_intersections(checker: Checker&, source: const u8[:], path: const u8[:],
+                                   owner: i64, expression: const Expression&) -> bool {
+    if owner < 0 { return false; }
+    let a = declared_comparison_operand(checker, source, owner, expression.left);
+    if a.start >= a.end { return false; }
+    let b = declared_comparison_operand(checker, source, owner, expression.right);
+    if !disjoint_interface_intersection(checker, source, owner, a, b) { return false; }
+    var x = Diagnostics {};
+    var y = Diagnostics {};
+    if !append_intersection_property_type(checker, source, checker.declarations, a, x) ||
+       !append_intersection_property_type(checker, source, checker.declarations, b, y) { return false; }
+    return report_operand_comparison(checker, source, path, expression, true, x.text, y.text);
+}
+
 // Numeric properties are covered by a string index as well. Compare the
 // values on those shared keys, preserving the operand's declared spelling.
 fn comparison_index_value(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> i64, u8, Span {
@@ -1333,6 +1397,7 @@ fn check_equality_overlap(checker: Checker&, source: const u8[:], path: const u8
     if left == TYPE_UNKNOWN && right == TYPE_UNKNOWN {
         if compare_indexed_objects(checker, source, path, owner, expression, true) ||
            compare_generic_records(checker, source, path, owner, expression, true) ||
+           compare_interface_intersections(checker, source, path, owner, expression) ||
            compare_object_signatures(checker, source, path, owner, expression, true) { return; }
         if checker.has_class_binding && !compare_class_instances(checker, source, path, owner, expression, true) {
             compare_class_values(checker, source, path, owner, expression);
