@@ -13,6 +13,8 @@ struct FileSyntax {
     global_jsx_intrinsics: bool = false,
     script_jsx_attributes: bool = false,
     global_jsx_attributes: bool = false,
+    script_jsx_element: bool = false,
+    global_jsx_element: bool = false,
 }
 
 fn append_cache_word(output: u8[>..]&, word: u64) {
@@ -98,6 +100,8 @@ fn read_parse_cache(path: const u8[:], compiler: u64, source: const u8[:], diale
     syntax.global_jsx_intrinsics = (image[13] & 128) != 0;
     syntax.script_jsx_attributes = (image[14] & 1) != 0;
     syntax.global_jsx_attributes = (image[14] & 2) != 0;
+    syntax.script_jsx_element = (image[14] & 32) != 0;
+    syntax.global_jsx_element = (image[14] & 64) != 0;
     declarations.append(top_level);
     parser.expressions.append(expressions);
     parser.statements.append(statements);
@@ -130,7 +134,9 @@ fn write_parse_cache(path: const u8[:], compiler: u64, source: const u8[:], dial
                (if syntax.global_jsx_attributes { 2 } else { 0 }) |
                (if parser.has_bare_variable { 4 } else { 0 }) |
                (if parser.has_decorator_syntax { 8 } else { 0 }) |
-               (if parser.has_resource_syntax { 16 } else { 0 }));
+               (if parser.has_resource_syntax { 16 } else { 0 }) |
+               (if syntax.script_jsx_element { 32 } else { 0 }) |
+               (if syntax.global_jsx_element { 64 } else { 0 }));
     image.push(0);
     append_cache_word(image, source.len as u64);
     image.append(source);

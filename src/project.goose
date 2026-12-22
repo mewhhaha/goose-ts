@@ -7,6 +7,8 @@ import diagnostics;
 
 enum ModuleAssignmentMode { Unspecified, ESM, Preserve, CommonJS, Node }
 
+enum ModuleDetectionMode { Unspecified, Auto, Force, Legacy }
+
 enum EffectSeverity { Off, Warning, Error, Suggestion, Message }
 
 enum EffectRule { Unknown, All, Unstable, SucceedVoid, SucceedOption, MapSome, CatchSucceed, SingleYield, PipeChain, TryCatch, AbortController, NestedRun, FlatmapCondition, FlatmapSequence, ConditionalRefail, ReturnInGen, UnusedDirective, UnnecessaryFail }
@@ -91,7 +93,7 @@ struct ProjectOptions {
     isolated_modules: i64 = -1,
     verbatim_module_syntax: i64 = -1,
     erasable_syntax_only: i64 = -1,
-    force_modules: i64 = -1,
+    module_detection: ModuleDetectionMode = ModuleDetectionMode.Unspecified,
     // Every bit of the library mask can be set, including the sign bit.
     has_libraries: bool = false,
     libraries: i64 = 0,
@@ -800,7 +802,10 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
         config.isolated_declarations_key = option_offset(text, isolated_declarations, false);
     }
     let detection, valid_detection = json::as_string(json::member(compiler, "moduleDetection"));
-    let force_modules = if !valid_detection { -1 } else if detection == "force" { 1 } else { 0 };
+    let module_detection = if !valid_detection { ModuleDetectionMode.Unspecified }
+                           else if ascii_equal_folded(detection, "force") { ModuleDetectionMode.Force }
+                           else if ascii_equal_folded(detection, "legacy") { ModuleDetectionMode.Legacy }
+                           else { ModuleDetectionMode.Auto };
     let no_lib = read_config_bool(config, json::member(compiler, "noLib"), path);
     let strict = read_config_bool(config, json::member(compiler, "strict"), path);
     let no_implicit_any = read_config_bool(config, json::member(compiler, "noImplicitAny"), path);
@@ -880,7 +885,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
             isolated_modules: read_config_bool(config, isolated, path),
             verbatim_module_syntax: read_config_bool(config, verbatim, path),
             erasable_syntax_only: read_config_bool(config, json::member(compiler, "erasableSyntaxOnly"), path),
-            force_modules: force_modules,
+            module_detection: module_detection,
             has_libraries: has_libraries, libraries: library_mask, disposable_library: disposable_library, no_lib: no_lib,
             library_globals: library_globals,
             atomics_pause: atomics_pause,
@@ -964,7 +969,9 @@ fn merge_config(base: ProjectOptions&, override: ProjectOptions) {
     if override.isolated_modules >= 0 { base.isolated_modules = override.isolated_modules; }
     if override.verbatim_module_syntax >= 0 { base.verbatim_module_syntax = override.verbatim_module_syntax; }
     if override.erasable_syntax_only >= 0 { base.erasable_syntax_only = override.erasable_syntax_only; }
-    if override.force_modules >= 0 { base.force_modules = override.force_modules; }
+    if override.module_detection != ModuleDetectionMode.Unspecified {
+        base.module_detection = override.module_detection;
+    }
     if override.has_libraries {
         base.has_libraries = true;
         base.libraries = override.libraries;

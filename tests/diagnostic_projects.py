@@ -5093,6 +5093,49 @@ alias({ strict: true, select: v => {
 """,
         },
     ),
+    "jsx_module_detection_automatic": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"jsx":"react-jsx"},"files":["main.tsx","other.tsx"]}',
+            "main.tsx": """\
+declare namespace JSX {
+    interface Element {}
+    interface IntrinsicElements { [tag: string]: any }
+}
+declare function Icon(): any;
+const view = <div>{...<Icon />}</div>;
+const cast = <div>{...(<Icon /> as any)}</div>;
+""",
+            "other.tsx": "const other = <span />;\n",
+        },
+    ),
+    "jsx_module_detection_legacy": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "base.json": '{"compilerOptions":{"strict":true,"jsx":"react-jsxdev","moduleDetection":"auto"}}',
+            "tsconfig.json": '{"extends":"./base.json","compilerOptions":{"moduleDetection":"legacy"},'
+                             '"files":["main.tsx","other.tsx"]}',
+            "main.tsx": "declare namespace JSX { interface IntrinsicElements { span: {} } }\n<span />;\n",
+            "other.tsx": "<span />;\n",
+        },
+    ),
+    "jsx_module_detection_pragma": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "base.json": '{"compilerOptions":{"strict":true,"jsx":"react-jsxdev","moduleDetection":"legacy"}}',
+            "tsconfig.json": '{"extends":"./base.json","compilerOptions":{"moduleDetection":"auto"},"files":["main.tsx"]}',
+            "main.tsx": """\
+/** @jsxRuntime classic */
+declare var React: any;
+declare namespace JSX { interface IntrinsicElements { span: {} } }
+<span />;
+""",
+        },
+    ),
+    "jsx_module_detection_no_tags": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"jsx":"react-jsx"},"files":["types.tsx","main.tsx"]}',
+            "types.tsx": "declare namespace JSX { interface IntrinsicElements { span: {} } }\n",
+            "main.tsx": "<span />;\n",
+        },
+    ),
     "jsx_required_child_intersection": (
         ["-p", "tsconfig.json", "--noEmit"], "dist", {
             "tsconfig.json": '{"compilerOptions":{"strict":true,"jsx":"preserve"},"files":["main.tsx"]}',

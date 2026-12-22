@@ -40774,8 +40774,17 @@ fn check_jsx_factory(checker: Checker&, source: const u8[:], path: const u8[:], 
 // JSX expressions have the type JSX.Element, even for components whose
 // declared return type is any. Spread children require an array or any.
 fn nonarray_jsx_element(checker: Checker&, source: const u8[:], child: i64) -> bool {
-    if !checker.local_jsx_intrinsics || checker.expressions[ungroup(checker.expressions, child)].kind != ExpressionKind.Jsx {
-        return false;
+    let element .= checker.expressions[ungroup(checker.expressions, child)];
+    if element.kind != ExpressionKind.Jsx { return false; }
+    if !checker.local_jsx_intrinsics {
+        // Without a visible JSX.Element the checker still rejects a spread
+        // of a JSX tag. Fragments fall back to any in that case.
+        if byte_at(source, element.token.start + 1) == '>' ||
+           checker.parsed_files[checker.file_id].jsx_runtime_file >= 0 { return false; }
+        for &file in checker.parsed_files {
+            if file.global_jsx_element { return false; }
+        }
+        return true;
     }
     for &declaration in checker.declarations {
         if declaration.namespace_owner < 0 || !spells(source, declaration.name, "Element") { continue; }
@@ -59894,6 +59903,7 @@ struct ParsedFile {
     jsx_runtime_file: i64 = -1,
     jsx_runtime: Span = Span { start: 0, end: 0 },
     global_jsx_intrinsics: bool = false,
+    global_jsx_element: bool = false,
     runtime_jsx_intrinsics: JsxIntrinsics = JsxIntrinsics.Unresolved,
     jsx_intrinsic_callbacks: Span = Span { start: 0, end: 0 },
     global_jsx_attributes: bool = false,
@@ -60222,7 +60232,7 @@ root struct Program {
     no_implicit_returns: bool = false,
     no_unused_locals: bool = false,
     no_unused_parameters: bool = false,
-    force_modules: bool = false,
+    module_detection: ModuleDetectionMode = ModuleDetectionMode.Unspecified,
     skip_lib_check: bool = false,
     check_declaration_types: bool = false,
     check_declaration_cycles: bool = false,
@@ -60394,6 +60404,7 @@ fn parse_ambient_jsx_namespace(parser: Parser&, source: const u8[:], syntax: Fil
     var depth = 1;
     var intrinsics = false;
     var attributes = false;
+    var element = false;
     var props_marker = false;
     var children_marker = false;
     while token.kind != TokenKind.End {
@@ -60406,6 +60417,7 @@ fn parse_ambient_jsx_namespace(parser: Parser&, source: const u8[:], syntax: Fil
             let declaration = scan(source, token.end);
             intrinsics = intrinsics || spells(source, declaration, "IntrinsicElements");
             attributes = attributes || spells(source, declaration, "IntrinsicAttributes");
+            element = element || spells(source, declaration, "Element");
             props_marker = props_marker || spells(source, declaration, "ElementAttributesProperty");
             children_marker = children_marker || spells(source, declaration, "ElementChildrenAttribute");
         }
@@ -60418,16 +60430,18 @@ fn parse_ambient_jsx_namespace(parser: Parser&, source: const u8[:], syntax: Fil
     if parser.global_augmentation {
         syntax.global_jsx_intrinsics = syntax.global_jsx_intrinsics || intrinsics;
         syntax.global_jsx_attributes = syntax.global_jsx_attributes || attributes;
+        syntax.global_jsx_element = syntax.global_jsx_element || element;
     } else {
         syntax.script_jsx_intrinsics = syntax.script_jsx_intrinsics || intrinsics;
         syntax.script_jsx_attributes = syntax.script_jsx_attributes || attributes;
+        syntax.script_jsx_element = syntax.script_jsx_element || element;
     }
     scan_next(parser, source, token.end);
     return true;
 }
 
 fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
-                       declarations: Declaration[>..]&, syntax: FileSyntax&) {
+                       declarations: Declaration[>..]&, syntax: FileSyntax&, jsx_implies_module: bool) {
     parser.track_directives = has_ts_directive_marker(source);
     if parser.track_directives {
         collect_comment_directives(source, 0, parser.current.start, parser.directives);
@@ -60724,7 +60738,7 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
             while parser.class_members.len > 0 { parser.class_members.pop(); }
         }
     }
-    syntax.is_module = syntax.is_module || parser.has_import_meta;
+    syntax.is_module = syntax.is_module || parser.has_import_meta || (jsx_implies_module && parser.has_jsx);
     // The first import or export can follow an ambiguous use of await.
     if syntax.is_module {
         for issue in parser.module_await_issues {
@@ -60990,18 +61004,23 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
     let declaration_start = program.declarations.len;
     var is_module = has_suffix(path, ".mts") || has_suffix(path, ".cts") ||
                     has_suffix(path, ".mjs") || has_suffix(path, ".cjs") ||
-                    (program.force_modules && !parser.declaration_file);
+                    (program.module_detection == ModuleDetectionMode.Force && !parser.declaration_file);
+    // Module detection uses the configured transform even when a file pragma changes the runtime.
+    let jsx_implies_module = parser.jsx_allowed && !parser.declaration_file &&
+                             program.module_detection != ModuleDetectionMode.Legacy &&
+                             (program.jsx_mode == 2 || program.jsx_mode == 3);
     var syntax = FileSyntax { is_module: is_module };
     if cache.len == 0 {
-        parse_source_syntax(parser, source, path, program.declarations, syntax);
+        parse_source_syntax(parser, source, path, program.declarations, syntax, jsx_implies_module);
     } else {
         var image_path: u8[>..] = [];
         parse_cache_path(cache, path, image_path);
         let dialect: u8 = (if parser.declaration_file { 1 } else { 0 }) |
                           (if parser.jsx_allowed { 2 } else { 0 }) |
-                          (if is_module { 4 } else { 0 });
+                          (if is_module { 4 } else { 0 }) |
+                          (if jsx_implies_module { 8 } else { 0 });
         if !read_parse_cache(image_path, cache_identity, source, dialect, parser, program.declarations, syntax) {
-            parse_source_syntax(parser, source, path, program.declarations, syntax);
+            parse_source_syntax(parser, source, path, program.declarations, syntax, jsx_implies_module);
             if parser.error_start < 0 && parser.recovered.len == 0 && parser.grammar.len == 0 {
                 write_parse_cache(image_path, cache_identity, source, dialect, parser,
                                   program.declarations[declaration_start..], syntax);
@@ -61107,6 +61126,10 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
                     if spells(source, declaration.name, "IntrinsicAttributes") {
                         if declaration.global_augmentation { syntax.global_jsx_attributes = true; }
                         else { syntax.script_jsx_attributes = true; }
+                    }
+                    if spells(source, declaration.name, "Element") {
+                        if declaration.global_augmentation { syntax.global_jsx_element = true; }
+                        else { syntax.script_jsx_element = true; }
                     }
                 }
             }
@@ -61280,6 +61303,7 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
         jsx_runtime_file: jsx_runtime_file,
         jsx_runtime: runtime,
         global_jsx_intrinsics: syntax.global_jsx_intrinsics || (!is_module && !commonjs_javascript && syntax.script_jsx_intrinsics),
+        global_jsx_element: syntax.global_jsx_element || (!is_module && !commonjs_javascript && syntax.script_jsx_element),
         global_jsx_attributes: syntax.global_jsx_attributes || (!is_module && !commonjs_javascript && syntax.script_jsx_attributes),
         directives: Span { start: directive_start, end: program.directives.len },
         missing_runtime_modules: Span { start: runtime_modules_start, end: program.missing_runtime_modules.len },
@@ -82192,7 +82216,7 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
     program.module_assignment = config.options.module_assignment;
     program.synthetic_default_imports = config.options.synthetic_default_imports != 0 && config.options.module_interop != 0;
     program.top_level_await_options = target >= 2017 && (module == 1 || (module < 0 && target >= 2022));
-    program.force_modules = config.options.force_modules == 1;
+    program.module_detection = config.options.module_detection;
     program.skip_lib_check = config.options.skip_lib_check == 1;
     // TS-Rust checks declaration serialization even in a noEmit project.
     program.check_declaration_types = config.options.declaration == 1 || config.options.composite == 1;
