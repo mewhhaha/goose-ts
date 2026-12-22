@@ -15603,6 +15603,13 @@ fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: cons
     }
     if actual == TYPE_UNKNOWN && check_nullable_object_assignment(checker, source, path, owner,
         Span { start: first, end: last }, value, offset) { return true; }
+    if checker.strict_null_checks && (actual == TYPE_NULL || actual == TYPE_UNDEFINED) && first + 1 < last {
+        var target = Diagnostics {};
+        if append_nested_signature_target(checker, source, Span { start: first, end: last }, target) {
+            report_assignment_difference(checker, source, path, offset, primitive_name(actual), target.text, false);
+            return true;
+        }
+    }
     if check_nullish_structure(checker, source, path, owner, Span { start: first, end: last }, actual, offset) { return true; }
     return check_parameter_assignment(checker, source, path, owner, first, last, value, actual, offset);
 }
@@ -17048,6 +17055,77 @@ fn append_nullish_array_target(checker: Checker&, source: const u8[:], owner: i6
         return false;
     }
     display.text.append("[]");
+    return true;
+}
+
+// A single call or construct signature displays as an arrow even if its
+// declaration used a type literal. Keep overloads and other members intact.
+fn append_nested_signature(checker: Checker&, source: const u8[:], span: Span, display: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    var at = span.start;
+    while at < span.end && nodes[at].kind == TypeSyntaxKind.Group && nodes[at].base_end == span.end { at += 1; }
+    if at < span.end && nodes[at].kind == TypeSyntaxKind.Object && nodes[at].base_end == span.end { at += 1; }
+    if at >= span.end || nodes[at].kind != TypeSyntaxKind.GenericFunction || nodes[at].end != span.end { return false; }
+    let signature, construct, abstract_target = assignment_signature(checker, source, Span { start: at, end: span.end });
+    if abstract_target || signature.returns.start >= signature.returns.end { return false; }
+    if construct { display.text.append("new "); }
+    let _, count = append_simple_signature(checker, source, signature, display, false, true);
+    return count >= 0;
+}
+
+fn append_nested_signature_target(checker: Checker&, source: const u8[:], span: Span, display: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    let head .= nodes[span.start];
+    if head.intersection || head.keyof { return false; }
+    if head.end < span.end {
+        // Primitive constituents precede the signature, in either source order.
+        if head.end <= span.start || nodes[head.end].end != span.end || nodes[head.end].intersection { return false; }
+        var primitive = span.start;
+        var callable = Span { start: head.end, end: span.end };
+        if head.kind != TypeSyntaxKind.Name {
+            primitive = head.end;
+            callable = Span { start: span.start, end: head.end };
+        }
+        let part .= nodes[primitive];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.end != primitive + 1 { return false; }
+        let kind = primitive_type(source, part.token);
+        if kind != TYPE_STRING && kind != TYPE_NUMBER && kind != TYPE_BOOLEAN { return false; }
+        append_type(display, kind);
+        display.text.append(" | (");
+        if !append_nested_signature(checker, source, callable, display) { return false; }
+        display.text.push(')');
+        return true;
+    }
+    if head.kind == TypeSyntaxKind.Tuple && head.base_end == span.end {
+        if spells(source, head.token, "readonly") { display.text.append("readonly "); }
+        display.text.push('[');
+        var found = false;
+        var at = span.start + 1;
+        while at < span.end {
+            let item .= nodes[at];
+            if item.kind != TypeSyntaxKind.TupleElement || item.end <= at + 1 || item.end > span.end ||
+               item.rest || item.optional || (item.token.kind == TokenKind.Identifier && item.token.start != nodes[at + 1].token.start) {
+                return false;
+            }
+            if at > span.start + 1 { display.text.append(", "); }
+            let element = Span { start: at + 1, end: item.end };
+            if primitive_constraint(source, nodes, element.start, element.end) {
+                let kind = resolve_annotation(checker, source, checker.declarations, nodes, element.start, element.end);
+                if kind == TYPE_UNKNOWN { return false; }
+                append_type(display, kind);
+            } else if append_nested_signature(checker, source, element, display) { found = true; }
+            else { return false; }
+            at = item.end;
+        }
+        display.text.push(']');
+        return found;
+    }
+    let array = inference_projection(checker, source, nodes, span.start, span.end);
+    if array.kind == InferenceShapeKind.ReadonlyArray { display.text.append("readonly "); }
+    else if array.kind != InferenceShapeKind.Array { return false; }
+    display.text.push('(');
+    if !append_nested_signature(checker, source, Span { start: array.start, end: array.end }, display) { return false; }
+    display.text.append(")[]");
     return true;
 }
 

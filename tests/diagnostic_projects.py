@@ -10621,6 +10621,25 @@ class Callable {}
 interface Callable { (): void; }
 new Callable()();
 """),
+    "nested_signature_return_union": strict_project("""\
+function make(): number | { new <T>(data: T): T } { return undefined; }
+function call(): (<U>(value: U) => U) | string { return null; }
+"""),
+    "nested_signature_return_arrays": strict_project("""\
+function fromLiteral(): { new <T>(data: T): T }[] { return undefined; }
+function fromArrow(): (new <T>(data: T) => T)[] { return undefined; }
+function fromArray(): Array<{ <T>(data: T): T }> { return null; }
+"""),
+    "nested_signature_return_tuple": strict_project("""\
+function tuple(): [new <T>(data: T) => T, number] { return undefined; }
+function reversed(): [string, <U>(value: U) => U] { return null; }
+function frozen(): readonly [<V>(data: V) => V, number] { return undefined; }
+"""),
+    "nested_signature_return_valid": strict_project("""\
+function maybe(): (<T>(data: T) => T) | undefined { return undefined; }
+function nullable(): (new <T>(data: T) => T) | null { return null; }
+function list(): Array<{ <T>(data: T): T }> { return []; }
+"""),
     "merged_interface_indexes_ambient": strict_project("""\
 declare namespace Collections { interface Dict<T> { [key: string]: T } }
 declare namespace Collections { interface Dict<T> { [name: string]: T } }
