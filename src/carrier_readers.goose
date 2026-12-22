@@ -81,6 +81,54 @@ fn carrier_reference(checker: Checker&, source: const u8[:], owner: i64, value: 
     return literal_reference_annotation(checker, source, owner, index);
 }
 
+// For (Record<string, A>, (value: A) => B), infer A from the first
+// argument before checking the callback, including on overloaded values.
+fn record_input_callback(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&) -> Span {
+    let empty = Span { start: -1, end: -1 };
+    if owner < 0 || call.optional || call.construct || call.spread_arguments || call.type_arguments != 0 ||
+       call.alternate != 2 { return empty; }
+    let expressions = checker.expressions;
+    let object .= expressions[pipeline_argument(expressions, call, 0)];
+    if object.kind != ExpressionKind.Object || object.left < 0 { return empty; }
+    let arrow .= expressions[pipeline_argument(expressions, call, 1)];
+    if arrow.kind != ExpressionKind.Arrow || arrow.right < 0 || arrow.generic_start != arrow.generic_end { return empty; }
+    let param .= expressions[arrow.right];
+    if param.right >= 0 || param.rest || param.binding >= 0 || param.default_value >= 0 ||
+       param.left != param.alternate { return empty; }
+    let syntax = carrier_reference(checker, source, owner, call.left);
+    if syntax.start >= syntax.end { return empty; }
+    let target = DeclaredType { file: checker.file_id, syntax: syntax, owner: checker.declaration_base + owner };
+    let view, signature = declared_callable_type(checker, target, 2);
+    if view.file != checker.file_id || signature.generic_count == 0 ||
+       signature.generics.end - signature.generics.start != signature.generic_count ||
+       signature.parameters.start >= signature.parameters.end { return empty; }
+    let input, second = required_object_parameter(checker, source, signature.parameters.start, false);
+    let nodes = checker.type_members;
+    if second >= signature.parameters.end || !required_record_map(checker, source, owner, input) ||
+       !spells(source, nodes[input.start + 1].token, "string") { return empty; }
+    let callback, last = required_object_parameter(checker, source, second, false);
+    if last != signature.parameters.end || callback.start >= callback.end { return empty; }
+    let item = unary_callback_formal(checker, source, TypeView { syntax: callback, owner: owner });
+    let value = Span { start: input.start + 2, end: input.end };
+    let parameter = type_parameter_index(source, nodes, signature.generics, value);
+    if parameter < 0 || type_parameter_index(source, nodes, signature.generics, item.syntax) != parameter { return empty; }
+    var inferred = TYPE_UNKNOWN;
+    var next = object.left;
+    while next >= 0 {
+        let member .= expressions[next];
+        if member.left < 0 || member.alternate >= 0 || spells(source, member.token, "...") { return empty; }
+        let literal .= expressions[ungroup(expressions, member.left)];
+        if literal.kind != ExpressionKind.Leaf { return empty; }
+        let types = literal_type(source, literal.token);
+        if types != TYPE_NUMBER && types != TYPE_STRING && types != TYPE_BOOLEAN { return empty; }
+        if inferred != TYPE_UNKNOWN && inferred != types { return empty; }
+        inferred = types;
+        next = member.right;
+    }
+    let context = CallbackParameter { types: inferred };
+    return pipeline_callback_context(checker, context);
+}
+
 // In make(instance)(container, callback), the outer call binds the type
 // constructor. Its projection tells us which input supplies the callback type.
 fn curried_carrier_callback(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&) -> Span {

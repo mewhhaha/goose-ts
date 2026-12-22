@@ -1155,6 +1155,8 @@ fn required_record_map(checker: Checker&, source: const u8[:], owner: i64, span:
        nodes[body + 1].kind != TypeSyntaxKind.MappedKey || nodes[body + 1].optional { return false; }
     let key .= nodes[alias.generic_start];
     let value .= nodes[key.end];
+    // In { [V in K]: V } the value names the mapped key, not the outer V.
+    if spells(source, nodes[body + 1].token, object_member_name(source, value.token)) { return false; }
     return signature_atom(checker, Span { start: body + 2, end: body + 3 }) &&
            signature_atom(checker, Span { start: body + 3, end: body + 4 }) &&
            spells(source, nodes[body + 2].token, object_member_name(source, key.token)) &&

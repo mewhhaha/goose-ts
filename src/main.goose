@@ -29225,6 +29225,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
            context.start == context.end && (callee.kind == ExpressionKind.Call || callee.kind == ExpressionKind.Leaf) &&
            expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Arrow {
             imported_context = curried_carrier_callback(checker, source, owner, call);
+            if imported_context.start < 0 && callee.kind == ExpressionKind.Leaf {
+                imported_context = record_input_callback(checker, source, owner, call);
+            }
             if imported_context.start >= 0 { contextual_types.declared_callback = true; }
         }
         let argument_expression = if report && !signature_known && !call.construct && !call.spread_arguments &&

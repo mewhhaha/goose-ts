@@ -2100,6 +2100,24 @@ function f(item: { value: string | null }) {
     if (item.value !== null) { const valid: string = item.value; }
 }
 """),
+    "record_input_callback_overload": strict_project("""\
+type Entries<K extends string, V> = { readonly [P in K]: V };
+declare const visit: {
+    <T, R>(fn: (value: T) => R): (items: Entries<string, T>) => R;
+    <T, R>(items: Entries<string, T>, fn: (value: T) => R): R;
+};
+visit({ red: 1, blue: 2 }, n => n.toFixed());
+visit({ red: 1, blue: 2 }, n => n.toUpperCase());
+visit({ a: "one", b: "two" }, s => { const wrong: number = s; return s; });
+"""),
+    "record_input_callback_return": strict_project("""\
+declare const mapValues: {
+    <V, U>(values: Record<string, V>, fn: (item: V) => U): U;
+    <V, U>(fn: (item: V) => U): (values: Record<string, V>) => U;
+};
+mapValues({ a: true, b: false }, flag => flag.bad);
+mapValues({ a: 1 }, value => { const text: string = value; return text; });
+"""),
     "queried_signature_union_return": strict_project("""\
 declare var parse: (n: number, s: string) => number;
 let convert: typeof parse | ((n: number, s: string) => string);
