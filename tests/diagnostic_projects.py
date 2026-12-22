@@ -11007,6 +11007,59 @@ export declare namespace Job {
     export interface Task<V> { run(value: V): V; stop?(): void }
 }
 """),
+    "member_check_union_distinct_protected": strict_project("""\
+class Left { protected value = 0; }
+class Right { protected value = 1; }
+type Union = (Right | Left)["value"];
+type Intersection = (Left & Right)["value"];
+type Shared = (Left | (Left & Right))["value"];
+"""),
+    "member_check_union_shared_protected": strict_project("""\
+class Root { protected id = 0; }
+class A extends Root {}
+class B extends Root {}
+type Read = (A | B)["id"];
+"""),
+    "member_check_union_public": strict_project("""\
+class A { id = "a"; }
+class B { id = 0; }
+type Read = (A | B)["id"];
+"""),
+    "member_check_union_distinct_private": strict_project("""\
+class A { private id = 1; }
+class B { private id = 0; }
+type Read = (A | B)["id"];
+"""),
+    "member_check_void_required_prefix": strict_project("""\
+function send(id: number, tag: string, data: void) {}
+send(1, "tag");
+send(1, "tag", undefined);
+send(1);
+"""),
+    "member_check_void_union": strict_project("""\
+function send(id: number | void, value: void, data: boolean | void) {}
+send();
+send(1);
+send(1, undefined);
+send(1, undefined, true);
+"""),
+    "member_check_void_nontrailing": strict_project("""\
+function send(id: number, value: void, data: string) {}
+send(1);
+send(1, undefined);
+send(1, undefined, "ok");
+"""),
+    "member_check_void_executor": strict_project("""\
+class Task<T> {
+    constructor(start: (done: (result: T) => void) => void) {}
+}
+new Task<void>(done => done());
+new Task<number | void>(done => done());
+new Task<any>(done => done());
+new Task<unknown>(done => done());
+new Task<never>(done => done());
+new Task<undefined>(done => done());
+"""),
     "unary_callback_parameter_order": strict_project("""\
 declare function read<A, B>(value: A, fn: (item: B) => void): void;
 declare function write<B, A>(value: A, fn: (item: B) => void): void;

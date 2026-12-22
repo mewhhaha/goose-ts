@@ -10131,7 +10131,7 @@ fn global_this_query(checker: Checker&, source: const u8[:], index: i64) -> bool
            !global_binding(checker, "globalThis").has_value && !lexical_value_in_type(checker, source, item.token, "globalThis");
 }
 
-fn check_global_type_index(checker: Checker&, source: const u8[:], path: const u8[:], index: i64) {
+fn check_query_or_group_index(checker: Checker&, source: const u8[:], path: const u8[:], index: i64) {
     let nodes = checker.type_members;
     let head .= nodes[index];
     let suffix = head.base_end;
@@ -10139,10 +10139,19 @@ fn check_global_type_index(checker: Checker&, source: const u8[:], path: const u
        nodes[suffix].end != suffix + 2 || nodes[suffix + 1].token.kind != TokenKind.String { return; }
     var query = index;
     while query < suffix && nodes[query].kind == TypeSyntaxKind.Group { query += 1; }
-    if query + 1 != suffix || !global_this_query(checker, source, query) { return; }
+    let union = checker.has_class_binding && query > index && query + 1 < suffix &&
+                nodes[query].kind == TypeSyntaxKind.Name;
+    if !union && (query + 1 != suffix || !global_this_query(checker, source, query)) { return; }
     let key = nodes[suffix + 1].token;
     var name: u8[>..] = [];
     if !append_index_key(source, key, name) || object_prototype_property(name) { return; }
+    if union {
+        for at in index + 1..query {
+            if nodes[at].keyof || nodes[at].base_end != suffix { return; }
+        }
+        check_restricted_union_member(checker, source, path, key, name, Span { start: query, end: suffix });
+        return;
+    }
     let _, code = global_this_property(checker, source, name);
     if code == 0 { return; }
     seek_diagnostic(checker, source, key.start);
@@ -28407,7 +28416,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                         signature_owner = target;
                         parameter_start = runtime_parameters(source, checker.parameters, function);
                         parameter_count = function.parameter_end - parameter_start;
-                        minimum_arguments = max(0, function.minimum_arguments - (parameter_start - function.parameter_start));
+                        let minimum = if first < 0 && !call.construct && function.generic_count == 0 &&
+                                         (call.alternate != parameter_count || call.spread_arguments) {
+                            minimum_callback_arguments(checker, source, function)
+                        } else { function.minimum_arguments };
+                        minimum_arguments = max(0, minimum - (parameter_start - function.parameter_start));
                         generic_count = function.generic_count;
                         rest_parameter = function.rest_parameter;
                         rest_element = checker.values[target].rest_element;
@@ -28896,6 +28909,23 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 handled_callee = true;
             } else { signature = selection.signature; }
         } else { signature = contextual_callable_span(checker, source, first, last); }
+        // A callback passed to a generic constructor can itself receive a
+        // callable. Use its instantiated signature for trailing void inputs.
+        if signature.start == first && first < last && signature.end == last && checker.arrow_scopes.len > 0 &&
+           callee.kind == ExpressionKind.Leaf && callee.token.kind == TokenKind.Identifier &&
+           local_reference(checker, callee_index) < 0 && call.type_arguments == 0 {
+            for &scope in checker.arrow_scopes {
+                let context .= scope.contextual_types;
+                if scope.contextual_start != first - 1 || scope.contextual_start < 0 || scope.first_parameter < 0 ||
+                   scope.expression != context.callback_argument || context.parameters.start >= context.parameters.end ||
+                   context.explicit_arguments.start >= context.explicit_arguments.end { continue; }
+                let formal = arrow_parameter(checker, source, expressions, owner, source[token.start..token.end]);
+                if formal != scope.first_parameter || contains(checker.guard_binding_writes, expressions[formal].token.start) { continue; }
+                interface_generics = context.parameters;
+                interface_argument = context.explicit_arguments;
+                break;
+            }
+        }
         if constructor.marker < 0 && signature.start >= signature.end && first < last &&
            callee.kind == ExpressionKind.Leaf &&
            call.type_arguments == 0 && !call.spread_arguments && !checker.javascript {
@@ -30079,6 +30109,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     input_types.promise_value = executor_value_type(checker, source, call, expected_result);
                 }
                 input_types.local_overload = local_overload;
+                if direct_constructor && generic_count == 1 && call.type_arguments == 1 && context.start < context.end &&
+                   checker.type_members[context.start].kind == TypeSyntaxKind.Function &&
+                   expressions[input_types.callback_argument].kind == ExpressionKind.Arrow {
+                    input_types.parameters = local_generics;
+                    input_types.explicit_arguments = Span { start: call.type_start, end: call.type_end };
+                }
                 if direct_constructor && index == 1 && parameter_count == 2 && call.alternate == 2 &&
                    !rest_parameter && generic_count == 1 && context.start < context.end &&
                    expressions[input_types.callback_argument].kind == ExpressionKind.Object {
@@ -58949,7 +58985,7 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
             continue;
         }
         if (syntax.kind == TypeSyntaxKind.Query || syntax.kind == TypeSyntaxKind.Group) && syntax.base_end < syntax.end {
-            check_global_type_index(checker, source, path, start + index);
+            check_query_or_group_index(checker, source, path, start + index);
         }
         if (syntax.kind == TypeSyntaxKind.Name || syntax.kind == TypeSyntaxKind.Qualified) && syntax.base_end < syntax.end {
             check_primitive_type_index(checker, source, path, start + index);

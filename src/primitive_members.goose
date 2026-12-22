@@ -1578,8 +1578,6 @@ fn append_union_classes(checker: Checker&, source: const u8[:], origins: const i
     }
 }
 
-// Restricted members from different declarations cannot form a common
-// property. An inherited member shared by all arms keeps its visibility.
 fn check_union_visibility(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           receiver: i64, token: Token, annotation: Span) {
     if !checker.has_class_binding || annotation.start < 0 || annotation.start >= annotation.end ||
@@ -1590,12 +1588,19 @@ fn check_union_visibility(checker: Checker&, source: const u8[:], path: const u8
     let key = object_member_name(source, token);
     if object_prototype_property(key) ||
        !unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, receiver) { return; }
-    let nodes = checker.type_members;
     let alias = annotation.start + 1 == annotation.end;
     let span = if alias { contextual_type_span(checker, source, annotation.start, annotation.end) } else { annotation };
     if span.start < 0 || span.start + 1 >= span.end { return; }
     let target = module_value_reference(checker, source, checker.expressions, owner, receiver);
     if target >= 0 && checker.declarations[target].initializer >= 0 { return; }
+    check_restricted_union_member(checker, source, path, token, key, span, owner, if alias { annotation.start } else { -1 });
+}
+
+// Distinct restricted declarations cannot form a common property. A shared
+// inherited declaration needs a visibility check only for value accesses.
+fn check_restricted_union_member(checker: Checker&, source: const u8[:], path: const u8[:], token: Token,
+                                 key: const u8[:], span: Span, owner: i64 = -1, alias: i64 = -1) {
+    let nodes = checker.type_members;
     var origins: i64[>..<] = [];
     var first = -1;
     var shared = true;
@@ -1621,11 +1626,11 @@ fn check_union_visibility(checker: Checker&, source: const u8[:], path: const u8
     }
     if restricted.visibility == 0 { return; }
     if shared {
-        check_member_visibility(checker, source, path, token, owner, origins[0], restricted, false);
+        if owner >= 0 { check_member_visibility(checker, source, path, token, owner, origins[0], restricted, false); }
         return;
     }
     var display = Diagnostics {};
-    if alias { append_token(source, nodes[annotation.start].token, display.text); }
+    if alias >= 0 { append_token(source, nodes[alias].token, display.text); }
     else { append_union_classes(checker, source, origins, display); }
     seek_diagnostic(checker, source, token.start);
     report_missing_property(checker.diagnostics, path, checker.position, key, display.text);
