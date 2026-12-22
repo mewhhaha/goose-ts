@@ -7932,7 +7932,7 @@ fn nullish_discriminant(checker: Checker&, source: const u8[:], filter: const Di
 
 recursive fn filtered_object_property(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                         annotation: Span, filters_start: i64, property: const u8[:],
-                                        depth: i64) -> FilteredProperty {
+                                        depth: i64, defined_receiver: bool = false) -> FilteredProperty {
     let uncertain = FilteredProperty { uncertain: true };
     if depth == 0 { return uncertain; }
     let span = contextual_type_span(checker, source, annotation.start, annotation.end);
@@ -8016,6 +8016,10 @@ recursive fn filtered_object_property(checker: Checker&, source: const u8[:], de
     while index < span.end {
         let item = checker.type_members[index];
         if item.kind == TypeSyntaxKind.Conditional || item.end > span.end || item.end <= index { return uncertain; }
+        if defined_receiver && nullish_type_member(checker, source, index, item.end) {
+            index = item.end;
+            continue;
+        }
         var branch = filtered_object_property(checker, source, declarations, Span { start: index, end: item.end },
                                                filters_start, property, depth - 1);
         if branch.uncertain { return uncertain; }
@@ -8971,6 +8975,26 @@ fn check_filtered_union_property(checker: Checker&, source: const u8[:], path: c
     checker.failed = true;
 }
 
+fn check_variant_property(checker: Checker&, source: const u8[:], path: const u8[:],
+                          declarations: const Declaration[:], variant: Span, token: Token) {
+    let node .= checker.type_members[variant.start];
+    if node.kind != TypeSyntaxKind.Object || node.end != variant.end || node.base_end != variant.end {
+        check_composite_object_property(checker, source, path, declarations, variant, token, false);
+        return;
+    }
+    let name = object_member_name(source, token);
+    if object_prototype_property(name) { return; }
+    let presence, _ = object_property_presence(checker, source, declarations, variant, name, 12);
+    if presence != PropertyPresence.Missing { return; }
+    var display = Diagnostics {};
+    if !append_intersection_property_type(checker, source, declarations, variant, display) { return; }
+    let closest = field_suggestion(checker, source, Span { start: variant.start + 1, end: variant.end }, name);
+    seek_diagnostic(checker, source, token.start);
+    report_missing_property(checker.diagnostics, path, checker.position, name, display.text,
+                            if closest >= 0 { object_member_name(source, checker.type_members[closest].token) } else { "" });
+    checker.failed = true;
+}
+
 fn check_named_object_property(checker: Checker&, source: const u8[:], path: const u8[:],
                                declarations: const Declaration[:], start: i64, end: i64, token: Token, members: Span,
                                expressions: const Expression[:], owner: i64, receiver: i64) {
@@ -8994,6 +9018,26 @@ fn check_named_object_property(checker: Checker&, source: const u8[:], path: con
         let branch = if syntax.end == end { annotation } else { nonnull_union_constituent(checker, source, annotation) };
         if branch.start < branch.end && checker.type_members[branch.start].kind == TypeSyntaxKind.Generic {
             check_key_projection_access(checker, source, path, owner, receiver, branch, token);
+            return;
+        }
+        // A defined tag reached through an optional chain rules out nullish
+        // receivers. Filter the remaining variants, including inline unions.
+        if checker.flow_discriminants.len > 0 && syntax.end > start && syntax.end < end &&
+           !checker.type_members[syntax.end].intersection {
+            let index = object_flow_discriminant(checker, source, declarations, expressions, owner, receiver);
+            if index < 0 { return; }
+            let filter = checker.flow_discriminants[index];
+            if filter.exclude || filter.property_presence || filter.literal.kind == TokenKind.End ||
+               nullish_discriminant(checker, source, filter) != TYPE_UNKNOWN ||
+               expression_nullish_type(checker, source, declarations, expressions, owner, receiver) != 0 { return; }
+            let base = checker.discriminant_filters.len;
+            checker.discriminant_filters.push(filter);
+            let selected = filtered_object_property(checker, source, declarations, annotation, base,
+                                                    object_member_name(source, token), 24, true);
+            checker.discriminant_filters.pop();
+            if selected.variant.start < selected.variant.end {
+                check_variant_property(checker, source, path, declarations, selected.variant, token);
+            }
             return;
         }
     }
@@ -9032,7 +9076,7 @@ fn check_named_object_property(checker: Checker&, source: const u8[:], path: con
                 }
                 checker.discriminant_filters.pop();
                 if selected.variant.start < selected.variant.end {
-                    check_composite_object_property(checker, source, path, declarations, selected.variant, token, false);
+                    check_variant_property(checker, source, path, declarations, selected.variant, token);
                     return;
                 }
                 let filter .= checker.flow_discriminants[discriminant];
@@ -16612,6 +16656,46 @@ fn predicate_narrows_chain(argument: const Expression&, truthy: bool, types: u8,
     // own mask, so excluding null alone can still leave it undefined.
     return !truthy && types != TYPE_UNKNOWN && (types & ~TYPE_NULLISH) == 0 &&
            argument.kind != ExpressionKind.Group;
+}
+
+// For (x: unknown, tag: T) => asserts x is T, only the tag infers T.
+// A literal tag constrains the receiver just like a discriminant comparison.
+fn narrow_asserted_discriminant(checker: Checker&, source: const u8[:], function: const Declaration&,
+                                 expressions: const Expression[:], owner: i64, call: const Expression&,
+                                 target: const AssertionTarget&) {
+    let position = target.predicate.parameter;
+    if target.marker < 0 || position < 0 || position > 1 || call.alternate != 2 || call.optional ||
+       call.type_arguments != 0 || call.spread_arguments { return; }
+    let subject = pipeline_argument(expressions, call, position as i32);
+    if subject < 0 || (expressions[subject].kind != ExpressionKind.Property &&
+                       expressions[subject].kind != ExpressionKind.Element) { return; }
+    var tag = pipeline_argument(expressions, call, (1 - position) as i32);
+    if tag < 0 { return; }
+    if expressions[tag].kind == ExpressionKind.ConstAssertion { tag = ungroup(expressions, expressions[tag].left); }
+    if expressions[tag].kind != ExpressionKind.Leaf || !plain_discriminant_literal(source, expressions[tag].token) ||
+       literal_type(source, expressions[tag].token) == TYPE_NULL { return; }
+    let binding = result_function_target(checker, source, expressions, owner, call.left);
+    if binding < 0 || checker.values[binding].first_overload >= 0 { return; }
+    let declaration .= checker.declarations[binding];
+    if declaration.type_start != target.marker ||
+       !signature_atom(checker, Span { start: target.marker + 1, end: declaration.type_end }) ||
+       declaration.parameter_start + 2 != declaration.parameter_end || declaration.rest_parameter ||
+       declaration.generic_count != 1 || !plain_generic_parameters(checker, declaration) ||
+       lexical_namespace_member(checker, source, source[declaration.name.start..declaration.name.end], false) >= 0 { return; }
+    let nodes = checker.type_members;
+    let generic = nodes[declaration.generic_start].token;
+    let name = source[generic.start..generic.end];
+    let input .= checker.parameters[declaration.parameter_start + position];
+    let witness .= checker.parameters[declaration.parameter_start + 1 - position];
+    if input.optional || witness.optional ||
+       !signature_atom(checker, Span { start: input.type_start, end: input.type_end }) ||
+       !signature_atom(checker, Span { start: witness.type_start, end: witness.type_end }) ||
+       !spells(source, nodes[witness.type_start].token, name) ||
+       !spells(source, nodes[target.marker + 1].token, name) ||
+       (!spells(source, nodes[input.type_start].token, "any") &&
+        !spells(source, nodes[input.type_start].token, "unknown")) { return; }
+    narrow_discriminant(checker, source, function, expressions, subject, tag, false);
+    narrow_optional_chain(checker, source, function, expressions, subject);
 }
 
 fn narrow_call_predicate(checker: Checker&, source: const u8[:], function: const Declaration&,
@@ -50183,6 +50267,7 @@ recursive fn prepare_statement(checker: Checker&, source: const u8[:], function:
                         }
                         if argument >= 0 { narrow_condition(checker, source, function, expressions, expressions[argument].left, true); }
                     } else {
+                        narrow_asserted_discriminant(checker, source, function, expressions, owner, call, target);
                         narrow_call_predicate(checker, source, function, expressions, call, target.predicate, true, target.marker);
                     }
                 }

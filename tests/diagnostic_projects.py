@@ -2743,6 +2743,80 @@ async function task(b: boolean): Promise<number> { if (b) return 1; }
 """,
         },
     ),
+    "assertion_discriminant_module": strict_project("""\
+interface Cat { kind: "cat"; meow: true }
+interface Dog { kind: "dog"; bark: true }
+type Animal = Cat | Dog;
+declare function equal<T>(value: any, tag: T): asserts value is T;
+const animal = { kind: "cat", meow: true } as Animal | undefined;
+equal(animal?.kind, "cat" as const);
+animal.meow;
+animal.bark;
+"""),
+    "assertion_discriminant_optional_parameter": strict_project("""\
+interface A { kind: "a"; left: true }
+interface B { kind: "b"; right: true }
+type Item = A | B;
+declare function equal<T>(value: any, tag: T): asserts value is T;
+function read(item: Item | undefined) {
+    equal(item?.kind, "a");
+    item.left;
+    item.right;
+}
+"""),
+    "assertion_discriminant_direct": strict_project("""\
+interface A { kind: "a"; left: true }
+interface B { kind: "b"; right: true }
+declare function equal<T>(value: any, tag: T): asserts value is T;
+function read(item: A | null | B | undefined) {
+    equal(item?.["kind"], "b" as const);
+    item.right;
+    item.left;
+}
+"""),
+    "assertion_discriminant_inline": strict_project("""\
+type Item = { kind: "a"; left: true } | { kind: "b"; right: true };
+declare function equal<T>(value: unknown, tag: T): asserts value is T;
+function read(item: Item | undefined) {
+    equal(item?.kind, "a" as const);
+    item.left;
+    item.right;
+}
+"""),
+    "assertion_discriminant_reversed": strict_project("""\
+interface A { kind: 1; left: true }
+interface B { kind: 2; right: true }
+declare function expectTag<T>(tag: T, value: unknown): asserts value is T;
+function read(item: A | B) {
+    expectTag(2, item["kind"]);
+    item.right;
+    item.left;
+}
+"""),
+    "assertion_discriminant_wide": strict_project("""\
+interface A { kind: "a"; left: true }
+interface B { kind: "b"; right: true }
+type Item = A | B;
+declare function equal<T>(value: any, tag: T): asserts value is T;
+function read(item: Item) {
+    equal<string>(item.kind, "a" as const);
+    item.left;
+}
+"""),
+    "assertion_discriminant_wrapped_parameter": strict_project("""\
+interface A { kind: "a"; left: true }
+interface B { kind: "b"; right: true }
+type Item = A | B;
+declare const T: string;
+declare function byValue<T>(value: any, tag: typeof T): asserts value is T;
+declare function byKey<T>(value: any, tag: keyof T): asserts value is T;
+function read(item: Item, other: Item) {
+    byValue(item.kind, "a" as const);
+    item.left;
+    byKey(other.kind, "b" as const);
+    other.right;
+}
+"""),
     "predicate_optional_chain_receivers": strict_project("""\
 declare function requireValue<T>(x: T): asserts x is NonNullable<T>;
 declare function hasValue<T>(x: T): x is NonNullable<T>;
