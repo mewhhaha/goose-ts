@@ -11999,6 +11999,132 @@ export {}; function make() { return { self() { return this; } }; }
     "context_call_property": declaration_check_project("""\
 function make() { return { n: 1, getValue() { return this.n; } }; }
 """),
+    "constructor_guard_0_0": strict_project("""\
+interface A { foo:string; aa:number; }
+interface B { foo:string; bb:number; }
+interface Factory { new(): A; }
+declare var F: Factory;
+declare var v: any;
+if (v instanceof F) { v.foo; v.aa; v.bb; }
+"""),
+    "constructor_guard_0_1": strict_project("""\
+interface A { foo:string; aa:number; }
+interface B { foo:string; bb:number; }
+interface Factory { new(): A; }
+declare var F: Factory;
+declare var v: A | string;
+if (v instanceof F) { v.foo; v.aa; v.bb; }
+"""),
+    "constructor_guard_1_0": strict_project("""\
+interface A { foo:string; aa:number; }
+interface B { foo:string; bb:number; }
+interface Factory { new(): A|B; }
+declare var F: Factory;
+declare var v: any;
+if (v instanceof F) { v.foo; v.aa; v.bb; }
+"""),
+    "constructor_guard_1_1": strict_project("""\
+interface A { foo:string; aa:number; }
+interface B { foo:string; bb:number; }
+interface Factory { new(): A|B; }
+declare var F: Factory;
+declare var v: A | string;
+if (v instanceof F) { v.foo; v.aa; v.bb; }
+"""),
+    "constructor_guard_2_0": strict_project("""\
+interface A { foo:string; aa:number; }
+interface B { foo:string; bb:number; }
+interface Factory { new(x: number): A; new(x:string): B; }
+declare var F: Factory;
+declare var v: any;
+if (v instanceof F) { v.foo; v.aa; v.bb; }
+"""),
+    "constructor_guard_2_1": strict_project("""\
+interface A { foo:string; aa:number; }
+interface B { foo:string; bb:number; }
+interface Factory { new(x: number): A; new(x:string): B; }
+declare var F: Factory;
+declare var v: A | string;
+if (v instanceof F) { v.foo; v.aa; v.bb; }
+"""),
+    "constructor_guard_3_0": strict_project("""\
+interface A { foo:string; aa:number; }
+interface B { foo:string; bb:number; }
+interface Factory { prototype:A; new():B; }
+declare var F: Factory;
+declare var v: any;
+if (v instanceof F) { v.foo; v.aa; v.bb; }
+"""),
+    "constructor_guard_3_1": strict_project("""\
+interface A { foo:string; aa:number; }
+interface B { foo:string; bb:number; }
+interface Factory { prototype:A; new():B; }
+declare var F: Factory;
+declare var v: A | string;
+if (v instanceof F) { v.foo; v.aa; v.bb; }
+"""),
+    "constructor_guard_4_0": strict_project("""\
+interface A { foo:string; aa:number; }
+interface B { foo:string; bb:number; }
+interface Factory { prototype:any; new():A; }
+declare var F: Factory;
+declare var v: any;
+if (v instanceof F) { v.foo; v.aa; v.bb; }
+"""),
+    "constructor_guard_4_1": strict_project("""\
+interface A { foo:string; aa:number; }
+interface B { foo:string; bb:number; }
+interface Factory { prototype:any; new():A; }
+declare var F: Factory;
+declare var v: A | string;
+if (v instanceof F) { v.foo; v.aa; v.bb; }
+"""),
+    "constructor_guard_5_0": strict_project("""\
+interface A { foo:string; aa:number; }
+interface B { foo:string; bb:number; }
+interface Factory { new():any; }
+declare var F: Factory;
+declare var v: any;
+if (v instanceof F) { v.foo; v.aa; v.bb; }
+"""),
+    "constructor_guard_5_1": strict_project("""\
+interface A { foo:string; aa:number; }
+interface B { foo:string; bb:number; }
+interface Factory { new():any; }
+declare var F: Factory;
+declare var v: A | string;
+if (v instanceof F) { v.foo; v.aa; v.bb; }
+"""),
+    "constructor_guard_6_0": strict_project("""\
+interface A { foo:string; aa:number; }
+interface B { foo:string; bb:number; }
+interface Factory { new(): B; [Symbol.hasInstance](x: unknown): x is A; }
+declare var F: Factory;
+declare var v: any;
+if (v instanceof F) { v.foo; v.aa; v.bb; }
+"""),
+    "constructor_guard_6_1": strict_project("""\
+interface A { foo:string; aa:number; }
+interface B { foo:string; bb:number; }
+interface Factory { new(): B; [Symbol.hasInstance](x: unknown): x is A; }
+declare var F: Factory;
+declare var v: A | string;
+if (v instanceof F) { v.foo; v.aa; v.bb; }
+"""),
+    "constructor_guard_box_0": strict_project("""\
+interface Box<T> { value: T; }
+interface Factory { new<T>(): Box<T>; }
+declare var F: Factory;
+declare var v: any;
+if (v instanceof F) { v.value = 1; v.value = "s"; v.absent = 1; }
+"""),
+    "constructor_guard_box_1": strict_project("""\
+interface Box<T> { value: T; }
+interface Factory { new<T>(): Box<T>; }
+declare var F: Factory;
+declare var v: string | Box<number>;
+if (v instanceof F) { v.value = 1; v.value = "s"; v.absent = 1; }
+"""),
     "reserved_name_this_async": strict_project("""\
 function f(async this: number) {}
 """),

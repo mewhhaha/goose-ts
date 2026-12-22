@@ -1889,6 +1889,197 @@ fn check_ambient_union_property(checker: Checker&, source: const u8[:], path: co
     return true;
 }
 
+fn interface_constructor_target(checker: Checker&, source: const u8[:], target: i64) -> AssignmentRecord {
+    let token = checker.expressions[target].token;
+    if checker.expressions[target].kind != ExpressionKind.Leaf || token.kind != TokenKind.Identifier ||
+       local_reference(checker, target) >= 0 { return AssignmentRecord {}; }
+    let symbol = get(checker.symbols, object_member_name(source, token));
+    if symbol == null { return AssignmentRecord {}; }
+    let binding .= checker.declarations[symbol];
+    if binding.type_start >= binding.type_end || binding.class_declaration || binding.function_declaration {
+        return AssignmentRecord {};
+    }
+    let record = annotated_record(checker, source, symbol, binding.type_start, binding.type_end);
+    if record.site < 0 || record.parameters.start < record.parameters.end ||
+       merged_assignment_record(checker, source, record) { return AssignmentRecord {}; }
+    return record;
+}
+
+// A predicate on Symbol.hasInstance takes precedence over a prototype,
+// which in turn takes precedence over the union of construct results.
+fn constructor_guard_results(checker: Checker&, source: const u8[:], record: AssignmentRecord, results: Span[>..<]&) -> bool {
+    let nodes = checker.type_members;
+    var at = record.fields.start;
+    var prototype = Span { start: 0, end: 0 };
+    var predicate = Span { start: 0, end: 0 };
+    while at < record.fields.end {
+        let field .= nodes[at];
+        if field.end <= at { return false; }
+        let signature = construct_signature_at(checker, source, at);
+        if signature.marker >= 0 {
+            results.push(signature.returned);
+        } else if symbol_type_member(checker, source, field, "hasInstance") {
+            if field.optional || predicate.end != 0 { return false; }
+            let method = callable_annotation(checker, source, at + 1, field.end);
+            let result = method.returns;
+            if result.start + 1 < result.end && nodes[result.start].kind == TypeSyntaxKind.Predicate &&
+               !nodes[result.start].assertion_predicate {
+                predicate = Span { start: result.start + 1, end: result.end };
+            }
+        } else if spells(source, field.token, "prototype") && !field.optional && at + 1 < field.end &&
+                  !spells(source, nodes[at + 1].token, "any") {
+            prototype = Span { start: at + 1, end: field.end };
+        }
+        at = field.end;
+    }
+    if results.len == 0 { return false; }
+    if prototype.end > 0 || predicate.end > 0 {
+        results.resize(0);
+        results.push(if predicate.end > 0 { predicate } else { prototype });
+    }
+    return true;
+}
+
+fn constructor_guard_variants(checker: Checker&, source: const u8[:], declared: Span,
+                              results: const Span[:], selected: Span[>..<]&) -> bool {
+    let nodes = checker.type_members;
+    let dynamic = signature_atom(checker, declared) &&
+                  (spells(source, nodes[declared.start].token, "any") || spells(source, nodes[declared.start].token, "unknown"));
+    for result in results {
+        var index = result.start;
+        while index < result.end {
+            let item .= nodes[index];
+            if (item.kind != TypeSyntaxKind.Name && item.kind != TypeSyntaxKind.Generic) ||
+               item.keyof || item.intersection || item.end != item.base_end ||
+               item.end <= index || item.end > result.end { return false; }
+            let any = spells(source, item.token, "any");
+            if dynamic {
+                if any { return false; }
+                selected.push(Span { start: index, end: item.end });
+            } else {
+                // Preserve the type arguments of a matching input constituent.
+                var at = declared.start;
+                while at < declared.end {
+                    let part .= nodes[at];
+                    if (part.kind != TypeSyntaxKind.Name && part.kind != TypeSyntaxKind.Generic) ||
+                       part.keyof || part.intersection || part.end != part.base_end ||
+                       part.end <= at || part.end > declared.end { return false; }
+                    if any || object_member_name(source, part.token) == object_member_name(source, item.token) {
+                        selected.push(Span { start: at, end: part.end });
+                    }
+                    at = part.end;
+                }
+            }
+            index = item.end;
+        }
+    }
+    // Primitive constituents precede object types in diagnostic unions.
+    for i in selected.len {
+        if i > 0 && spells(source, nodes[selected[i].start].token, "string") {
+            let primitive = selected[i];
+            var j = i;
+            while j > 0 { selected[j] = selected[j - 1]; j -= 1; }
+            selected[0] = primitive;
+        }
+    }
+    return selected.len > 0;
+}
+
+fn constructor_guard_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            root: i64, token: Token, write_type: bool = false) -> u8, bool {
+    if checker.flow_facts.len == 0 || owner < 0 || checker.expressions[root].kind != ExpressionKind.Leaf ||
+       root >= checker.saved_facts.len || checker.saved_facts[root].slot < 0 { return TYPE_UNKNOWN, false; }
+    var step = checker.saved_facts[root].fact.value;
+    while step >= 0 && checker.flow_values[step].kind == FlowValueKind.MemberWrite { step = checker.flow_values[step].left; }
+    if step < 0 { return TYPE_UNKNOWN, false; }
+    let flow .= checker.flow_values[step];
+    if flow.kind != FlowValueKind.Narrow || flow.instance_constructor < 0 { return TYPE_UNKNOWN, false; }
+    let record = interface_constructor_target(checker, source, flow.instance_constructor);
+    let name = object_member_name(source, token);
+    if record.site < 0 || object_prototype_property(name) { return TYPE_UNKNOWN, false; }
+    let slot = checker.saved_facts[root].slot;
+    var declared = flow_slot_annotation(checker, slot);
+    if is_module_flow_slot(checker, slot) {
+        let binding = checker.module_flow_declarations[slot - checker.module_flow_slots.start];
+        if binding < 0 { return TYPE_UNKNOWN, false; }
+        let variable .= checker.declarations[binding];
+        declared = Span { start: variable.type_start, end: variable.type_end };
+    }
+    if declared.start >= declared.end { return TYPE_UNKNOWN, false; }
+    var results: Span[>..<] = [];
+    if !constructor_guard_results(checker, source, record, results) { return TYPE_UNKNOWN, false; }
+    var selected: Span[>..<] = [];
+    if !constructor_guard_variants(checker, source, declared, results, selected) { return TYPE_UNKNOWN, false; }
+    // Assignment checking asks for the contextual type before checking
+    // the access itself. Only the access reports missing properties.
+    if write_type {
+        if selected.len != 1 { return TYPE_UNKNOWN, false; }
+        let view = DeclaredType { file: checker.file_id, syntax: selected[0], owner: checker.declaration_base + owner };
+        let member = declared_member(checker, view, name, -1, 12);
+        if !member.present { return TYPE_UNKNOWN, false; }
+        let expected = declared_primitive_type(checker, member.annotation);
+        return expected, expected != TYPE_UNKNOWN;
+    }
+    let nodes = checker.type_members;
+    var label = Diagnostics {};
+    var missing = -1;
+    var types = TYPE_UNKNOWN;
+    for span, i in selected {
+        let item .= nodes[span.start];
+        let primitive = spells(source, item.token, "string");
+        if i > 0 { label.text.append(" | "); }
+        append_token(source, item.token, label.text);
+        if item.kind == TypeSyntaxKind.Generic {
+            // Multiple instantiations need a combined member type and
+            // constituent labels with their respective type arguments.
+            if selected.len > 1 || item.arguments != 1 || span.start + 2 != span.end { return TYPE_UNKNOWN, false; }
+            label.text.append("<");
+            if !append_generic_result_type(checker, source, Span { start: span.start + 1, end: span.end }, label) {
+                label.text.append("any");
+            }
+            label.text.append(">");
+        }
+        if primitive {
+            if !contains_sorted_name(STRING_MEMBERS, name) && missing < 0 { missing = i; }
+            continue;
+        }
+        let view = DeclaredType { file: checker.file_id, syntax: span, owner: checker.declaration_base + owner };
+        let member = declared_member(checker, view, name, -1, 12);
+        if member.present {
+            if selected.len == 1 { types = declared_primitive_type(checker, member.annotation); }
+            continue;
+        }
+        if item.kind == TypeSyntaxKind.Generic {
+            // Generic arguments affect the property type. A closed local
+            // interface still gives us the set of possible keys.
+            let shape = annotated_record(checker, source, owner, span.start, span.end);
+            if shape.interface_index < 0 || merged_assignment_record(checker, source, shape) ||
+               inherited_property_may_exist(checker, source, checker.declarations, name, shape.fields) {
+                return TYPE_UNKNOWN, false;
+            }
+            let candidate = field_suggestion(checker, source, shape.fields, name);
+            seek_diagnostic(checker, source, token.start);
+            report_missing_property(checker.diagnostics, path, checker.position, name, label.text,
+                                    if candidate < 0 { "" } else { object_member_name(source, nodes[candidate].token) });
+            checker.failed = true;
+            return TYPE_UNKNOWN, true;
+        }
+        let presence, closest, _ = named_union_property(checker, source, span, name, true);
+        if presence != PropertyPresence.Missing { return TYPE_UNKNOWN, false; }
+        if selected.len == 1 {
+            seek_diagnostic(checker, source, token.start);
+            report_missing_property(checker.diagnostics, path, checker.position, name, label.text, closest);
+            checker.failed = true;
+            return TYPE_UNKNOWN, true;
+        }
+        if missing < 0 { missing = i; }
+    }
+    if missing < 0 { return types, true; }
+    let absent = nodes[selected[missing].start].token;
+    report_missing_union_member(checker, source, path, token, label.text, object_member_name(source, absent));
+    return TYPE_UNKNOWN, true;
+}
+
 fn check_guarded_unknown_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                 root: i64, token: Token) -> bool {
     if checker.flow_facts.len == 0 || owner < 0 { return false; }

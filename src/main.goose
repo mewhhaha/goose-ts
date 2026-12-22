@@ -45229,6 +45229,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 check_dynamic_private_name(checker, source, path, owner, token);
             }
             let root_kind = expressions[root].kind;
+            if expression.kind == ExpressionKind.Property && root_kind == ExpressionKind.Leaf {
+                let guarded, handled = constructor_guard_member(checker, source, path, owner, root, token);
+                if handled { return guarded; }
+            }
             if left == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property && root_kind == ExpressionKind.Leaf {
                 if binding == UnknownBindingType.Other && check_guarded_unknown_member(checker, source, path, owner, root, token) {
                     return TYPE_UNKNOWN;
@@ -50357,7 +50361,11 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
             let types, found, indexed = record_property(checker, source, declarations, start, end, key, literal, name);
             record_types = types;
             record_target = found;
-            if !found && operator == '=' && !projected && !for_in && statement.expression >= 0 &&
+            if !found && dot && operator == '=' && !projected && !for_in && statement.expression >= 0 {
+                record_types, record_target = constructor_guard_member(checker, source, path, owner,
+                                                                       ungroup(expressions, target_expression.left), access.token, true);
+            }
+            if !record_target && operator == '=' && !projected && !for_in && statement.expression >= 0 &&
                literal && (dot || access.token.kind == TokenKind.String) && start == end {
                 record_types = fallback_write_type(checker, source, path, owner, target_index, name);
                 record_target = record_types != TYPE_UNKNOWN;
@@ -82676,6 +82684,12 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     let member, _ = class_primitive_pair(checker, source, annotation);
                     if member < 0 { continue; }
                 } else if instance {
+                    if declaration.ambient && annotation.start < annotation.end &&
+                       interface_constructor_target(checker, source, ungroup(expressions, test.right)).site >= 0 {
+                        checker.values[symbol].guarded_receiver = true;
+                        receiver_flow = true;
+                        continue;
+                    }
                     if checker.strict_null_checks && checker.has_class_binding && declaration.initializer >= 0 &&
                        annotation.start + 1 < annotation.end && expressions[ungroup(expressions, declaration.initializer)].construct &&
                        (spells(source, declaration.keyword, "var") || spells(source, declaration.keyword, "let")) &&
