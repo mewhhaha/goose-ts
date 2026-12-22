@@ -7883,11 +7883,15 @@ fn discriminant_literal_equal(source: const u8[:], left: Token, right: Token) ->
 
 fn flow_discriminant_accepts_literal(checker: Checker&, source: const u8[:], filter: const DiscriminantFilter&,
                                     text: const u8[:], literal: Token) -> bool {
-    let name = object_member_name(text, literal);
+    return flow_discriminant_accepts_value(checker, source, filter, literal.kind, object_member_name(text, literal));
+}
+
+fn flow_discriminant_accepts_value(checker: Checker&, source: const u8[:], filter: const DiscriminantFilter&,
+                                  kind: TokenKind, name: const u8[:]) -> bool {
     var current = filter;
     loop {
-        if (current.literal.kind == literal.kind && object_member_name(source, current.literal) == name) ||
-           (current.alternative.kind == literal.kind && object_member_name(source, current.alternative) == name) {
+        if (current.literal.kind == kind && object_member_name(source, current.literal) == name) ||
+           (current.alternative.kind == kind && object_member_name(source, current.alternative) == name) {
             return true;
         }
         if current.previous_alternative < 0 { return false; }
@@ -8004,6 +8008,23 @@ recursive fn filtered_object_property(checker: Checker&, source: const u8[:], de
                 if (if filter.exclude { possible & ~nullish } else { possible & nullish }) == 0 {
                     return FilteredProperty {};
                 }
+                continue;
+            }
+            // A qualified enum tag is compared by its constant value, which
+            // can differ from its member name or be shared by several members.
+            if tags.start < tags.end && checker.type_members[tags.start].kind == TypeSyntaxKind.Qualified &&
+               filter.literal.kind == TokenKind.String {
+                let member = enum_annotation_reference(checker, source, tags);
+                if !member.found || !member.value.known || member.value.types != TYPE_STRING { return uncertain; }
+                let text = checker.enum_text[member.value.text.start..member.value.text.end];
+                var accepted = flow_discriminant_accepts_value(checker, source, filter, TokenKind.String, text);
+                var previous = filter.previous_exclusion;
+                while !accepted && previous >= 0 {
+                    let excluded = checker.flow_discriminants[previous];
+                    accepted = flow_discriminant_accepts_value(checker, source, excluded, TokenKind.String, text);
+                    previous = excluded.previous_exclusion;
+                }
+                if accepted == filter.exclude { return FilteredProperty {}; }
                 continue;
             }
             if !discriminant_literals(checker, source, tags) { return uncertain; }
@@ -8955,7 +8976,8 @@ fn check_filtered_union_property(checker: Checker&, source: const u8[:], path: c
     }
     if missing.kind == TokenKind.End || selected.len < 2 { return; }
     if selected.len == span.end - span.start {
-        if checker.discriminant_filters[base].previous_alternative >= 0 {
+        let filter .= checker.discriminant_filters[base];
+        if filter.previous_alternative >= 0 || (filter.literal.kind == TokenKind.String && filter.previous_conjunction < 0) {
             report_missing_union_member(checker, source, path, token, object_member_name(source, alias),
                                         object_member_name(source, missing));
         }
@@ -9082,7 +9104,10 @@ fn check_named_object_property(checker: Checker&, source: const u8[:], path: con
                     return;
                 }
                 let filter .= checker.flow_discriminants[discriminant];
-                if nullish_discriminant(checker, source, filter) != TYPE_UNKNOWN &&
+                let shared_string = filter.exclude && filter.literal.kind == TokenKind.String &&
+                                     filter.previous_exclusion < 0 && filter.previous_alternative < 0 &&
+                                     !selected.matched && !selected.uncertain;
+                if (shared_string || nullish_discriminant(checker, source, filter) != TYPE_UNKNOWN) &&
                    filter.previous_conjunction < 0 && checker.type_members[resolved.end].end == span.end {
                     // A shared tag (including two undefined-only tags) cannot
                     // distinguish either alternative. Keep the union's name.
@@ -17819,6 +17844,29 @@ recursive fn save_assignment_pattern_flow(checker: Checker&, source: const u8[:]
     }
 }
 
+// A read of an unrefined ambient binding of the same union type restores
+// the whole union. Keep the receiver's property checks after the write.
+fn assigns_whole_union(checker: Checker&, source: const u8[:], function: const Declaration&,
+                       expressions: const Expression[:], binding: i64, right: i64) -> bool {
+    let variable .= checker.declarations[binding];
+    if variable.type_start + 1 != variable.type_end || variable.namespace_owner >= 0 { return false; }
+    let input = ungroup(expressions, right);
+    let leaf .= expressions[input];
+    if leaf.kind != ExpressionKind.Leaf || leaf.token.kind != TokenKind.Identifier ||
+       local_reference(checker, input) >= 0 || checker.arrow_scopes.len > 0 { return false; }
+    let name = source[leaf.token.start..leaf.token.end];
+    if find_parameter(checker, source, function, name) >= 0 { return false; }
+    let other = flow_value_binding(checker, source, function, name);
+    if other < 0 || other == binding { return false; }
+    let value .= checker.declarations[other];
+    if !value.ambient || value.type_start + 1 != value.type_end || value.namespace_owner >= 0 { return false; }
+    let slot = checker.values[other].module_flow_slot;
+    if slot >= 0 && (checker.flow_facts[slot].discriminant >= 0 || checker.flow_facts[slot].value >= 0) { return false; }
+    let span = contextual_type_span(checker, source, variable.type_start, variable.type_end);
+    let assigned = contextual_type_span(checker, source, value.type_start, value.type_end);
+    return span.start == assigned.start && span.end == assigned.end && direct_object_union(checker, source, span);
+}
+
 recursive fn save_assignment_flow(checker: Checker&, source: const u8[:], function: const Declaration&,
                                   expressions: const Expression[:], destination: i64, right: i64, operator: u8,
                                   projected: bool = false, projected_type: u8 = TYPE_UNKNOWN) {
@@ -17941,6 +17989,12 @@ recursive fn save_assignment_flow(checker: Checker&, source: const u8[:], functi
         let binding = checker.module_flow_declarations[slot - checker.module_flow_slots.start];
         if binding >= 0 {
             let declaration .= checker.declarations[binding];
+            if simple && !projected && right >= 0 && checker.flow_facts[slot].discriminant >= 0 &&
+               assigns_whole_union(checker, source, function, expressions, binding, right) {
+                checker.expression_writes += 1;
+                write_flow(checker, slot, FlowFact { assigned: true });
+                return;
+            }
             // A literal write replaces the tuple element's initial refinement,
             // even when writing to a const is diagnosed separately.
             let declared = checker.values[binding].annotation;
@@ -80260,6 +80314,25 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 if operand < 0 { continue; }
                 let input = ungroup(expressions, operand);
                 let value .= expressions[input];
+                // A definite assignment assertion skips the uninitialized
+                // variable check, but its tagged union still needs a flow slot.
+                if string_test >= 0 && discriminant_member_key(expressions, input).kind != TokenKind.End {
+                    let root = ungroup(expressions, value.left);
+                    let leaf .= expressions[root];
+                    if leaf.kind != ExpressionKind.Leaf || local_reference(checker, root) >= 0 { continue; }
+                    let binding = get(checker.symbols, source[leaf.token.start..leaf.token.end]);
+                    if binding == null { continue; }
+                    let variable .= declarations[binding];
+                    if variable.assignment_assertion < 0 && !variable.ambient { continue; }
+                    let span = contextual_type_span(checker, source, variable.type_start, variable.type_end);
+                    if direct_object_union(checker, source, span) {
+                        checker.values[binding].tracked_union = true;
+                        if spells(source, variable.keyword, "const") { checker.module_const_unions = true; }
+                        else { checker.values[binding].guarded_receiver = true; }
+                        receiver_flow = true;
+                    }
+                    continue;
+                }
                 if value.kind != ExpressionKind.Leaf || local_reference(checker, input) >= 0 { continue; }
                 let symbol = get(checker.symbols, source[value.token.start..value.token.end]);
                 // A built-in has no declaration, but an in-test narrows its

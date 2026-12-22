@@ -10621,6 +10621,70 @@ class Callable {}
 interface Callable { (): void; }
 new Callable()();
 """),
+    "enum_discriminant_flow_module": strict_project("""\
+const enum Status { Active = "open", Finished = "closed" }
+type Job = Active | Finished;
+interface BaseJob { status: Job["status"] }
+interface Active extends BaseJob { status: Status.Active; tasks: string[] }
+interface Finished extends BaseJob { status: Status.Finished; summary: string }
+let job!: Job;
+if (job.status === "open") {
+    job.tasks.slice();
+} else {
+    job.summary.slice();
+}
+"""),
+    "enum_discriminant_flow_reverse": strict_project("""\
+enum Action { Add = "insert", Remove = "delete" }
+interface Insert { kind: Action.Add; value: string }
+interface Delete { kind: Action.Remove; key: string }
+type Operation = Insert | Delete;
+function check(op: Operation) {
+    if (op.kind !== "delete") {
+        op.value;
+        op.key;
+    } else {
+        op.key;
+        op.value;
+    }
+}
+"""),
+    "enum_discriminant_flow_duplicate": strict_project("""\
+enum Tag { Left = "shared", Right = "shared" }
+interface Left { kind: Tag.Left; a: string }
+interface Right { kind: Tag.Right; b: string }
+type Choice = Left | Right;
+let choice!: Choice;
+if (choice.kind === "shared") choice.a;
+else choice.b;
+"""),
+    "enum_discriminant_flow_write": strict_project("""\
+enum Tag { Left = "alpha", Right = "beta" }
+interface Left { kind: Tag.Left; a: string }
+interface Right { kind: Tag.Right; b: string }
+type Choice = Left | Right;
+let choice!: Choice;
+declare const source: Choice;
+if (choice.kind === "alpha") {
+    choice.a;
+    choice = source;
+    choice.a;
+}
+"""),
+    "enum_discriminant_flow_ambient": strict_project("""\
+enum Tag { Left = "alpha", Right = "beta" }
+interface Left { kind: Tag.Left; a: string }
+interface Right { kind: Tag.Right; b: string }
+type Choice = Left | Right;
+declare let choice: Choice;
+if (choice["kind"] === "alpha") {
+    choice.a;
+    choice.b;
+} else {
+    choice.b;
+    choice.a;
+}
+"""),
     "decorator_early_legacy_reads": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
