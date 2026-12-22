@@ -10621,6 +10621,33 @@ class Callable {}
 interface Callable { (): void; }
 new Callable()();
 """),
+    "invokable_union_arrow": strict_project("""\
+interface Link<T> { (value: T): void }
+interface Make { new(): { id: number } }
+interface Options<T> { cb?: Link<T> }
+export let v: Options<number> | Make | Link<number> = (x: string) => {};
+"""),
+    "invokable_union_class": strict_project("""\
+interface Link<T> { (value: T): void }
+interface Make { new(): { id: number } }
+interface Options<T> { cb?: Link<T> }
+export let v: Link<number> | Make | Options<number> = class { other!: number };
+"""),
+    "invokable_union_static_only": strict_project("""\
+interface Link<T> { (value: T): void }
+interface Make { new(): { id: number } }
+interface Options<T> { cb?: Link<T> }
+export let c: Link<number> | Make | Options<number> = class { static id = 1 };
+export let d: Link<number> | Make = class { static id = 1 };
+"""),
+    "invokable_union_compatible": strict_project("""\
+interface Link<T> { (value: T): void }
+interface Make { new(): { id: number } }
+interface Options<T> { cb?: Link<T> }
+export let f: Link<number> | Make | Options<number> = (x: number) => {};
+export let c: Link<number> | Make | Options<number> = class { id = 1 };
+export let o: Link<number> | Make | Options<number> = class { static cb = (x: number) => {} };
+"""),
     "promise_condition_reference": strict_project("""\
 declare const p: Promise<number>;
 function f() { if (p) {} return p ? 1 : 0; }

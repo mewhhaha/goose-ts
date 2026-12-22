@@ -4942,16 +4942,20 @@ fn default_class_result(checker: Checker&, source: const u8[:], path: const u8[:
 // top-level variable. Compare its instance members to the construct result.
 fn check_class_expression_result(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                 target: Span, value: i64, expected: CallableAnnotation, abstract: bool,
-                                offset: i64, argument: bool) -> bool {
+                                offset: i64, argument: bool, union_label: const u8[:] = "",
+                                weak_alternative: bool = false) -> bool {
     let node .= checker.expressions[ungroup(checker.expressions, value)];
-    if node.kind != ExpressionKind.Class || expected.generic_count != 0 || !signature_atom(checker, expected.returns) { return false; }
+    if node.kind != ExpressionKind.Class || expected.generic_count != 0 ||
+       (union_label.len == 0 && !signature_atom(checker, expected.returns)) { return false; }
     let parent .= checker.local_classes[node.alternate];
     if parent.initializer >= 0 || parent.generic_count != 0 { return false; }
     let first, last = object_member_span(checker, source, checker.declarations, expected.returns.start, expected.returns.end);
     if first >= last { return false; }
     let members = local_class_members(checker, node.alternate);
+    var instance_members = false;
     for &member in members {
         if is_constructor(source, member) || member.computed_key >= 0 { return false; }
+        if !member.static_member { instance_members = true; }
     }
     var missing: Span[5] = default<Span[5]>();
     var total = 0;
@@ -4995,11 +4999,21 @@ fn check_class_expression_result(checker: Checker&, source: const u8[:], path: c
         let _, count = append_simple_signature(checker, source, expected, wanted);
         if count < 0 { return false; }
     }
-    let position = if !argument { offset } else if parent.anonymous { node.token.start } else { parent.name.start };
-    report_assignment_difference(checker, source, path, position, supplied.text, wanted.text, argument);
-    let result = checker.type_members[expected.returns.start].token;
+    // With a weak alternative, TypeScript points at the class expression
+    // when the instance has no members to compare.
+    let at_class = argument || (weak_alternative && !instance_members);
+    let position = if !at_class { offset } else if parent.anonymous { node.token.start } else { parent.name.start };
+    var result = Diagnostics {};
+    if !append_callable_payload(checker, source, expected.returns, result) { return false; }
+    if union_label.len > 0 {
+        report_assignment_difference(checker, source, path, position, supplied.text, union_label, argument);
+        append_assignment_detail(checker.diagnostics, supplied.text, wanted.text);
+        checker.diagnostics.text.append("  ");
+    } else {
+        report_assignment_difference(checker, source, path, position, supplied.text, wanted.text, argument);
+    }
     let shown = if total > 5 { 4 } else { total };
-    report_missing_required_properties(checker.diagnostics, path, checker.position, name, source[result.start..result.end],
+    report_missing_required_properties(checker.diagnostics, path, checker.position, name, result.text,
                                        source, missing[..shown], total - shown, true);
     return true;
 }
@@ -6614,10 +6628,108 @@ fn check_never_rest_assignment(checker: Checker&, source: const u8[:], path: con
     return true;
 }
 
+// A class expression can satisfy the construct signature and an arrow can
+// satisfy the call signature. Select the corresponding explanation only
+// when no other constituent could accept the value.
+fn check_invokable_union(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                         target: Span, value: i64, offset: i64) -> bool {
+    let expressions = checker.expressions;
+    let node .= expressions[ungroup(expressions, value)];
+    if node.kind != ExpressionKind.Class && node.kind != ExpressionKind.Arrow { return false; }
+    let nodes = checker.type_members;
+    var parts: AssignmentRecord[>..<] = [];
+    var call = AssignmentRecord {};
+    var construct = AssignmentRecord {};
+    var next = target.start;
+    while next < target.end {
+        let part .= nodes[next];
+        if part.intersection || part.end <= next || part.end > target.end ||
+           (part.kind != TypeSyntaxKind.Name && part.kind != TypeSyntaxKind.Generic) { return false; }
+        let record = annotated_record(checker, source, owner, next, part.end);
+        if record.interface_index < 0 || record.fields.start >= record.fields.end ||
+           merged_assignment_record(checker, source, record) { return false; }
+        let member .= nodes[record.fields.start];
+        if member.kind == TypeSyntaxKind.Function && member.end == record.fields.end {
+            if spells(source, member.token, "new") {
+                if construct.site >= 0 || part.kind != TypeSyntaxKind.Name { return false; }
+                construct = record;
+            } else {
+                if call.site >= 0 { return false; }
+                call = record;
+            }
+        } else {
+            if !declared_weak_object(checker, owner, Span { start: next, end: part.end }) { return false; }
+            var at = record.fields.start;
+            while at < record.fields.end {
+                let field .= nodes[at];
+                if field.kind != TypeSyntaxKind.ObjectProperty || !field.optional { return false; }
+                let name = object_member_name(source, field.token);
+                if object_prototype_property(name) || contains_sorted_name("apply arguments bind call caller length name prototype", name) {
+                    return false;
+                }
+                if node.kind == ExpressionKind.Class {
+                    for &item in local_class_members(checker, node.alternate) {
+                        if item.static_member && object_member_name(source, item.name) == name { return false; }
+                    }
+                }
+                at = field.end;
+            }
+        }
+        parts.push(record);
+        next = part.end;
+    }
+    if call.site < 0 || construct.site < 0 { return false; }
+    sort(parts) { a, b => compare(object_member_name(source, nodes[a.site].token), object_member_name(source, nodes[b.site].token)) < 0 }
+    var display = Diagnostics {};
+    for &part in parts {
+        if display.text.len > 0 { display.text.append(" | "); }
+        if !append_assignment_record(checker, source, part, display) { return false; }
+    }
+    if node.kind == ExpressionKind.Class {
+        let expected, constructor, abstract = assignment_signature(checker, source, construct.fields);
+        if !constructor || abstract || expected.parameters.start != expected.parameters.end { return false; }
+        return check_class_expression_result(checker, source, path, owner,
+            Span { start: construct.site, end: construct.site + 1 }, value, expected, false, offset, false,
+            display.text, parts.len > 2);
+    }
+    if node.right < 0 || node.generic_start < node.generic_end { return false; }
+    let item .= expressions[node.right];
+    if item.right >= 0 || item.optional || item.rest || item.binding >= 0 || item.default_value >= 0 ||
+       !signature_atom(checker, Span { start: item.left, end: item.alternate }) { return false; }
+    let signature = callable_annotation(checker, source, call.fields.start, call.fields.end);
+    if signature.generic_count != 0 || signature.parameters.start >= signature.parameters.end ||
+       !signature_atom(checker, signature.returns) || !spells(source, nodes[signature.returns.start].token, "void") { return false; }
+    let formal .= nodes[signature.parameters.start];
+    if formal.end != signature.parameters.end || formal.rest || formal.optional { return false; }
+    var input = Span { start: signature.parameters.start + 1, end: formal.end };
+    let ordinal = type_parameter_index(source, nodes, call.parameters, input);
+    if ordinal >= 0 { input = ambient_callback_alias_argument(nodes, call.site, call.parameters, ordinal); }
+    var detail = Diagnostics {};
+    if !signature_atom(checker, input) ||
+       !signature_atom_difference(checker, source, input.start, item.left, false, false, true, detail, false,
+                                  item.token, formal.token) { return false; }
+    var actual = Diagnostics {};
+    var wanted = Diagnostics {};
+    if !append_function_value(checker, source, owner, value, actual) ||
+       !append_assignment_record(checker, source, call, wanted) { return false; }
+    report_assignment_difference(checker, source, path, offset, actual.text, display.text, false);
+    append_assignment_detail(checker.diagnostics, actual.text, wanted.text);
+    var line = true;
+    for ch in detail.text {
+        if line { checker.diagnostics.text.append("  "); }
+        checker.diagnostics.text.push(ch);
+        line = ch == '\n';
+    }
+    return true;
+}
+
 fn check_signature_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                target: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                                element: Span = Span { start: 0, end: 0 }) -> bool {
     if target.start >= target.end { return false; }
+    if !argument && actual == TYPE_UNKNOWN && owner >= 0 && value >= 0 && element.start == element.end &&
+       checker.type_members[target.start].end < target.end &&
+       check_invokable_union(checker, source, path, owner, target, value, offset) { return true; }
     if !argument && actual == TYPE_UNKNOWN && owner >= 0 && value >= 0 && element.start == element.end &&
        checker.type_members[target.start].kind == TypeSyntaxKind.Generic {
         if check_callback_alias_result(checker, source, path, owner, target, value, offset) ||
