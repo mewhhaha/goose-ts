@@ -7237,6 +7237,38 @@ function read(mode: Mode, text: string, count: number, flag: boolean) {
 let widened = "a";
 const literal: "a" = widened;
 """),
+    "narrowed_literal_copy_local": strict_project("""\
+function test() {
+    type Direction = "left" | "right";
+    const side: Direction = "left";
+    let inferred = side;
+    inferred = "right";
+    let annotated: Direction = side;
+    annotated = "right";
+    const fresh = "left";
+    let widened = fresh;
+    widened = "right";
+}
+"""),
+    "narrowed_literal_copy_number": strict_project("""\
+type Level = 1 | 2;
+const level: Level = 1;
+let copy = level;
+copy = 2;
+"""),
+    "narrowed_literal_copy_spread": strict_project("""\
+function test() {
+    type Direction = "left" | "right";
+    let sides: Direction[] = ["left"];
+    sides = ["right"];
+    sides = [...["right"] as const];
+    sides = [...["right"]];
+}
+"""),
+    "narrowed_literal_copy_array": strict_project("""\
+type Level = 1 | 2;
+let values: Array<Level> = [...[1, 2]];
+"""),
     "assigned_literal_comparison_flow": strict_project("""\
 declare const flag: boolean;
 let state: "open" | "closed" = "open";

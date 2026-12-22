@@ -10353,6 +10353,48 @@ fn check_named_array_source(checker: Checker&, source: const u8[:], path: const 
     return true;
 }
 
+// A spread operand is inferred independently. Its fresh literal elements
+// widen before assignment even when the outer array has a literal context.
+fn check_widened_literal_spreads(checker: Checker&, source: const u8[:], path: const u8[:],
+                                 context: Span, first: i64) -> bool {
+    let expressions = checker.expressions;
+    var at = first;
+    while at >= 0 && !spells(source, expressions[at].token, "...") { at = expressions[at].right; }
+    if at < 0 { return false; }
+    let nodes = checker.type_members;
+    let array = inference_projection(checker, source, nodes, context.start, context.end);
+    if (array.kind != InferenceShapeKind.Array && array.kind != InferenceShapeKind.ReadonlyArray) ||
+       array.start + 1 != array.end || nodes[array.start].kind != TypeSyntaxKind.Name ||
+       nodes[array.start].keyof || nodes[array.start].token.kind != TokenKind.Identifier { return false; }
+    let choices = contextual_type_span(checker, source, array.start, array.end);
+    let strings = string_literal_union_annotation(source, nodes, choices.start, choices.end);
+    if !strings && !numeric_literal_union(checker, source, reduce_numeric_union(checker, source, choices)) { return false; }
+    let token = nodes[array.start].token;
+    let expected = source[token.start..token.end];
+    let kind = if strings { TokenKind.String } else { TokenKind.Number };
+    var reported = false;
+    while at >= 0 {
+        let spread .= expressions[at];
+        at = spread.right;
+        if spread.left < 0 || !spells(source, spread.token, "...") { continue; }
+        let operand .= expressions[ungroup(expressions, spread.left)];
+        if operand.kind != ExpressionKind.Array || operand.left < 0 { continue; }
+        var item = operand.left;
+        while item >= 0 {
+            let element .= expressions[item];
+            if element.left < 0 || spells(source, element.token, "...") { break; }
+            let literal .= expressions[ungroup(expressions, element.left)];
+            if literal.kind != ExpressionKind.Leaf || literal.token.kind != kind { break; }
+            item = element.right;
+        }
+        if item >= 0 { continue; }
+        report_assignment_difference(checker, source, path, spread.token.start,
+                                     if strings { "string" } else { "number" }, expected, false);
+        reported = true;
+    }
+    return reported;
+}
+
 // A literal in a (keyof T)[] initializer is checked against the keys
 // guaranteed by T's constraint, even though its widened type is string.
 fn check_keyof_array(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -10695,7 +10737,8 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
     if !argument && actual == TYPE_UNKNOWN && array.kind == ExpressionKind.Binary &&
        check_guard_and_result(checker, source, path, owner, context, array, offset) { return true; }
     if !argument && array.kind == ExpressionKind.Array && inferred_element.start == inferred_element.end &&
-       check_keyof_array(checker, source, path, owner, context, array.left) { return true; }
+       (check_keyof_array(checker, source, path, owner, context, array.left) ||
+        check_widened_literal_spreads(checker, source, path, context, array.left)) { return true; }
     if array.kind == ExpressionKind.Leaf && inferred_element.start == inferred_element.end &&
        check_module_union_source(checker, source, path, owner, context, index, offset, argument) { return true; }
     if !argument && actual == TYPE_UNKNOWN && inferred_element.start == inferred_element.end &&
@@ -15781,13 +15824,27 @@ fn check_inferred_literal_write(checker: Checker&, source: const u8[:], path: co
     return true;
 }
 
-fn check_frozen_property_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+fn check_inferred_binding_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                target: i64, value: i64, actual: u8) -> bool {
-    let offset = checker.expressions[target].token.start;
-    let initial = prior_variable_initializer(checker, source, checker.expressions, owner, target, offset, false);
+    let expressions = checker.expressions;
+    let offset = expressions[target].token.start;
+    let initial = prior_variable_initializer(checker, source, expressions, owner, target, offset, false);
     if initial < 0 { return false; }
-    let member = frozen_property_initializer(checker, source, owner, initial);
-    return member >= 0 && check_inferred_literal_write(checker, source, path, owner, owner, member, value, actual, offset);
+    let input = ungroup(expressions, initial);
+    var literal = frozen_property_initializer(checker, source, owner, input);
+    if expressions[input].kind == ExpressionKind.Leaf && expressions[input].token.kind == TokenKind.Identifier {
+        // A copy of a narrowed literal union retains its non-widening
+        // literal type. Use the flow at the copy, not at the later write.
+        let local = local_reference(checker, input);
+        if local < 0 && checker.declarations[owner].function_declaration { return false; }
+        let scope = if local >= 0 { checker.local_states[local].function_expression } else { -1 };
+        if !runs_in_current_flow(checker, scope) { return false; }
+        let annotation = literal_reference_annotation(checker, source, owner, input);
+        let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, input);
+        let flow = if slot >= 0 { flow_at(checker, slot, input).value } else { -1 };
+        literal = assigned_comparison_value(checker, source, owner, input, annotation, slot, flow);
+    }
+    return literal >= 0 && check_inferred_literal_write(checker, source, path, owner, owner, literal, value, actual, offset);
 }
 
 // An initialized readonly field retains its literal type in the constructor.
