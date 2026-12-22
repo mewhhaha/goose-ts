@@ -6445,6 +6445,29 @@ key(null);
 class C { method() { return super; } }
 function f() { return super?.x; }
 """),
+    "computed_type_value_namespace": strict_project("""\
+namespace Api {
+    export function use(arg: { [number]: string }) {}
+    export interface Options { [boolean]: string }
+}
+"""),
+    "computed_type_value_library": strict_project("""\
+export {};
+type Options = { [PropertyKey]: string };
+interface Target { [Partial]: number }
+"""),
+    "computed_type_value_suggestion": strict_project("""\
+export {};
+const key = Symbol();
+interface Options { [keey]: string }
+"""),
+    "computed_type_value_shadow": strict_project("""\
+export {};
+const number = "index";
+type RecordKey = "a" | "b";
+type Options = { [number]: string };
+type Invalid = { [RecordKey]: number };
+"""),
     "computed_type_member_expressions": strict_project("""\
 function key<T>() { return "key"; }
 interface Methods<T> {

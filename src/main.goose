@@ -57613,7 +57613,8 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                                  mapped_property_keys(checker, source, keys);
                     report_type_as_value(checker.diagnostics, path, checker.position, name, mapped);
                 } else {
-                    report_unknown_name(checker.diagnostics, path, checker.position, name);
+                    // Even inside a type, a computed name is a value expression.
+                    unresolved_name(checker, source, path, checker.type_owner, name, false);
                 }
                 checker.failed = true;
             }
