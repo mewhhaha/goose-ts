@@ -115,6 +115,12 @@ fn annotated_record(checker: Checker&, source: const u8[:], origin: i64, first: 
     if syntax.kind == TypeSyntaxKind.Object {
         return AssignmentRecord { fields: Span { start: first + 1, end: last }, site: first };
     }
+    if syntax.kind == TypeSyntaxKind.ImportType {
+        let index = assigned_import_interface(checker, syntax);
+        if index < 0 { return AssignmentRecord {}; }
+        let record .= checker.type_members[index];
+        return AssignmentRecord { fields: Span { start: record.base_end, end: record.end }, site: index };
+    }
     let target = local_record_declaration(checker, source, Span { start: first, end: last }, origin);
     if target < 0 { return AssignmentRecord {}; }
     let shape .= checker.declarations[target];
@@ -256,7 +262,7 @@ fn append_assignment_record(checker: Checker&, source: const u8[:], record: Assi
             return true;
         }
         append_token(source, syntax.token, display.text);
-        return syntax.kind == TypeSyntaxKind.Name ||
+        return syntax.kind == TypeSyntaxKind.Name || syntax.kind == TypeSyntaxKind.AmbientInterface ||
                append_jsx_type_arguments(checker, source, checker.declarations, record.site + 1, syntax.end, display, 8);
     }
     if record.empty_literal { display.text.append("{}"); return true; }
@@ -8766,8 +8772,9 @@ fn check_primitive_result(checker: Checker&, source: const u8[:], path: const u8
     let tuple = head.kind == TypeSyntaxKind.Tuple && head.base_end == base.end;
     var weak = false;
     var signature = -1;
+    let imported = assigned_import_interface(checker, head);
     if !array && !tuple {
-        let named = head.kind == TypeSyntaxKind.Name || (head.kind == TypeSyntaxKind.Qualified && head.arguments == 0);
+        let named = imported >= 0 || head.kind == TypeSyntaxKind.Name || (head.kind == TypeSyntaxKind.Qualified && head.arguments == 0);
         if head.kind != TypeSyntaxKind.Object && !named && head.kind != TypeSyntaxKind.Generic { return false; }
         let first, last = object_member_span(checker, source, checker.declarations, base.start, base.end, true);
         if first >= last {
@@ -8793,7 +8800,9 @@ fn check_primitive_result(checker: Checker&, source: const u8[:], path: const u8
     let alias = context.start + 1 == context.end && nodes[context.start].kind == TypeSyntaxKind.Name;
     let target = if alias || nullish { context } else { base };
     var expected = Diagnostics {};
-    if alias {
+    if imported >= 0 && !array && !nullable {
+        append_token(source, nodes[imported].token, expected.text);
+    } else if alias {
         if !append_assertion_target(checker, source, owner, context, expected) {
             append_token(source, nodes[context.start].token, expected.text);
         }

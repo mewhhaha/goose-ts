@@ -2100,6 +2100,35 @@ function f(item: { value: string | null }) {
     if (item.value !== null) { const valid: string = item.value; }
 }
 """),
+    "ambient_assigned_import_fields": strict_project("""\
+declare module "coords" {
+    interface Point { x: number; y: string }
+    export = Point;
+}
+const point: import("coords") = { x: 1, y: "s" };
+point.x.toFixed();
+point.y.toUpperCase();
+point.missing;
+const bad: string = point.x;
+"""),
+    "ambient_assigned_import_literals": strict_project("""\
+declare module "entries" {
+    interface Item { price: number }
+    export = Item;
+}
+const wrong: import("entries") = { price: "1" };
+const extra: import("entries") = { cost: 1 };
+const missing: import("entries") = {};
+const primitive: import("entries") = 1;
+"""),
+    "ambient_assigned_import_value_only": strict_project("""\
+declare module "data" { const result: number; export = result; }
+declare module "other" { export interface Item { value: string } }
+declare let value: import("data");
+declare let query: typeof import("data");
+declare let namespace: import("other");
+declare let item: import("other").Item;
+"""),
     "private_intersection_access": strict_project("""\
 class Left { private id: unknown; label?: string }
 class Right { private id: unknown; label?: string }

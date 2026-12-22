@@ -1090,6 +1090,7 @@ struct ImportTypeBinding {
     types: u8 = TYPE_UNKNOWN,
     shape: i32 = -1,
     missing_module: bool = false,
+    local_interface: i32 = -1,
     bare_type_start: i64 = -1,
     dependency: i64 = -1,
     namespace_members: Span = Span { start: -1, end: -1 },
@@ -7548,6 +7549,12 @@ fn local_record_declaration(checker: Checker&, source: const u8[:], syntax: Span
     return local;
 }
 
+fn assigned_import_interface(checker: Checker&, syntax: const TypeSyntax&) -> i64 {
+    if syntax.kind != TypeSyntaxKind.ImportType || syntax.keyof || syntax.arguments != 0 { return -1; }
+    let binding = get(checker.import_types, syntax.token.start);
+    return if binding != null { binding.local_interface as i64 } else { -1 };
+}
+
 fn object_member_span(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                        start: i64, end: i64, allow_generic: bool = false, scoped: bool = true) -> i64, i64 {
     if start >= end { return 0, 0; }
@@ -7559,6 +7566,12 @@ fn object_member_span(checker: Checker&, source: const u8[:], declarations: cons
         object .= checker.type_members[span.start];
     }
     if object.base_end != span.end || object.keyof { return 0, 0; }
+    if object.kind == TypeSyntaxKind.ImportType {
+        let index = assigned_import_interface(checker, object);
+        if index < 0 { return 0, 0; }
+        let record .= checker.type_members[index];
+        return record.base_end, record.end;
+    }
     var first = span.start + 1;
     var last = span.end;
     if object.kind == TypeSyntaxKind.Name || (allow_generic && object.kind == TypeSyntaxKind.Generic) {
@@ -8972,7 +8985,8 @@ fn check_named_object_property(checker: Checker&, source: const u8[:], path: con
         }
         return;
     }
-    if syntax.kind != TypeSyntaxKind.Name || syntax.end < end || syntax.base_end != end || syntax.keyof { return; }
+    let assigned = assigned_import_interface(checker, syntax);
+    if (syntax.kind != TypeSyntaxKind.Name && assigned < 0) || syntax.end < end || syntax.base_end != end || syntax.keyof { return; }
     let name = source[token.start..token.end];
     if object_prototype_property(name) { return; }
     var first = members.start;
@@ -9033,7 +9047,9 @@ fn check_named_object_property(checker: Checker&, source: const u8[:], path: con
         last = shape.end;
     }
     var type_name = source[syntax.token.start..syntax.token.end];
-    if resolved.kind == TypeSyntaxKind.Name {
+    if assigned >= 0 {
+        type_name = object_member_name(source, checker.type_members[assigned].token);
+    } else if resolved.kind == TypeSyntaxKind.Name {
         type_name = source[resolved.token.start..resolved.token.end];
         if global_binding(checker, type_name).has_type { return; }
         if multiple_named_interfaces(checker, type_name, true) { return; }
@@ -78072,6 +78088,22 @@ fn bind_inline_import_types(program: Program&, checker: Checker&, source: const 
             } else { Span { start: -1, end: -1 } };
             insert(checker.import_types, specifier.start, ImportTypeBinding { dependency: reference.dependency, namespace_members: exports });
         } else if syntax.kind == TypeSyntaxKind.ImportType && syntax.base_end == reference.syntax + 2 {
+            // An ambient export assignment can make the module itself a
+            // type. Its interface lives in the ambient syntax tree, not
+            // in the top-level declaration table used by named imports.
+            if reference.dependency <= FIRST_AMBIENT_MODULE && module_assignment(program, reference.dependency) >= 0 {
+                let member = required_module_member(program, reference.dependency);
+                let range = program.parsed[checker.file_id].members;
+                let definition = member.ambient_definition;
+                if member.has_type && member.namespace_file == -1 && definition >= range.start && definition < range.end {
+                    let index = definition - range.start;
+                    let record .= type_members[index];
+                    if record.kind == TypeSyntaxKind.AmbientInterface && record.arguments == 0 {
+                        insert(checker.import_types, syntax.token.start, ImportTypeBinding { local_interface: index as i32 });
+                        continue;
+                    }
+                }
+            }
             insert(checker.import_types, specifier.start, ImportTypeBinding { bare_type_start: syntax.token.start });
         } else if syntax.base_end > reference.syntax + 2 {
             let qualifier = type_members[reference.syntax + 2];
