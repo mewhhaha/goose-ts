@@ -53326,6 +53326,81 @@ fn check_nested_return_dependency(checker: Checker&, source: const u8[:], path: 
     }
 }
 
+// Only eager values in the returned record contribute to this dependency.
+// In particular, a reference inside a nested method has its own return type.
+recursive fn record_return_dependency(checker: Checker&, source: const u8[:], owner: i64, local: i64,
+                                      input: i64, depth: i64) -> bool {
+    if input < 0 || depth == 0 { return false; }
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, input);
+    let item .= expressions[index];
+    if item.kind == ExpressionKind.Leaf && item.token.kind == TokenKind.Identifier {
+        if local >= 0 { return local_reference(checker, index) == local; }
+        return module_value_reference(checker, source, expressions, owner, index) == owner;
+    }
+    if item.kind == ExpressionKind.Call && !item.optional && !item.construct && !item.spread_arguments &&
+       item.alternate == 1 && item.right >= 0 {
+        return record_return_dependency(checker, source, owner, local, expressions[item.right].left, depth - 1);
+    }
+    if item.kind != ExpressionKind.Object || item.object_spread { return false; }
+    var next = item.left;
+    while next >= 0 {
+        let field .= expressions[next];
+        if field.kind == ExpressionKind.ObjectMember && field.alternate < 0 &&
+           record_return_dependency(checker, source, owner, local, field.left, depth - 1) { return true; }
+        next = field.right;
+    }
+    return false;
+}
+
+// For factory<X>()({ make: () => ... }), inferring a parameter T from
+// make: T | (() => T) requires the callback's return type before the
+// initializer can be resolved, even when the factory's result is fixed.
+fn circular_record_callback(checker: Checker&, source: const u8[:], owner: i64, local: i64,
+                            call: const Expression&, object: const Expression&) -> i64 {
+    let expressions = checker.expressions;
+    let factory .= expressions[ungroup(expressions, call.left)];
+    if call.type_arguments != 0 || object.object_spread || factory.kind != ExpressionKind.Call ||
+       factory.construct || factory.optional || factory.alternate != 0 { return -1; }
+    let target = module_value_reference(checker, source, expressions, owner, factory.left);
+    if target < 0 { return -1; }
+    let declaration .= checker.declarations[target];
+    if declaration.function_declaration { return -1; }
+    let outer = callable_annotation(checker, source, declaration.type_start, declaration.type_end);
+    if outer.parameters.start != outer.parameters.end || outer.generic_count != factory.type_arguments { return -1; }
+    let inner = callable_annotation(checker, source, outer.returns.start, outer.returns.end);
+    if inner.generic_count != 1 || inner.parameters.start >= inner.parameters.end { return -1; }
+    let formal, last = required_object_parameter(checker, source, inner.parameters.start, false);
+    let nodes = checker.type_members;
+    if last != inner.parameters.end || formal.start >= formal.end || nodes[formal.start].kind != TypeSyntaxKind.Object ||
+       nodes[formal.start].base_end != formal.end || nodes[formal.start].keyof { return -1; }
+    var next = object.left;
+    while next >= 0 {
+        let index = next;
+        let field .= expressions[index];
+        next = field.right;
+        if field.kind != ExpressionKind.ObjectMember || field.alternate >= 0 || field.left < 0 { continue; }
+        let arrow .= expressions[ungroup(expressions, field.left)];
+        let result = inferred_arrow_return(checker, arrow);
+        if result < 0 || arrow.right >= 0 || arrow.alternate >= 0 || arrow.generic_start != arrow.generic_end ||
+           expressions[ungroup(expressions, result)].kind != ExpressionKind.Object { continue; }
+        let first, end = own_property_annotation(checker, source, object_member_name(source, field.token),
+                                                 formal.start + 1, formal.end);
+        if first >= end { continue; }
+        var start = first;
+        if nodes[first].end < end {
+            let left = Span { start: first, end: nodes[first].end };
+            if type_parameter_index(source, nodes, inner.generics, left) != 0 || nodes[left.end].intersection { continue; }
+            start = left.end;
+        }
+        let callback = callable_annotation(checker, source, start, end);
+        if callback.generic_count == 0 && callback.parameters.start == callback.parameters.end &&
+           type_parameter_index(source, nodes, inner.generics, callback.returns) == 0 &&
+           record_return_dependency(checker, source, owner, local, result, 8) { return index; }
+    }
+    return -1;
+}
+
 // A generic call can need its callback's return type even if the outer
 // signature has a fixed result. A contextual any or void discards that edge.
 fn circular_callback(checker: Checker&, source: const u8[:], owner: i64, initializer: i64, local: i64 = -1) -> i64 {
@@ -53336,6 +53411,9 @@ fn circular_callback(checker: Checker&, source: const u8[:], owner: i64, initial
        call.alternate != 1 || call.right < 0 || call.type_arguments > 1 { return -1; }
     let index = ungroup(expressions, expressions[call.right].left);
     let arrow .= expressions[index];
+    if arrow.kind == ExpressionKind.Object {
+        return circular_record_callback(checker, source, owner, local, call, arrow);
+    }
     let result = inferred_arrow_return(checker, arrow);
     if result < 0 || arrow.right >= 0 || arrow.alternate >= 0 || arrow.generic_start != arrow.generic_end { return -1; }
     let returned = ungroup(expressions, result);
@@ -53372,6 +53450,10 @@ fn report_callback_cycle(checker: Checker&, source: const u8[:], path: const u8[
                          initializer: i64, local: i64 = -1) {
     let callback = circular_callback(checker, source, owner, initializer, local);
     if callback < 0 { return; }
+    if checker.expressions[callback].kind == ExpressionKind.ObjectMember {
+        report_return_dependency(checker, source, path, checker.expressions[callback].token);
+        return;
+    }
     seek_diagnostic(checker, source, checker.expressions[callback].token.start);
     report_circular_value(checker.diagnostics, path, checker.position, "", true);
 }

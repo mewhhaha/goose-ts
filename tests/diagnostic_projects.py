@@ -2184,6 +2184,23 @@ declare const mapValues: {
 mapValues({ a: true, b: false }, flag => flag.bad);
 mapValues({ a: 1 }, value => { const text: string = value; return text; });
 """),
+    "record_callback_cycle_factory": strict_project("""\
+declare const build: <X>() => <T extends object>(config: { data: T | (() => T) }) => X;
+declare const field: <U>(options: { value: U }) => number;
+const item = build<number>()({ data: () => ({ a: field({ value: item }) }) });
+"""),
+    "record_callback_cycle_local": strict_project("""\
+declare const build: <X>() => <T>(config: { load: () => T }) => X;
+function example() {
+    const item = build<string>()({ load: () => { return { value: item }; } });
+}
+"""),
+    "record_callback_cycle_annotations": strict_project("""\
+declare const build: <X>() => <T>(config: { data: T | (() => T) }) => X;
+const first: number = build<number>()({ data: () => ({ value: first }) });
+const second = build<number>()({ data: (): { value: number } => ({ value: second }) });
+const third = build<number>()({ data: () => ({ value: first, read() { return third; } }) });
+"""),
     "queried_signature_union_return": strict_project("""\
 declare var parse: (n: number, s: string) => number;
 let convert: typeof parse | ((n: number, s: string) => string);
