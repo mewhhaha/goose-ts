@@ -5101,8 +5101,61 @@ fn check_trailing_tuple_spread(checker: Checker&, source: const u8[:], path: con
     return report_tuple_difference(checker, source, path, offset, actual, expected, detail, false, false);
 }
 
+// A spread-only literal has an array element union even when the target
+// is named. With no own members the inherited Array is the full contract.
+fn check_array_interface_spreads(checker: Checker&, source: const u8[:], path: const u8[:], context: Span,
+                                 first: i64, offset: i64, owner: i64) -> bool {
+    let nodes = checker.type_members;
+    if owner < 0 || first < 0 || !spells(source, checker.expressions[first].token, "...") ||
+       context.start + 1 != context.end || nodes[context.start].kind != TypeSyntaxKind.Name { return false; }
+    let record = annotated_record(checker, source, owner, context.start, context.end);
+    if record.interface_index < 0 || record.parameters.start != record.parameters.end ||
+       record.fields.start >= record.fields.end { return false; }
+    let base .= nodes[record.fields.start];
+    if base.kind != TypeSyntaxKind.Generic || base.end != record.fields.end || base.base_end != base.end ||
+       !spells(source, base.token, "Array") || !unshadowed_standard_type(checker, source, base.token) { return false; }
+    let element = inference_projection(checker, source, nodes, record.fields.start, record.fields.end);
+    if element.kind != InferenceShapeKind.Array || element.start + 1 != element.end ||
+       nodes[element.start].kind != TypeSyntaxKind.Name { return false; }
+    let token = nodes[element.start].token;
+    let name = source[token.start..token.end];
+    let boxed = boxed_primitive(name);
+    if boxed.len > 0 && !unshadowed_standard_type(checker, source, token) { return false; }
+    let wanted = if boxed == "number" { TYPE_NUMBER } else if boxed == "string" { TYPE_STRING }
+                 else if boxed == "boolean" { TYPE_BOOLEAN } else { primitive_type(source, token) };
+    if wanted != TYPE_NUMBER && wanted != TYPE_STRING && wanted != TYPE_BOOLEAN { return false; }
+    var types = TYPE_UNKNOWN;
+    var at = first;
+    while at >= 0 {
+        let entry .= checker.expressions[at];
+        if entry.left < 0 || !spells(source, entry.token, "...") { return false; }
+        let spread = primitive_array_input(checker, source, owner, entry.left);
+        if !spread.array || spread.types == TYPE_UNKNOWN || (spread.types & ~(TYPE_NUMBER | TYPE_STRING | TYPE_BOOLEAN)) != 0 {
+            return false;
+        }
+        types |= spread.types;
+        at = entry.right;
+    }
+    if assignable(types, wanted, checker.strict_null_checks) { return false; }
+    var supplied = Diagnostics {};
+    append_assignment_array(checker, source, supplied, AssignmentArray { array: true, types: types });
+    let target = nodes[context.start].token;
+    seek_diagnostic(checker, source, offset);
+    let message .= checker.diagnostics;
+    report_named_type_mismatch(message, path, checker.position, supplied.text, source[target.start..target.end]);
+    message.text.append("  Type '");
+    append_type(message, types);
+    message.text.append("' is not assignable to type '");
+    message.text.append(name);
+    message.text.append("'.\n");
+    append_union_mismatch(message, types, wanted, false, name, "  ");
+    checker.failed = true;
+    return true;
+}
+
 fn check_tuple_literal(checker: Checker&, source: const u8[:], path: const u8[:], context: Span,
                        first: i64, offset: i64, owner: i64 = -1, right: i64 = -1) -> bool {
+    if check_array_interface_spreads(checker, source, path, context, first, offset, owner) { return true; }
     let span = contextual_array_type_span(checker, source, context.start, context.end);
     if span.start >= span.end { return false; }
     let members = checker.type_members;
@@ -5113,6 +5166,20 @@ fn check_tuple_literal(checker: Checker&, source: const u8[:], path: const u8[:]
     }
     var required = 0;
     var length = 0;
+    // Resolve the spread before constructing either diagnostic display.
+    var spread = AssignmentArray {};
+    if owner >= 0 {
+        var index = first;
+        while index >= 0 {
+            let item .= checker.expressions[index];
+            if item.left < 0 { return false; }
+            if spells(source, item.token, "...") {
+                spread = primitive_array_input(checker, source, owner, item.left);
+                break;
+            }
+            index = item.right;
+        }
+    }
     var rest = TYPE_UNKNOWN;
     var expected = Diagnostics {};
     if tuple.readonly_start >= 0 || spells(source, tuple.token, "readonly") { expected.text.append("readonly "); }
@@ -5155,6 +5222,37 @@ fn check_tuple_literal(checker: Checker&, source: const u8[:], path: const u8[:]
         let entry .= checker.expressions[item];
         if entry.left < 0 { return false; }
         if spells(source, entry.token, "...") {
+            // An open array contributes no guaranteed slots. Count only the
+            // fixed elements on either side when checking a bounded tuple.
+            if owner >= 0 && rest == TYPE_UNKNOWN && required == length && required > 0 {
+                if spread.array && spread.types != TYPE_UNKNOWN && spread.types != TYPE_NEVER {
+                    var supplied = Diagnostics {};
+                    if count > 0 || entry.right >= 0 {
+                        supplied.text.append(actual.text);
+                        if count > 0 { supplied.text.append(", "); }
+                        supplied.text.append("...");
+                    }
+                    append_assignment_array(checker, source, supplied, AssignmentArray { array: true, types: spread.types });
+                    var tail = entry.right;
+                    while tail >= 0 {
+                        let part .= checker.expressions[tail];
+                        if part.left < 0 || spells(source, part.token, "...") { return false; }
+                        let value .= checker.expressions[ungroup(checker.expressions, part.left)];
+                        let kind = literal_type(source, value.token);
+                        if value.kind != ExpressionKind.Leaf || (kind != TYPE_STRING && kind != TYPE_NUMBER) { return false; }
+                        supplied.text.append(", ");
+                        append_type(supplied, kind);
+                        count += 1;
+                        tail = part.right;
+                    }
+                    if count > 0 { supplied.text.push(']'); }
+                    let from = AssignmentTuple { required: count, fixed: count, unbounded: true, rest: spread.types };
+                    let to = AssignmentTuple { required: required, fixed: length };
+                    var detail = Diagnostics {};
+                    if !tuple_assignment_difference(checker, source, from, to, detail) { return false; }
+                    return report_tuple_difference(checker, source, path, offset, supplied, expected, detail, false, false);
+                }
+            }
             return owner >= 0 && entry.right < 0 && mismatch == TYPE_UNKNOWN &&
                    check_trailing_tuple_spread(checker, source, path, owner, first, item, span, offset, actual, expected);
         }

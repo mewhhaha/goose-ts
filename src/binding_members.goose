@@ -413,6 +413,12 @@ fn check_binding_initializer(checker: Checker&, source: const u8[:], path: const
     if !array && expressions[pattern].kind != ExpressionKind.Object { return; }
     if array && context.start < context.end {
         check_array_binding_annotation(checker, source, path, expressions[pattern].token.start, context);
+        if !argument && input >= 0 {
+            let value .= expressions[ungroup(expressions, input)];
+            if value.kind == ExpressionKind.Array {
+                check_tuple_literal(checker, source, path, context, value.left, expressions[pattern].token.start, owner);
+            }
+        }
     }
     // An empty binding still requires an object-coercible initializer.
     if expressions[pattern].left < 0 && input >= 0 {

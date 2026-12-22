@@ -35669,6 +35669,24 @@ fn check_iterator_operand(checker: Checker&, source: const u8[:], path: const u8
             return;
         }
     }
+    if !legacy && kind == IterationKind.Binding && owner >= 0 && target.kind == ExpressionKind.Call &&
+       types == TYPE_UNKNOWN && class.origin < 0 && label.len == 0 {
+        // Numeric indices alone do not provide the iterator required by
+        // destructuring. Only decide this for a complete local interface.
+        annotation = direct_call_annotation(checker, source, expressions, owner, target);
+        if annotation.end != annotation.start + 1 || checker.type_members[annotation.start].kind != TypeSyntaxKind.Name { return; }
+        let record = annotated_record(checker, source, owner, annotation.start, annotation.end);
+        if record.interface_index < 0 || record.parameters.start != record.parameters.end { return; }
+        let shape .= checker.declarations[record.interface_index];
+        if !scan_spells(source, shape.name.end, "{") ||
+           multiple_named_interfaces(checker, source[shape.name.start..shape.name.end]) { return; }
+        var field = record.fields.start;
+        while field < record.fields.end {
+            let member .= checker.type_members[field];
+            if member.kind == TypeSyntaxKind.ComputedProperty { return; }
+            field = member.end;
+        }
+    }
     // Both arity and the delegated result must use the same factory.
     // Async consumers fall back to Symbol.iterator when the async key is absent.
     var async_method = false;
@@ -51598,10 +51616,16 @@ recursive fn switch_covers_type(checker: Checker&, source: const u8[:], annotati
 
 fn switch_call_annotation(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                           function: const Declaration&, call: const Expression&) -> Span {
+    if function.namespace_owner >= 0 { return Span { start: 0, end: 0 }; }
+    return direct_call_annotation(checker, source, expressions, checker.type_owner, call);
+}
+
+fn direct_call_annotation(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                          owner: i64, call: const Expression&) -> Span {
     let empty = Span { start: 0, end: 0 };
     if call.kind != ExpressionKind.Call || call.construct || call.optional || call.spread_arguments ||
-       call.type_arguments > 0 || checker.type_owner < 0 || function.namespace_owner >= 0 { return empty; }
-    let callee = result_function_target(checker, source, expressions, checker.type_owner, call.left);
+       call.type_arguments > 0 || owner < 0 { return empty; }
+    let callee = result_function_target(checker, source, expressions, owner, call.left);
     if callee < 0 || checker.values[callee].first_overload >= 0 { return empty; }
     let declaration .= checker.declarations[callee];
     if declaration.generic_count > 0 || declaration.async_function || declaration.generator ||

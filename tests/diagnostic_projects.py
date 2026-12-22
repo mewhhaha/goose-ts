@@ -11999,6 +11999,93 @@ export {}; function make() { return { self() { return this; } }; }
     "context_call_property": declaration_check_project("""\
 function make() { return { n: 1, getValue() { return this.n; } }; }
 """),
+    "spread_shape_long_binding": strict_project("""\
+const [a, b]: [number, number] = [1, 2, "extra", true];
+"""),
+    "spread_shape_short_binding": strict_project("""\
+const [a, b]: [number, number] = [1];
+"""),
+    "spread_shape_exact_binding": strict_project("""\
+const [a, b]: [number, number] = [1, 2];
+"""),
+    "spread_shape_mixed_binding": strict_project("""\
+const [a, b]: [number, string] = [1, 2];
+"""),
+    "spread_shape_single": strict_project("""\
+const values = [1, 2];
+const pair: [number, number] = [...values];
+"""),
+    "spread_shape_binding": strict_project("""\
+const values = [1, 2];
+const [a, b]: [string, string] = [...values];
+"""),
+    "spread_shape_prefix": strict_project("""\
+declare const values: number[];
+const pair: [number, number] = [0, ...values];
+"""),
+    "spread_shape_suffix": strict_project("""\
+const values = [1, 2];
+const pair: [number, number] = [...values, 0];
+"""),
+    "spread_shape_tuple": strict_project("""\
+declare const values: [number, number];
+const [a, b]: [number, number] = [...values];
+"""),
+    "spread_shape_rest": strict_project("""\
+declare const values: number[];
+const tuple: [number, ...number[]] = [1, ...values];
+"""),
+    "spread_shape_boxed": strict_project("""\
+interface Values extends Array<Number> {}
+const xs = [1], ys = ["s"];
+const all: Values = [...xs, ...ys];
+"""),
+    "spread_shape_boxed_single": strict_project("""\
+interface Values extends Array<String> {}
+const xs = [1];
+const all: Values = [...xs];
+"""),
+    "spread_shape_primitive": strict_project("""\
+interface Values extends Array<number> {}
+const xs = [1], ys = ["s"];
+const all: Values = [...ys, ...xs];
+"""),
+    "spread_shape_boxed_good": strict_project("""\
+interface Values extends Array<Number> {}
+const xs = [1], ys = [2];
+const all: Values = [...xs, ...ys];
+"""),
+    "spread_shape_union": strict_project("""\
+interface Values extends Array<Number | String> {}
+const xs = [1], ys = ["s"];
+const all: Values = [...xs, ...ys];
+"""),
+    "spread_shape_indexed": strict_project("""\
+interface Items { [i: number]: boolean }
+declare function get(): Items;
+const [a, b] = get();
+"""),
+    "spread_shape_length": strict_project("""\
+interface Items { [i: number]: number; length: number }
+declare function get(): Items;
+const [a, b] = get();
+"""),
+    "spread_shape_array_result": strict_project("""\
+interface Items extends Array<number> {}
+declare function get(): Items;
+const [a, b] = get();
+"""),
+    "spread_shape_iterator": strict_project("""\
+interface Items { [Symbol.iterator](): Iterator<number> }
+declare function get(): Items;
+const [a, b] = get();
+"""),
+    "spread_shape_merged": strict_project("""\
+interface Items { [i: number]: number }
+interface Items { [Symbol.iterator](): Iterator<number> }
+declare function get(): Items;
+const [a, b] = get();
+"""),
     "branch_choice_sibling": strict_project("""\
 class Base {}
 class A extends Base { count!: number; }
