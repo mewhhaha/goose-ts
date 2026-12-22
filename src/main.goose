@@ -27302,6 +27302,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     if report && checker.function_tests.len > 0 {
         record_tested_reference(checker, source, expressions, owner, callee_index);
     }
+    if report && owner >= 0 && callee.kind == ExpressionKind.Property && !callee.optional &&
+       call.alternate == 1 && !call.construct && !call.optional && !call.spread_arguments && call.type_arguments == 0 {
+        prepare_generator_handler(checker, source, owner, callee, pipeline_argument(expressions, call, 0));
+    }
     if report && checker.promise_executor_context.start < checker.promise_executor_context.end &&
        checker.arrow_scopes.len > 0 && callee.kind == ExpressionKind.Leaf && callee.token.kind == TokenKind.Identifier &&
        !call.construct && !call.optional && !call.spread_arguments && call.type_arguments == 0 && call.alternate <= 1 {

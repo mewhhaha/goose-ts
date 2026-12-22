@@ -705,6 +705,113 @@ fn prepare_projected_handler(checker: Checker&, source: const u8[:], owner: i64,
     insert(checker.tagged_handler_inputs, arrow, context);
 }
 
+// A factory taking () => Generator<Y, A> can pass a contextual Box<A>
+// through to the generator's return expression. Check both uses of A.
+fn generator_result_container(checker: Checker&, source: const u8[:], owner: i64,
+                              call: const Expression&) -> i64 {
+    let index = result_function_target(checker, source, checker.expressions, owner, call.left);
+    if index < 0 || checker.values[index].first_overload >= 0 { return -1; }
+    let factory .= checker.declarations[index];
+    if factory.generic_count == 0 || factory.parameter_start + 1 != factory.parameter_end ||
+       factory.generator || factory.async_function || factory.overload_signature { return -1; }
+    let parameter .= checker.parameters[factory.parameter_start];
+    if parameter.rest || parameter.optional { return -1; }
+    let callback = callable_annotation(checker, source, parameter.type_start, parameter.type_end);
+    if callback.generic_count != 0 || callback.parameters.start != callback.parameters.end ||
+       callback.returns.start >= callback.returns.end { return -1; }
+    let channels = generator_channels(checker, source, callback.returns);
+    let generics = Span { start: factory.generic_start, end: factory.generic_end };
+    let slot = type_parameter_index(source, checker.type_members, generics, channels.returned);
+    if slot < 0 { return -1; }
+    let container, argument = result_container(checker, source, Span { start: factory.type_start, end: factory.type_end });
+    return if type_parameter_index(source, checker.type_members, generics, argument) == slot { container } else { -1 };
+}
+
+// For [C in R as C["tag"]], select the key on the instantiated record,
+// then substitute that same record into the handler's parameter type.
+fn mapped_generator_input(checker: Checker&, source: const u8[:], mapping: TypeView,
+                          name: const u8[:], bindings: TypeViewBinding[>..<]&) -> u8 {
+    let nodes = checker.type_members;
+    let at = mapping.syntax.start;
+    let end = mapping.syntax.end;
+    if at + 6 >= end || nodes[at].kind != TypeSyntaxKind.Mapped || nodes[at].base_end != end ||
+       nodes[at + 1].kind != TypeSyntaxKind.MappedKey || nodes[at + 1].optional ||
+       nodes[at + 2].kind != TypeSyntaxKind.Name || nodes[at + 2].keyof || nodes[at + 2].end != at + 3 ||
+       nodes[at + 3].kind != TypeSyntaxKind.Name || nodes[at + 3].keyof || nodes[at + 3].end != at + 6 ||
+       !spells(source, nodes[at + 3].token, object_member_name(source, nodes[at + 1].token)) ||
+       nodes[at + 4].kind != TypeSyntaxKind.IndexSuffix || !plain_projection_literal(source, nodes[at + 5].token) {
+        return TYPE_UNKNOWN;
+    }
+    let record = resolve_type_view(checker, source, type_view_slice(mapping, at + 2, at + 3), bindings);
+    if record.syntax.start >= record.syntax.end || nodes[record.syntax.start].kind != TypeSyntaxKind.Generic ||
+       nodes[record.syntax.start].base_end != record.syntax.end { return TYPE_UNKNOWN; }
+    let target = type_view_declaration(checker, source, record);
+    if target < 0 || !checker.declarations[target].interface_type { return TYPE_UNKNOWN; }
+    let shape = bind_type_view(checker, record, target, bindings);
+    let key = object_member_name(source, nodes[at + 5].token);
+    let first, last = own_property_annotation(checker, source, key, shape.syntax.start, shape.syntax.end);
+    if first >= last || nodes[first - 1].optional { return TYPE_UNKNOWN; }
+    let tag = resolve_type_view(checker, source, type_view_slice(shape, first, last), bindings).syntax;
+    if !signature_atom(checker, tag) || !plain_projection_literal(source, nodes[tag.start].token) ||
+       object_member_name(source, nodes[tag.start].token) != name { return TYPE_UNKNOWN; }
+    var value = type_view_slice(mapping, at + 6, end);
+    value.bindings.start = bindings.len;
+    bindings.push(TypeViewBinding { name: nodes[at + 1].token, value: record });
+    value.bindings.end = bindings.len;
+    let handler = resolve_type_view(checker, source, value, bindings);
+    let formal = unary_callback_formal(checker, source, handler);
+    let input = resolve_type_view(checker, source, formal, bindings);
+    if type_view_condition(nodes, input.syntax) < 0 { return TYPE_UNKNOWN; }
+    let payload = conditional_type_projection(checker, source, input, bindings, true).syntax;
+    if !signature_atom(checker, payload) { return TYPE_UNKNOWN; }
+    return primitive_type(source, nodes[payload.start].token);
+}
+
+fn prepare_generator_handler(checker: Checker&, source: const u8[:], owner: i64,
+                             method: const Expression&, argument: i64) {
+    let expressions = checker.expressions;
+    let call .= expressions[argument];
+    if call.kind != ExpressionKind.Call || call.construct || call.optional || call.spread_arguments ||
+       call.type_arguments != 0 || call.alternate != 1 { return; }
+    let generator .= expressions[pipeline_argument(expressions, call, 0)];
+    if generator.kind != ExpressionKind.Arrow || !generator.generator || generator.async_function ||
+       generator.type_start != generator.type_end || generator.body < 0 { return; }
+    let returned = sole_return_expression(checker, generator);
+    if returned < 0 { return; }
+    let object .= expressions[ungroup(expressions, returned)];
+    if object.kind != ExpressionKind.Object || object.object_spread || object.left < 0 { return; }
+    let field .= expressions[object.left];
+    if field.right >= 0 || field.left < 0 || field.alternate >= 0 || contains(checker.tagged_handler_inputs, field.left) { return; }
+    let handler .= expressions[field.left];
+    if handler.kind != ExpressionKind.Arrow || handler.right < 0 || handler.generic_start != handler.generic_end { return; }
+    let param .= expressions[handler.right];
+    if param.kind != ExpressionKind.ArrowParameter || param.right >= 0 || param.left != param.alternate { return; }
+    let container = generator_result_container(checker, source, owner, call);
+    if container < 0 { return; }
+    let receiver = generic_method_receiver(checker, source, owner, method.left);
+    let target = generic_callable_target(checker, source, receiver);
+    if target < 0 { return; }
+    let decl .= checker.declarations[target];
+    if !decl.interface_type || decl.generic_count != 1 { return; }
+    let nodes = checker.type_members;
+    let member = single_interface_method(checker, source, declaration_type_shape(nodes, decl), object_member_name(source, method.token));
+    if member.start >= member.end { return; }
+    let signature = callable_annotation(checker, source, member.start, member.end);
+    let first = signature.parameters.start;
+    if signature.generic_count != 1 || first >= signature.parameters.end || nodes[first].end != signature.parameters.end ||
+       nodes[first].rest || nodes[first].optional { return; }
+    let expected, slot = result_container(checker, source, Span { start: first + 1, end: nodes[first].end });
+    if expected != container || type_parameter_index(source, nodes, signature.generics, slot) != 0 { return; }
+    var bindings: TypeViewBinding[>..<] = [];
+    let group = bind_type_view(checker, TypeView { syntax: receiver, owner: owner }, target, bindings);
+    let bound = parameter_constraint(checker, signature.generics.start);
+    let mapping = resolve_type_view(checker, source, type_view_slice(group, bound.start, bound.end), bindings);
+    let types = mapped_generator_input(checker, source, mapping, object_member_name(source, field.token), bindings);
+    if types == TYPE_STRING || types == TYPE_NUMBER || types == TYPE_BOOLEAN {
+        insert(checker.tagged_handler_inputs, field.left, ArrayCallbackContext { parameters: 1, element: types });
+    }
+}
+
 fn prepare_mapped_handlers(checker: Checker&, source: const u8[:], owner: i64, parameters: Span,
                            formal: const Parameter&, input: i64) {
     let expressions = checker.expressions;

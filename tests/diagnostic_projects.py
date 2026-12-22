@@ -6149,6 +6149,36 @@ const make: MaybeGenerator = function* () {
     return y => { const wrong: boolean = y; return y.length; };
 };
 """),
+    "generator_handler_context_payload": strict_project("""\
+interface Box<out V> { readonly value: V }
+declare function run<Y extends Box<any>, A>(f: () => Generator<Y, A>): Box<A>;
+interface Action<K extends string, P, R> { readonly kind: K; readonly data: P; readonly output: R }
+interface Tagged { readonly kind: string }
+type Input<T> = T extends Action<infer Key, infer Data, infer Out> ? Data : never;
+type Handle<T extends Tagged> = (payload: Input<T>) => string;
+type Handlers<S extends Tagged> = { readonly [C in S as C["kind"]]: Handle<C> };
+interface Group<B extends Tagged> { add<H extends Handlers<B>>(e: Box<H>): unknown }
+declare const actions: Group<Action<"Open", number, string>>;
+actions.add(run(function* () {
+    return { Open: id => {
+        const valid: number = id;
+        const wrong: string = id;
+        return id.toFixed();
+    } };
+}));
+"""),
+    "generator_handler_context_named_key": strict_project("""\
+interface Task<R> { readonly result: R }
+declare function build<V>(f: () => Generator<never, V>): Task<V>;
+interface Message<Body, Key extends string> { content: Body; name: Key }
+type Payload<M> = M extends Message<infer P, infer K> ? P : never;
+type Listener<M> = (text: Payload<M>) => void;
+type Options<M extends { name: string }> = { [Event in M as Event["name"]]: Listener<Event> };
+interface Bus<E extends { name: string }> { use<T extends Options<E>>(value: Task<T>): void }
+declare const bus: Bus<Message<string, "Send">>;
+bus.use(build(function* () { return { Send: text => text.toUpperCase() }; }));
+bus.use(build(function* () { return { Send: text => text.unknownMember }; }));
+"""),
     "remapped_handler_key_identity": strict_project("""\
 declare function visit<T extends object>(data: T, handlers: {
     [P in keyof T as P]: (value: T[P], prop: P) => void
