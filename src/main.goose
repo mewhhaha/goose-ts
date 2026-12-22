@@ -1040,6 +1040,7 @@ struct ContextualTypeArguments {
     callback_argument: i64 = -1,
     callback_offset: i64 = -1,
     callback_local: i64 = -1,
+    proxy_target: i64 = -1,
     object_function: i64 = -1,
     object_first_argument: i64 = -1,
     assignment_target: i64 = -1,
@@ -23173,23 +23174,30 @@ fn optional_result_parameter(checker: Checker&, source: const u8[:], owner: i64,
 
 // A wrapper taking and returning the same T can infer a callback from
 // the result context. Preserve more specific constraints on the input.
-fn identity_callback_context(checker: Checker&, source: const u8[:], owner: i64, generic: Span,
-                             parameter: Span, bound: Span, expected: Span, arrow: const Expression&) -> Span {
-    if owner < 0 || expected.start >= expected.end { return bound; }
+fn preserves_callback_type(checker: Checker&, source: const u8[:], owner: i64, generic: Span,
+                           parameter: Span, bound: Span) -> bool {
     let declaration .= checker.declarations[owner];
     if declaration.generic_count != 1 || declaration.async_function || declaration.generator ||
-       declaration.rest_parameter || declaration.overload_signature { return bound; }
+       declaration.rest_parameter || declaration.overload_signature { return false; }
     let nodes = checker.type_members;
     let returned = Span { start: declaration.type_start, end: declaration.type_end };
     if type_parameter_index(source, nodes, generic, parameter) != 0 ||
-       type_parameter_index(source, nodes, generic, returned) != 0 { return bound; }
+       type_parameter_index(source, nodes, generic, returned) != 0 { return false; }
     if bound.start < bound.end {
         let constraint .= nodes[bound.start];
         if bound.start + 1 != bound.end || constraint.kind != TypeSyntaxKind.Name || constraint.keyof ||
            !spells(source, constraint.token, "Function") || !unshadowed_standard_type(checker, source, constraint.token) {
-            return bound;
+            return false;
         }
     }
+    return true;
+}
+
+fn identity_callback_context(checker: Checker&, source: const u8[:], owner: i64, generic: Span,
+                             parameter: Span, bound: Span, expected: Span, arrow: const Expression&) -> Span {
+    if owner < 0 || expected.start >= expected.end ||
+       !preserves_callback_type(checker, source, owner, generic, parameter, bound) { return bound; }
+    let nodes = checker.type_members;
     // A non-void result or explicit parameter needs a separate assignment
     // check at the outer call.
     let start = contextual_signature_start(checker, source, expected.start, expected.end);
@@ -29575,6 +29583,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             if report && overload < 0 && !call.spread_arguments {
                 input_types.callback_argument = ungroup(expressions, argument.left);
                 input_types.callback_offset = argument.token.start;
+                if index == 1 && owner >= 0 && call.construct && call.alternate == 2 && call.type_arguments == 0 &&
+                   expressions[input_types.callback_argument].kind == ExpressionKind.Object &&
+                   standard_static_receiver(checker, source, declarations, expressions, owner, callee_index, "Proxy") &&
+                   lexical_namespace_member(checker, source, "Proxy", false) < 0 {
+                    input_types.proxy_target = pipeline_argument(expressions, call, 0);
+                }
                 if builtin_promise && call.alternate == 1 && expressions[input_types.callback_argument].kind == ExpressionKind.Arrow {
                     input_types.promise_value = executor_value_type(checker, source, call, expected_result);
                 }
@@ -37659,6 +37673,105 @@ fn remapped_handler_data(checker: Checker&, source: const u8[:], path: const u8[
     return if required == 0 { data.left } else { -1 };
 }
 
+// A type-preserving wrapper may have independent trailing options. If
+// another parameter also contributes to T, the result alone cannot fix it.
+fn wrapped_callback_argument(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&) -> i64 {
+    let expressions = checker.expressions;
+    if call.construct || call.optional || call.spread_arguments || call.type_arguments > 0 || call.alternate < 1 { return -1; }
+    let target = result_function_target(checker, source, expressions, owner, call.left);
+    if target < 0 || checker.values[target].first_overload >= 0 { return -1; }
+    let wrapper .= checker.declarations[target];
+    if call.alternate < wrapper.minimum_arguments || call.alternate > wrapper.parameter_end - wrapper.parameter_start ||
+       wrapper.generic_count != 1 || lexical_namespace_member(checker, source, object_member_name(source, wrapper.name), false) >= 0 {
+        return -1;
+    }
+    let generic = Span { start: wrapper.generic_start, end: wrapper.generic_end };
+    let first .= checker.parameters[wrapper.parameter_start];
+    if spells(source, first.name, "this") { return -1; }
+    let input = Span { start: first.type_start, end: first.type_end };
+    let bound = call_parameter_bound(checker, source, generic, call, input);
+    if !preserves_callback_type(checker, source, target, generic, input, bound) { return -1; }
+    for index in wrapper.parameter_start + 1..wrapper.parameter_end {
+        let formal .= checker.parameters[index];
+        let annotation = Span { start: formal.type_start, end: formal.type_end };
+        if annotation_mentions_parameters(checker, source, annotation, generic) { return -1; }
+    }
+    return pipeline_argument(expressions, call, 0);
+}
+
+// A direct Reflect delegation preserves the ProxyHandler parameter and
+// result types, including property keys which may be strings or symbols.
+// Limit contextual typing to bodies where no separate result conversion or
+// operation on a key, descriptor or prototype needs checking.
+fn proxy_trap_context(checker: Checker&, source: const u8[:], owner: i64, target: i64,
+                      name: const u8[:], index: i64) -> Span {
+    let none = Span { start: -1, end: -1 };
+    let arity = if name == "set" { 4 }
+                else if name == "defineProperty" || name == "get" { 3 }
+                else if name == "deleteProperty" || name == "has" || name == "setPrototypeOf" ||
+                        name == "getOwnPropertyDescriptor" { 2 }
+                else if name == "getPrototypeOf" || name == "isExtensible" || name == "ownKeys" ||
+                        name == "preventExtensions" { 1 } else { 0 };
+    if arity == 0 { return none; }
+    let expressions = checker.expressions;
+    let value .= expressions[index];
+    let input = if value.kind == ExpressionKind.Call { wrapped_callback_argument(checker, source, owner, value) } else { index };
+    if input < 0 { return none; }
+    let arrow .= expressions[input];
+    if arrow.kind != ExpressionKind.Arrow || arrow.async_function || arrow.generator || arrow.right < 0 ||
+       arrow.generic_start != arrow.generic_end || arrow.type_start != arrow.type_end { return none; }
+    let returned = sole_return_expression(checker, arrow);
+    if returned < 0 { return none; }
+    let result .= expressions[ungroup(expressions, returned)];
+    let forwarding = result.kind == ExpressionKind.Call;
+    if forwarding {
+        if result.construct || result.optional || result.type_arguments > 0 || result.spread_arguments ||
+           result.alternate != arity { return none; }
+        let method .= expressions[ungroup(expressions, result.left)];
+        if method.kind != ExpressionKind.Property || method.optional || !spells(source, method.token, name) ||
+           (arrow.alternate >= 0 && spells(source, expressions[arrow.alternate].token, "Reflect")) ||
+           lexical_namespace_member(checker, source, "Reflect", false) >= 0 ||
+           !standard_static_receiver(checker, source, checker.declarations, expressions, owner, method.left, "Reflect") {
+            return none;
+        }
+    } else if result.kind != ExpressionKind.Leaf || literal_type(source, result.token) != TYPE_BOOLEAN ||
+              name == "getPrototypeOf" || name == "ownKeys" || name == "getOwnPropertyDescriptor" { return none; }
+    var next = arrow.right;
+    var count = 0;
+    while next >= 0 {
+        let param .= expressions[next];
+        if count >= arity || param.left != param.alternate || param.binding >= 0 || param.default_value >= 0 ||
+           param.rest || param.optional || spells(source, param.token, "this") || spells(source, param.token, "Reflect") {
+            return none;
+        }
+        if forwarding {
+            let argument .= expressions[pipeline_argument(expressions, result, count as i32)];
+            if argument.kind != ExpressionKind.Leaf || !spells(source, argument.token, source[param.token.start..param.token.end]) {
+                return none;
+            }
+        }
+        count += 1;
+        next = param.right;
+    }
+    if forwarding && count != arity { return none; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, target);
+    let nodes = checker.type_members;
+    if first < 0 || first >= last { return none; }
+    let generic = assignment_type_parameter(checker, source, first, last);
+    let head = if generic >= 0 { generic + 1 } else { first };
+    let end = if generic >= 0 { nodes[generic].base_end } else { last };
+    if head >= end || nodes[head].keyof || nodes[head].end != end ||
+       (nodes[head].kind != TypeSyntaxKind.Object && !spells(source, nodes[head].token, "object")) { return none; }
+    let annotation = Span { start: first, end: last };
+    let start = checker.imported_context_types.len;
+    var parameter = CallbackParameter {};
+    set_callback_annotation(checker, source, annotation, parameter);
+    insert(checker.callback_type_arguments, start, annotation);
+    checker.imported_context_types.push(parameter);
+    for index in 1..count { checker.imported_context_types.push(CallbackParameter {}); }
+    return Span { start: start, end: start + count };
+}
+
 recursive fn check_collection_expression(checker: Checker&, source: const u8[:], path: const u8[:],
                                          declarations: const Declaration[:], expressions: const Expression[:],
                                          owner: i64, expression: const Expression&, report: bool, context: Span,
@@ -38111,8 +38224,20 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
             }
             let sibling = contextual_types.sibling_record;
             let handler = if handler_data >= 0 { object_literal_property(source, expressions, handler_data, name) } else { -1 };
+            var proxy_wrapper = false;
+            if report && simple && !shorthand && contextual_types.proxy_target >= 0 &&
+               expression.kind == ExpressionKind.Object && !expression.object_spread &&
+               callback_context.start < 0 && property_context.start == property_context.end &&
+               contextual_types.callback_argument >= 0 &&
+               expressions[contextual_types.callback_argument].token.start == expression.token.start {
+                callback_context = proxy_trap_context(checker, source, owner, contextual_types.proxy_target, name, member.left);
+                proxy_wrapper = callback_context.start >= 0 && value.kind == ExpressionKind.Call;
+            }
             let actual = if shorthand {
                 check_leaf_expression(checker, source, path, declarations, expressions, owner, member.left, report, true)
+            } else if proxy_wrapper {
+                check_call(checker, source, path, declarations, expressions, owner, value, report, false,
+                           EMPTY_PIPELINE_INPUT, property_context, callback_context)
             } else if handler >= 0 && callback_context.start < 0 && property_context.start == property_context.end {
                 let start = checker.imported_context_types.len;
                 let field = literal_assignment_field(checker, source, handler);

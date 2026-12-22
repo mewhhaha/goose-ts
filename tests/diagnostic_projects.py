@@ -10621,6 +10621,36 @@ class Callable {}
 interface Callable { (): void; }
 new Callable()();
 """),
+    "proxy_handler_context_forward": strict_project("""\
+declare function wrap<F extends Function>(fn: F, message: string, code?: string): F;
+function proxy<T extends object>(obj: T): T {
+    return new Proxy(obj, {
+        set: wrap((target, key, value, receiver) => Reflect.set(target, key, value, receiver), "set"),
+        deleteProperty: wrap((target, key) => Reflect.deleteProperty(target, key), "delete", "D"),
+        defineProperty: (target, key, desc) => Reflect.defineProperty(target, key, desc),
+        setPrototypeOf: (target, proto) => { return Reflect.setPrototypeOf(target, proto); }
+    });
+}
+"""),
+    "proxy_handler_context_literal": strict_project("""\
+declare const obj: { name: string };
+declare function wrap<T>(fn: T): T;
+new Proxy(obj, { has: wrap((target, key) => false), preventExtensions: target => true });
+"""),
+    "proxy_handler_context_erased": strict_project("""\
+declare const obj: { name: string };
+declare function wrap<T extends Function>(fn: T): any;
+new Proxy(obj, { has: wrap((target, key) => Reflect.has(target, key)) });
+"""),
+    "proxy_handler_context_shadow": strict_project("""\
+function proxy(Proxy: new (obj: object, handler: object) => object, input: object) {
+    return new Proxy(input, { has: (target, key) => Reflect.has(target, key) });
+}
+"""),
+    "proxy_handler_context_standalone": strict_project("""\
+declare function wrap<T extends Function>(fn: T): T;
+const has = wrap((target, key) => Reflect.has(target, key));
+"""),
     "assignment_guard_boolean_alternatives": strict_project("""\
 function check(x: string | number | boolean) {
     let a: number | boolean, b: boolean;
