@@ -9762,6 +9762,46 @@ untyped.then(value => value);
 """,
         },
     ),
+    "getter_logical_guard_pair": strict_project("""\
+declare var source: string | number;
+var result: string | number;
+var obj = {
+    get prop() { return source; },
+    set prop(value: string | number) {}
+};
+result = typeof obj.prop === "string" && obj.prop;
+result = "number" !== typeof obj.prop && obj["prop"];
+"""),
+    "getter_logical_guard_annotated": strict_project("""\
+declare var source: string | number;
+var result: string | number;
+const obj = { get item(): string | number { return source; } };
+result = typeof obj.item !== "string" && obj.item;
+result = typeof obj["item"] === "string" && obj.item;
+"""),
+    "getter_logical_guard_wider_setter": strict_project("""\
+var result: string | number;
+const obj = {
+    set value(next: string | number | boolean) {},
+    get value() { return "start"; }
+};
+result = typeof obj.value !== "string" && obj.value;
+"""),
+    "getter_logical_guard_narrower_read": strict_project("""\
+var result: string | number;
+const obj = {
+    get value(): number { return 1; },
+    set value(next: string | number) {}
+};
+result = typeof obj.value === "string" && obj.value;
+"""),
+    "getter_logical_guard_other_receiver": strict_project("""\
+declare var source: string | number;
+declare const other: { prop: string | number };
+var result: string | number;
+const obj = { get prop(): string | number { return source; } };
+result = typeof obj.prop === "string" && other.prop;
+"""),
     "enclosing_namespace_guard_logical": strict_project("""\
 var size: number;
 var result: string | number;

@@ -42325,6 +42325,46 @@ fn simple_fallback_fields(expressions: const Expression[:], first: i64) -> bool 
     return true;
 }
 
+// A typeof comparison narrows a repeated property read, but not a second
+// call. Use the same narrowed type for the result and its diagnostic label.
+fn guarded_getter_type(checker: Checker&, source: const u8[:], owner: i64, node: const Expression&) -> u8 {
+    let expressions = checker.expressions;
+    let rhs = ungroup(expressions, node.right);
+    let key = member_key(expressions, rhs);
+    if key.kind == TokenKind.End || expressions[rhs].optional { return TYPE_UNKNOWN; }
+    let test .= expressions[ungroup(expressions, node.left)];
+    if test.kind != ExpressionKind.Binary { return TYPE_UNKNOWN; }
+    let positive = spells(source, test.token, "===") || spells(source, test.token, "==");
+    if !positive && !spells(source, test.token, "!==") && !spells(source, test.token, "!=") { return TYPE_UNKNOWN; }
+    let name = object_member_name(source, key);
+    let receiver = expressions[rhs].left;
+    for operand in [test.left, test.right] {
+        let value .= expressions[ungroup(expressions, operand)];
+        if value.kind != ExpressionKind.Unary || !spells(source, value.token, "typeof") { continue; }
+        let other = if operand == test.left { test.right } else { test.left };
+        let literal .= expressions[ungroup(expressions, other)];
+        if literal.kind != ExpressionKind.Leaf { continue; }
+        let mask = typeof_mask(source, literal.token);
+        if (mask & (TYPE_STRING | TYPE_NUMBER | TYPE_BOOLEAN)) == 0 { continue; }
+        let access = ungroup(expressions, value.left);
+        let tested = member_key(expressions, access);
+        if tested.kind == TokenKind.End || expressions[access].optional || object_member_name(source, tested) != name ||
+           !same_key_reference(source, expressions, expressions[access].left, receiver) { continue; }
+        let getter, first = inferred_object_getter(checker, source, owner, receiver, name, true);
+        if getter < 0 { return TYPE_UNKNOWN; }
+        let member .= checker.local_classes[getter];
+        let result = if member.type_start < member.type_end {
+            Span { start: member.type_start, end: member.type_end }
+        } else { paired_object_getter(checker, source, first, member).result };
+        if !primitive_constraint(source, checker.type_members, result.start, result.end) { return TYPE_UNKNOWN; }
+        let types = ambient_primitive_type(source, checker.type_members, result.start, result.end);
+        if types == TYPE_UNKNOWN || (types & ~(TYPE_STRING | TYPE_NUMBER | TYPE_BOOLEAN)) != 0 { return TYPE_UNKNOWN; }
+        let narrowed = if positive { types & mask } else { types & ~mask };
+        return if narrowed == 0 { TYPE_NEVER } else { narrowed };
+    }
+    return TYPE_UNKNOWN;
+}
+
 recursive fn check_logical_expression(checker: Checker&, source: const u8[:], path: const u8[:],
                                       declarations: const Declaration[:], expressions: const Expression[:],
                                       owner: i64, index: i64, operator: LogicalOperator,
@@ -42401,8 +42441,11 @@ recursive fn check_logical_expression(checker: Checker&, source: const u8[:], pa
         // The fallback of || or ?? runs when the left operand was not truthy.
         if fallback { checker.function_test_floor = checker.function_tests.len; }
     }
-    let right = check_expression(checker, source, path, declarations, expressions, owner, expression.right, report,
+    var right = check_expression(checker, source, path, declarations, expressions, owner, expression.right, report,
                                  right_context, array_context, imported_context, imported_object, contextual_types);
+    if right == TYPE_UNKNOWN && operator == LogicalOperator.And {
+        right = guarded_getter_type(checker, source, owner, expression);
+    }
     if test_left {
         checker.function_test_root = root;
         checker.function_test_floor = floor;
@@ -45179,7 +45222,10 @@ recursive fn logical_boolean_label(checker: Checker&, source: const u8[:], owner
     if node.kind != ExpressionKind.Binary { return ""; }
     let operator = logical_operator(source, node.token);
     if operator != LogicalOperator.And && operator != LogicalOperator.Or { return ""; }
-    let right = check_expression(checker, source, "", checker.declarations, checker.expressions, owner, node.right, false);
+    var right = check_expression(checker, source, "", checker.declarations, checker.expressions, owner, node.right, false);
+    if right == TYPE_UNKNOWN && operator == LogicalOperator.And {
+        right = guarded_getter_type(checker, source, owner, node);
+    }
     if (right & ~TYPE_NULLISH) == 0 || (right & TYPE_BOOLEAN) != 0 { return ""; }
     // A union made entirely of literals widens both sides for assignment diagnostics.
     let value, _, _ = const_literal_source(checker, source, checker.expressions, owner, node.right);
@@ -46343,28 +46389,40 @@ fn readonly_union_property(checker: Checker&, source: const u8[:], owner: i64, i
     return readonly;
 }
 
-fn inferred_getter_only(checker: Checker&, source: const u8[:], owner: i64, receiver: i64, key: const u8[:]) -> bool {
+fn inferred_object_getter(checker: Checker&, source: const u8[:], owner: i64, receiver: i64,
+                          key: const u8[:], allow_setter: bool) -> i64, i64 {
     let expressions = checker.expressions;
     let root = ungroup(expressions, receiver);
     let base .= expressions[root];
     let index = if base.kind == ExpressionKind.Object { root } else {
         prior_variable_initializer(checker, source, expressions, owner, root, base.token.start, true, false, false, true)
     };
-    if index < 0 || expressions[index].kind != ExpressionKind.Object { return false; }
+    if index < 0 || expressions[index].kind != ExpressionKind.Object { return -1, -1; }
     var at = expressions[index].left;
-    var getter = false;
+    var getter = -1;
+    var setter = false;
     while at >= 0 {
         let field .= expressions[at];
-        if field.alternate >= 0 || spells(source, field.token, "...") { return false; }
+        if field.alternate >= 0 || spells(source, field.token, "...") { return -1, -1; }
         if object_member_name(source, field.token) == key {
-            if field.left < 0 { return false; }
+            if field.left < 0 { return -1, -1; }
             let value .= expressions[field.left];
-            if value.kind != ExpressionKind.ObjectMethod || checker.local_classes[value.alternate].accessor != 'g' { return false; }
-            getter = true;
+            if value.kind != ExpressionKind.ObjectMethod { return -1, -1; }
+            let accessor = checker.local_classes[value.alternate].accessor;
+            if accessor == 'g' {
+                if allow_setter && getter >= 0 { return -1, -1; }
+                getter = value.alternate;
+            } else if allow_setter && accessor == 's' && !setter { setter = true; }
+            else { return -1, -1; }
         }
         at = field.right;
     }
-    return getter;
+    return getter, expressions[index].left;
+}
+
+fn inferred_getter_only(checker: Checker&, source: const u8[:], owner: i64, receiver: i64, key: const u8[:]) -> bool {
+    let getter, _ = inferred_object_getter(checker, source, owner, receiver, key, false);
+    return getter >= 0;
 }
 
 fn assignment_target(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
