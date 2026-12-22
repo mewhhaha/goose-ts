@@ -27377,6 +27377,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     var call_only_type_arity = false;
     var nonvoid_construction = false;
     var constructed_class = -1;
+    var direct_constructor = false;
     var imported_constructor = ExportedConstructor {};
     var builtin_map = false;
     var builtin_error = false;
@@ -27731,6 +27732,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             local_signature = true;
             if constructor <= constructed_class || constructor > constructed_class + declarations[constructed_class].class_member_count ||
                signatures.start >= 0 { super_reference = -1; }
+            else { direct_constructor = call.construct; }
         } else if inherited.parameter_start >= 0 {
             parameter_start = inherited.parameter_start;
             parameter_count = inherited.member.parameter_end - inherited.member.parameter_start;
@@ -29192,6 +29194,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     input_types.promise_value = executor_value_type(checker, source, call, expected_result);
                 }
                 input_types.local_overload = local_overload;
+                if direct_constructor && index == 1 && parameter_count == 2 && call.alternate == 2 &&
+                   !rest_parameter && generic_count == 1 && context.start < context.end &&
+                   expressions[input_types.callback_argument].kind == ExpressionKind.Object {
+                    input_types.declared_object = constructor_object_input(checker, source, owner, call, constructed_class,
+                                                                          parameter_start, context);
+                }
                 // A super call takes its type arguments from the extends clause.
                 // Substitute them before checking the callback body.
                 if super_reference >= 0 && local_signature && context.start < context.end &&
@@ -34950,7 +34958,9 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
                     origin = alias.origin;
                     static = alias.static;
                     if origin < 0 && receiver.token.kind == TokenKind.Identifier {
-                        check_class_copy_property(checker, source, path, owner, receiver_index, access.token);
+                        origin = callback_class_receiver(checker, source, owner, receiver_index);
+                        if origin >= 0 { static = false; }
+                        else { check_class_copy_property(checker, source, path, owner, receiver_index, access.token); }
                     }
                 }
             }
@@ -42340,7 +42350,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             let actual = if expression.async_function {
                 check_awaited_expression(checker, source, path, declarations, expressions, owner, expression.left, report, return_context)
             } else if contextual_types.declared_object >= 0 && return_context.start == return_context.end &&
-                      expressions[ungroup(expressions, expression.left)].kind == ExpressionKind.Object {
+                      (expressions[ungroup(expressions, expression.left)].kind == ExpressionKind.Object ||
+                       (contextual_types.declared_callback &&
+                        expressions[ungroup(expressions, expression.left)].kind == ExpressionKind.Array)) {
                 let types = ContextualTypeArguments { declared_object: contextual_types.declared_object };
                 check_expression(checker, source, path, declarations, expressions, owner, expression.left, report, return_context,
                                  EMPTY_ARRAY_CALLBACK_CONTEXT, Span { start: -1, end: -1 }, Span { start: 0, end: 0 }, types)

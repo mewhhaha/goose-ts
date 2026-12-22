@@ -4401,6 +4401,24 @@ for (const items of [[1, 2], [3]]) {
     items.map(n => { const wrong: string = n; });
 }
 """),
+    "callback_return_array_constructor": strict_project("""\
+interface Entry<T> { format?: (item: T) => string }
+interface Settings<T> { entries?: (item: T) => Entry<T>[] }
+class Table<T> {
+    constructor(private item?: T, public settings?: Settings<T>) {}
+}
+class Row { name = "ok"; }
+new Table(new Row(), { entries: row => [{ format: item => item.name }] });
+new Table(new Row(), { entries: row => [{ format: item => item.missing }] });
+new Table<Row>(new Row(), { entries: row => [{ format: item => item.missing }] });
+"""),
+    "callback_return_array_members": strict_project("""\
+interface Entry<T> { format: (item: T) => string }
+interface Settings<T> { entries: (item: T) => Entry<T>[] }
+const cfg: Settings<number> = {
+    entries: row => [{ format: item => item.toFixed() }, { format: item => item.missing }]
+};
+"""),
     "nested_literal_array_callbacks": strict_project("""\
 const users = [{ name: "one" }];
 const rows = [{ users, ids: [1] }, { users: [{ name: 2 }], ids: [2] }];

@@ -4063,6 +4063,97 @@ fn bound_object_context(checker: Checker&, source: const u8[:], owner: i64, prop
     return argument.syntax;
 }
 
+// For a constructor (item: T, options: Options<T>), bind T before looking up
+// callbacks in the options. An explicit type argument wins over the item.
+fn constructor_object_input(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&,
+                            target: i64, first: i64, context: Span) -> i32 {
+    let class .= checker.declarations[target];
+    let nodes = checker.type_members;
+    let outer = Span { start: class.generic_start, end: class.generic_end };
+    let head .= nodes[context.start];
+    let input .= checker.parameters[first];
+    if class.generic_count != 1 || call.type_arguments > 1 || head.kind != TypeSyntaxKind.Generic ||
+       head.arguments != 1 || head.end != context.end || head.base_end != context.end ||
+       type_parameter_index(source, nodes, outer, Span { start: input.type_start, end: input.type_end }) != 0 ||
+       type_parameter_index(source, nodes, outer, Span { start: context.start + 1, end: context.end }) != 0 { return -1; }
+    let origin = checker.declaration_base + target;
+    var view = DeclaredType { file: checker.file_id, syntax: context, owner: origin };
+    if call.type_arguments == 1 {
+        let caller = DeclaredType { file: checker.file_id, owner: checker.declaration_base + owner };
+        let instance = bind_declared_type(checker, caller, origin, Span { start: call.type_start, end: call.type_end });
+        if instance.file < 0 { return -1; }
+        view.bindings = instance.bindings;
+    } else {
+        let index = pipeline_argument(checker.expressions, call, 0);
+        if index < 0 || checker.expressions[index].kind != ExpressionKind.Call || !checker.expressions[index].construct { return -1; }
+        let actual = declared_value_type(checker, source, owner, index, 4);
+        if actual.file != checker.file_id || !actual.nominal || actual.owner < 0 ||
+           !checker.all_declarations[actual.owner].class_declaration || checker.all_declarations[actual.owner].generic_count != 0 { return -1; }
+        checker.declared_type_bindings.push(DeclaredTypeBinding {
+            owner: origin, name: nodes[outer.start].token, argument: actual, previous: -1,
+        });
+        view.bindings = checker.declared_type_bindings.len - 1;
+    }
+    return remember_declared_type(checker, view);
+}
+
+fn callback_class_receiver(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> i64 {
+    if checker.arrow_scopes.len < 2 { return -1; }
+    let outer .= checker.arrow_scopes[checker.arrow_scopes.len - 2].contextual_types;
+    if !outer.declared_callback || outer.declared_object < 0 || local_reference(checker, index) >= 0 { return -1; }
+    let expressions = checker.expressions;
+    let token = expressions[index].token;
+    let formal = arrow_parameter(checker, source, expressions, owner, source[token.start..token.end]);
+    if formal < 0 || expressions[formal].binding >= 0 || expressions[formal].rest ||
+       !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, index) { return -1; }
+    let view = resolve_declared_type(checker, declared_callback_type(checker, formal));
+    if view.file != checker.file_id || !view.nominal || view.owner < 0 ||
+       !checker.all_declarations[view.owner].class_declaration || checker.all_declarations[view.owner].generic_count != 0 { return -1; }
+    return view.owner;
+}
+
+// A callback returning an array of records supplies a context for callbacks
+// in each record. Keep the bindings from the outer signature on its element.
+fn callback_result_element(checker: Checker&, source: const u8[:], arrow: const Expression&,
+                           callable: DeclaredType, signature: CallableAnnotation) -> i32 {
+    if callable.file != checker.file_id || signature.generic_count != 0 || arrow.async_function ||
+       arrow.generator || arrow.body >= 0 || arrow.left < 0 || arrow.type_start != arrow.type_end { return -1; }
+    let expressions = checker.expressions;
+    let body .= expressions[ungroup(expressions, arrow.left)];
+    if body.kind != ExpressionKind.Array || body.left < 0 { return -1; }
+    let result = declared_type_slice(callable, signature.returns.start, signature.returns.end);
+    if result.file < 0 || checker.type_members[result.syntax.start].kind == TypeSyntaxKind.Tuple { return -1; }
+    let element = declared_array_annotation(checker, result);
+    if element.file != checker.file_id || element.syntax.start >= element.syntax.end { return -1; }
+    let view = resolve_declared_type(checker, element);
+    if view.file != checker.file_id || !view.nominal || !checker.all_declarations[view.owner].interface_type { return -1; }
+    var item = body.left;
+    while item >= 0 {
+        let entry .= expressions[item];
+        if entry.left < 0 || spells(source, entry.token, "...") { return -1; }
+        let record .= expressions[ungroup(expressions, entry.left)];
+        if record.kind != ExpressionKind.Object { return -1; }
+        var field = record.left;
+        while field >= 0 {
+            let member .= expressions[field];
+            field = member.right;
+            if member.left < 0 || member.alternate >= 0 || spells(source, member.token, "...") { return -1; }
+            let child .= expressions[ungroup(expressions, member.left)];
+            if child.kind != ExpressionKind.Arrow { continue; }
+            // A callback requiring more arguments than the context provides
+            // gets no contextual parameters. Its mismatch belongs to the return.
+            let property = declared_member(checker, view, object_member_name(source, member.token), -1, 12);
+            let target, expected = declared_callable_type(checker, contextual_callback_member(checker, property.annotation));
+            if target.file != checker.file_id { return -1; }
+            let _, maximum = factory_call_arity(checker.type_members, source, expected.parameters);
+            let supplied = arrow_call_signature(checker, source, checker.declarations, expressions, child);
+            if maximum >= 0 && (!supplied.known || supplied.minimum > maximum) { return -1; }
+        }
+        item = entry.right;
+    }
+    return remember_declared_type(checker, view);
+}
+
 fn check_declared_object_child(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                child: i64, offset: i64, name: const u8[:], object: Span, report: bool, context: Span,
                                array: const ArrayCallbackContext&, callback: Span, imported_object: Span,
@@ -4158,6 +4249,9 @@ fn check_declared_object_child(checker: Checker&, source: const u8[:], path: con
                 }
                 parameters = contextual_declared_signature_callback(checker, callable, signature);
                 types.declared_callback = parameters.start >= 0;
+                if types.declared_callback && !indexed && targets.len == 0 {
+                    types.declared_object = callback_result_element(checker, source, checker.expressions[index], callable, signature);
+                }
                 if (indexed || targets.len > 1) && types.declared_callback && property.file == checker.file_id &&
                    (object.start < checker.asserted_context.start || object.start >= checker.asserted_context.end) {
                     let actual = check_expression(checker, source, path, checker.declarations, checker.expressions, owner,
