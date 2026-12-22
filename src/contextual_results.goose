@@ -25,6 +25,92 @@ fn result_container(checker: Checker&, source: const u8[:], annotation: Span) ->
     return named_annotation_origin(checker, source, annotation.start, node);
 }
 
+// Recognize a unary transform (x: C<A>) => C<B> by declaration identity
+// and the positions of A and B in the enclosing generic signature.
+fn transform_container(checker: Checker&, source: const u8[:], generics: Span, annotation: Span,
+                       input: i64, output: i64) -> i64 {
+    let signature = callable_annotation(checker, source, annotation.start, annotation.end);
+    if signature.generic_count != 0 || signature.parameters.start >= signature.parameters.end { return -1; }
+    let first, next = required_object_parameter(checker, source, signature.parameters.start, false);
+    if next != signature.parameters.end { return -1; }
+    let origin, from = result_container(checker, source, first);
+    if origin < 0 || type_parameter_index(source, checker.type_members, generics, from) != input { return -1; }
+    let result, to = result_container(checker, source, signature.returns);
+    if origin != result || type_parameter_index(source, checker.type_members, generics, to) != output { return -1; }
+    return origin;
+}
+
+fn transform_callback(checker: Checker&, source: const u8[:], owner: i64, container: i64, index: i64) -> i64 {
+    let expressions = checker.expressions;
+    let call .= expressions[index];
+    if call.kind != ExpressionKind.Call || call.construct || call.optional || call.spread_arguments ||
+       call.type_arguments > 0 || call.alternate != 1 || call.right < 0 { return -1; }
+    let target = result_function_target(checker, source, expressions, owner, call.left);
+    if target < 0 || checker.values[target].first_overload >= 0 { return -1; }
+    let factory .= checker.declarations[target];
+    if factory.generic_count != 2 || factory.generic_end != factory.generic_start + 2 ||
+       factory.parameter_end != factory.parameter_start + 1 || factory.overload_signature ||
+       factory.async_function || factory.generator || factory.class_member { return -1; }
+    let signature = declared_generic_signature(factory);
+    if transform_container(checker, source, signature.generics, signature.returns, 0, 1) != container { return -1; }
+    let param, _ = required_object_parameter(checker, source, factory.parameter_start, true);
+    let callback = callable_annotation(checker, source, param.start, param.end);
+    let arrow = pipeline_argument(expressions, call, 0);
+    if arrow < 0 || contextual_arrow_input(checker, source, signature.generics, callback, expressions[arrow]) != 0 ||
+       type_parameter_index(source, checker.type_members, signature.generics, callback.returns) != 1 { return -1; }
+    return arrow;
+}
+
+// In a composition, each intermediate type is both the output of one
+// transform and the input to the next. Only use an independent literal
+// return, so typing the callback never depends on its own inferred input.
+fn prepare_composed_inputs(checker: Checker&, source: const u8[:], owner: i64,
+                           function: const Declaration&, call: const Expression&) {
+    if owner < 0 || call.optional || function.generic_end != function.generic_start + function.generic_count ||
+       function.parameter_end - function.parameter_start != call.alternate { return; }
+    let signature = declared_generic_signature(function);
+    let container = transform_container(checker, source, signature.generics, signature.returns, 0, call.alternate);
+    let local = container - checker.declaration_base;
+    if local < 0 || local >= checker.declarations.len { return; }
+    let class .= checker.declarations[local];
+    if !class.class_declaration || class.generic_count != 1 { return; }
+    let generics = Span { start: class.generic_start, end: class.generic_end };
+    var carried = false;
+    for member in local + 1..local + 1 + class.class_member_count {
+        let field .= checker.declarations[member];
+        if field.static_member || field.function_declaration || field.type_start == field.type_end { continue; }
+        let element = array_element_annotation(checker, source, field.type_start, field.type_end);
+        if type_parameter_index(source, checker.type_members, generics, element) == 0 { carried = true; break; }
+    }
+    if !carried { return; }
+    for i in call.alternate {
+        let parameter, _ = required_object_parameter(checker, source, function.parameter_start + i, true);
+        if transform_container(checker, source, signature.generics, parameter, i, i + 1) != container { return; }
+    }
+    let expressions = checker.expressions;
+    var argument = call.right;
+    var previous = TYPE_UNKNOWN;
+    while argument >= 0 {
+        let entry .= expressions[argument];
+        if entry.left < 0 { return; }
+        let arrow = transform_callback(checker, source, owner, container, ungroup(expressions, entry.left));
+        if arrow >= 0 && previous != TYPE_UNKNOWN && !contains(checker.result_inputs, arrow) {
+            insert(checker.result_inputs, arrow, ResultInput { parameter: CallbackParameter { types: previous } });
+        }
+        previous = TYPE_UNKNOWN;
+        if arrow >= 0 && entry.right >= 0 {
+            let body = inferred_arrow_return(checker, expressions[arrow]);
+            if body >= 0 {
+                let result = literal_assignment_field(checker, source, body);
+                if !result.array && (result.types == TYPE_STRING || result.types == TYPE_NUMBER || result.types == TYPE_BOOLEAN) {
+                    previous = result.types;
+                }
+            }
+        }
+        argument = entry.right;
+    }
+}
+
 fn publish_result_factory(program: Program&, checker: Checker&, source: const u8[:], owner: i64) {
     let decl .= checker.declarations[owner];
     if decl.type_start >= decl.type_end || decl.overload_signature || checker.values[owner].first_overload >= 0 ||

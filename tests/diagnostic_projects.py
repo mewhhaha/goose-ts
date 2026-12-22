@@ -10621,6 +10621,24 @@ class Callable {}
 interface Callable { (): void; }
 new Callable()();
 """),
+    "composed_transform_number": strict_project("""\
+class Box<T> { items!: T[]; }
+declare function stage<T,U>(f: (x: T) => U): (x: Box<T>) => Box<U>;
+declare function chain<A,B,C>(f: (x: Box<A>) => Box<B>, g: (x: Box<B>) => Box<C>): (x: Box<A>) => Box<C>;
+chain(stage(x => 123), stage(x => x.toUpperCase()));
+"""),
+    "composed_transform_string": strict_project("""\
+class Box<T> { items!: T[]; }
+declare function stage<T,U>(f: (x: T) => U): (x: Box<T>) => Box<U>;
+declare function chain<A,B,C>(f: (x: Box<A>) => Box<B>, g: (x: Box<B>) => Box<C>): (x: Box<A>) => Box<C>;
+chain(stage(x => "ok"), stage(x => x.toUpperCase()));
+"""),
+    "composed_transform_explicit": strict_project("""\
+class Box<T> { items!: T[]; }
+declare function stage<T,U>(f: (x: T) => U): (x: Box<T>) => Box<U>;
+declare function chain<A,B,C>(f: (x: Box<A>) => Box<B>, g: (x: Box<B>) => Box<C>): (x: Box<A>) => Box<C>;
+chain(stage(x => true), stage((x: any) => x.toUpperCase()));
+"""),
     "indexed_field_union_read": strict_project("""\
 class A<T> { a() {} }
 class B<T> { b() {} }
