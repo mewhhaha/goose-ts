@@ -256,6 +256,109 @@ fn nested_literal_property(checker: Checker&, source: const u8[:], expressions: 
     return if result == TYPE_NEVER { TYPE_UNKNOWN } else { result };
 }
 
+// A single row represents a uniform array. Keep all rows when they
+// differ so literal_row_property can combine the common fields.
+fn factory_object_rows(source: const u8[:], expressions: const Expression[:], array: i64) -> i64 {
+    if array < 0 || expressions[array].kind != ExpressionKind.Array { return -1; }
+    var first = -1;
+    var width = 0;
+    var uniform = true;
+    var next = expressions[array].left;
+    while next >= 0 {
+        let entry .= expressions[next];
+        if entry.left < 0 || spells(source, entry.token, "...") { return -1; }
+        let row = ungroup(expressions, entry.left);
+        let object .= expressions[row];
+        if object.kind != ExpressionKind.Object || object.object_spread || object.left < 0 { return -1; }
+        var count = 0;
+        var field = object.left;
+        while field >= 0 {
+            let item .= expressions[field];
+            if item.left < 0 || item.alternate >= 0 { return -1; }
+            let key = object_member_name(source, item.token);
+            if key == "__proto__" || object_literal_property(source, expressions, object.left, key) != item.left { return -1; }
+            let value .= expressions[ungroup(expressions, item.left)];
+            if value.kind != ExpressionKind.Leaf { return -1; }
+            let types = literal_type(source, value.token);
+            if types != TYPE_NUMBER && types != TYPE_STRING && types != TYPE_BOOLEAN { return -1; }
+            if first >= 0 && literal_row_property(source, expressions, expressions[first], key) != types { uniform = false; }
+            count += 1;
+            field = item.right;
+        }
+        if first < 0 { first = row; width = count; }
+        else if count != width { uniform = false; }
+        next = entry.right;
+    }
+    return if uniform { first } else { array };
+}
+
+// Follow a local factory's T[] -> Wrapper<T> projection into a callback
+// whose parameters each refer to the wrapper's element type.
+fn factory_row_callback(checker: Checker&, source: const u8[:], owner: i64, callee: const Expression&,
+                        arrow: const Expression&) -> Span {
+    let empty = Span { start: -1, end: -1 };
+    if owner < 0 || arrow.right < 0 || arrow.generic_start != arrow.generic_end { return empty; }
+    let expressions = checker.expressions;
+    var init = ungroup(expressions, callee.left);
+    if expressions[init].kind == ExpressionKind.Leaf {
+        let local = local_reference(checker, init);
+        if local >= 0 {
+            let variable .= checker.locals[local];
+            if variable.binding_source >= 0 || variable.type_start != variable.type_end { return empty; }
+        } else {
+            let binding = module_value_reference(checker, source, expressions, owner, init);
+            if binding < 0 || checker.declarations[binding].type_start != checker.declarations[binding].type_end { return empty; }
+        }
+        init = prior_variable_initializer(checker, source, expressions, owner, init, callee.token.start, false);
+    }
+    if init < 0 || expressions[init].kind != ExpressionKind.Call { return empty; }
+    let call .= expressions[init];
+    if call.construct || call.optional || call.spread_arguments || call.type_arguments != 0 || call.alternate != 1 { return empty; }
+    let input = pipeline_argument(expressions, call, 0);
+    if input < 0 || expressions[input].kind != ExpressionKind.Array { return empty; }
+    let target = result_function_target(checker, source, expressions, owner, call.left);
+    if target < 0 || checker.values[target].first_overload >= 0 { return empty; }
+    let factory .= checker.declarations[target];
+    let nodes = checker.type_members;
+    if factory.generic_count != 1 || !plain_generic_parameters(checker, factory) || nodes[factory.generic_start].const_parameter ||
+       factory.parameter_start + 1 != factory.parameter_end || factory.type_start + 2 != factory.type_end { return empty; }
+    let parameter .= checker.parameters[factory.parameter_start];
+    let generic = Span { start: factory.generic_start, end: factory.generic_end };
+    let element = array_element_annotation(checker, source, parameter.type_start, parameter.type_end);
+    if parameter.rest || type_parameter_index(source, nodes, generic, element) != 0 ||
+       type_parameter_index(source, nodes, generic, Span { start: factory.type_start + 1, end: factory.type_end }) != 0 { return empty; }
+    let wrapper = generic_callable_target(checker, source, Span { start: factory.type_start, end: factory.type_end });
+    if wrapper < 0 { return empty; }
+    let shape .= checker.declarations[wrapper];
+    if !shape.interface_type || shape.generic_count != 1 { return empty; }
+    let member = single_interface_method(checker, source, declaration_type_shape(nodes, shape), object_member_name(source, callee.token));
+    let method = callable_annotation(checker, source, member.start, member.end);
+    let at = method.parameters.start;
+    if method.generic_count != 0 || at >= method.parameters.end || nodes[at].end != method.parameters.end ||
+       nodes[at].rest || spells(source, nodes[at].token, "this") { return empty; }
+    let callback = callable_annotation(checker, source, at + 1, method.parameters.end);
+    if callback.generic_count != 0 || callback.parameters.start >= callback.parameters.end ||
+       callback_arity_mismatch(checker, source, arrow, callback) { return empty; }
+    let outer = Span { start: shape.generic_start, end: shape.generic_end };
+    var slot = callback.parameters.start;
+    var count = 0;
+    while slot < callback.parameters.end {
+        let formal .= nodes[slot];
+        if formal.rest || formal.optional || spells(source, formal.token, "this") ||
+           type_parameter_index(source, nodes, outer, Span { start: slot + 1, end: formal.end }) != 0 { return empty; }
+        count += 1;
+        slot = formal.end;
+    }
+    let row = factory_object_rows(source, expressions, input);
+    if row < 0 { return empty; }
+    let start = checker.imported_context_types.len;
+    for _ in count {
+        insert(checker.callback_literal_rows, checker.imported_context_types.len, row);
+        checker.imported_context_types.push(CallbackParameter {});
+    }
+    return Span { start: start, end: checker.imported_context_types.len };
+}
+
 fn literal_row_property(source: const u8[:], expressions: const Expression[:], rows: const Expression&, key: const u8[:]) -> u8 {
     if rows.kind == ExpressionKind.Object {
         let property = object_literal_property(source, expressions, rows.left, key);

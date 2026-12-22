@@ -6284,7 +6284,10 @@ fn append_literal_method(checker: Checker&, source: const u8[:], first: i64, fie
            !append_index_property_name(source, field.token, display) { return false; }
         display.text.append(": ");
         let returned = sole_return_expression(checker, arrow);
-        let types = if returned >= 0 { literal_type(source, checker.expressions[returned].token) } else { TYPE_UNKNOWN };
+        var types = if returned >= 0 { literal_type(source, checker.expressions[returned].token) } else { TYPE_UNKNOWN };
+        if !circular && types == TYPE_UNKNOWN && index < checker.arrow_return_types.len {
+            types = checker.arrow_return_types[index].types;
+        }
         let value = JsxAttributeType { part: index, types: TYPE_UNKNOWN, result: types, result_any: types == TYPE_UNKNOWN };
         return append_jsx_inferred_arrow(checker, source, checker.declarations, checker.expressions, index, value, display);
     }
@@ -6417,7 +6420,7 @@ recursive fn append_closed_index_object(checker: Checker&, source: const u8[:], 
             if !append_nested_array(checker, source, actual.left, false, display, true) { return false; }
         } else if !append_closed_index_object(checker, source, expressions, child,
                                               readonly || (frozen_member.len > 0 && name == frozen_member),
-                                              display, depth - 1, owner, "", false, -1, contextual_booleans) {
+                                              display, depth - 1, owner, "", methods, -1, contextual_booleans) {
             return false;
         }
         display.text.push(';');
@@ -30393,6 +30396,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
            expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Arrow {
             contextual_types.declared_callback = retain_method_callback_interface(checker, source, owner, callee, imported_context.start);
         }
+        if report && index == 0 && context.start == context.end && imported_context.start < 0 &&
+           array_context.parameters == 0 && arity_error.callable.file < 0 && callee.kind == ExpressionKind.Property &&
+           !callee.optional && !call.optional && !call.construct && !call.spread_arguments && call.type_arguments == 0 &&
+           call.alternate == 1 && expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Arrow {
+            imported_context = factory_row_callback(checker, source, owner, callee, expressions[ungroup(expressions, argument.left)]);
+        }
         if report && index == 0 && imported_context.start < 0 && array_context.parameters == 0 &&
            context.start == context.end && forwards_contextual_callback(checker, source, expressions, owner, call) {
             // An open rest tuple supplies contextual parameters even when
@@ -44235,6 +44244,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 }
                 return TYPE_UNKNOWN;
             }
+            if report && local < 0 && !checker.javascript {
+                check_closed_callable_member(checker, source, path, owner, index);
+            }
             if report && checker.strict_null_checks && !expression.optional && index != checker.write_target &&
                !(index == checker.accessor_write_target && logical_assignment(checker.accessor_write_operator)) {
                 check_function_property_read(checker, source, path, owner, index, local);
@@ -45731,6 +45743,13 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                     property = contextual_row_property(checker, source, expressions, formal, object_member_name(source, key));
                     if report && property == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property {
                         check_settled_member(checker, source, path, owner, formal, expression.left, key);
+                        if checker.callback_literal_rows.count > 0 {
+                            let row = get(checker.callback_literal_rows, callback_parameter_slot(checker, expressions, formal));
+                            if row != null && expressions[row].kind == ExpressionKind.Object &&
+                               unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, expression.left) {
+                                check_literal_member(checker, source, path, owner, row, key, true);
+                            }
+                        }
                     }
                     if report && property == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property &&
                        checker.tagged_handler_inputs.count > 0 {

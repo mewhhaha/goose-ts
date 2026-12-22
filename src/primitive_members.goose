@@ -415,10 +415,17 @@ recursive fn check_literal_member(checker: Checker&, source: const u8[:], path: 
     let expressions = checker.expressions;
     let root = ungroup(expressions, receiver);
     let name = source[token.start..token.end];
-    let input = if expressions[root].kind == ExpressionKind.Leaf {
+    var input = if expressions[root].kind == ExpressionKind.Leaf {
         prior_const_initializer(checker, source, expressions, owner, root, token.start)
     } else { root };
-    if input < 0 { return TYPE_UNKNOWN; }
+    // A mutable binding still gets its object type from the initializer.
+    // Keep array evolution, JavaScript expandos and explicit annotations separate.
+    let mutable_object = input < 0;
+    if mutable_object {
+        if !report || checker.javascript || object_prototype_property(name) { return TYPE_UNKNOWN; }
+        input = prior_variable_initializer(checker, source, expressions, owner, root, token.start, true, false, false, true);
+        if input < 0 || expressions[input].kind != ExpressionKind.Object { return TYPE_UNKNOWN; }
+    }
     let value .= expressions[input];
     if value.kind == ExpressionKind.Yield {
         return collected_record_member(checker, source, path, owner, root, input, token, report);
@@ -436,14 +443,32 @@ recursive fn check_literal_member(checker: Checker&, source: const u8[:], path: 
             let field .= expressions[item];
             if field.left < 0 || field.alternate >= 0 || spells(source, field.token, "...") { return TYPE_UNKNOWN; }
             let candidate = object_member_name(source, field.token);
-            if candidate == name { return TYPE_UNKNOWN; }
+            if candidate == name || escaped_member_match(candidate, name) { return TYPE_UNKNOWN; }
             let score = property_spelling_distance(name, candidate, distance);
             if score < distance { distance = score; closest = item; }
             item = field.right;
         }
     }
     var display = Diagnostics {};
-    if !append_collection_source(checker, source, input, display) { return TYPE_UNKNOWN; }
+    if mutable_object {
+        if !append_closed_index_object(checker, source, expressions, input, false, display, 8, owner, "", true) {
+            return TYPE_UNKNOWN;
+        }
+        if checker.module_property_guard_count > 0 {
+            let symbol = module_value_reference(checker, source, expressions, owner, root);
+            for entry in checker.module_property_guards[..checker.module_property_guard_count] {
+                if entry.symbol != symbol { continue; }
+                let guarded = object_member_name(source, entry.key);
+                if guarded == name || escaped_member_match(guarded, name) { return TYPE_UNKNOWN; }
+                if object_literal_property(source, expressions, value.left, guarded) >= 0 { continue; }
+                display.text.append(" & Record<");
+                if entry.key.kind == TokenKind.String {
+                    if !append_jsx_string_literal(source, entry.key, display) { return TYPE_UNKNOWN; }
+                } else { append_token(source, entry.key, display.text); }
+                display.text.append(", unknown>");
+            }
+        }
+    } else if !append_collection_source(checker, source, input, display) { return TYPE_UNKNOWN; }
     seek_diagnostic(checker, source, token.start);
     report_missing_property(checker.diagnostics, path, checker.position, name, display.text,
                             if closest >= 0 { object_member_name(source, expressions[closest].token) }

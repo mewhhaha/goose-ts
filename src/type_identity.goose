@@ -984,6 +984,51 @@ fn nullable_spread_identity(checker: Checker&, source: const u8[:], owner: i64, 
     return true;
 }
 
+// A union key reads both index signatures. Even when the numeric
+// result extends the string result, the resulting union has its own
+// identity for a subsequent declaration of the same variable.
+fn indexed_variable_union(checker: Checker&, source: const u8[:], left: VariableIdentity,
+                          right: VariableIdentity) -> i64, i64, i64, i64 {
+    let owner = left.view.owner;
+    if owner < 0 || right.view.owner < 0 || left.initializer < 0 ||
+       left.view.syntax.start != left.view.syntax.end || !signature_atom(checker, right.view.syntax) ||
+       (checker.strict_null_checks && checker.no_unchecked_indexed_access) { return -1, -1, -1, -1; }
+    let declarations = checker.declarations;
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    if declarations[owner].initializer != left.initializer || declarations[owner].namespace_owner >= 0 ||
+       checker.values[right.view.owner].redeclared_from != owner || !spells(source, declarations[owner].keyword, "var") ||
+       !spells(source, declarations[right.view.owner].keyword, "var") { return -1, -1, -1, -1; }
+    let read .= expressions[ungroup(expressions, left.initializer)];
+    if read.kind != ExpressionKind.Element || read.optional || read.right < 0 { return -1, -1, -1, -1; }
+    let key = module_value_reference(checker, source, expressions, owner, read.right);
+    let receiver = module_value_reference(checker, source, expressions, owner, read.left);
+    if key < 0 || receiver < 0 || !unrefined_object_receiver(checker, source, declarations, expressions, owner, read.right) {
+        return -1, -1, -1, -1;
+    }
+    let input .= declarations[key];
+    let object .= declarations[receiver];
+    if !input.ambient || input.type_end != input.type_start + 2 ||
+       broad_index_keys(source, nodes, input.type_start, input.type_end) != (TYPE_STRING | TYPE_NUMBER) ||
+       !object.ambient || object.type_start >= object.type_end ||
+       nodes[object.type_start].kind != TypeSyntaxKind.Object || nodes[object.type_start].end != object.type_end { return -1, -1, -1, -1; }
+    let text = index_read_annotation(checker, source, declarations, object.type_start, object.type_end, TYPE_STRING, false, "");
+    let number = index_read_annotation(checker, source, declarations, object.type_start, object.type_end, TYPE_NUMBER, false, "");
+    if !signature_atom(checker, text) || !signature_atom(checker, number) { return -1, -1, -1, -1; }
+    let a, _ = class_annotation_origin(checker, source, text.start, text.end);
+    let b, _ = class_annotation_origin(checker, source, number.start, number.end);
+    if a == b || !plain_instanceof_class(checker, source, a, true) ||
+       !plain_instanceof_class(checker, source, b, true) || !derives_from_class(checker, b, a) { return -1, -1, -1, -1; }
+    for origin in [a, b] {
+        let item .= checker.all_declarations[origin];
+        if item.anonymous || item.namespace_owner >= 0 || item.generic_count > 0 ||
+           contains(checker.augmentation_heads, origin) ||
+           contains(checker.namespace_declarations, object_member_name(source, item.name)) { return -1, -1, -1, -1; }
+    }
+    if !distinct_instances(checker, source, a, b) { return -1, -1, -1, -1; }
+    return text.start, number.start, a, b;
+}
+
 fn compare_variables(checker: Checker&, source: const u8[:], path: const u8[:], token: Token,
                      name: const u8[:], left: VariableIdentity, right: VariableIdentity) {
     let first = variable_array_annotation(checker, source, left);
@@ -1020,6 +1065,7 @@ fn compare_variables(checker: Checker&, source: const u8[:], path: const u8[:], 
     }
     let inferred = left.initializer >= 0 && right.initializer >= 0 && first.start == first.end && second.start == second.end;
     if inferred && compare_typeof_variables(checker, source, path, token, name, left, right) { return; }
+    let text_index, numeric_index, text_class, numeric_class = indexed_variable_union(checker, source, left, right);
     var before = Diagnostics {};
     var after = Diagnostics {};
     if inferred {
@@ -1042,6 +1088,14 @@ fn compare_variables(checker: Checker&, source: const u8[:], path: const u8[:], 
     var right_args = Span { start: 0, end: 0 };
     let a, x = describe_variable(checker, source, left, first, before, left_args);
     let b, y = describe_variable(checker, source, right, second, after, right_args);
+    if a == VariableKind.Unresolved && b == VariableKind.Instance && text_index >= 0 &&
+       (y == text_class || y == numeric_class) {
+        append_token(source, checker.type_members[text_index].token, before.text);
+        before.text.append(" | ");
+        append_token(source, checker.type_members[numeric_index].token, before.text);
+        report_redeclared_variable_type(checker, source, path, token, name, left.types, right.types, before.text, after.text);
+        return;
+    }
     if (a == VariableKind.Constructor && b == VariableKind.Unresolved &&
         enum_record_difference(checker, source, x, right.view.syntax, after)) ||
        (b == VariableKind.Constructor && a == VariableKind.Unresolved &&

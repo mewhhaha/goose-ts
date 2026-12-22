@@ -17208,6 +17208,54 @@ fn function_write_fields(checker: Checker&, source: const u8[:], target: i64, na
     return true;
 }
 
+// A mutable function variable keeps its inferred signature after a
+// property assignment. A class expression has its own static members even
+// when the variable is const. Check the constructor, not the instance.
+fn check_closed_callable_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, index: i64) {
+    let expressions = checker.expressions;
+    let access .= expressions[index];
+    let receiver = ungroup(expressions, access.left);
+    let token = expressions[receiver].token;
+    if owner < 0 || token.kind != TokenKind.Identifier || source[access.token.start] == '#' { return; }
+    let name = object_member_name(source, token);
+    let origin = get(checker.symbols, name);
+    if origin == null { return; }
+    let item .= checker.declarations[origin];
+    if item.initializer < 0 || item.type_start < item.type_end || item.binding_pattern >= 0 ||
+       item.namespace_owner >= 0 || checker.declarations[owner].namespace_owner >= 0 { return; }
+    let init .= expressions[ungroup(expressions, item.initializer)];
+    if init.kind != ExpressionKind.Arrow && init.kind != ExpressionKind.Class { return; }
+    let constant = spells(source, item.keyword, "const");
+    if !constant && !spells(source, item.keyword, "var") && !spells(source, item.keyword, "let") { return; }
+    // Function writes are checked by check_function_property_write.
+    if init.kind == ExpressionKind.Arrow && (constant || index == checker.accessor_write_target) { return; }
+    let key = object_member_name(source, access.token);
+    if function_object_property(key) || object_prototype_property(key) ||
+       contains(checker.namespace_declarations, name) || module_value_reference(checker, source, expressions, owner, receiver) != origin ||
+       global_binding(checker, "Function").has_type || contains(checker.interface_heads, "Function") ||
+       global_binding(checker, "Object").has_type || contains(checker.interface_heads, "Object") { return; }
+    for entry in checker.module_property_guards[..checker.module_property_guard_count] {
+        if entry.symbol == origin && object_member_name(source, entry.key) == key { return; }
+    }
+    if checker.flow_discriminants.len > 0 &&
+       flow_discriminant_for_expression(checker, source, checker.declarations[owner], expressions, receiver) >= 0 { return; }
+    var display = Diagnostics {};
+    if init.kind == ExpressionKind.Arrow {
+        if !append_function_value(checker, source, origin, item.initializer, display) { return; }
+    } else {
+        let class .= checker.local_classes[init.alternate];
+        if !class.anonymous || class.initializer >= 0 || class.class_index_start >= 0 || class.decorators >= 0 { return; }
+        for &member in local_class_members(checker, init.alternate) {
+            if !member.static_member || member.static_block { continue; }
+            if member.computed_key >= 0 || object_member_name(source, member.name) == key ||
+               escaped_member_match(object_member_name(source, member.name), key) { return; }
+        }
+        display.text.append("typeof ");
+        display.text.append(name);
+    }
+    missing_binding_member(checker, source, path, access.token, display.text);
+}
+
 // Only declarations and unannotated const functions acquire properties
 // through writes in their own scope. Nested writes see the resulting shape.
 fn check_function_property_write(checker: Checker&, source: const u8[:], path: const u8[:],

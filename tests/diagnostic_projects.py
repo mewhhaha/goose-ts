@@ -11755,6 +11755,127 @@ interface Options { id: string; }
 declare function use(x: Options): void;
 use({ id: "", toString: () => 42 });
 """),
+    "shape_read_mutable_nested": strict_project("""\
+var obj = { 10: "ten", z: { n: "", m: 1, o: () => false }, "literal property": 1, x: 1 };
+obj.x = 2;
+var bad = obj.missing;
+"""),
+    "shape_read_existing_nested": strict_project("""\
+let obj = { 10: "ten", z: { o: () => false }, "literal property": 1, x: 1 };
+obj.hasOwnProperty("x");
+obj.z.o();
+obj.x = 3;
+"""),
+    "shape_read_annotated": strict_project("""\
+let obj: { x: number; extra?: string } = { x: 1 };
+obj.extra;
+"""),
+    "shape_read_mutable_primitive": strict_project("""\
+let obj = { x: 1, title: "" };
+obj.missing;
+"""),
+    "shape_read_mutable_guard": strict_project("""\
+let obj = { x: 1 };
+if ("extra" in obj) obj.extra;
+if ("extra" in obj) obj.missing;
+"""),
+    "shape_read_mutable_function_result": strict_project("""\
+var obj = { identity: (a: string) => a };
+obj.missing;
+"""),
+    "shape_read_mutable_escaped": strict_project("""\
+let obj = { x: 1 };
+obj.\\u0078;
+"""),
+    "shape_read_index_supertype": strict_project("""\
+class Base { a!: number; }
+class Sub extends Base { b!: number; }
+declare var both: { [s: string]: Base; [n: number]: Sub };
+declare var k: string | number;
+var result = both[k];
+var result: Base;
+"""),
+    "shape_read_index_subtype": strict_project("""\
+class Base { a!: number; }
+class Sub extends Base { b!: number; }
+declare var both: { [s: string]: Base; [n: number]: Sub };
+declare var k: string | number;
+var result = both[k];
+var result: Sub;
+"""),
+    "shape_read_index_union": strict_project("""\
+class Base { a!: number; }
+class Sub extends Base { b!: number; }
+declare var both: { [s: string]: Base; [n: number]: Sub };
+declare var k: string | number;
+var result = both[k];
+var result: Sub | Base;
+"""),
+    "shape_read_single_index": strict_project("""\
+class Base { a!: number; }
+class Sub extends Base { b!: number; }
+declare var both: { [s: string]: Base; [n: number]: Sub };
+declare var k: number;
+var result = both[k];
+var result: Sub;
+"""),
+    "shape_read_mutable_callable": strict_project("""\
+var printValue = function(n: number) { return n.toString(); };
+printValue.tag = 2;
+printValue.tag;
+"""),
+    "shape_read_mutable_arrow": strict_project("""\
+let printValue = (n: number) => n.toString();
+printValue.tag;
+"""),
+    "shape_read_const_expando": strict_project("""\
+const printValue = (n: number) => n.toString();
+printValue.tag = 2;
+printValue.tag;
+"""),
+    "shape_read_class_expression": strict_project("""\
+var Item = class { x = 1; };
+Item.tag = 2;
+Item.tag;
+"""),
+    "shape_read_class_statics": strict_project("""\
+const Item = class { static id = 1; static read() {} x = 1; };
+Item.id;
+Item.read();
+new Item().x;
+"""),
+    "shape_read_factory_missing": strict_project("""\
+interface Box<T> { visit(f: (a: T, b: T) => string): void; }
+declare function wrap<T>(items?: T[]): Box<T>;
+var box = wrap([{ n: 2, s: "hey" }, { n: 3, s: "oh" }]);
+box.visit((x, y) => x.bad);
+box.visit((x, y) => y.bad);
+"""),
+    "shape_read_factory_widened": strict_project("""\
+interface Box<T> { visit(f: (a: T, b: T) => string): void; }
+declare function wrap<T>(items?: T[]): Box<T>;
+var box = wrap([{ n: 2, s: "hey" }, { n: 3, s: "oh" }]);
+box.visit((x, y) => x.n.charAt(1));
+box.visit((x, y) => y.s.toExponential());
+"""),
+    "shape_read_factory_known": strict_project("""\
+interface Box<T> { visit(f: (a: T, b: T) => string): void; }
+declare function wrap<T>(items?: T[]): Box<T>;
+var box = wrap([{ n: 2, s: "hey" }, { s: "oh", n: 3 }]);
+box.visit((x, y) => x.n.toFixed() + y.s.charAt(1));
+"""),
+    "shape_read_factory_optional": strict_project("""\
+interface Box<T> { visit(f: (a: T, b: T) => string): void; }
+declare function wrap<T>(items?: T[]): Box<T>;
+var box = wrap([{ n: 2 }, { n: 3, extra: "ok" }]);
+box.visit((x, y) => x.extra || y.n.toString());
+"""),
+    "shape_read_factory_common": strict_project("""\
+interface Box<T> { visit(f: (a: T, b: T) => string): void; }
+declare function wrap<T>(items?: T[]): Box<T>;
+var box = wrap([{ n: 2 }, { n: 3, extra: "ok" }]);
+box.visit((x, y) => y.n.charAt(0));
+"""),
     "unary_callback_parameter_order": strict_project("""\
 declare function read<A, B>(value: A, fn: (item: B) => void): void;
 declare function write<B, A>(value: A, fn: (item: B) => void): void;
