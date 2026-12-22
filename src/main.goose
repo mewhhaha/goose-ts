@@ -484,6 +484,7 @@ struct ValueState {
     paired_class_function: i32 = -1,
     invalid_inferred_promise: bool = false,
     guarded_receiver: bool = false,
+    has_member_write: bool = false,
     object_rest_source: bool = false,
     tracked_union: bool = false,
     publish_signature: bool = false,
@@ -841,6 +842,7 @@ struct NamespaceMember {
     name: const u8[:],
     member: const ModuleExport&,
     parameter_start: i64 = -1,
+    expando_initializer: i64 = -1,
 }
 
 enum LocalConflict { None, Block, Duplicate, Parameter, Implementation, Catch }
@@ -14971,6 +14973,8 @@ recursive fn record_guard_binding_write(checker: Checker&, source: const u8[:], 
                 if previous == null || previous < position { insert(checker.guard_binding_writes, key, position); }
             }
         }
+    } else if target.kind == ExpressionKind.Property || target.kind == ExpressionKind.Element {
+        if checker.type_owner >= 0 { checker.values[checker.type_owner].has_member_write = true; }
     } else if assignment_pattern(target.kind) {
         var index = target.left;
         while index >= 0 {
@@ -15073,6 +15077,8 @@ recursive fn bind_expression(checker: Checker&, source: const u8[:], function: c
     checker.immediate_function_expression = previous;
     if expression.kind == ExpressionKind.Assignment || expression.kind == ExpressionKind.Update {
         record_guard_binding_write(checker, source, function, expressions, expression.left);
+    } else if expression.kind == ExpressionKind.Unary && spells(source, expression.token, "delete") && checker.type_owner >= 0 {
+        checker.values[checker.type_owner].has_member_write = true;
     }
     if expression.kind == ExpressionKind.Call {
         if checker.result_candidates.count > 0 && contains(checker.result_candidates, index) {
@@ -16020,15 +16026,59 @@ fn excluded_union_tag(checker: Checker&, source: const u8[:], slot: i64, previou
     return excluded && survivor;
 }
 
+// A const can capture the tag itself, including through a renamed object
+// binding. Keep this separate from replaying a saved Boolean condition.
+fn const_discriminant_receiver(checker: Checker&, source: const u8[:], function: const Declaration&,
+                               expressions: const Expression[:], index: i64, key: Token&) -> i64 {
+    let owner = checker.type_owner;
+    if owner < 0 || checker.arrow_scopes.len > 0 || checker.declarations[owner].body != function.body ||
+       checker.values[owner].has_member_write { return -1; }
+    let local = local_reference(checker, index);
+    if local < 0 || flow_slot(checker, source, function, expressions, index) != local { return -1; }
+    let binding .= checker.locals[local];
+    if binding.mutable || binding.type_start != binding.type_end || binding.initialization_end > expressions[index].token.start ||
+       contains(checker.guard_binding_writes, binding.name.start) { return -1; }
+    var receiver = binding.binding_source;
+    if binding.binding_root >= 0 {
+        let member = simple_object_binding_member(source, expressions, binding);
+        if member < 0 || expressions[member].alternate >= 0 { return -1; }
+        key = expressions[member].token;
+    } else {
+        if binding.initializer < 0 { return -1; }
+        let access .= expressions[ungroup(expressions, binding.initializer)];
+        if access.kind != ExpressionKind.Property || access.optional { return -1; }
+        key = access.token;
+        receiver = access.left;
+    }
+    // Track a tag captured from a member path rooted at an unassigned
+    // parameter (including an explicit this). A bare parameter has no path.
+    var root = ungroup(expressions, receiver);
+    if expressions[root].kind != ExpressionKind.Property { return -1; }
+    while expressions[root].kind == ExpressionKind.Property && !expressions[root].optional {
+        root = ungroup(expressions, expressions[root].left);
+    }
+    let slot = flow_slot(checker, source, function, expressions, root);
+    let parameter = slot - checker.locals.len;
+    if parameter < function.parameter_start || parameter >= function.parameter_end ||
+       !stable_guard_receiver(checker, source, expressions, root, root, slot) { return -1; }
+    return receiver;
+}
+
 fn narrow_discriminant(checker: Checker&, source: const u8[:], function: const Declaration&,
                        expressions: const Expression[:], index: i64, compared: i64, exclude: bool, aliased: bool = false) {
     let literal .= expressions[compared];
     if literal.kind != ExpressionKind.Leaf || (!plain_discriminant_literal(source, literal.token) &&
        !(checker.strict_null_checks && undefined_guard(checker, source, function, expressions, compared))) { return; }
     let access .= expressions[index];
-    let key = discriminant_member_key(expressions, index);
+    var key = discriminant_member_key(expressions, index);
+    var base = access.left;
+    if !aliased && access.kind == ExpressionKind.Leaf && access.token.kind == TokenKind.Identifier &&
+       literal.token.kind == TokenKind.String {
+        base = const_discriminant_receiver(checker, source, function, expressions, index, key);
+        if base < 0 { return; }
+    }
     if key.kind == TokenKind.End || (access.kind == ExpressionKind.Element && !plain_discriminant_literal(source, key)) { return; }
-    let receiver = ungroup(expressions, access.left);
+    let receiver = ungroup(expressions, base);
     let root = member_path_root(source, expressions, receiver, true);
     if root < 0 { return; }
     let slot = discriminant_flow_slot(checker, source, function, expressions, root);
@@ -21132,6 +21182,37 @@ fn merged_class_static_name(checker: Checker&, origin: i64, name: const u8[:]) -
     return false;
 }
 
+// Merging a namespace does not remove properties assigned to the function
+// in its declaring scope. Only use a single direct write with a known shape.
+fn merged_function_initializer(checker: Checker&, source: const u8[:], parent: i64, key: const u8[:]) -> i64 {
+    let space .= checker.declarations[parent];
+    if space.namespace_owner >= 0 || function_object_property(key) || object_prototype_property(key) { return -1; }
+    let name = object_member_name(source, space.name);
+    let symbol = get(checker.symbols, name);
+    if symbol == null { return -1; }
+    let item .= checker.declarations[symbol];
+    if !item.function_declaration || item.body < 0 || item.namespace_owner >= 0 ||
+       checker.values[symbol].first_overload >= 0 { return -1; }
+    let expressions = checker.expressions;
+    var result = -1;
+    for &entry in checker.declarations {
+        if !entry.executable_statement || entry.namespace_owner >= 0 || entry.body < 0 { continue; }
+        let write .= checker.statements[entry.body];
+        if write.kind != StatementKind.Assignment || write.assignment_operator != '=' || write.expression < 0 { continue; }
+        let index = ungroup(expressions, write.child);
+        let token = member_key(expressions, index);
+        if token.kind == TokenKind.End || object_member_name(source, token) != key { continue; }
+        let receiver .= expressions[ungroup(expressions, expressions[index].left)];
+        if receiver.kind != ExpressionKind.Leaf || !spells(source, receiver.token, name) { continue; }
+        if result >= 0 { return -1; }
+        result = ungroup(expressions, write.expression);
+        let value .= expressions[result];
+        if value.kind != ExpressionKind.Arrow && (value.kind != ExpressionKind.Leaf ||
+           (literal_type(source, value.token) & ~TYPE_NULLISH) == TYPE_UNKNOWN) { return -1; }
+    }
+    return result;
+}
+
 recursive fn namespace_property(checker: Checker&, source: const u8[:], path: const u8[:],
                       function: const Declaration&, expressions: const Expression[:], owner: i64,
                       access: const Expression&, report: bool) -> NamespaceMember?, bool {
@@ -21183,6 +21264,21 @@ recursive fn namespace_property(checker: Checker&, source: const u8[:], path: co
                     }
                 }
                 return local_namespace_value(checker, source, target), true;
+            }
+            if receiver.kind == ExpressionKind.Leaf {
+                let value = merged_function_initializer(checker, source, parent, name);
+                if value >= 0 {
+                    // Negative keys identify initializer expressions, leaving
+                    // nonnegative declaration indices for local_namespace_value.
+                    let cached = get(checker.namespace_value_slots, -1 - value);
+                    if cached != null { return checker.namespace_members[cached], true; }
+                    let slot = checker.namespace_members.len;
+                    checker.namespace_members.push(NamespaceMember {
+                        name: "", member: EMPTY_MODULE_EXPORT, expando_initializer: value,
+                    });
+                    insert(checker.namespace_value_slots, -1 - value, slot);
+                    return checker.namespace_members[slot], true;
+                }
             }
             // Namespace exports take precedence. Resolve remaining static names
             // through the class hierarchy so visibility uses the declaring class.
@@ -28053,6 +28149,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     var projection = PrimitiveProjection {};
     let single_input = !call.construct && !call.spread_arguments && call.alternate == 1 && call.type_arguments == 0;
     var handled_callee = false;
+    var expando_method = -1;
     var async_function = false;
     var generator = false;
     var construct_arrow = false;
@@ -28091,7 +28188,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                                                              expressions, owner, callee, report);
         let member: NamespaceMember? = if bound != null { bound } else { resolved };
         handled_callee = bound != null || namespace_handled;
-        if member != null {
+        if member != null && member.expando_initializer >= 0 {
+            handled_callee = false;
+            if expressions[member.expando_initializer].kind == ExpressionKind.Arrow {
+                expando_method = member.expando_initializer;
+            }
+        } else if member != null {
             imported_origin = member.member.value_origin;
             if report && callee.kind == ExpressionKind.Property {
                 record_unstable_use(checker, callee.token, member.member);
@@ -28682,9 +28784,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         }
         // An assertion on an object literal field supplies its public call
         // signature even when the underlying function accepts any input.
-        var literal_method = -1;
+        var literal_method = expando_method;
         var asserted_function = false;
-        if first == last && initializer < 0 {
+        if first == last && initializer < 0 && literal_method < 0 {
             literal_method = object_literal_callable(checker, source, owner, callee_index, true);
             if literal_method >= 0 && expressions[literal_method].kind == ExpressionKind.TypeAssertion {
                 let assertion .= expressions[literal_method];
@@ -43625,6 +43727,22 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         let property, handled = namespace_property(checker, source, path, declarations[owner],
                                                    expressions, owner, expression, report);
         if handled {
+            if property != null && property.expando_initializer >= 0 {
+                let value .= expressions[property.expando_initializer];
+                // A direct module initializer runs before a later top-level write.
+                if report && checker.strict_null_checks && expression.kind == ExpressionKind.Property &&
+                   !expression.optional && expression.token.start < value.token.start &&
+                   !declarations[owner].function_declaration && declarations[owner].namespace_owner < 0 &&
+                   declarations[owner].initializer == index && checker.arrow_scopes.len == 0 {
+                    seek_diagnostic(checker, source, expression.token.start);
+                    append_diagnostic_position(checker.diagnostics, path, checker.position);
+                    checker.diagnostics.text.append("TS2565: Property '");
+                    checker.diagnostics.text.append(object_member_name(source, expression.token));
+                    checker.diagnostics.text.append("' is used before being assigned.\n");
+                    checker.failed = true;
+                }
+                return if value.kind == ExpressionKind.Leaf { literal_type(source, value.token) } else { TYPE_UNKNOWN };
+            }
             if report && property != null && expression.kind == ExpressionKind.Property {
                 record_unstable_use(checker, expression.token, property.member);
                 if checker.has_enum_bindings {

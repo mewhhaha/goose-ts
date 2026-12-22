@@ -5544,6 +5544,61 @@ fn inherited_parameter_difference(checker: Checker&, source: const u8[:], name: 
     return true;
 }
 
+// For a single required field, resolve the base argument in its own scope.
+// An unconstrained parameter cannot guarantee the whole record, or supply
+// a concrete scalar field. A parameter in both field positions may agree.
+fn inherited_record_parameter_difference(checker: Checker&, source: const u8[:], name: const u8[:],
+                                         left: TypeView, right: TypeView, comparison: IdentityComparison&,
+                                         detail: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    let field = required_object_field(checker, source, right.syntax);
+    if field.start != right.syntax.start + 2 || field.end != right.syntax.end ||
+       !signature_atom(checker, field) || left.syntax.start >= left.syntax.end { return false; }
+    let member .= nodes[field.start - 1];
+    let key = object_member_name(source, member.token);
+    if object_prototype_property(key) { return false; }
+    let head .= nodes[left.syntax.start];
+    let nested = head.kind == TypeSyntaxKind.Object;
+    var input = left;
+    if nested {
+        if head.end != left.syntax.end || head.base_end != left.syntax.end || head.keyof || head.intersection { return false; }
+        let first, last = own_property_annotation(checker, source, key, left.syntax.start + 1, left.syntax.end);
+        if first >= last || nodes[first - 1].optional { return false; }
+        input = type_view_slice(left, first, last);
+    }
+    if !signature_atom(checker, input.syntax) { return false; }
+    let actual = resolve_type_view(checker, source, input, comparison.bindings);
+    if actual.generic < 0 || nodes[actual.syntax.start].base_end != actual.syntax.start + 1 { return false; }
+    let target = resolve_type_view(checker, source, type_view_slice(right, field.start, field.end), comparison.bindings);
+    if target.generic < 0 {
+        if !signature_atom(checker, target.syntax) { return false; }
+        let kind = primitive_type(source, nodes[target.syntax.start].token);
+        if kind != TYPE_NUMBER && kind != TYPE_STRING && kind != TYPE_BOOLEAN && kind != TYPE_BIGINT { return false; }
+    } else if nested { return false; }
+    if nested {
+        detail.text.append("The types of '");
+        detail.text.append(name);
+        detail.text.push('.');
+        detail.text.append(key);
+        detail.text.append("' are incompatible between these types.\n    Type '");
+    } else {
+        detail.text.append("Types of property '");
+        detail.text.append(name);
+        detail.text.append("' are incompatible.\n    Type '");
+    }
+    append_token(source, nodes[actual.syntax.start].token, detail.text);
+    detail.text.append("' is not assignable to type '");
+    if !nested {
+        detail.text.append(if member.readonly_property { "{ readonly " } else { "{ " });
+        detail.text.append(key);
+        detail.text.append(": ");
+    }
+    append_token(source, nodes[target.syntax.start].token, detail.text);
+    if !nested { detail.text.append("; }"); }
+    detail.text.append("'.\n");
+    return true;
+}
+
 // A primitive mask alone cannot distinguish e.g. 1 from 2 | undefined.
 fn optional_union_includes(checker: Checker&, source: const u8[:], left: Span, right: Span, implicit: u8) -> bool {
     let members = checker.type_members;
@@ -5625,6 +5680,10 @@ fn compare_base_members(checker: Checker&, source: const u8[:], path: const u8[:
         if a.generic >= 0 && b.generic < 0 && !optional && !accepts_optional && !property.class_field &&
            signature_atom(checker, left.syntax) && right.owner >= 0 && checker.declarations[right.owner].generic_count == 0 {
             if !inherited_parameter_difference(checker, source, name, a.syntax.start, right.syntax, detail) { return false; }
+        } else if !property.class_field && !previous.class_field && !previous.overloaded && !optional && !accepts_optional &&
+                  right.owner >= 0 && checker.declarations[right.owner].generic_count > 0 &&
+                  right.syntax.start < right.syntax.end && checker.type_members[right.syntax.start].kind == TypeSyntaxKind.Object {
+            if !inherited_record_parameter_difference(checker, source, name, left, right, comparison, detail) { return false; }
         } else if from == TYPE_UNKNOWN || from == TYPE_NEVER { return false; }
         else if b.generic >= 0 && checker.type_members[b.syntax.start].base_end == b.syntax.start + 1 &&
            (from & (from - 1)) == 0 {

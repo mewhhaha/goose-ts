@@ -10840,6 +10840,87 @@ var instance = function (): any { return new Item(); }();
 var other: Item;
 var other = function () { return new Item(); }();
 """),
+    "member_identity_generic_base": strict_project("""\
+interface Left<U> { value: { x: U } }
+interface Right<V> { value: { y: V } }
+interface Bad<T> extends Left<number>, Right<number> { value: { x: T; y: T } }
+interface Good<T> extends Left<T>, Right<number> { value: { x: T; y: number } }
+"""),
+    "member_identity_generic_record": strict_project("""\
+interface Base<U> { value: { item: U } }
+interface Bad<T> extends Base<T> { value: T }
+interface Good<T> extends Base<T> { value: { item: T } }
+"""),
+    "member_identity_constrained": strict_project("""\
+interface Base<U> { value: { item: U } }
+interface Child<T extends number> extends Base<number> { value: { item: T } }
+interface RecordChild<T extends { item: number }> extends Base<number> { value: T }
+"""),
+    "member_identity_const_discriminant": strict_project("""\
+interface First { kind: "a"; name: string }
+interface Second { kind: "b"; count: number }
+type State = First | Second;
+function read(this: { state: State }) {
+    const tag = (((this).state).kind);
+    if (tag === "a") { ((this).state).name; this.state.count; }
+    if ("b" === tag) { this.state.count; this.state.name; }
+}
+"""),
+    "member_identity_destructured_tag": strict_project("""\
+interface First { kind: "a"; name: string }
+interface Second { kind: "b"; count: number }
+type State = First | Second;
+function read(this: { state: State }) {
+    const { kind: label } = ((this).state);
+    if ("a" === label) { this.state.name; }
+    if (label === "b") { this.state.count; }
+}
+"""),
+    "member_identity_indirect_tag": strict_project("""\
+interface First { kind: "a"; name: string }
+interface Second { kind: "b"; count: number }
+type State = First | Second;
+function read(this: { state: State }) {
+    let tag = this.state.kind;
+    const wide: string = this.state.kind;
+    if (tag === "a") { this.state.name; }
+    if (wide === "b") { this.state.count; }
+}
+"""),
+    "member_identity_function_merge": strict_project("""\
+function api(n: number) { return n; }
+api.size = 10;
+namespace api { export let version = 1; }
+const total: number = api.size;
+const bad: string = api.size;
+api.version = false;
+"""),
+    "member_identity_assigned_method": strict_project("""\
+function api(n: number) { return n; }
+api.next = function (n: number) { return n + 1; };
+namespace api { export const version = 1; }
+api.next(1);
+api.next("bad");
+api.next();
+"""),
+    "member_identity_read_order": strict_project("""\
+function api(n: number) { return n; }
+const before = api.size;
+api.size = 10;
+namespace api { export const version = 1; }
+const after = api.size;
+"""),
+    "member_identity_shadow": strict_project("""\
+function api(n: number) { return n; }
+namespace api { export const version = 1; }
+function store(api: {}) { api.size = 1; }
+api.size;
+"""),
+    "member_identity_namespace_only": strict_project("""\
+namespace api { export const version = 1; }
+api.size = 1;
+api.size;
+"""),
     "unary_callback_parameter_order": strict_project("""\
 declare function read<A, B>(value: A, fn: (item: B) => void): void;
 declare function write<B, A>(value: A, fn: (item: B) => void): void;
