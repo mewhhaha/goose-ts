@@ -11999,6 +11999,123 @@ export {}; function make() { return { self() { return this; } }; }
     "context_call_property": declaration_check_project("""\
 function make() { return { n: 1, getValue() { return this.n; } }; }
 """),
+    "recovery_dom_bases": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"esnext","lib":["esnext"]},"files":["main.ts"]}',
+            "main.ts": """\
+interface Element {}
+interface Node {}
+interface EventTarget {}
+declare let e: Element, n: Node, t: EventTarget;
+e.textContent;
+n.other;
+t.name;
+""",
+        },
+    ),
+    "recovery_dom_html": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"esnext","lib":["esnext"]},"files":["main.ts"]}',
+            "main.ts": """\
+interface HTMLInputElement {}
+interface HTMLCustomElement {}
+interface HTMLElementFake {}
+declare let x: HTMLInputElement, y: HTMLCustomElement, z: HTMLElementFake;
+x.value;
+y.other;
+z.textContent;
+""",
+        },
+    ),
+    "recovery_dom_shapes": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"esnext","lib":["esnext"]},"files":["main.ts"]}',
+            "main.ts": """\
+interface HTMLElement { id: string; }
+interface Node { size: number; }
+declare let x: HTMLElement, n: Node;
+x.id;
+x.textContent;
+n.foo;
+""",
+        },
+    ),
+    "recovery_dom_intersection": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"esnext","lib":["esnext"]},"files":["main.ts"]}',
+            "main.ts": """\
+interface HTMLElement {}
+interface EventTarget {}
+interface A {}
+declare let x: EventTarget & HTMLElement, y: HTMLElement & A;
+declare let z: EventTarget | HTMLElement;
+x.title;
+y.title;
+z.title;
+""",
+        },
+    ),
+    "recovery_dom_assertion": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"esnext","lib":["esnext"]},"files":["main.ts"]}',
+            "main.ts": """\
+interface Element {}
+interface HTMLElement {}
+({} as any as Element).textContent;
+({} as any as HTMLElement).value;
+""",
+        },
+    ),
+    "recovery_dom_others": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"esnext","lib":["esnext"]},"files":["main.ts"]}',
+            "main.ts": """\
+interface SVGElement {}
+interface Window {}
+interface Document {}
+declare let s: SVGElement, w: Window, d: Document;
+s.foo;
+w.foo;
+d.foo;
+""",
+        },
+    ),
+    "recovery_export_brace": strict_project("""\
+export = } const y = ;
+"""),
+    "recovery_export_semicolon": strict_project("""\
+export = ; const y = ;
+"""),
+    "recovery_export_resume": strict_project("""\
+export = } x = ;
+"""),
+    "recovery_export_block": strict_project("""\
+export = } x = (n === 1) {
+"""),
+    "recovery_export_default_value": strict_project("""\
+x = (y = z ==== 1) {
+"""),
+    "recovery_export_operand": strict_project("""\
+y = z ==== 1;
+"""),
+    "recovery_export_arrow": strict_project("""\
+x = (y = z === 1) {
+"""),
+    "recovery_export_group": strict_project("""\
+const x = (1 === 1);
+"""),
     "late_key_namespace": strict_project("""\
 namespace N { export declare const k: unique symbol; }
 const o = { [N.k]: 1, [N.k]: 2 };

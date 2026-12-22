@@ -8913,6 +8913,24 @@ fn conditional_index_bound(checker: Checker&, source: const u8[:], first: i64, a
     return Span { start: next + 1, end: test.base_end };
 }
 
+// Empty declarations for the DOM base types are often library shims.
+// A composite gets the suggestion only when every constituent is a shim.
+fn missing_dom_library(checker: Checker&, source: const u8[:], span: Span) -> bool {
+    if (checker.libraries & LIB_DOM) != 0 || span.start >= span.end { return false; }
+    for i in span.start..span.end {
+        let part .= checker.type_members[i];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.end != i + 1 || part.base_end != part.end { return false; }
+        let name = object_member_name(source, part.token);
+        if name != "Node" && name != "Element" && name != "EventTarget" &&
+           !(name.len >= 11 && name[..4] == "HTML" && name[name.len - 7..] == "Element") { return false; }
+        let entry = get(checker.aliases, name);
+        if entry == null || multiple_named_interfaces(checker, name, true) { return false; }
+        let shape .= checker.declarations[entry];
+        if !shape.interface_type || shape.type_start != shape.type_end { return false; }
+    }
+    return true;
+}
+
 fn check_composite_object_property(checker: Checker&, source: const u8[:], path: const u8[:],
                                    declarations: const Declaration[:], annotation: Span,
                                    token: Token, binding: bool, type_start: i64 = -1) {
@@ -8977,7 +8995,8 @@ fn check_composite_object_property(checker: Checker&, source: const u8[:], path:
         var display = Diagnostics {};
         if append_intersection_property_type(checker, source, declarations, annotation, display) {
             seek_diagnostic(checker, source, token.start);
-            report_missing_property(checker.diagnostics, path, checker.position, name, display.text);
+            report_missing_property(checker.diagnostics, path, checker.position, name, display.text, "",
+                                    missing_dom_library(checker, source, annotation));
             checker.failed = true;
         }
         return;
@@ -8988,7 +9007,8 @@ fn check_composite_object_property(checker: Checker&, source: const u8[:], path:
     let type_name = if remote == null { source[syntax.token.start..syntax.token.end] }
                     else { checker.published_sources[remote.start..remote.end] };
     seek_diagnostic(checker, source, token.start);
-    report_missing_property(checker.diagnostics, path, checker.position, name, type_name);
+    report_missing_property(checker.diagnostics, path, checker.position, name, type_name, "",
+                            missing_dom_library(checker, source, annotation));
     if !binding && missing.kind != TokenKind.End {
         checker.diagnostics.text.append("  Property '");
         checker.diagnostics.text.append(name);
@@ -9431,8 +9451,11 @@ fn check_named_object_property(checker: Checker&, source: const u8[:], path: con
         type_name = source[resolved.token.start..resolved.token.end];
         if global_binding(checker, type_name).has_type { return; }
         if multiple_named_interfaces(checker, type_name, true) { return; }
-        if !checker.is_module && (checker.libraries & LIB_DOM) != 0 && type_name == "HTMLElement" &&
-           contains_sorted_name(HTML_ELEMENT_MEMBERS, name) { return; }
+        if !checker.is_module && (checker.libraries & LIB_DOM) != 0 {
+            if type_name == "HTMLElement" && contains_sorted_name(HTML_ELEMENT_MEMBERS, name) { return; }
+            if type_name == "Element" && (contains_sorted_name(DOM_ELEMENT_FIELDS, name) ||
+               contains_sorted_name(DOM_ELEMENT_METHODS, name)) { return; }
+        }
     } else {
         for declaration in declarations {
             if declaration.alias && !declaration.interface_type &&
@@ -9453,7 +9476,8 @@ fn check_named_object_property(checker: Checker&, source: const u8[:], path: con
     let closest = field_suggestion(checker, source, fields, name);
     seek_diagnostic(checker, source, token.start);
     report_missing_property(checker.diagnostics, path, checker.position, name, type_name,
-                            if closest >= 0 { object_member_name(source, checker.type_members[closest].token) } else { "" });
+                            if closest >= 0 { object_member_name(source, checker.type_members[closest].token) } else { "" },
+                            first == last && missing_dom_library(checker, source, span));
     checker.failed = true;
 }
 
@@ -63367,6 +63391,15 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
         parser.error_start = -1;
         let parsed, ok = parse_declaration(parser, source, leading);
         if !ok {
+            // A missing export value consumed its delimiter. At file scope
+            // an unmatched brace cannot close a surrounding declaration.
+            if parsed.export_assignment && parser.error_start == parsed.name.start &&
+               (spells(source, parsed.name, ";") || (namespace_index < 0 && !parser.global_augmentation &&
+                spells(source, parsed.name, "}"))) {
+                parser.recovered.push(ParseIssue { start: parser.error_start, message: parser.error_message });
+                parser.error_start = -1;
+                continue;
+            }
             if parser.error_start >= 0 { return; }
             if parser.current.kind == TokenKind.Invalid && source[parser.current.start] == '/' {
                 syntax_error(parser, parser.current.end, "TS1010: '*/' expected.");

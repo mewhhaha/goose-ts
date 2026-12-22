@@ -2380,7 +2380,13 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         let end = parser.type_members.len;
         let missing_arrow = parenthesized_arrow && !spells(source, parser.current, "=>");
         if missing_arrow {
-            recover_syntax(parser, "TS1005: '=>' expected.");
+            // A malformed default cannot establish an arrow parameter list.
+            // Resume as an expression statement at the closing parenthesis.
+            if parser.recovered.len > 0 && parser.recovered[parser.recovered.len - 1].start > first.start &&
+               parser.recovered[parser.recovered.len - 1].message == "TS1109: Expression expected." &&
+               parser.previous_end > 0 && source[parser.previous_end - 1] == ')' && spells(source, parser.current, "{") {
+                parser.recovered.push(ParseIssue { start: parser.previous_end - 1, message: "TS1005: ';' expected." });
+            } else { recover_syntax(parser, "TS1005: '=>' expected."); }
         } else if !function_expression {
             if !spells(source, parser.current, "=>") { return -1; }
             if parser.current.line_break {
@@ -3242,6 +3248,12 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         if logical_operator(source, operator) != LogicalOperator.None { parser.has_flow = true; }
         if precedence == PRECEDENCE_EXPONENT { parser.has_exponent = true; }
         let right_minimum = if precedence == PRECEDENCE_EXPONENT { precedence } else { precedence + 1 };
+        // A stray assignment operator cannot begin the right operand.
+        // Consume it so we can still parse the value and enclosing group.
+        if spells(source, parser.current, "=") {
+            recover_syntax(parser, "TS1109: Expression expected.");
+            advance(parser, source);
+        }
         // A statement keyword cannot supply the missing operand. Leave it
         // for the next statement, just as we leave delimiters for the caller.
         if statement_keyword(source, parser.current) || spells(source, parser.current, ":") ||

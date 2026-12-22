@@ -1397,11 +1397,12 @@ fn check_class_primitive_member(checker: Checker&, source: const u8[:], path: co
 }
 
 fn report_missing_union_member(checker: Checker&, source: const u8[:], path: const u8[:], token: Token,
-                               union_name: const u8[:], missing: const u8[:], suggestion: const u8[:] = "") {
+                               union_name: const u8[:], missing: const u8[:], suggestion: const u8[:] = "",
+                               missing_dom: bool = false) {
     let name = object_member_name(source, token);
     seek_diagnostic(checker, source, token.start);
     let message = checker.diagnostics;
-    report_missing_property(message, path, checker.position, name, union_name, suggestion);
+    report_missing_property(message, path, checker.position, name, union_name, suggestion, missing_dom);
     message.text.append("  Property '");
     message.text.append(name);
     message.text.append("' does not exist on type '");
@@ -1885,7 +1886,7 @@ fn check_ambient_union_property(checker: Checker&, source: const u8[:], path: co
                      else if literals.len == 0 { common_union_suggestion(checker, source, annotation, origins[0], key) }
                      else { "" };
     report_missing_union_member(checker, source, path, token, if alias.len > 0 { alias } else { display.text[..] },
-                                absent.text, suggestion);
+                                absent.text, suggestion, missing_dom_library(checker, source, annotation));
     return true;
 }
 
@@ -2349,7 +2350,7 @@ fn check_structural_variants(checker: Checker&, source: const u8[:], path: const
     report_missing_property(checker.diagnostics, path, checker.position, name,
                             if alias.len > 0 { alias } else { display.text[..] },
                             if named || count > 1 { common[..] } else if closest >= 0 { object_member_name(source, nodes[closest].token) }
-                            else { suggestion });
+                            else { suggestion }, missing_dom_library(checker, source, annotation));
     if count > 1 {
         checker.diagnostics.text.append("  Property '");
         checker.diagnostics.text.append(name);

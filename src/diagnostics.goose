@@ -850,14 +850,18 @@ fn report_member_visibility(message: Diagnostics&, path: const u8[:], position: 
 }
 
 fn report_missing_property(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                           name: const u8[:], type_name: const u8[:], suggestion: const u8[:] = "") {
+                           name: const u8[:], type_name: const u8[:], suggestion: const u8[:] = "",
+                           missing_dom: bool = false) {
     append_diagnostic_position(message, path, position);
-    message.text.append(if suggestion.len == 0 { "TS2339: Property '" } else { "TS2551: Property '" });
+    message.text.append(if missing_dom { "TS2812: Property '" }
+                        else if suggestion.len == 0 { "TS2339: Property '" } else { "TS2551: Property '" });
     message.text.append(name);
     message.text.append("' does not exist on type '");
     message.text.append(type_name);
     message.text.append("'.");
-    if suggestion.len > 0 {
+    if missing_dom {
+        message.text.append(" Try changing the 'lib' compiler option to include 'dom'.");
+    } else if suggestion.len > 0 {
         message.text.append(" Did you mean '");
         message.text.append(suggestion);
         message.text.append("'?");
