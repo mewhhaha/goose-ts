@@ -409,6 +409,28 @@ for (const {length} of ["one", "two"]) {}
 for (let item of []) { item.toString(); item++; item = 1; }
 """
     ),
+    "async_iterator_method_required_parameter": strict_project(
+        """\
+const items = { async *[Symbol.asyncIterator](seed: number) { yield seed; } };
+async function* read() {
+    for await (const item of items) {}
+    yield* items;
+}
+"""
+    ),
+    "async_iterator_method_fallback": strict_project(
+        """\
+const optional = { async *[Symbol.asyncIterator](limit?: number) { yield 1; } };
+const normal = { *[Symbol.iterator]() { yield "ok"; } };
+const required = { *[Symbol.iterator](seed: string) { yield seed; } };
+async function* read() {
+    for await (const value of optional) {}
+    yield* optional;
+    yield* normal;
+    yield* required;
+}
+"""
+    ),
     "iterator_function_signatures": strict_project(
         """\
 const items = { *[Symbol.iterator](seed: number) { yield seed; } };

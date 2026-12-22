@@ -33918,8 +33918,8 @@ fn append_iterator_union(checker: Checker&, source: const u8[:], value: Iterator
 // Only infer a signature here for straight-line bodies with known values.
 fn append_local_function_signature(checker: Checker&, source: const u8[:], declaration: const Declaration&,
                                    method: bool, display: Diagnostics&, callback: bool = false,
-                                   self_query: bool = false) -> bool {
-    if declaration.generic_count != 0 || declaration.async_function ||
+                                   self_query: bool = false, async_iterator: bool = false) -> bool {
+    if declaration.generic_count != 0 || (declaration.async_function && !(async_iterator && declaration.generator)) ||
        (declaration.body < 0 && declaration.type_start == declaration.type_end) { return false; }
     display.text.push('(');
     for i in declaration.parameter_start..declaration.parameter_end {
@@ -34006,7 +34006,7 @@ fn append_local_function_signature(checker: Checker&, source: const u8[:], decla
         if statement.kind == StatementKind.Return { returned = types; } else { yielded = types; }
     }
     if declaration.generator {
-        display.text.append("Generator<");
+        display.text.append(if declaration.async_function { "AsyncGenerator<" } else { "Generator<" });
         if yielded == TYPE_UNKNOWN { display.text.append("any"); } else { append_type(display, yielded); }
         display.text.append(", ");
     }
@@ -34043,10 +34043,8 @@ fn literal_method_object(checker: Checker&, index: i64) -> i64 {
 
 // An async iterator awaits next() before reading value. A synchronous
 // iterator delegated by an async generator still returns its result directly.
-fn check_delegated_object(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                          operand: i64, input: i64, method: i64, asynchronous: bool) {
-    let async_method = if asynchronous { literal_iterator_method(checker, source, owner, input, true) } else { -1 };
-    let factory = if async_method >= 0 { async_method } else { method };
+fn check_delegated_object(checker: Checker&, source: const u8[:], path: const u8[:],
+                          operand: i64, factory: i64, async_method: bool) {
     if factory < 0 { return; }
     let expressions = checker.expressions;
     let iterator = literal_method_object(checker, factory);
@@ -34063,7 +34061,7 @@ fn check_delegated_object(checker: Checker&, source: const u8[:], path: const u8
         field = item.right;
     }
     var invalid = false;
-    if async_method >= 0 {
+    if async_method {
         let then = object_literal_property(source, expressions, fields, "then");
         if then >= 0 {
             let value .= expressions[ungroup(expressions, then)];
@@ -34079,7 +34077,7 @@ fn check_delegated_object(checker: Checker&, source: const u8[:], path: const u8
     if !invalid && object_literal_property(source, expressions, fields, "value") >= 0 { return; }
     seek_diagnostic(checker, source, expression_start(expressions, operand));
     if invalid { report_invalid_then(checker.diagnostics, path, checker.position, true); }
-    else { report_iterator_method(checker.diagnostics, path, checker.position, "next", false, async_method >= 0); }
+    else { report_iterator_method(checker.diagnostics, path, checker.position, "next", false, async_method); }
     checker.failed = true;
 }
 
@@ -34237,10 +34235,17 @@ fn check_iterator_operand(checker: Checker&, source: const u8[:], path: const u8
             return;
         }
     }
+    // Both arity and the delegated result must use the same factory.
+    // Async consumers fall back to Symbol.iterator when the async key is absent.
+    var async_method = false;
     if literal >= 0 {
-        method = literal_iterator_method(checker, source, owner, literal, false);
+        if asynchronous {
+            method = literal_iterator_method(checker, source, owner, literal, true);
+            async_method = method >= 0;
+        }
+        if !async_method { method = literal_iterator_method(checker, source, owner, literal, false); }
         if kind == IterationKind.Yield || kind == IterationKind.AsyncYield {
-            check_delegated_object(checker, source, path, owner, index, literal, method, asynchronous);
+            check_delegated_object(checker, source, path, index, method, async_method);
         }
         if method >= 0 && checker.local_classes[method].minimum_arguments == 0 { method = -1; }
     }
@@ -34249,8 +34254,9 @@ fn check_iterator_operand(checker: Checker&, source: const u8[:], path: const u8
         if function >= 0 {
             if !append_local_function_signature(checker, source, checker.declarations[function], false, inferred) { return; }
         } else if method >= 0 {
-            inferred.text.append("{ [Symbol.iterator]");
-            if !append_local_function_signature(checker, source, checker.local_classes[method], true, inferred) { return; }
+            inferred.text.append(if async_method { "{ [Symbol.asyncIterator]" } else { "{ [Symbol.iterator]" });
+            if !append_local_function_signature(checker, source, checker.local_classes[method], true, inferred,
+                                                false, false, async_method) { return; }
             inferred.text.append("; }");
         } else if target.kind == ExpressionKind.Object {
             let record = AssignmentRecord { literal: target.left, contextual_literal: kind == IterationKind.Assignment };
