@@ -11999,6 +11999,81 @@ export {}; function make() { return { self() { return this; } }; }
     "context_call_property": declaration_check_project("""\
 function make() { return { n: 1, getValue() { return this.n; } }; }
 """),
+    "operand_kind_interface": strict_project("""\
+interface I {}
+function test(x: I, n: number, b: boolean) { x + n; n + x; x + x; b + x; }
+"""),
+    "operand_kind_arithmetic": strict_project("""\
+interface I {}
+function test(x: I, n: number) { x - n; n - x; x ^ x; }
+"""),
+    "operand_kind_local": strict_project("""\
+interface I {}
+function test() { var x!: I; var n = 1; x + n; x ^ n; n - x; }
+"""),
+    "operand_kind_enum": strict_project("""\
+interface I {}
+enum E { A, B }
+function test(x: I, e: E) { x + e; e + x; }
+"""),
+    "operand_kind_box_pair": strict_project("""\
+const result = new Number(1) + new Number(2);
+"""),
+    "operand_kind_box_member": strict_project("""\
+function test(p: { x: Number }, n: Number) { p.x + n; }
+"""),
+    "operand_kind_wrapped": strict_project("""\
+function test(x: Number, n: number) { n + x; x + n; x + x; }
+"""),
+    "operand_kind_base": strict_project("""\
+function test(x: Object, n: number, b: boolean) { n + x; x + n; b + x; x + b; }
+"""),
+    "operand_kind_literal": strict_project("""\
+const result = {} + {};
+"""),
+    "operand_kind_callable": strict_project("""\
+function f() {}
+declare var n: number;
+n + f;
+"""),
+    "operand_kind_class": strict_project("""\
+class C {}
+declare var n: number;
+n + C;
+"""),
+    "operand_kind_construct": strict_project("""\
+class C {}
+enum E { A, B }
+E.A + new C();
+"""),
+    "operand_kind_shadow": strict_project("""\
+namespace M { export const y = 1; }
+function test(M: any, n: number) { n + M; }
+"""),
+    "operand_kind_object": strict_project("""\
+function test(o: object, n: number) { n + o; o + n; }
+"""),
+    "operand_kind_namespace": strict_project("""\
+namespace M { export const y = 1; }
+enum E { A, B }
+E.A + M;
+"""),
+    "operand_kind_any": strict_project("""\
+interface I {}
+function test(x: I, a: any) { a + x; x + a; }
+"""),
+    "operand_kind_string": strict_project("""\
+interface I {}
+function test(x: I, s: string) { s + x; x + s; }
+"""),
+    "operand_kind_alias": strict_project("""\
+type I = number;
+function test(x: I, n: number) { x + n; n + x; x ^ n; }
+"""),
+    "operand_kind_primitive": strict_project("""\
+enum E { A, B }
+function test(x: E, n: number) { x + n; n + x; x ^ n; }
+"""),
     "recovery_dom_bases": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

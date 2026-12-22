@@ -46310,6 +46310,80 @@ fn object_addend(checker: Checker&, source: const u8[:], owner: i64, expression:
     return if value >= 0 && nodes[value].kind == ExpressionKind.Object { value } else { -1 };
 }
 
+fn interface_operand(checker: Checker&, source: const u8[:], owner: i64, annotation: Span) -> bool {
+    if annotation.start < 0 || annotation.start + 1 != annotation.end { return false; }
+    let syntax .= checker.type_members[annotation.start];
+    if syntax.kind != TypeSyntaxKind.Name || syntax.keyof || syntax.end != annotation.end { return false; }
+    let name = object_member_name(source, syntax.token);
+    if declared_type_parameter(checker, source, name) || local_type_alias(checker, name, syntax.token.start) >= 0 { return false; }
+    let target = type_view_target(checker, source, owner, name);
+    return target >= 0 && checker.declarations[target].interface_type;
+}
+
+// The unknown mask can also represent any or an unresolved expression.
+// Only reject addition when both operands have definite, non-string types.
+fn describe_addend(checker: Checker&, source: const u8[:], owner: i64, index: i64,
+                   types: u8, span: Span, standard: const u8[:], display: Diagnostics&) -> bool {
+    let nodes = checker.expressions;
+    let node .= nodes[index];
+    if types != TYPE_UNKNOWN || node.kind == ExpressionKind.Object {
+        return append_compound_addend(checker, source, owner, index, types, span, display);
+    }
+    if standard.len > 0 { display.text.append(standard); return true; }
+    if node.kind == ExpressionKind.Call && node.construct && node.type_arguments == 0 {
+        let target = module_value_reference(checker, source, nodes, owner, node.left);
+        if target < 0 || !checker.declarations[target].class_declaration || checker.declarations[target].generic_count != 0 {
+            return false;
+        }
+        append_token(source, checker.declarations[target].name, display.text);
+        return true;
+    }
+    if node.kind != ExpressionKind.Leaf || node.token.kind != TokenKind.Identifier { return false; }
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], nodes, index);
+    if !uses_declared_operand_type(checker, slot, index) { return false; }
+    let target = module_value_reference(checker, source, nodes, owner, index);
+    if target >= 0 {
+        let decl .= checker.declarations[target];
+        if decl.function_declaration { return append_function_value(checker, source, owner, index, display); }
+    }
+    let space = if target < 0 { local_namespace_receiver(checker, source, checker.declarations[owner], nodes, owner, index) }
+                else { target };
+    if space >= 0 && (checker.declarations[space].class_declaration ||
+       (checker.declarations[space].namespace_declaration && instantiated_namespace(checker, source, space))) {
+        display.text.append("typeof ");
+        append_token(source, node.token, display.text);
+        return true;
+    }
+    if interface_operand(checker, source, owner, span) ||
+       (span.start >= 0 && span.start + 1 == span.end && checker.type_members[span.start].kind == TypeSyntaxKind.Name &&
+        object_operand_annotation(checker, source, owner, span)) {
+        append_token(source, checker.type_members[span.start].token, display.text);
+        return true;
+    }
+    if span.start >= span.end || !object_operand_annotation(checker, source, owner, span) { return false; }
+    return append_jsx_prop_annotation(checker, source, checker.declarations, span, false, display);
+}
+
+fn check_object_addition(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                         expression: const Expression&, left: u8, right: u8) -> bool {
+    if owner < 0 || (left != TYPE_UNKNOWN && right != TYPE_UNKNOWN) ||
+       left == TYPE_STRING || right == TYPE_STRING { return false; }
+    let x = ungroup(checker.expressions, expression.left);
+    let y = ungroup(checker.expressions, expression.right);
+    var first = Span { start: 0, end: 0 };
+    var second = Span { start: 0, end: 0 };
+    let lhs = assignment_source_annotation(checker, source, owner, x, first);
+    let rhs = assignment_source_annotation(checker, source, owner, y, second);
+    var a = Diagnostics {};
+    if !describe_addend(checker, source, owner, x, left, first, lhs, a) { return false; }
+    var b = Diagnostics {};
+    if !describe_addend(checker, source, owner, y, right, second, rhs, b) { return false; }
+    seek_diagnostic(checker, source, expression_start(checker.expressions, expression.left));
+    report_incompatible_operator(checker.diagnostics, path, checker.position, "+", a.text, b.text);
+    checker.failed = true;
+    return true;
+}
+
 // Addition diagnoses the pair of operands together. Either side can still
 // permit concatenation or an unchecked operation through string or any.
 fn check_generic_addition(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -46365,6 +46439,8 @@ fn nonnumeric_annotated_operand(checker: Checker&, source: const u8[:], owner: i
                              bound == "boolean" || bound == "object" || bound == "{}" || bound == "symbol");
         }
     }
+    if !update && checker.expressions[value].kind == ExpressionKind.Leaf &&
+       uses_declared_operand_type(checker, slot, value) && interface_operand(checker, source, owner, annotation) { return true; }
     return object_operand_annotation(checker, source, owner, annotation);
 }
 
@@ -46539,7 +46615,7 @@ recursive fn check_binary_right(checker: Checker&, source: const u8[:], path: co
     }
     if precedence == PRECEDENCE_RELATIONAL || spells(source, token, "+") {
         let relational = precedence == PRECEDENCE_RELATIONAL;
-        if !relational && report {
+        if !relational && report && !check_object_addition(checker, source, path, owner, expression, left, right) {
             let object = object_addend(checker, source, owner, expression, left, right);
             if object < 0 {
                 check_generic_addition(checker, source, path, owner, expression.left, expression.right, left, right, "+");
@@ -46554,13 +46630,6 @@ recursive fn check_binary_right(checker: Checker&, source: const u8[:], path: co
                     checker.failed = true;
                 }
             }
-        }
-        if !relational && report && left == TYPE_UNKNOWN && right == TYPE_UNKNOWN &&
-           standard_assignment_source(checker, source, owner, ungroup(expressions, expression.left)) == "Number" &&
-           standard_assignment_source(checker, source, owner, ungroup(expressions, expression.right)) == "Number" {
-            seek_diagnostic(checker, source, expression_start(expressions, expression.left));
-            report_incompatible_operator(checker.diagnostics, path, checker.position, "+", "Number", "Number");
-            checker.failed = true;
         }
         let a = left & ~TYPE_NULLISH;
         let b = right & ~TYPE_NULLISH;
