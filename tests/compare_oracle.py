@@ -17525,6 +17525,24 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"unassigned_primitive_union_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"], "dist", {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',
+                "main.ts": source + "\n",
+            },
+        )
+        for name, source in [
+            ("and", 'var x:string|number; var r=typeof x==="string" && typeof x==="string" ? x.substr : x.toFixed;'),
+            ("or", 'let x:number|string; var r=!(typeof x==="string" || typeof x==="string") ? x.toFixed : x.substr;'),
+            ("boolean", 'let x:number|boolean; x.toFixed;'),
+            ("negative", 'let x:string|boolean; if(typeof x!=="string") x.length;'),
+            ("missing", 'var x:string|number; x.absent;'),
+            ("shared", 'var x:string|number; x.toString;'),
+            ("assigned", 'let x:string|number; x=1; x.toFixed;'),
+            ("ambient", 'declare var x:string|number; if(typeof x!=="string") x.toFixed;'),
+        ]
+    },
+    **{
         f"unassigned_array_union_{name}": (
             ["-p", "tsconfig.json", "--noEmit"], "dist", {
                 "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true},"files":["main.ts"]}',

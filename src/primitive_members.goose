@@ -2414,6 +2414,28 @@ fn template_receiver_display(checker: Checker&, source: const u8[:], owner: i64,
     }
 }
 
+// An unassigned read falls back to the declared union. Even a negative
+// typeof guard can leave the variable unassigned on this path.
+fn unassigned_primitive_union(checker: Checker&, source: const u8[:], owner: i64, receiver: i64, types: u8) -> bool {
+    let scope .= checker.declarations[owner];
+    if !checker.strict_null_checks || scope.function_declaration || scope.class_member || scope.namespace_owner >= 0 ||
+       checker.arrow_scopes.len > 0 || !runs_in_current_flow(checker, -1) { return false; }
+    let target = module_value_reference(checker, source, checker.expressions, owner, receiver);
+    if target < 0 || target >= owner || !unassigned_module_read(checker, source, owner, target, receiver, false, false, false) {
+        return false;
+    }
+    let variable .= checker.declarations[target];
+    var declared = TYPE_UNKNOWN;
+    for index in variable.type_start..variable.type_end {
+        let part .= checker.type_members[index];
+        if part.intersection || !signature_atom(checker, Span { start: index, end: index + 1 }) { return false; }
+        let kind = primitive_type(source, part.token);
+        if kind == TYPE_UNKNOWN { return false; }
+        declared |= kind;
+    }
+    return declared == types;
+}
+
 fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           receiver: i64, types: u8, token: Token, constraint: Span = Span { start: 0, end: 0 },
                           optional: bool = false) {
@@ -2459,7 +2481,10 @@ fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8
     }
     // For composite receivers, the primitive mask can still include siblings
     // eliminated by an element or property guard.
-    if missing != types && !(node.kind == ExpressionKind.Call && generic_array_result_source(checker, source, owner, node) >= 0) {
+    let unassigned = missing != types && node.kind == ExpressionKind.Leaf &&
+                     unassigned_primitive_union(checker, source, owner, receiver, types);
+    if missing != types && !unassigned &&
+       !(node.kind == ExpressionKind.Call && generic_array_result_source(checker, source, owner, node) >= 0) {
         if node.kind != ExpressionKind.Leaf || node.token.kind != TokenKind.Identifier { return; }
         let binding = source[node.token.start..node.token.end];
         if (find_parameter(checker, source, checker.declarations[owner], binding) < 0 &&
@@ -2546,8 +2571,8 @@ fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8
         checker.diagnostics.text.append(name);
         checker.diagnostics.text.append("' does not exist on type '");
         if literal > 0 { checker.diagnostics.text.append(display.text[..literal]); }
-        // A widened boolean contributes false, then true, to an inferred union.
-        else if missing == TYPE_BOOLEAN && first == last { checker.diagnostics.text.append("false"); }
+        // A widened boolean contributes false, then true, to the union.
+        else if missing == TYPE_BOOLEAN && (first == last || unassigned) { checker.diagnostics.text.append("false"); }
         else { append_type(checker.diagnostics, missing); }
         checker.diagnostics.text.append("'.\n");
     }
