@@ -33741,10 +33741,12 @@ recursive fn check_yield_expression(checker: Checker&, source: const u8[:], path
     let scope = checker.arrow_scopes.len - 1;
     var annotation = Span { start: declarations[owner].type_start, end: declarations[owner].type_end };
     var asynchronous = declarations[owner].async_function;
+    var generator = declarations[owner].generator;
     if scope >= 0 {
         let function .= expressions[checker.arrow_scopes[scope].expression];
         annotation = Span { start: function.type_start, end: function.type_end };
         asynchronous = function.async_function;
+        generator = function.generator;
     }
     let inferred_generator = scope >= 0 && annotation.start == annotation.end;
     if inferred_generator { annotation = checker.arrow_scopes[scope].generator_context; }
@@ -33770,7 +33772,8 @@ recursive fn check_yield_expression(checker: Checker&, source: const u8[:], path
                 types = check_expression(checker, source, path, declarations, expressions, owner, operand, true, context);
                 checker.delegated_operand = previous;
                 let kind = if asynchronous { IterationKind.AsyncYield } else { IterationKind.Yield };
-                check_iterator_operand(checker, source, path, expressions, owner, operand, types, kind);
+                let sent = if generator && !inferred_generator { channels.next } else { Span { start: 0, end: 0 } };
+                check_iterator_operand(checker, source, path, expressions, owner, operand, types, kind, -1, sent);
             }
             delegate = iteration_source_annotation(checker, source, declarations, expressions, owner, operand);
             incoming = delegated_return_annotation(checker, source, delegate, owner);
@@ -34142,9 +34145,36 @@ recursive fn impossible_iterator_type(checker: Checker&, source: const u8[:], sp
     return impossible, impossible && conflicts == 1;
 }
 
+fn generator_input_type(checker: Checker&, source: const u8[:], span: Span) -> u8 {
+    if span.start + 1 == span.end { return instance_primitive_argument(checker, source, span); }
+    let types = map_primitive_type(checker, source, span);
+    if !checker.strict_null_checks && (types & ~TYPE_NULLISH) != 0 { return types & ~TYPE_NULLISH; }
+    return types;
+}
+
+// Ordinary consumers invoke next() without an argument. A yield* expression
+// forwards the input of its enclosing generator to the delegated iterator.
+fn check_generator_input(checker: Checker&, source: const u8[:], path: const u8[:], annotation: Span,
+                         asynchronous: bool, usage: i64, sent: Span, offset: i64) {
+    if annotation.start >= annotation.end { return; }
+    let node .= checker.type_members[annotation.start];
+    if node.kind != TypeSyntaxKind.Generic || node.arguments != 3 { return; }
+    let name = source[node.token.start..node.token.end];
+    if !contains_sorted_name("Generator Iterable IterableIterator", name) &&
+       !(asynchronous && contains_sorted_name("AsyncGenerator AsyncIterable AsyncIterableIterator", name)) { return; }
+    let required = generator_input_type(checker, source, generator_channels(checker, source, annotation).next);
+    if required == TYPE_UNKNOWN { return; }
+    let actual = if usage == 0 { generator_input_type(checker, source, sent) } else { TYPE_UNDEFINED };
+    if actual == TYPE_UNKNOWN || assignable(actual, required, checker.strict_null_checks) { return; }
+    seek_diagnostic(checker, source, offset);
+    if usage == 0 { report_delegated_input(checker.diagnostics, path, checker.position, actual, required); }
+    else { report_iterator_input(checker.diagnostics, path, checker.position, usage, required); }
+    checker.failed = true;
+}
+
 fn check_iterator_operand(checker: Checker&, source: const u8[:], path: const u8[:],
                           expressions: const Expression[:], owner: i64, index: i64, input_types: u8,
-                          kind: IterationKind, pattern: i64 = -1) {
+                          kind: IterationKind, pattern: i64 = -1, sent: Span = Span { start: 0, end: 0 }) {
     let legacy = (checker.libraries & (LIB_ITERABLE | LIB_DOM | LIB_WORKER)) == 0;
     if legacy && (checker.libraries & LIB_ES5) == 0 { return; }
     let loop_operand = kind == IterationKind.ForOf || kind == IterationKind.ForAwait;
@@ -34227,8 +34257,14 @@ fn check_iterator_operand(checker: Checker&, source: const u8[:], path: const u8
         union = iterator_union(checker, source, owner, leaf, first, last);
         if first < last && checker.type_members[first].end == last {
             annotation = contextual_type_span(checker, source, first, last);
-            if !non_iterable_annotation(checker, source, annotation, asynchronous) ||
-               !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, leaf) { return; }
+            if !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, leaf) { return; }
+            if !non_iterable_annotation(checker, source, annotation, asynchronous) {
+                if !legacy {
+                    let offset = if pattern >= 0 { expressions[pattern].token.start } else { expression_start(expressions, index) };
+                    check_generator_input(checker, source, path, annotation, asynchronous, usage, sent, offset);
+                }
+                return;
+            }
         }
         if union.nullish != 0 && (kind == IterationKind.ForOf || kind == IterationKind.ForAwait) {
             report_nullish_access(checker, source, path, expressions, index, union.nullish);

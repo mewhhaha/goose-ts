@@ -1566,6 +1566,18 @@ fn report_iterator_input(message: Diagnostics&, path: const u8[:], position: Dia
     message.text.append(" will always send 'undefined'.\n");
 }
 
+fn report_delegated_input(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                          actual: u8, expected: u8) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS2766: Cannot delegate iteration to value because the 'next' method of its iterator expects type '");
+    append_type(message, argument_target(actual, expected));
+    message.text.append("', but the containing generator will always send '");
+    append_type(message, actual);
+    message.text.append("'.\n");
+    let fallback = if (expected & ~TYPE_NULLISH) == 0 { TYPE_BOOLEAN } else { TYPE_UNKNOWN };
+    append_union_mismatch(message, actual, expected, false, "", "", fallback, "false");
+}
+
 fn report_non_iterable(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                        type_name: const u8[:], asynchronous: bool, legacy_code: i64 = 0) {
     append_diagnostic_position(message, path, position);

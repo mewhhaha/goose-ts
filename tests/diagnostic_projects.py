@@ -409,6 +409,46 @@ for (const {length} of ["one", "two"]) {}
 for (let item of []) { item.toString(); item++; item = 1; }
 """
     ),
+    "generator_next_input_consumers": strict_project(
+        """\
+declare const source: Generator<number, void, string>;
+declare const accepted: Generator<number, void, string | undefined>;
+let value: number;
+[...source];
+const [head, ...tail] = source;
+[value] = source;
+for (value of source) {}
+for (value of accepted) {}
+[...accepted];
+"""
+    ),
+    "generator_next_input_delegation": strict_project(
+        """\
+declare const syncValues: Generator<number, void, string>;
+declare const asyncValues: AsyncGenerator<number, void, string>;
+declare const compatible: AsyncGenerator<number, void, boolean>;
+function* read(): Generator<number, void, boolean> {
+    yield* syncValues;
+}
+async function* readAsync(): AsyncGenerator<number, void, boolean> {
+    for await (const item of asyncValues) {}
+    yield* syncValues;
+    yield* asyncValues;
+    yield* compatible;
+}
+"""
+    ),
+    "generator_next_input_union": strict_project(
+        """\
+declare const values: IterableIterator<number, void, string | undefined>;
+function* read(): Generator<number, void, boolean | undefined> {
+    yield* values;
+}
+function* valid(): Generator<number, void, string> {
+    yield* values;
+}
+"""
+    ),
     "async_iterator_method_required_parameter": strict_project(
         """\
 const items = { async *[Symbol.asyncIterator](seed: number) { yield seed; } };
