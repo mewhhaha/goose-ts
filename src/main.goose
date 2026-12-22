@@ -62070,6 +62070,45 @@ fn bind_exports(checker: Checker&, source: const u8[:], declarations: const Decl
     }
 }
 
+// A failed module lookup prevents checking the imported name, but the
+// local export bindings can still conflict. The first alias shares the
+// value redeclaration error. Later aliases conflict at their public names.
+fn check_unresolved_default_exports(checker: Checker&, source: const u8[:], path: const u8[:],
+                                    specifiers: const ExportSpecifier[:]) {
+    let binding = get(checker.exports, "default");
+    if binding == null || binding.count == 0 { return; }
+    var declaration = -1;
+    var aliases: ExportSpecifier[>..<] = [];
+    for &item, index in checker.declarations {
+        if item.namespace_owner >= 0 { continue; }
+        if item.default_export && !item.overload_signature && !item.interface_type { declaration = index; }
+        if !item.reexport || item.dependency != -1 { continue; }
+        for spec in specifiers[item.export_start..item.export_end] {
+            if !spec.type_only && !spec.namespace_specifier && module_export_name(checker, source, spec.public_name) == "default" {
+                aliases.push(spec);
+            }
+        }
+    }
+    if aliases.len != binding.count { return; }
+    if declaration >= 0 {
+        let item .= checker.declarations[declaration];
+        let named = !item.anonymous && (item.class_declaration || item.function_declaration);
+        let at = if named { item.name.start } else { item.statement_start };
+        export_error(checker, source, path, at, "default", 2323);
+        export_error(checker, source, path, aliases[0].start, "default", 2323);
+        if aliases.len > 1 {
+            seek_diagnostic(checker, source, at);
+            report_duplicate_default_export(checker.diagnostics, path, checker.position);
+        }
+    }
+    if aliases.len < 2 { return; }
+    checker.failed = true;
+    for alias in aliases {
+        seek_diagnostic(checker, source, alias.public_name.start);
+        report_duplicate_default_export(checker.diagnostics, path, checker.position);
+    }
+}
+
 fn export_error(checker: Checker&, source: const u8[:], path: const u8[:],
                 offset: i64, name: const u8[:], code: i64) {
     seek_diagnostic(checker, source, offset);
@@ -80453,6 +80492,24 @@ fn bind_namespace_conflicts(checker: Checker&, source: const u8[:], index: i64,
     bind_namespace_value_pair(checker, source, first, index);
 }
 
+// The value table keeps the last declaration of a static method or
+// implementation. A conflict also belongs to its preceding signatures.
+fn mark_namespace_conflict(checker: Checker&, source: const u8[:], index: i64, duplicate_body: bool) {
+    let member .= checker.declarations[index];
+    let name = object_member_name(source, member.name);
+    var slot = index;
+    loop {
+        if duplicate_body { checker.alias_states[slot].merge_error = 2393; }
+        else { checker.alias_states[slot].duplicate_name = true; }
+        if slot == 0 { break; }
+        let prior .= checker.declarations[slot - 1];
+        if !prior.overload_signature || prior.class_member != member.class_member ||
+           prior.static_member != member.static_member || prior.namespace_owner != member.namespace_owner ||
+           object_member_name(source, prior.name) != name { break; }
+        slot -= 1;
+    }
+}
+
 fn bind_namespace_value_pair(checker: Checker&, source: const u8[:], first: i64, index: i64) {
     let current .= checker.declarations[index];
     let parent = current.namespace_owner;
@@ -80464,8 +80521,8 @@ fn bind_namespace_value_pair(checker: Checker&, source: const u8[:], first: i64,
     } else if earlier.function_declaration && current.function_declaration {
         if current.ambient && earlier.ambient { checker.values[index].first_overload = first; }
         if !current.ambient && !earlier.ambient {
-            checker.alias_states[first].merge_error = 2393;
-            checker.alias_states[index].merge_error = 2393;
+            mark_namespace_conflict(checker, source, first, true);
+            mark_namespace_conflict(checker, source, index, true);
         }
     } else if (earlier.function_declaration && current.class_declaration) ||
               (earlier.class_declaration && current.function_declaration) {
@@ -80629,7 +80686,6 @@ fn bind_merged_namespace_members(checker: Checker&, source: const u8[:]) {
                (first.ambient && !first.overload_signature) != (item.ambient && !item.overload_signature) {
                 checker.alias_states[index].merge_error = 2384;
             }
-            if item.overload_signature { continue; }
         }
         if item.alias || item.class_declaration {
             let prior = members.type_index;
@@ -80647,12 +80703,13 @@ fn bind_merged_namespace_members(checker: Checker&, source: const u8[:]) {
                 checker.alias_states[field].merge_error = 2567;
                 checker.alias_states[index].merge_error = 2567;
             } else {
-                checker.alias_states[field].duplicate_name = true;
+                mark_namespace_conflict(checker, source, field, false);
                 checker.alias_states[index].duplicate_name = true;
             }
         } else if name == "prototype" && contains(classes, scope) {
             checker.alias_states[index].duplicate_name = true;
         }
+        if item.overload_signature { continue; }
         if !item.class_declaration && !item.function_declaration && !module_variable_declaration(source, item) { continue; }
         let prior = members.value_index;
         if prior < 0 { members.value_index = index; }
@@ -81970,6 +82027,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     // The export binding table is only consulted when reporting export diagnostics.
     if is_module && !publish_only && parsed.check_diagnostics {
         bind_exports(checker, source, declarations, export_specifiers);
+        if default_exports <= 1 && !default_interface {
+            check_unresolved_default_exports(checker, source, input_path, export_specifiers);
+        }
     }
     let preserve_assignments = assignment_mode == ModuleAssignmentMode.Preserve;
     let node_esm = has_module_assignment && assignment_mode == ModuleAssignmentMode.Node && node_esm_source(resolver, input_path);
@@ -83546,7 +83606,11 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 checker.static_class_generics = Span { start: 0, end: 0 };
                 signature = item.argument_end;
             }
-            if declaration.exported { check_declared_export(checker, source, input_path, declaration.name); }
+            // An anonymous class uses the default keyword as a placeholder,
+            // not a declared class identifier in the named export table.
+            if declaration.exported && !declaration.anonymous {
+                check_declared_export(checker, source, input_path, declaration.name);
+            }
             continue;
         }
         if declaration.class_member && current_class >= 0 {

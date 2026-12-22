@@ -11999,6 +11999,79 @@ export {}; function make() { return { self() { return this; } }; }
     "context_call_property": declaration_check_project("""\
 function make() { return { n: 1, getValue() { return this.n; } }; }
 """),
+    "merged_name_anonymous": strict_project("""\
+export default function () {}
+export { default } from "./dep";
+"""),
+    "merged_name_alias": strict_project("""\
+export default function f() {}
+export { f as default } from "./dep";
+"""),
+    "merged_name_expression": strict_project("""\
+export default 1;
+export { default } from "./dep";
+"""),
+    "merged_name_class": strict_project("""\
+export default class C {}
+export { default } from "./dep";
+"""),
+    "merged_name_two_aliases": strict_project("""\
+export { default } from "./dep";
+export { other as default } from "./dep";
+"""),
+    "merged_name_three": strict_project("""\
+export default function () {}
+export { default } from "./dep";
+export { other as default } from "./dep";
+"""),
+    "merged_name_anonymous_class": strict_project("""\
+export default class {}
+export { default } from "./dep";
+export { other as default } from "./dep";
+"""),
+    "merged_name_single": strict_project("""\
+export { other as default } from "./dep";
+"""),
+    "merged_name_different": strict_project("""\
+export default function f() {}
+export { default as other } from "./dep";
+"""),
+    "merged_name_method": strict_project("""\
+class C { static m() {} }
+namespace C { export function m(): void; }
+"""),
+    "merged_name_instance": strict_project("""\
+class C { m() {} }
+namespace C { export function m() {} }
+"""),
+    "merged_name_method_group": strict_project("""\
+class C { static m(a: string): void; static m(): void; }
+namespace C { export function m() {} }
+"""),
+    "merged_name_method_implemented": strict_project("""\
+class C { static m(a: string): void; static m(a?: string) {} }
+namespace C { export function m() {} }
+"""),
+    "merged_name_method_signatures": strict_project("""\
+class C { static m(a: string): void; static m(): void; }
+namespace C { export function m(): void; }
+"""),
+    "merged_name_shared": strict_project("""\
+namespace N { export function m(): void; export function m() {} }
+namespace N { export function m() {} }
+"""),
+    "merged_name_split": strict_project("""\
+namespace N { export function m(): void; }
+namespace N { export function m() {} }
+"""),
+    "merged_name_distinct": strict_project("""\
+namespace N { export function m(): void; export function m() {} }
+namespace N { export function n() {} }
+"""),
+    "merged_name_private": strict_project("""\
+namespace N { function m(): void; function m() {} }
+namespace N { function m() {} }
+"""),
     "binding_input_empty": strict_project("""\
 function f() { const { a, b } = []; }
 """),
