@@ -588,6 +588,123 @@ fn mapped_handler(checker: Checker&, source: const u8[:], owner: i64, parameters
     return handler;
 }
 
+// Look through a projection only when the requested key survives it. A
+// trailing type parameter with an empty default can add unrelated fields.
+fn projected_handler_record(checker: Checker&, source: const u8[:], owner: i64, parameters: Span,
+                            part: Span, key: const u8[:]) -> i64 {
+    let span = projected_property_receiver(checker, source, part.start, part.end, key, true);
+    if span.start >= span.end { return -1; }
+    let nodes = checker.type_members;
+    let head .= nodes[span.start];
+    if head.kind != TypeSyntaxKind.Generic || head.keyof || head.arguments != 1 || head.base_end != head.end ||
+       head.end > span.end || type_parameter_index(source, nodes, parameters, Span { start: span.start + 1, end: head.end }) != 0 {
+        return -1;
+    }
+    if head.end < span.end {
+        let extra = nodes[parameters.start].end;
+        if extra >= parameters.end || !nodes[head.end].intersection ||
+           type_parameter_index(source, nodes, parameters, Span { start: head.end, end: span.end }) != 1 ||
+           nodes[extra].base_end != extra + 1 || nodes[extra].end != extra + 2 ||
+           nodes[extra + 1].kind != TypeSyntaxKind.Object { return -1; }
+    }
+    return local_record_declaration(checker, source, Span { start: span.start, end: head.end }, owner);
+}
+
+// For Pick<Config<T>, ...> infer T from a required sibling before checking
+// the callback. In a conditional both branches must expose the same pair.
+fn prepare_projected_handler(checker: Checker&, source: const u8[:], owner: i64, parameters: Span,
+                             formal: const Parameter&, first: i64) {
+    let nodes = checker.type_members;
+    if first < 0 || parameters.start >= parameters.end || nodes[parameters.start].base_end != parameters.start + 1 { return; }
+    let span = contextual_type_span(checker, source, formal.type_start, formal.type_end);
+    if span.start >= span.end { return; }
+    let cond = type_view_condition(nodes, span);
+    let start = if cond >= 0 { nodes[cond].arguments } else { span.start };
+    if start >= span.end || nodes[start].kind != TypeSyntaxKind.Generic ||
+       (!spells(source, nodes[start].token, "Pick") && !spells(source, nodes[start].token, "Partial")) { return; }
+    let primary = Span { start: start, end: nodes[start].end };
+    let other = if cond >= 0 { Span { start: nodes[cond].base_end, end: start } } else { primary };
+    if primary.end < span.end && (!nodes[primary.end].intersection || nodes[primary.end].end != span.end ||
+       !spells(source, nodes[primary.end].token, "Partial")) { return; }
+    let expressions = checker.expressions;
+    var arrow = -1;
+    var config = -1;
+    var item = first;
+    while item >= 0 {
+        let field .= expressions[item];
+        item = field.right;
+        if field.left < 0 || field.alternate >= 0 { return; }
+        let key = object_member_name(source, field.token);
+        if object_literal_property(source, expressions, first, key) != field.left { return; }
+        if expressions[field.left].kind != ExpressionKind.Arrow { continue; }
+        if arrow >= 0 || contains(checker.tagged_handler_inputs, field.left) { return; }
+        arrow = field.left;
+        config = projected_handler_record(checker, source, owner, parameters, primary, key);
+        if config < 0 || projected_handler_record(checker, source, owner, parameters, other, key) != config { return; }
+    }
+    if arrow < 0 || expressions[arrow].right < 0 { return; }
+    let parameter .= expressions[expressions[arrow].right];
+    if parameter.right >= 0 || parameter.rest || parameter.binding >= 0 || parameter.left != parameter.alternate ||
+       parameter.default_value >= 0 { return; }
+    let decl .= checker.declarations[config];
+    if !decl.interface_type || decl.generic_count != 1 || multiple_named_interfaces(checker, object_member_name(source, decl.name)) { return; }
+    if primary.end < span.end {
+        let tail = Span { start: primary.end, end: span.end };
+        let pick = property_utility_operand(checker, source, tail, true);
+        if pick.start >= pick.end || !spells(source, nodes[pick.start].token, "Pick") { return; }
+        let base = property_utility_operand(checker, source, pick);
+        if base.start >= base.end || projected_handler_record(checker, source, owner, parameters, base, "") != config { return; }
+    }
+    let generic = Span { start: decl.generic_start, end: decl.generic_end };
+    let shape = declaration_type_shape(nodes, decl);
+    var seed = -1;
+    item = first;
+    while item >= 0 {
+        let field .= expressions[item];
+        item = field.right;
+        let key = object_member_name(source, field.token);
+        let a, b = own_property_annotation(checker, source, key, shape.start, shape.end);
+        if a >= b { return; }
+        let annotation = Span { start: a, end: b };
+        if field.left == arrow {
+            let input = unary_callback_formal(checker, source, TypeView { syntax: annotation, owner: config });
+            if type_parameter_index(source, nodes, generic, input.syntax) != 0 { return; }
+        } else if type_parameter_index(source, nodes, generic, annotation) == 0 {
+            if seed >= 0 || nodes[a - 1].optional ||
+               projected_handler_record(checker, source, owner, parameters, primary, key) != config ||
+               projected_handler_record(checker, source, owner, parameters, other, key) != config { return; }
+            seed = ungroup(expressions, field.left);
+        } else {
+            let expected = assignment_field_type(checker, source, annotation);
+            let actual = literal_assignment_field(checker, source, field.left);
+            if expected.array || actual.array || expected.types == TYPE_UNKNOWN || expected.types != actual.types { return; }
+        }
+    }
+    if seed < 0 { return; }
+    let value .= expressions[seed];
+    var context = ArrayCallbackContext { parameters: 1 };
+    if value.kind == ExpressionKind.Object && !value.object_spread {
+        // Literal row lookup and the displayed record must agree on every
+        // widened member. Nested records need their own structure.
+        item = value.left;
+        while item >= 0 {
+            let field .= expressions[item];
+            item = field.right;
+            if field.left < 0 || field.alternate >= 0 ||
+               object_literal_property(source, expressions, value.left, object_member_name(source, field.token)) != field.left { return; }
+            let member = iteration_expression(expressions, field.left);
+            if member.kind != ExpressionKind.Leaf { return; }
+            let types = literal_type(source, member.token);
+            if types != TYPE_STRING && types != TYPE_NUMBER && types != TYPE_BOOLEAN { return; }
+        }
+        context.literal_rows = seed;
+    } else if value.kind == ExpressionKind.Leaf {
+        context.element = literal_type(source, value.token);
+        if context.element != TYPE_STRING && context.element != TYPE_NUMBER && context.element != TYPE_BOOLEAN { return; }
+    } else { return; }
+    insert(checker.tagged_handler_inputs, arrow, context);
+}
+
 fn prepare_mapped_handlers(checker: Checker&, source: const u8[:], owner: i64, parameters: Span,
                            formal: const Parameter&, input: i64) {
     let expressions = checker.expressions;
@@ -595,6 +712,9 @@ fn prepare_mapped_handlers(checker: Checker&, source: const u8[:], owner: i64, p
     if (collection.kind != ExpressionKind.Object && collection.kind != ExpressionKind.Array) ||
        collection.object_spread || formal.type_start >= formal.type_end { return; }
     let nodes = checker.type_members;
+    if collection.kind == ExpressionKind.Object {
+        prepare_projected_handler(checker, source, owner, parameters, formal, collection.left);
+    }
     var handlers: MappedHandler[2] = default<MappedHandler[2]>();
     var count = 0;
     var at = formal.type_start;

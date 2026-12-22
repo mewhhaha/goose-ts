@@ -43665,6 +43665,17 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 if formal >= 0 && expressions[formal].kind == ExpressionKind.ArrowParameter && expressions[formal].binding < 0 &&
                    expressions[formal].left == expressions[formal].alternate {
                     property = contextual_row_property(checker, source, expressions, formal, object_member_name(source, key));
+                    if report && property == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property &&
+                       checker.tagged_handler_inputs.count > 0 {
+                        for scope in checker.arrow_scopes {
+                            let seed = scope.array_context.literal_rows;
+                            if scope.first_parameter == formal && seed >= 0 && expressions[seed].kind == ExpressionKind.Object &&
+                               contains(checker.tagged_handler_inputs, scope.expression) {
+                                property = check_literal_member(checker, source, path, owner, seed, key, true);
+                                break;
+                            }
+                        }
+                    }
                 } else if formal >= 0 && expressions[formal].binding >= 0 && expressions[formal].left == expressions[formal].alternate {
                     let binding = direct_object_binding_member(source, expressions, expressions[formal].binding,
                                                                source[base.token.start..base.token.end]);

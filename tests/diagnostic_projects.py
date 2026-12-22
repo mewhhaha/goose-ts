@@ -2100,6 +2100,23 @@ function f(item: { value: string | null }) {
     if (item.value !== null) { const valid: string = item.value; }
 }
 """),
+    "projected_handler_conditional": strict_project("""\
+interface Options<T> { state: T; visit?: (x: T) => void; active?: boolean }
+declare function register<V = object, P = {}>(options:
+    (string extends "visit" | "state" | keyof P
+        ? Readonly<Options<V> & P>
+        : Pick<Readonly<Options<V> & P>, "visit" | "state" | Exclude<keyof P, "active">>
+        & Partial<Pick<Readonly<Options<V> & P>, "active" | Extract<keyof P, "active">>>)
+): void;
+register({ state: { title: "" }, visit: x => { x.title; x.missing; } });
+register({ visit: x => { x.count.toFixed(); }, state: { count: 1 }, active: true });
+"""),
+    "projected_handler_widened": strict_project("""\
+interface Pair<T> { item: T; inspect: (arg: T) => void }
+declare function use<A>(arg: Pick<Pair<A>, "item" | "inspect">): void;
+use({ item: { name: "" }, inspect: arg => { arg.name.toFixed(); } });
+use({ item: { size: 2 }, inspect: arg => { arg.size.toUpperCase(); } });
+"""),
     "curried_type_lambda_input": strict_project("""\
 interface Lambda { readonly input: unknown }
 interface Instance<F extends Lambda> { readonly impl: F }
