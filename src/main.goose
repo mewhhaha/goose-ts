@@ -15704,6 +15704,11 @@ fn narrow_member_reference(checker: Checker&, source: const u8[:], function: con
                else { discriminant_flow_slot(checker, source, function, expressions, root) };
     if slot < 0 { return; }
     var fact = checker.flow_facts[slot];
+    // Narrowing a member cannot refine an already impossible receiver.
+    if fact.value >= 0 {
+        let prior .= checker.flow_values[fact.value];
+        if prior.kind == FlowValueKind.Narrow && prior.asserts_type && prior.mask == TYPE_NEVER { return; }
+    }
     let value = checker.flow_values.len;
     var scope: i32 = -2;
     if array {
@@ -15819,6 +15824,53 @@ fn discriminant_member_key(expressions: const Expression[:], index: i64) -> Toke
     return member_key(expressions, index);
 }
 
+fn flow_slot_annotation(checker: Checker&, slot: i64) -> Span {
+    if slot < checker.locals.len {
+        let local .= checker.locals[slot];
+        return Span { start: local.type_start, end: local.type_end };
+    }
+    if slot - checker.locals.len < checker.parameters.len {
+        let parameter .= checker.parameters[slot - checker.locals.len];
+        return Span { start: parameter.type_start, end: parameter.type_end };
+    }
+    return Span { start: 0, end: 0 };
+}
+
+// Excluding a property value only eliminates the receiver when every
+// variant with that value has a single required tag.
+fn excluded_union_tag(checker: Checker&, source: const u8[:], slot: i64, previous: DiscriminantFilter,
+                      literal: Token) -> bool {
+    if literal.kind != TokenKind.String || previous.previous_conjunction >= 0 ||
+       (previous.previous_exclusion < 0 && previous.literal.kind != TokenKind.End &&
+        !flow_discriminant_accepts_literal(checker, source, previous, source, literal)) ||
+       !union_shape_preserved(checker, checker.flow_facts[slot].value, 16, false) { return false; }
+    let declared = flow_slot_annotation(checker, slot);
+    let span = contextual_type_span(checker, source, declared.start, declared.end);
+    let nodes = checker.type_members;
+    if span.start >= span.end || nodes[span.start].end >= span.end { return false; }
+    let name = object_member_name(source, previous.key);
+    var excluded = false;
+    var survivor = false;
+    var index = span.start;
+    while index < span.end {
+        let part .= nodes[index];
+        if part.intersection || part.keyof || part.base_end != part.end || part.end <= index || part.end > span.end ||
+           (part.kind != TypeSyntaxKind.Object && part.kind != TypeSyntaxKind.Name) { return false; }
+        let first, last = property_annotation_named(checker, source, checker.declarations, name, index, part.end);
+        let tags = Span { start: first, end: last };
+        if first <= 0 || last != first + 1 || nodes[first - 1].optional ||
+           !discriminant_literals(checker, source, tags) || nodes[first].token.kind != TokenKind.String { return false; }
+        let possible = matches_discriminant(checker, source, tags, previous);
+        if discriminant_literal_equal(source, nodes[first].token, literal) {
+            if possible { return false; }
+            excluded = true;
+        }
+        survivor = survivor || possible;
+        index = part.end;
+    }
+    return excluded && survivor;
+}
+
 fn narrow_discriminant(checker: Checker&, source: const u8[:], function: const Declaration&,
                        expressions: const Expression[:], index: i64, compared: i64, exclude: bool, aliased: bool = false) {
     let literal .= expressions[compared];
@@ -15842,6 +15894,11 @@ fn narrow_discriminant(checker: Checker&, source: const u8[:], function: const D
         let previous = checker.flow_discriminants[fact.discriminant];
         let same_key = object_member_name(source, key) == object_member_name(source, previous.key);
         conjunction = if same_key { previous.previous_conjunction } else { fact.discriminant };
+        if !exclude && same_key && previous.exclude && !previous.property_presence && path < 0 && !access.optional &&
+           excluded_union_tag(checker, source, slot, previous, literal.token) {
+            narrow_reference(checker, source, function, expressions, root, TYPE_NEVER, false, -1, true);
+            return;
+        }
         if exclude && !previous.property_presence && same_key {
             if previous.exclude {
                 exclusion = fact.discriminant;
@@ -50062,14 +50119,7 @@ fn remember_switch_strings(checker: Checker&, source: const u8[:], function: con
                            expressions: const Expression[:], subject: i64, first: i64, last: i64) {
     let slot = flow_slot(checker, source, function, expressions, ungroup(expressions, subject));
     if slot < 0 || slot >= checker.flow_facts.len { return; }
-    var annotation = Span { start: 0, end: 0 };
-    if slot < checker.locals.len {
-        let local .= checker.locals[slot];
-        annotation = Span { start: local.type_start, end: local.type_end };
-    } else if slot - checker.locals.len < checker.parameters.len {
-        let parameter .= checker.parameters[slot - checker.locals.len];
-        annotation = Span { start: parameter.type_start, end: parameter.type_end };
-    }
+    let annotation = flow_slot_annotation(checker, slot);
     if annotation.start >= annotation.end { return; }
     let view = contextual_type_span(checker, source, annotation.start, annotation.end);
     if view.start >= view.end { return; }
@@ -50165,8 +50215,7 @@ fn switch_true_discriminant(checker: Checker&, source: const u8[:], function: co
         }
         clause = branch.next;
     }
-    if count < 2 { return -1, -1, false; }
-    if checker.statements[first].expression >= 0 { return selected, access, false; }
+    if count < 2 || checker.statements[first].expression >= 0 { return selected, access, false; }
     var cases: Token[>..<] = [];
     clause = checker.statements[first].next;
     while clause >= 0 {
@@ -50206,6 +50255,7 @@ recursive fn prepare_switch(checker: Checker&, source: const u8[:], function: co
     let remaining, nullish = remaining_enum_cases(checker, source, expressions, statement);
     var clause = statement.child;
     var first_label = -1;
+    var last_body = -1;
     while clause >= 0 {
         let branch .= checker.statements[clause];
         if !fallthrough { first_label = clause; }
@@ -50262,6 +50312,7 @@ recursive fn prepare_switch(checker: Checker&, source: const u8[:], function: co
         capture_branch(checker, baseline);
         merge_branches(checker, start, middle, fallthrough, true, true);
         if branch.child >= 0 {
+            last_body = clause;
             if first_label >= 0 && first_label != clause {
                 remember_switch_strings(checker, source, function, expressions, statement.expression, first_label, clause);
             }
@@ -50286,6 +50337,11 @@ recursive fn prepare_switch(checker: Checker&, source: const u8[:], function: co
         checker.controls[clause].falls_through = reachable && fallthrough;
         clause = branch.next;
     }
+    // With no break or default, reaching the end past a terminating
+    // body rules out all labels through it. Trailing empty labels can
+    // still fall through, including a duplicate of an earlier test.
+    let exclude_cases = test_slot >= 0 && !default_case && last_body >= 0 &&
+                        !checker.controls[last_body].falls_through && !checker.loop_frames[frame_index].has_exit;
     if reachable && fallthrough { record_loop_path(checker, frame_index, false); }
     restore_flow(checker, baseline);
     let exhaustive = !default_case && ((remaining == 0 && nullish == 0) ||
@@ -50295,6 +50351,15 @@ recursive fn prepare_switch(checker: Checker&, source: const u8[:], function: co
         record_loop_path(checker, frame_index, false);
     }
     let falls_through = close_exit_frame(checker);
+    if falls_through && exclude_cases {
+        clause = statement.child;
+        while clause >= 0 {
+            let branch .= checker.statements[clause];
+            narrow_condition(checker, source, function, expressions, branch.expression, false);
+            if clause == last_body { break; }
+            clause = branch.next;
+        }
+    }
     if !falls_through && exhaustive {
         narrow_reference(checker, source, function, expressions, statement.expression, TYPE_NEVER);
     }

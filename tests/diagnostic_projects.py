@@ -10621,6 +10621,46 @@ class Callable {}
 interface Callable { (): void; }
 new Callable()();
 """),
+    "switch_true_return_repeated": strict_project("""\
+type Shape = { kind: "circle", radius: number } | { kind: "square", side: number };
+function check(shape: Shape) {
+    switch (true) {
+        case shape.kind === "circle": return shape.radius;
+        case shape.kind === "circle":
+    }
+    if (shape.kind === "circle") return shape.radius;
+    return shape.side;
+}
+"""),
+    "switch_true_return_single": strict_project("""\
+type EventKind = { tag: "start", time: number } | { tag: "stop" };
+function check(e: EventKind) {
+    switch (true) { case "start" === e.tag: throw e.time; }
+    if (e.tag === "start") e.time;
+}
+"""),
+    "switch_true_return_break": strict_project("""\
+type Data = { tag: "ok", text: string } | { tag: "error" };
+function check(d: Data, flag: boolean) {
+    switch (true) { case d.tag === "ok": if (flag) break; return; }
+    if (d.tag === "ok") d.text;
+}
+"""),
+    "switch_true_return_write": strict_project("""\
+type Data = { tag: "ok", text: string } | { tag: "error" };
+function check(d: Data, other: Data) {
+    switch (true) { case d.tag === "ok": return; }
+    d = other;
+    if (d.tag === "ok") d.text;
+}
+"""),
+    "switch_true_return_multiple_tags": strict_project("""\
+type Data = { tag: "a" | "b", text: string } | { tag: "c" };
+function check(d: Data) {
+    switch (true) { case d.tag === "a": return; }
+    if (d.tag === "a") d.text;
+}
+"""),
     "catch_annotation_alias_chain": strict_project("""\
 type Value = Inner;
 type Inner = any;
