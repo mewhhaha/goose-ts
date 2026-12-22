@@ -15270,9 +15270,59 @@ fn check_readonly_assignment(checker: Checker&, source: const u8[:], path: const
     return true;
 }
 
+fn check_never_literal(checker: Checker&, source: const u8[:], path: const u8[:], value: i64,
+                       offset: i64, argument: bool = false) -> bool {
+    let input = ungroup(checker.expressions, value);
+    let item .= checker.expressions[input];
+    var display = Diagnostics {};
+    if item.kind == ExpressionKind.Leaf {
+        if !assignment_literal_text(source, item.token, display) { return false; }
+    } else if item.kind != ExpressionKind.Object || !append_collection_source(checker, source, input, display) { return false; }
+    report_assignment_difference(checker, source, path, offset, display.text, "never", argument);
+    return true;
+}
+
+fn check_private_intersection_literal(checker: Checker&, source: const u8[:], path: const u8[:], annotation: Span,
+                                      value: i64, offset: i64, argument: bool = false) -> bool {
+    if value < 0 || annotation.start >= annotation.end { return false; }
+    let expressions = checker.expressions;
+    let item .= expressions[ungroup(expressions, value)];
+    if item.kind != ExpressionKind.Object && item.kind != ExpressionKind.Leaf { return false; }
+    let conflict = private_intersection_key(checker, source, annotation);
+    if conflict.len == 0 { return false; }
+    if item.kind == ExpressionKind.Object && item.left >= 0 {
+        // A fresh object elaborates each field against never, including
+        // fields that are absent from both constituents.
+        var at = item.left;
+        while at >= 0 {
+            let field .= expressions[at];
+            if field.left < 0 || field.alternate >= 0 || spells(source, field.token, "...") { return false; }
+            let literal .= expressions[ungroup(expressions, field.left)];
+            if literal.kind != ExpressionKind.Leaf || !plain_discriminant_literal(source, literal.token) { return false; }
+            at = field.right;
+        }
+        at = item.left;
+        while at >= 0 {
+            let field .= expressions[at];
+            let literal .= expressions[ungroup(expressions, field.left)];
+            let types = literal_type(source, literal.token);
+            var display = Diagnostics {};
+            if types == TYPE_BOOLEAN { append_token(source, literal.token, display.text); }
+            else { append_type(display, types); }
+            report_assignment_difference(checker, source, path, field.token.start, display.text, "never", false);
+            at = field.right;
+        }
+        return true;
+    }
+    if !check_never_literal(checker, source, path, value, offset, argument) { return false; }
+    explain_private_intersection(checker, source, annotation, conflict);
+    return true;
+}
+
 fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               first: i64, last: i64, value: i64, actual: u8, offset: i64, constant: bool = false) -> bool {
     if first < 0 || last <= first { return false; }
+    if check_private_intersection_literal(checker, source, path, Span { start: first, end: last }, value, offset) { return true; }
     // An identity alias resolves to its argument before record checking.
     // Preserve the literal choices lost in its primitive type mask.
     if owner >= 0 && value >= 0 && (actual == TYPE_NUMBER || actual == TYPE_STRING) &&

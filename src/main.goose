@@ -29533,6 +29533,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             let offset = expression_start(expressions, argument.left);
             if pick.base.start < pick.base.end {
                 check_imported_pick_literal(checker, source, path, expressions, owner, argument.left, pick, offset);
+            } else if local_signature && generic_count == 0 && overload < 0 && !rest_parameter &&
+                      !call.construct && actual != TYPE_UNDEFINED &&
+                      check_private_intersection_literal(checker, source, path, context, argument.left, offset, true) {
+                rejected_argument = true;
             } else {
                 check_pick_literal(checker, source, path, declarations, expressions, owner, argument.left, context, offset);
                 let optional_input = actual == TYPE_UNDEFINED && (
@@ -43507,6 +43511,13 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                         check_structural_member(checker, source, path, owner, expression.left, receiver_annotation, token);
                     }
                 }
+                let conflict = private_intersection_key(checker, source, receiver_annotation);
+                if conflict.len > 0 {
+                    seek_diagnostic(checker, source, token.start);
+                    report_missing_property(checker.diagnostics, path, checker.position, name, "never");
+                    explain_private_intersection(checker, source, receiver_annotation, conflict);
+                    return TYPE_UNKNOWN;
+                }
                 check_unassigned_array_union(checker, source, path, owner, expression.left, token, receiver_annotation);
                 check_unassigned_class_union(checker, source, path, owner, expression.left, token, receiver_annotation);
                 check_union_visibility(checker, source, path, owner, expression.left, token, receiver_annotation);
@@ -48209,7 +48220,12 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         let token = if dot { target_expression.token } else { expressions[ungroup(expressions, target_expression.right)].token };
         let name = object_member_name(source, token);
         let offset = expression_start(expressions, statement.child);
-        if checker.exact_optional_property_types && checker.strict_null_checks && target == TYPE_UNKNOWN &&
+        if expressions[target_expression.left].kind == ExpressionKind.Leaf &&
+           private_intersection_key(checker, source, write_receiver).len > 0 {
+            // Dot access is diagnosed on the member itself. An indexed
+            // write instead compares the supplied value with never.
+            if !dot { annotation_error = check_never_literal(checker, source, path, statement.expression, offset); }
+        } else if checker.exact_optional_property_types && checker.strict_null_checks && target == TYPE_UNKNOWN &&
            (assigned == TYPE_UNDEFINED || assigned == TYPE_NULL) {
             annotation_error = check_exact_object_write(checker, source, path, write_receiver, name, dot, assigned, offset);
         } else if checker.type_members[write_receiver.start].end < write_receiver.end {
@@ -48258,7 +48274,9 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         let slot = if assigned == TYPE_UNDEFINED {
             flow_slot(checker, source, declarations[owner], expressions, target_index) - checker.locals.len
         } else { -1 };
-        if check_enum_initializer_type(checker, source, path, expressions, owner, target_expression.token,
+        if check_private_intersection_literal(checker, source, path, Span { start: start, end: end },
+                                              statement.expression, target_expression.token.start) ||
+           check_enum_initializer_type(checker, source, path, expressions, owner, target_expression.token,
                                        Span { start: start, end: end }, statement.expression, target, assigned, target_index) {
             annotation_error = true;
         } else if start == end && statement.expression >= 0 &&

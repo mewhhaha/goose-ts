@@ -839,6 +839,49 @@ fn class_restriction(checker: Checker&, actual: i64, target: i64, static_side: b
     return ClassRestriction {};
 }
 
+// Two distinct declarations of the same instance key cannot coexist if
+// either is private. Inherited copies of one declaration still share it.
+fn private_intersection_key(checker: Checker&, source: const u8[:], annotation: Span) -> const u8[:] {
+    let nodes = checker.type_members;
+    if !checker.has_class_binding || annotation.start < 0 || annotation.start >= annotation.end ||
+       annotation.end > annotation.start + 2 || nodes[annotation.start].kind != TypeSyntaxKind.Name { return ""; }
+    let span = contextual_type_span(checker, source, annotation.start, annotation.end);
+    if span.start + 2 != span.end || !nodes[span.start + 1].intersection { return ""; }
+    var left = -1;
+    for i in span.start..span.end {
+        let part .= nodes[i];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.base_end != i + 1 || part.end != i + 1 { return ""; }
+        let name = object_member_name(source, part.token);
+        if local_type_alias(checker, name, part.token.start) >= 0 { return ""; }
+        let origin, _ = named_annotation_origin(checker, source, i, part);
+        if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len ||
+           !checker.all_declarations[origin].class_declaration || checker.all_declarations[origin].generic_count != 0 { return ""; }
+        if i == span.start { left = origin; continue; }
+        if left == origin { return ""; }
+        let conflict = class_restriction(checker, origin, left, false);
+        if conflict.supplied < 0 { return ""; }
+        let required .= checker.class_members[conflict.required];
+        if required.name[0] == '#' || (required.visibility != 1 && checker.class_members[conflict.supplied].visibility != 1) {
+            return "";
+        }
+        return required.name;
+    }
+    return "";
+}
+
+fn explain_private_intersection(checker: Checker&, source: const u8[:], annotation: Span, key: const u8[:]) {
+    let message = checker.diagnostics;
+    message.text.append("  The intersection '");
+    for i in annotation.start..annotation.end {
+        if i != annotation.start { message.text.append(" & "); }
+        append_token(source, checker.type_members[i].token, message.text);
+    }
+    message.text.append("' was reduced to 'never' because property '");
+    message.text.append(key);
+    message.text.append("' exists in multiple constituents and is private in some.\n");
+    checker.failed = true;
+}
+
 fn append_class_restriction(checker: Checker&, conflict: ClassRestriction, actual: i64, target: i64,
                             contract: const u8[:] = "") {
     let member .= checker.class_members[conflict.supplied];

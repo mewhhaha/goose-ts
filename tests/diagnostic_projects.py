@@ -2100,6 +2100,34 @@ function f(item: { value: string | null }) {
     if (item.value !== null) { const valid: string = item.value; }
 }
 """),
+    "private_intersection_access": strict_project("""\
+class Left { private id: unknown; label?: string }
+class Right { private id: unknown; label?: string }
+declare let both: Left & Right;
+both.label = "value";
+both = {};
+declare const reversed: Right & Left;
+reversed.id;
+"""),
+    "private_intersection_write": strict_project("""\
+class A { private key!: number; count!: number }
+class B { key!: number; count!: number }
+function mutate(value: A & B) {
+    value.count = "wrong";
+    value["count"] = 42;
+    value = { count: 1 };
+}
+"""),
+    "private_intersection_shared_origin": strict_project("""\
+class Base { private key: unknown; count!: number }
+class First extends Base {}
+class Second extends Base {}
+class Third { private key: unknown; count!: number }
+declare let pair: First & Second;
+pair.count = 42;
+declare let union: First | Third;
+union.count;
+"""),
     "projected_handler_conditional": strict_project("""\
 interface Options<T> { state: T; visit?: (x: T) => void; active?: boolean }
 declare function register<V = object, P = {}>(options:
