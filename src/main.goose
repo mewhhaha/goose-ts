@@ -48389,6 +48389,46 @@ fn fallback_write_type(checker: Checker&, source: const u8[:], path: const u8[:]
     return TYPE_UNKNOWN;
 }
 
+// Separate top-level statements can lack a shared flow slot. Only use an
+// immediately preceding initialization or a directly enclosing guard, with
+// no intervening statements and stable bindings for both receiver and key.
+fn initialized_numeric_member(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                              owner: i64, child: i64, target: i64, numeric: u8) -> u8 {
+    let context .= checker.declarations[owner];
+    if !context.executable_statement || context.body < 0 || context.namespace_owner >= 0 { return 0; }
+    let body .= checker.statements[context.body];
+    var tested = -1;
+    var excluded = TYPE_NULLISH;
+    if body.kind == StatementKind.If && checker.statements[body.child].kind == StatementKind.Assignment &&
+       checker.statements[body.child].child == child {
+        let test .= expressions[ungroup(expressions, body.expression)];
+        if test.kind != ExpressionKind.Binary || !spells(source, test.token, "!==") { return 0; }
+        let left = ungroup(expressions, test.left);
+        let right = ungroup(expressions, test.right);
+        if undefined_guard(checker, source, context, expressions, right) { tested = left; }
+        else if undefined_guard(checker, source, context, expressions, left) { tested = right; }
+        else { return 0; }
+        excluded = TYPE_UNDEFINED;
+    } else if body.kind == StatementKind.Assignment && body.child == child && owner > 0 {
+        let previous .= checker.declarations[owner - 1];
+        if !previous.executable_statement || previous.body < 0 || previous.namespace_owner >= 0 { return 0; }
+        let write .= checker.statements[previous.body];
+        if write.kind != StatementKind.Assignment || write.assignment_operator != '?' || write.expression < 0 { return 0; }
+        let value .= expressions[ungroup(expressions, write.expression)];
+        if value.kind != ExpressionKind.Leaf || literal_type(source, value.token) != numeric { return 0; }
+        tested = ungroup(expressions, write.child);
+    } else { return 0; }
+    let a .= expressions[target];
+    let b .= expressions[tested];
+    if a.optional || b.optional || (b.kind != ExpressionKind.Property && b.kind != ExpressionKind.Element) { return 0; }
+    let receiver = module_const_reference(checker, source, expressions, owner, a.left);
+    if receiver < 0 || receiver != module_const_reference(checker, source, expressions, owner, b.left) { return 0; }
+    if same_member_path(source, expressions, target, tested, true) { return excluded; }
+    if a.kind != ExpressionKind.Element || b.kind != ExpressionKind.Element { return 0; }
+    let key = module_const_reference(checker, source, expressions, owner, a.right);
+    return if key >= 0 && key == module_const_reference(checker, source, expressions, owner, b.right) { excluded } else { 0 };
+}
+
 recursive fn check_assignment(checker: Checker&, source: const u8[:], path: const u8[:],
                     declarations: const Declaration[:], expressions: const Expression[:],
                     owner: i64, statement: const Statement&, report: bool = true,
@@ -48561,10 +48601,19 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         report_invalid_write(checker.diagnostics, path, checker.position, update, true);
         checker.failed = true;
     }
-    let left = if reads_target {
+    let read = if reads_target {
         if asserted { expected }
         else { check_expression(checker, source, path, declarations, expressions, owner, statement.child, false) }
     } else { TYPE_UNKNOWN };
+    let numeric = read & ~TYPE_NULLISH;
+    let numeric_member = property && (numeric == TYPE_NUMBER || numeric == TYPE_BIGINT);
+    var left = read;
+    if numeric_member && (read & TYPE_NULLISH) != 0 && !logical_assignment(operator) {
+        left = member_value_after_narrowing(checker, source, expressions, owner, target_index, read, true);
+        if owner >= 0 && (left & TYPE_NULLISH) != 0 {
+            left &= ~initialized_numeric_member(checker, source, expressions, owner, statement.child, target_index, numeric);
+        }
+    }
     let right = if projected { projected_type }
     else if update { if left == TYPE_BIGINT { TYPE_BIGINT } else { TYPE_NUMBER } } else {
         var context = Span { start: 0, end: 0 };
@@ -48904,8 +48953,12 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                                    if projected { -1 } else { statement.expression }, right, operator, update);
     }
     if check_left && left_nullish != 0 {
-        check_arithmetic_operand(checker, source, path, expressions, statement.child, left,
-                                 if update { 2356 } else { 2362 });
+        if numeric_member {
+            check_nullish_operand(checker, source, path, expressions, statement.child, left);
+        } else {
+            check_arithmetic_operand(checker, source, path, expressions, statement.child, left,
+                                     if update { 2356 } else { 2362 });
+        }
     }
     if check_left && addition {
         let left_value = left & ~TYPE_NULLISH;

@@ -9762,6 +9762,71 @@ untyped.then(value => value);
 """,
         },
     ),
+    "unchecked_index_compound_reads": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"noUncheckedIndexedAccess":true},"files":["main.ts"]}',
+            "main.ts": """\
+declare const counts: { [key: string]: number };
+declare const slots: { [index: number]: number };
+declare const nameKey: string;
+declare const i: number;
+counts.red++;
+--counts.red;
+counts.red *= 2;
+++counts["red"];
+counts[nameKey]--;
+slots[3] += 1;
+slots[i]++;
+""",
+        },
+    ),
+    "unchecked_index_compound_guard": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"noUncheckedIndexedAccess":true},"files":["main.ts"]}',
+            "main.ts": """\
+declare const counts: { [key: string]: number };
+declare const other: { [key: string]: number };
+declare const key: string, nextKey: string;
+if (counts[key] !== undefined) counts[key]++;
+if (counts[key] !== undefined) counts[nextKey]++;
+if (counts.red !== undefined) other.red++;
+counts.red ??= 0;
+counts["red"]++;
+counts[key] ??= 0;
+counts[key] += 2;
+""",
+        },
+    ),
+    "unchecked_index_compound_bigint": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"es2020","noUncheckedIndexedAccess":true},"files":["main.ts"]}',
+            "main.ts": """\
+declare const counters: { [key: string]: bigint };
+counters.missing ??= 0;
+counters.missing++;
+counters.present ??= 0n;
+counters.present++;
+""",
+        },
+    ),
+    "unchecked_index_compound_loose": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":false,"noUncheckedIndexedAccess":true},"files":["main.ts"]}',
+            "main.ts": """\
+declare const counts: { [key: string]: number };
+counts.red++;
+counts["blue"] += 1;
+""",
+        },
+    ),
     "receiver_guard_assignment_inherited": strict_project("""\
 class Item {
     isEmpty(): this is Empty { return this instanceof Empty; }
