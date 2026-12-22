@@ -10680,6 +10680,64 @@ async function load<T extends readonly unknown[]>(input: T) {
     rows.map(row => row.reason);
 }
 """),
+    "projected_read_hoisted": strict_project("""\
+declare function pair(): [name: string, count: number];
+declare function data(): { item: string, extra?: string };
+try {
+    var [name1, count] = pair();
+    var { item, extra } = data();
+    name1; count; item;
+} catch {}
+name1; count; item; extra;
+"""),
+    "projected_read_defaults": strict_project("""\
+function load() {
+    try {
+        var [first = 1] = [];
+        var { second = 2 } = {};
+    } catch {}
+    first; second;
+}
+"""),
+    "projected_read_catch_write": strict_project("""\
+declare function readPair(): [string, string];
+function run() {
+    try { var [one, two] = readPair(); } catch { one = ""; }
+    finally { two = ""; }
+    return [one, two];
+}
+"""),
+    "projected_read_nullable": strict_project("""\
+declare function readPair(): [string | undefined, undefined];
+try { var [one, two] = readPair(); } catch {}
+one; two;
+"""),
+    "projected_read_callback_parameter": strict_project("""\
+namespace lib {
+    export declare function visit<A, B>(xs: A[], f: (item: A, index: number) => B): B;
+}
+class List {
+    static read<T>(items: T[]) {
+        return lib.visit(items, value => value.toString());
+    }
+}
+"""),
+    "projected_read_callback_binding": strict_project("""\
+namespace lib {
+    export declare function visit<A, B>(xs: A[], f: (item: A, index: number) => B): B;
+}
+function read<ElementType>(items: ElementType[]) {
+    return lib.visit(items, value => value.absent);
+}
+"""),
+    "projected_read_callback_bound": strict_project("""\
+namespace lib {
+    export declare function visit<A, B>(xs: A[], f: (item: A, index: number) => B): B;
+}
+function read<T extends { id: string }>(items: T[]) {
+    return lib.visit(items, (value, index) => value.id + index.toString());
+}
+"""),
     "flow_read_assignment_chain": strict_project("""\
 function write(a: { x?: number }, b: { x?: number, y?: number }) {
     a = b = { x: 1, y: 2 };

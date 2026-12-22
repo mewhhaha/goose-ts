@@ -1038,6 +1038,7 @@ struct ContextualTypeArguments {
     promise_value: u8 = TYPE_UNKNOWN,
     pipeline_element: Span = Span { start: 0, end: 0 },
     inferred_element: Span = Span { start: 0, end: 0 },
+    callback_element_parameter: i64 = -1,
     mapped_object: Span = Span { start: 0, end: 0 },
     const_dictionary: bool = false,
     sibling_record: Span = Span { start: 0, end: 0 },
@@ -23485,6 +23486,46 @@ fn sibling_element_context(checker: Checker&, source: const u8[:], owner: i64, a
     return inferred;
 }
 
+// For f<A>(items: A[], visit: (item: A) => ...), a caller's T[] gives
+// the callback its T, regardless of the callee's type parameter spelling.
+fn callback_element_parameter(checker: Checker&, source: const u8[:], owner: i64, target: i64,
+                              call: const Expression&, start: i64, context: Span) -> i64 {
+    if target < 0 || target >= checker.declarations.len || checker.values[target].first_overload >= 0 { return -1; }
+    let fn_decl .= checker.declarations[target];
+    if !fn_decl.function_declaration || fn_decl.generic_start >= fn_decl.generic_end { return -1; }
+    let nodes = checker.type_members;
+    let signature = contextual_callable_span(checker, source, context.start, context.end);
+    if signature.start + 1 >= signature.end { return -1; }
+    let first = first_contextual_parameter(checker, source, signature.start + 1);
+    if first >= signature.end || nodes[first].kind != TypeSyntaxKind.SignatureParameter ||
+       nodes[first].optional || nodes[first].rest { return -1; }
+    let generics = Span { start: fn_decl.generic_start, end: fn_decl.generic_end };
+    let slot = type_parameter_index(source, nodes, generics, Span { start: first + 1, end: nodes[first].end });
+    if slot < 0 { return -1; }
+    let declared = find_type_parameter(nodes, source, object_member_name(source, nodes[first + 1].token),
+                                       generics.start, generics.end);
+    if declared < 0 || nodes[declared].base_end != declared + 1 { return -1; }
+    let items .= checker.parameters[start];
+    let array = inference_projection(checker, source, nodes, items.type_start, items.type_end);
+    if (array.kind != InferenceShapeKind.Array && array.kind != InferenceShapeKind.ReadonlyArray) ||
+       type_parameter_index(source, nodes, generics, Span { start: array.start, end: array.end }) != slot { return -1; }
+    let expressions = checker.expressions;
+    let input = pipeline_argument(expressions, call, 0);
+    if input < 0 || expressions[input].kind != ExpressionKind.Leaf || expressions[input].token.kind != TokenKind.Identifier ||
+       local_reference(checker, input) >= 0 ||
+       !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, input) { return -1; }
+    let name = object_member_name(source, expressions[input].token);
+    let at = find_parameter(checker, source, checker.declarations[owner], name);
+    if at < 0 || arrow_parameter(checker, source, expressions, owner, name) >= 0 { return -1; }
+    let argument .= checker.parameters[at];
+    let actual = inference_projection(checker, source, nodes, argument.type_start, argument.type_end);
+    if (actual.kind != InferenceShapeKind.Array && actual.kind != InferenceShapeKind.ReadonlyArray) ||
+       actual.start + 1 != actual.end || nodes[actual.start].kind != TypeSyntaxKind.Name { return -1; }
+    let token = nodes[actual.start].token;
+    if keyword_type(source, token) { return -1; }
+    return index_parameter_binding(checker, source, source[token.start..token.end], token.start);
+}
+
 // An explicit callback parameter fixes T before the sibling T[] argument
 // is checked, irrespective of argument order.
 fn callback_element_context(checker: Checker&, source: const u8[:], call: const Expression&, start: i64,
@@ -29794,6 +29835,14 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             if report && overload < 0 && !call.spread_arguments {
                 input_types.callback_argument = ungroup(expressions, argument.left);
                 input_types.callback_offset = argument.token.start;
+                if index == 1 && owner >= 0 && local_signature && !local_overload && !rest_parameter &&
+                   !call.construct && !call.optional && call.type_arguments == 0 && call.alternate == 2 &&
+                   parameter_count == 2 && parameter_start >= 0 && context.start < context.end &&
+                   expressions[input_types.callback_argument].kind == ExpressionKind.Arrow {
+                    let target = if signature_owner >= 0 { signature_owner } else { imported_origin - checker.declaration_base };
+                    input_types.callback_element_parameter = callback_element_parameter(checker, source, owner, target,
+                                                                                       call, parameter_start, context);
+                }
                 if index == 1 && owner >= 0 && call.construct && call.alternate == 2 && call.type_arguments == 0 &&
                    expressions[input_types.callback_argument].kind == ExpressionKind.Object &&
                    standard_static_receiver(checker, source, declarations, expressions, owner, callee_index, "Proxy") &&
@@ -42558,6 +42607,33 @@ fn unassigned_module_read(checker: Checker&, source: const u8[:], owner: i64, ta
            !has_query_cycle(checker, source, declaration.name, declaration.type_start, declaration.type_end);
 }
 
+// A hoisted destructuring declaration can be read on a path that skipped
+// the initializer. Resolve the individual binding, never the whole input.
+fn pending_binding_type(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                        owner: i64, binding: const LocalDeclaration&) -> u8 {
+    let input .= expressions[ungroup(expressions, binding.binding_source)];
+    let name = source[binding.name.start..binding.name.end];
+    if input.kind == ExpressionKind.Call && !input.construct && !input.optional {
+        let target = result_function_target(checker, source, expressions, owner, input.left);
+        if target >= 0 && checker.values[target].first_overload < 0 {
+            let function .= checker.declarations[target];
+            if function.generic_count == 0 && !function.generator {
+                return annotated_binding_type(checker, source, checker.declarations, expressions, binding.binding_root,
+                                              name, function.type_start, function.type_end, true);
+            }
+        }
+    } else if input.kind == ExpressionKind.Array && input.left < 0 {
+        let item = direct_binding_member(source, expressions, binding.binding_root, name, true);
+        if item >= 0 {
+            let leaf .= expressions[expressions[item].left];
+            if leaf.kind == ExpressionKind.BindingDefault {
+                return binding_default_type(source, expressions, leaf.right, TYPE_UNDEFINED);
+            }
+        }
+    }
+    return TYPE_UNKNOWN;
+}
+
 recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path: const u8[:], declarations: const Declaration[:],
                                    expressions: const Expression[:], owner: i64, index: i64, report: bool,
                                    shorthand: bool = false, asserted: bool = false) -> u8 {
@@ -42721,7 +42797,7 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
         }
         let pending = !fact.assigned && !fact.unreachable && (binding.function_scoped || binding.initializer < 0) &&
                       (binding.iteration_source < 0 || binding.function_scoped) &&
-                      binding.binding_source < 0 && binding.assignment_assertion < 0 &&
+                      (binding.binding_source < 0 || binding.function_scoped) && binding.assignment_assertion < 0 &&
                       !binding.catch_parameter && !binding.parameter_binding && !binding.class_binding;
         // A read that still needs a definite assignment uses its declared type
         // for subsequent checks, even when a guard eliminated some union arms.
@@ -42732,7 +42808,11 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
                     else { flow_type(checker, source, declarations, expressions, owner, local, fact.value) };
         if report && !(checker.local_states[local].file_variable && declarations[owner].function_declaration) &&
            runs_in_current_flow(checker, checker.local_states[local].function_expression) {
-            let assignment_type = if annotation != TYPE_UNKNOWN { annotation } else { types };
+            let assignment_type = if annotation != TYPE_UNKNOWN { annotation }
+                                  else if pending && checker.strict_null_checks && binding.binding_source >= 0 &&
+                                          types == TYPE_UNKNOWN {
+                                      pending_binding_type(checker, source, expressions, owner, binding)
+                                  } else { types };
             let object_iteration = pending && !asserted && checker.strict_null_checks && assignment_type == TYPE_UNKNOWN &&
                                    binding.iteration_source >= 0 && binding.binding_root < 0 && !binding.property_iteration &&
                                    class_iterator_result(checker, source, expressions, owner, binding.iteration_source).instance >= 0;
@@ -51327,9 +51407,13 @@ recursive fn prepare_statement(checker: Checker&, source: const u8[:], function:
             let binding .= checker.locals[local];
             save_query_guards(checker, source, function, binding.type_start, binding.type_end);
             save_expression_flow(checker, source, function, expressions, binding.initializer);
-            if reachable && binding.function_scoped && binding.initializer >= 0 && !checker.local_states[local].shadowed_initializer {
+            if reachable && binding.function_scoped && (binding.initializer >= 0 || binding.binding_source >= 0) &&
+               !checker.local_states[local].shadowed_initializer {
                 let slot = variable_write_slot(checker, expressions, local);
-                if slot >= 0 {
+                if slot >= 0 && binding.binding_source >= 0 {
+                    // Only the first leaf evaluates the source, but all leaves are written.
+                    write_flow(checker, slot, FlowFact { assigned: true });
+                } else if slot >= 0 {
                     let value = checker.flow_values.len;
                     checker.flow_values.push(FlowValue { kind: FlowValueKind.Assignment, left: binding.initializer });
                     write_flow(checker, slot, FlowFact { value: value, assigned: true,

@@ -2335,7 +2335,17 @@ fn check_parameter_member(checker: Checker&, source: const u8[:], path: const u8
     // parameter was instantiated by another argument at the call site.
     let subject = expressions[origin].token;
     let formal = arrow_parameter(checker, source, expressions, owner, source[subject.start..subject.end]);
-    if formal >= 0 && expressions[formal].left == expressions[formal].alternate { return; }
+    var inferred = -1;
+    if formal >= 0 && expressions[formal].left == expressions[formal].alternate {
+        if expressions[formal].binding >= 0 || expressions[formal].rest { return; }
+        for frame in checker.arrow_scopes {
+            if frame.first_parameter == formal && frame.expression == frame.contextual_types.callback_argument {
+                inferred = frame.contextual_types.callback_element_parameter;
+                break;
+            }
+        }
+        if inferred < 0 { return; }
+    }
     let annotation = Span { start: first, end: last };
     let nullable = checker.type_members[first].end < last;
     let selected = if nullable { nonnull_union_constituent(checker, source, annotation) } else { annotation };
@@ -2345,7 +2355,7 @@ fn check_parameter_member(checker: Checker&, source: const u8[:], path: const u8
         }
         return;
     }
-    let parameter = assignment_type_parameter(checker, source, selected.start, selected.end);
+    let parameter = if inferred >= 0 { inferred } else { assignment_type_parameter(checker, source, selected.start, selected.end) };
     if parameter < 0 { return; }
     let constraint = Span { start: parameter + 1, end: checker.type_members[parameter].base_end };
     let name = source[token.start..token.end];
