@@ -10635,6 +10635,40 @@ class Callable {}
 interface Callable { (): void; }
 new Callable()();
 """),
+    "unary_callback_parameter_order": strict_project("""\
+declare function read<A, B>(value: A, fn: (item: B) => void): void;
+declare function write<B, A>(value: A, fn: (item: B) => void): void;
+read<string, number>("", (input: string) => "");
+write<number, string>("", (input: string) => "");
+"""),
+    "unary_callback_parameter_return": strict_project("""\
+declare function compose<T>(first: (a: T) => T, second: (b: T) => T, third: (c: T) => T): void;
+compose<number>((x: number) => x, (y: string) => y, (z: number) => z);
+"""),
+    "unary_callback_compatible": strict_project("""\
+declare function read<A, B>(value: A, fn: (item: B) => void): void;
+read<string, number>("", (n: number) => "");
+read<string, number>("", (n: unknown) => n);
+read<string, number>("", (n: string | number) => n);
+"""),
+    "unary_callback_earlier_argument": strict_project("""\
+declare function read<A, B>(value: A, fn: (item: B) => void): void;
+read<string, number>(0, (n: string) => "");
+"""),
+    "unary_callback_selector_result": strict_project("""\
+interface Entry { id: number; tag: string }
+declare const rows: Entry[];
+declare function pick<V>(entry: { id: V }): V;
+declare function select<T>(rows: T[], fn: (row: T) => string): void;
+select(rows, pick);
+"""),
+    "unary_callback_selector_matching": strict_project("""\
+interface Entry { id: number; tag: string }
+declare const rows: Entry[];
+declare function pick<V>(entry: { id: V }): V;
+declare function select<T>(rows: T[], fn: (row: T) => number): void;
+select(rows, pick);
+"""),
     "collection_callback_dictionary_nested": strict_project("""\
 const define = <const T,>(routes: {
     readonly [K in keyof T]: {

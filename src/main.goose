@@ -30416,6 +30416,14 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             let _, failed = fixed_identity_call(checker, source, path, owner, call, true);
             rejected_argument = failed;
         }
+        if report && !rejected_argument && owner >= 0 && local_generic && local_signature && !local_overload &&
+           !invalid_generic_arity && !invalid_arrow_types && !invalid_arrow_constraint &&
+           !call.construct && !call.optional && !call.spread_arguments &&
+           !rest_parameter && call.alternate == parameter_count && callee.kind == ExpressionKind.Leaf &&
+           context.start < context.end && checker.diagnostics.text.len == before_arguments {
+            rejected_argument = check_instantiated_unary_callback(checker, source, path, owner, call, local_generics,
+                parameter_start, index, context, argument.left, argument.token.start);
+        }
         if report && !rejected_argument && local_signature && !local_overload && !call.construct && !call.spread_arguments &&
            call.type_arguments == 0 && call.alternate >= minimum_arguments && call.alternate <= parameter_count &&
            context.start < context.end && checker.diagnostics.text.len == before_arguments {

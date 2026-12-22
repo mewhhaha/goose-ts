@@ -5564,6 +5564,130 @@ fn fixed_identity_call(checker: Checker&, source: const u8[:], path: const u8[:]
     return a, report;
 }
 
+// In select<T>(xs: T[], f: (item: T) => R), a generic selector
+// <U>(arg: { key: U }) => U gets its result from the element's key.
+// Keep the original generic signature in the argument diagnostic.
+fn check_array_selector_result(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                               call: const Expression&, generic: Span, first: i64, param: Token,
+                               result: u8, value: i64, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let input .= checker.parameters[first];
+    if generic.start + 1 != generic.end || nodes[generic.start].const_parameter || input.optional ||
+       input.type_start + 2 != input.type_end || nodes[input.type_start + 1].kind != TypeSyntaxKind.ArraySuffix ||
+       type_parameter_index(source, nodes, generic, Span { start: input.type_start, end: input.type_start + 1 }) != 0 ||
+       (result != TYPE_NUMBER && result != TYPE_STRING && result != TYPE_BOOLEAN && result != TYPE_BIGINT) { return false; }
+    let expressions = checker.expressions;
+    let array = module_value_reference(checker, source, expressions, owner, expressions[call.right].left);
+    let callback = module_value_reference(checker, source, expressions, owner, value);
+    if array < 0 || callback < 0 || checker.values[callback].first_overload >= 0 { return false; }
+    let list .= checker.declarations[array];
+    let element = Span { start: list.type_start, end: list.type_start + 1 };
+    if list.binding_leaf || list.type_start + 2 != list.type_end || !signature_atom(checker, element) ||
+       nodes[element.end].kind != TypeSyntaxKind.ArraySuffix ||
+       (nodes[list.type_start].readonly_start >= 0 && nodes[input.type_start].readonly_start < 0) { return false; }
+    let target = local_record_declaration(checker, source, element, array);
+    if target < 0 || !checker.declarations[target].interface_type || checker.declarations[target].generic_count != 0 ||
+       contains(checker.augmentation_heads, checker.declaration_base + target) { return false; }
+    let selector .= checker.declarations[callback];
+    let inner = Span { start: selector.generic_start, end: selector.generic_end };
+    if !selector.function_declaration || selector.generator || selector.async_function ||
+       selector.generic_count != 1 || inner.start + 1 != inner.end || nodes[inner.start].const_parameter ||
+       selector.parameter_start + 1 != selector.parameter_end ||
+       type_parameter_index(source, nodes, inner, Span { start: selector.type_start, end: selector.type_end }) != 0 {
+        return false;
+    }
+    let item .= checker.parameters[selector.parameter_start];
+    let at = item.type_start;
+    if item.rest || item.optional || item.default_value >= 0 || item.binding >= 0 || spells(source, item.name, "this") ||
+       at + 3 != item.type_end || nodes[at].kind != TypeSyntaxKind.Object || nodes[at].base_end != item.type_end ||
+       nodes[at].keyof || type_parameter_index(source, nodes, inner, Span { start: at + 2, end: item.type_end }) != 0 {
+        return false;
+    }
+    let field .= nodes[at + 1];
+    if field.kind != TypeSyntaxKind.ObjectProperty || field.optional || field.token.kind != TokenKind.Identifier ||
+       field.end != item.type_end { return false; }
+    let shape = declaration_type_shape(nodes, checker.declarations[target]);
+    let start, end = own_property_annotation(checker, source, object_member_name(source, field.token), shape.start, shape.end);
+    if start >= end || nodes[start - 1].optional { return false; }
+    let actual = instance_primitive_argument(checker, source, Span { start: start, end: end });
+    if actual == result || (actual != TYPE_NUMBER && actual != TYPE_STRING &&
+       actual != TYPE_BOOLEAN && actual != TYPE_BIGINT) { return false; }
+
+    var supplied = Diagnostics {};
+    if !append_signature_generics(checker, source, inner, supplied) { return false; }
+    supplied.text.push('(');
+    append_token(source, item.name, supplied.text);
+    supplied.text.append(if field.readonly_property { ": { readonly " } else { ": { " });
+    append_token(source, field.token, supplied.text);
+    supplied.text.append(": ");
+    append_token(source, nodes[inner.start].token, supplied.text);
+    supplied.text.append("; }) => ");
+    append_token(source, nodes[inner.start].token, supplied.text);
+    var wanted = Diagnostics {};
+    wanted.text.push('(');
+    append_token(source, param, wanted.text);
+    wanted.text.append(": ");
+    append_token(source, nodes[element.start].token, wanted.text);
+    wanted.text.append(") => ");
+    append_type(wanted, result);
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, true);
+    append_assignment_detail(checker.diagnostics, primitive_name(actual), primitive_name(result));
+    return true;
+}
+
+// Check a callback once its input type parameter has been fixed. A
+// mismatched parameter takes precedence over a mismatched return type.
+fn check_instantiated_unary_callback(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                     call: const Expression&, generic: Span, first: i64, position: i64,
+                                     context: Span, value: i64, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    if first < 0 || checker.parameters[first + position].optional ||
+       nodes[context.start].kind != TypeSyntaxKind.Function { return false; }
+    let outer = module_value_reference(checker, source, checker.expressions, owner, call.left);
+    if outer < 0 || checker.values[outer].first_overload >= 0 { return false; }
+    let signature = callable_annotation(checker, source, context.start, context.end);
+    let p = signature.parameters.start;
+    if signature.generic_count != 0 || p + 2 != signature.parameters.end || nodes[p].optional ||
+       nodes[p].rest || nodes[p].end != p + 2 || spells(source, nodes[p].token, "this") { return false; }
+    let ordinal = type_parameter_index(source, nodes, generic, Span { start: p + 1, end: p + 2 });
+    if ordinal < 0 { return false; }
+    let index = ungroup(checker.expressions, value);
+    let callback .= checker.expressions[index];
+    if call.type_arguments == 0 {
+        if callback.kind != ExpressionKind.Leaf || position != 1 || call.alternate != 2 { return false; }
+        return check_array_selector_result(checker, source, path, owner, call, generic, first, nodes[p].token,
+            instance_primitive_argument(checker, source, signature.returns), index, offset);
+    }
+    if callback.kind != ExpressionKind.Arrow || callback.generic_start != callback.generic_end || callback.right < 0 ||
+       callback.async_function || callback.generator { return false; }
+    let item .= checker.expressions[callback.right];
+    if item.right >= 0 || item.rest || item.binding >= 0 || item.default_value >= 0 ||
+       item.optional || spells(source, item.token, "this") { return false; }
+    let input = instance_primitive_argument(checker, source, explicit_call_type_argument(nodes, call, ordinal));
+    let actual = instance_primitive_argument(checker, source, Span { start: item.left, end: item.alternate });
+    let scalars = TYPE_STRING | TYPE_NUMBER | TYPE_BOOLEAN | TYPE_BIGINT;
+    if input == actual || (input & scalars) == 0 || (actual & scalars) == 0 { return false; }
+    let returned = type_parameter_index(source, nodes, generic, signature.returns);
+    let result = instance_primitive_argument(checker, source,
+        if returned < 0 { signature.returns } else { explicit_call_type_argument(nodes, call, returned) });
+    if result != TYPE_VOID && (result & scalars) == 0 { return false; }
+    var supplied = Diagnostics {};
+    var detail = FunctionResultDisplay {};
+    if !append_function_value(checker, source, owner, index, supplied, detail) { return false; }
+    var wanted = Diagnostics {};
+    wanted.text.push('(');
+    append_token(source, nodes[p].token, wanted.text);
+    wanted.text.append(": ");
+    append_type(wanted, input);
+    wanted.text.append(") => ");
+    append_type(wanted, result);
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, true);
+    append_parameter_conflict(source, item.token, nodes[p].token, checker.diagnostics);
+    checker.diagnostics.text.append("  ");
+    append_assignment_detail(checker.diagnostics, primitive_name(input), primitive_name(actual));
+    return true;
+}
+
 struct ContextualPair {
     callback: i64 = -1,
     parameters: i64 = -1,
