@@ -17403,6 +17403,17 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
                     if nonnull { narrow_optional_chain(checker, source, function, expressions, expressions[argument].left); }
                     narrow_reference(checker, source, function, expressions, expressions[argument].left, mask,
                                      predicate.predicate_structural, marker);
+                } else if truthy && function.class_member && function.generic_count > 0 {
+                    // A generic predicate can refine T[K] without supplying a
+                    // primitive mask. The original index bound no longer gives
+                    // the receiver type on this branch.
+                    let target = ungroup(expressions, expressions[argument].left);
+                    if expressions[target].kind == ExpressionKind.Leaf {
+                        let local = local_reference(checker, target);
+                        if indexed_field_initializer(checker, source, local) >= 0 {
+                            narrow_reference(checker, source, function, expressions, target, TYPE_ALL);
+                        }
+                    }
                 }
             } else {
                 let mask = if truthy { predicate.predicate_types } else { TYPE_ALL & ~predicate.predicate_types };
@@ -44201,6 +44212,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                     let local = local_reference(checker, expression.left);
                     if local >= 0 && checker.locals[local].catch_parameter {
                         check_structural_member(checker, source, path, owner, expression.left, receiver_annotation, token);
+                    } else if local >= 0 && checker.has_class_binding {
+                        check_indexed_class_member(checker, source, path, owner, expression.left, local, token);
                     }
                 }
                 let conflict = private_intersection_key(checker, source, receiver_annotation);

@@ -10621,6 +10621,50 @@ class Callable {}
 interface Callable { (): void; }
 new Callable()();
 """),
+    "indexed_field_union_read": strict_project("""\
+class A<T> { a() {} }
+class B<T> { b() {} }
+const isA = <U extends A<number> | B<string>>(value: U): value is Extract<U, A<any>> => value instanceof A;
+class Store<T extends { [key: string]: A<number> | B<string> }> {
+    private values = {} as T;
+    read<K extends keyof T>(key: K) {
+        let value = this.values[key];
+        value.a();
+        if (isA(value)) value.a();
+        if (value instanceof A) value.a();
+    }
+}
+"""),
+    "indexed_field_union_order": strict_project("""\
+class Z<T> { z() {} }
+class B<T> { b() {} }
+class Store<T extends { [key: string]: Z<number> | B<string> }> {
+    private values!: T;
+    read<K extends keyof T>(key: K) {
+        const value = this.values[key];
+        value.b();
+    }
+}
+"""),
+    "indexed_field_union_shared": strict_project("""\
+class A<T> { common() {} }
+class B<T> { common() {} }
+class Store<T extends { [key: string]: A<number> | B<string> }> {
+    private values!: T;
+    read<K extends keyof T>(key: K) {
+        let value = this.values[key];
+        value.common();
+    }
+}
+"""),
+    "indexed_field_union_unrelated_predicate": strict_project("""\
+class A { a = 1; }
+class B { b = 2; }
+declare function ok<T>(a: T): a is T;
+function check(x: A | B) {
+    if (ok(x)) x.a;
+}
+"""),
     "proxy_handler_context_forward": strict_project("""\
 declare function wrap<F extends Function>(fn: F, message: string, code?: string): F;
 function proxy<T extends object>(obj: T): T {

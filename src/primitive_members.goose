@@ -958,10 +958,11 @@ fn direct_object_union(checker: Checker&, source: const u8[:], annotation: Span)
 
 // A string index signature accepts any spelling and places no constraint
 // on a suggestion supplied by another constituent.
-fn named_union_property(checker: Checker&, source: const u8[:], span: Span, name: const u8[:]) -> PropertyPresence, const u8[:], bool {
+fn named_union_property(checker: Checker&, source: const u8[:], span: Span, name: const u8[:],
+                        instantiated: bool = false) -> PropertyPresence, const u8[:], bool {
     let origin, _ = class_annotation_origin(checker, source, span.start, span.end);
     if origin >= 0 && checker.all_declarations[origin].class_declaration {
-        if checker.all_declarations[origin].generic_count != 0 { return PropertyPresence.Unknown, "", false; }
+        if !instantiated && checker.all_declarations[origin].generic_count != 0 { return PropertyPresence.Unknown, "", false; }
         collect_class_members(checker, origin);
         var distance = (name.len * 2 / 5 + 1) * 10;
         var closest = -1;
@@ -1377,6 +1378,114 @@ fn report_missing_union_member(checker: Checker&, source: const u8[:], path: con
     message.text.append(missing);
     message.text.append("'.\n");
     checker.failed = true;
+}
+
+// Flow preparation can identify the initializer before checking its key.
+fn indexed_field_initializer(checker: Checker&, source: const u8[:], local: i64) -> i64 {
+    if local < 0 || checker.no_unchecked_indexed_access || checker.arrow_scopes.len > 0 { return -1; }
+    let variable .= checker.locals[local];
+    if variable.type_start != variable.type_end || variable.initializer < 0 || variable.binding_root >= 0 { return -1; }
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, variable.initializer);
+    let access .= expressions[index];
+    if access.kind != ExpressionKind.Element || access.optional || access.right < 0 { return -1; }
+    let field .= expressions[ungroup(expressions, access.left)];
+    return if field.kind == ExpressionKind.Property && !field.optional &&
+              spells(source, expressions[field.left].token, "this") { index } else { -1 };
+}
+
+// For this.field[key] with a key constrained to keyof T, a sole string
+// index signature on T supplies the upper bound of the inferred read.
+fn indexed_field_constraint(checker: Checker&, source: const u8[:], owner: i64, local: i64) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    if owner < 0 || !checker.declarations[owner].class_member || checker.declarations[owner].generic_count == 0 { return empty; }
+    let index = indexed_field_initializer(checker, source, local);
+    if index < 0 { return empty; }
+    let expressions = checker.expressions;
+    let access .= expressions[index];
+    let field .= expressions[ungroup(expressions, access.left)];
+    let parent, static = method_this_receiver(checker, source, expressions, owner);
+    if parent < 0 || static || parent != checker.this_class { return empty; }
+    let class .= checker.declarations[parent];
+    let origin = checker.declaration_base + parent;
+    let prop = lookup_class_member_key(checker, source, origin, false, object_member_name(source, field.token), SymbolSource.None);
+    if prop <= origin || prop > origin + class.class_member_count { return empty; }
+    let member .= checker.all_declarations[prop];
+    if member.function_declaration || scan_spells(source, member.name.end, "?") { return empty; }
+    var start = member.type_start;
+    var end = member.type_end;
+    if start == end && member.initializer >= 0 {
+        let initial .= expressions[ungroup(expressions, member.initializer)];
+        if initial.kind != ExpressionKind.TypeAssertion { return empty; }
+        start = initial.type_start;
+        end = initial.type_end;
+    }
+    let nodes = checker.type_members;
+    if start + 1 != end || nodes[start].kind != TypeSyntaxKind.Name || nodes[start].keyof { return empty; }
+    let name = object_member_name(source, nodes[start].token);
+    let method .= checker.declarations[owner];
+    let parameter = find_type_parameter(nodes, source, name, class.generic_start, class.generic_end);
+    if parameter < 0 || type_parameter_in(nodes, source, name, method.generic_start, method.generic_end) { return empty; }
+    let key = operand_type_parameter(checker, source, owner, access.right);
+    if key < method.generic_start || key >= method.generic_end { return empty; }
+    let keys = parameter_constraint(checker, key);
+    if keys.start + 1 != keys.end || !nodes[keys.start].keyof || !spells(source, nodes[keys.start].token, name) { return empty; }
+    let bound = parameter_constraint(checker, parameter);
+    if bound.start + 1 >= bound.end { return empty; }
+    let record .= nodes[bound.start];
+    if record.kind != TypeSyntaxKind.Object || record.keyof || record.base_end != bound.end { return empty; }
+    let signature .= nodes[bound.start + 1];
+    if signature.kind != TypeSyntaxKind.IndexSignature || signature.arguments != 1 || signature.invalid_index_parameter ||
+       signature.end != bound.end || signature.base_end >= bound.end ||
+       broad_index_keys(source, nodes, bound.start + 2, signature.base_end) != TYPE_STRING { return empty; }
+    return Span { start: signature.base_end, end: bound.end };
+}
+
+fn check_indexed_class_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                              receiver: i64, local: i64, token: Token) {
+    let span = indexed_field_constraint(checker, source, owner, local);
+    let nodes = checker.type_members;
+    if span.start >= span.end || nodes[span.start].end >= span.end ||
+       !unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, receiver) { return; }
+    let name = object_member_name(source, token);
+    if object_prototype_property(name) { return; }
+    var first = IteratorClass {};
+    var second = IteratorClass {};
+    var missing = -1;
+    var index = span.start;
+    for position in 2 {
+        if index >= span.end { return; }
+        let end = nodes[index].end;
+        let origin, args = class_annotation_origin(checker, source, index, end);
+        if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len ||
+           !checker.all_declarations[origin].class_declaration || checker.all_declarations[origin].generic_count != 1 ||
+           !signature_atom(checker, args) || primitive_type(source, nodes[args.start].token) == TYPE_UNKNOWN { return; }
+        let presence, suggestion, _ = named_union_property(checker, source, Span { start: index, end: end }, name, true);
+        if presence == PropertyPresence.Unknown || suggestion.len > 0 { return; }
+        if presence == PropertyPresence.Missing {
+            if missing >= 0 { return; }
+            missing = origin;
+        }
+        let variant = IteratorClass { origin: origin, arguments: args };
+        if position == 0 { first = variant; }
+        else { second = variant; }
+        index = end;
+    }
+    if index != span.end || missing < 0 || first.origin == second.origin { return; }
+    if compare(object_member_name(source, checker.all_declarations[first.origin].name),
+               object_member_name(source, checker.all_declarations[second.origin].name)) > 0 {
+        let prior = first;
+        first = second;
+        second = prior;
+    }
+    var display = Diagnostics {};
+    append_iterator_class(checker, source, first, display.text);
+    let split = display.text.len;
+    display.text.append(" | ");
+    append_iterator_class(checker, source, second, display.text);
+    if split == 0 || display.text.len == split + 3 { return; }
+    let absent = if first.origin == missing { display.text[..split] } else { display.text[split + 3..] };
+    report_missing_union_member(checker, source, path, token, display.text, absent);
 }
 
 // A constructor write selects a constituent until the next assignment.
