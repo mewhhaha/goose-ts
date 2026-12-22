@@ -729,8 +729,11 @@ fn check_record_merge(checker: Checker&, source: const u8[:], path: const u8[:],
     let nodes = checker.type_members;
     let access .= expressions[receiver];
     let wrapped = access.kind == ExpressionKind.Property && !access.optional;
-    if owner < 0 || (!wrapped && access.kind != ExpressionKind.Leaf) || checker.module_property_guard_count > 0 ||
+    if owner < 0 || (!wrapped && access.kind != ExpressionKind.Leaf) ||
        object_prototype_property(object_member_name(source, token)) { return false; }
+    for entry in checker.module_property_guards[..checker.module_property_guard_count] {
+        if entry.symbol >= 0 { return false; }
+    }
     var current = if wrapped { access.left } else { receiver };
     var scope = owner;
     var function = -1;
@@ -1167,9 +1170,100 @@ fn named_constraint_target(checker: Checker&, source: const u8[:], owner: i64, d
     return -1;
 }
 
+// Indexing T & { [P in keyof T]: Row } with keyof T retains the members
+// of Row even when the other component, T[keyof T], is still unknown.
+fn mapped_index_field(checker: Checker&, source: const u8[:], owner: i64, root: i64) -> DeclaredType {
+    let expressions = checker.expressions;
+    let field .= expressions[root];
+    let empty = DeclaredType {};
+    if owner < 0 || field.kind != ExpressionKind.Property || field.optional { return empty; }
+    let element .= expressions[ungroup(expressions, field.left)];
+    let function .= checker.declarations[owner];
+    if element.kind != ExpressionKind.Element || element.right < 0 || element.optional ||
+       function.generic_start + 1 != function.generic_end { return empty; }
+    let nodes = checker.type_members;
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, element.right);
+    if first + 1 != last || nodes[first].kind != TypeSyntaxKind.Name || !nodes[first].keyof { return empty; }
+    let key = nodes[first].token;
+    let name = source[key.start..key.end];
+    if !spells(source, nodes[function.generic_start].token, name) { return empty; }
+    let view = resolve_declared_type(checker, declared_value_type(checker, source, owner, element.left, 5));
+    if view.file != checker.file_id || view.nominal || view.array { return empty; }
+    let start = view.syntax.start;
+    let end = view.syntax.end;
+    if end - start != 5 || nodes[start].kind != TypeSyntaxKind.Name || nodes[start].keyof ||
+       nodes[start].end != start + 1 { return empty; }
+    let base = nodes[start].token;
+    let map .= nodes[start + 1];
+    let parameter .= nodes[start + 2];
+    let keys .= nodes[start + 3];
+    let value .= nodes[start + 4];
+    if map.kind != TypeSyntaxKind.Mapped || !map.intersection || map.end != end || map.base_end != end ||
+       parameter.kind != TypeSyntaxKind.MappedKey || parameter.optional ||
+       keys.kind != TypeSyntaxKind.Name || !keys.keyof || !spells(source, keys.token, source[base.start..base.end]) ||
+       value.kind != TypeSyntaxKind.Name || value.keyof || value.intersection ||
+       !scan_spells(source, keys.token.end, "]") { return empty; }
+    // Follow the alias and any explicit factory arguments back to the
+    // parameter that supplied the key. Its spelling alone is insufficient.
+    var actual = declared_type_slice(view, start, start + 1);
+    for _ in 5 {
+        if actual.owner == checker.declaration_base + owner { break; }
+        let token = nodes[actual.syntax.start].token;
+        let next, _ = declared_generic_argument(checker, actual, source[token.start..token.end]);
+        if next.file != checker.file_id || next.syntax.start + 1 != next.syntax.end ||
+           nodes[next.syntax.start].kind != TypeSyntaxKind.Name || nodes[next.syntax.start].keyof { return empty; }
+        actual = next;
+    }
+    if actual.owner != checker.declaration_base + owner || !spells(source, nodes[actual.syntax.start].token, name) {
+        return empty;
+    }
+    let member = declared_member(checker, declared_type_slice(view, end - 1, end),
+                                 object_member_name(source, field.token), -1, 6);
+    if !member.present || member.optional { return empty; }
+    return member.annotation;
+}
+
+fn same_indexed_field(checker: Checker&, source: const u8[:], root: i64, receiver: i64) -> bool {
+    let expressions = checker.expressions;
+    let field .= expressions[receiver];
+    if object_member_name(source, field.token) != object_member_name(source, expressions[root].token) { return false; }
+    let guarded .= expressions[ungroup(expressions, field.left)];
+    let actual .= expressions[ungroup(expressions, expressions[root].left)];
+    return guarded.right >= 0 && same_key_reference(source, expressions, guarded.left, actual.left) &&
+           same_key_reference(source, expressions, guarded.right, actual.right);
+}
+
 fn check_bounded_standard_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                  receiver: i64, declared: Span, token: Token) {
     let root = ungroup(checker.expressions, receiver);
+    if declared.start == declared.end && checker.expressions[root].kind == ExpressionKind.Property {
+        let view = mapped_index_field(checker, source, owner, root);
+        if view.file != checker.file_id || view.syntax.start + 1 != view.syntax.end { return; }
+        let field .= checker.type_members[view.syntax.start];
+        let key = source[token.start..token.end];
+        if field.kind != TypeSyntaxKind.Name || field.keyof || !spells(source, field.token, "Function") ||
+           !unshadowed_standard_type(checker, source, field.token) || contains(checker.interface_heads, "Function") ||
+           global_binding(checker, "Function").has_type || function_library_property(checker.libraries, key) ||
+           object_prototype_property(key) ||
+           !unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, root) { return; }
+        var display = Diagnostics {};
+        display.text.append("Function");
+        for entry in checker.module_property_guards[..checker.module_property_guard_count] {
+            if entry.symbol >= -1 || !same_indexed_field(checker, source, root, -2 - entry.symbol) { continue; }
+            let present = object_member_name(source, entry.key);
+            if present == key { return; }
+            if function_library_property(checker.libraries, present) || object_prototype_property(present) { continue; }
+            display.text.append(" & Record<");
+            if !append_jsx_string_literal(source, entry.key, display) { return; }
+            display.text.append(", unknown>");
+        }
+        let members = if (checker.libraries & LIB_ES2015_CORE) != 0 { "apply arguments bind call caller length name prototype" }
+                      else { "apply arguments bind call caller length prototype" };
+        seek_diagnostic(checker, source, token.start);
+        report_missing_property(checker.diagnostics, path, checker.position, key, display.text, primitive_suggestion(key, members));
+        checker.failed = true;
+        return;
+    }
     let bound = member_constraint(checker, source, owner, root, declared);
     if bound < 0 { return; }
     let part = checker.type_members[bound].token;

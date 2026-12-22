@@ -6179,6 +6179,36 @@ declare const bus: Bus<Message<string, "Send">>;
 bus.use(build(function* () { return { Send: text => text.toUpperCase() }; }));
 bus.use(build(function* () { return { Send: text => text.unknownMember }; }));
 """),
+    "mapped_index_field_factory": strict_project("""\
+interface Entry { (...args: any[]): void; action: Function }
+type Registry<R> = R & { [P in keyof R]: Entry };
+declare function create<S>(): Registry<S>;
+function invoke<T>(name: keyof T) {
+    const registry = create<T>();
+    registry[name].action.call(null);
+    registry[name].action.missing(1);
+}
+"""),
+    "mapped_index_field_members": strict_project("""\
+interface Entry { action: Function; other: { run(): void } }
+type Registry<T> = T & { [K in keyof T]: Entry };
+function invoke<T>(items: Registry<T>, name: keyof T) {
+    items[name].other.run();
+    items[name].action.bind(null);
+    items[name].action.applly;
+}
+"""),
+    "mapped_index_field_presence": strict_project("""\
+interface Entry { action: Function }
+type Registry<R> = R & { [P in keyof R]: Entry };
+function read<T>(items: Registry<T>, name: keyof T) {
+    if ("extra" in items[name].action) {
+        items[name].action.extra;
+        items[name].action.missing;
+    }
+    items[name].action.extra;
+}
+"""),
     "remapped_handler_key_identity": strict_project("""\
 declare function visit<T extends object>(data: T, handlers: {
     [P in keyof T as P]: (value: T[P], prop: P) => void

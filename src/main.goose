@@ -606,6 +606,8 @@ struct GenericObjectResult {
 }
 
 struct ModulePropertyGuard {
+    // Nonnegative module symbol, or -2 minus the indexed field expression.
+    // -1 remains reserved for unsuccessful module lookups.
     symbol: i64 = -1,
     key: Token = Token { kind: TokenKind.End, start: 0, end: 0, line_break: false },
 }
@@ -5505,8 +5507,13 @@ fn push_module_property_guard(checker: Checker&, source: const u8[:], expression
     if !present || test.kind != ExpressionKind.Binary || !spells(source, test.token, "in") { return; }
     let key = presence_key(expressions[ungroup(expressions, test.left)]);
     if key.kind == TokenKind.End { return; }
-    let symbol = module_value_reference(checker, source, expressions, owner, test.right);
-    if symbol >= 0 {
+    // A computed key has no literal member path in the flow table.
+    let receiver = ungroup(expressions, test.right);
+    let target .= expressions[receiver];
+    let indexed = target.kind == ExpressionKind.Property &&
+                  expressions[ungroup(expressions, target.left)].kind == ExpressionKind.Element;
+    let symbol = if indexed { -2 - receiver } else { module_value_reference(checker, source, expressions, owner, receiver) };
+    if symbol != -1 {
         let slot = checker.module_property_guard_count;
         let entry = ModulePropertyGuard { symbol: symbol, key: key };
         if slot == checker.module_property_guards.len { checker.module_property_guards.push(entry); }
