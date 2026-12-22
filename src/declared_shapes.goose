@@ -3093,6 +3093,11 @@ recursive fn contextual_declared_member(checker: Checker&, input: DeclaredType, 
                 }
                 let before = checker.union_callback_targets.len;
                 var child = contextual_declared_member(checker, part, name, callback, indexed, remaining - 1);
+                // A competing index signature can also accept this object.
+                // A named property from another branch is no longer unique.
+                if union && !callback && child.file < 0 && contextual_index_member(checker, part, name).file >= 0 {
+                    return DeclaredType {};
+                }
                 // In an intersection, {} adds no call signature to the
                 // property's contextual type. Keep a callable sibling.
                 if !union && callback && child.file >= 0 && !child.nominal &&
@@ -4022,6 +4027,42 @@ fn contextual_callback_member(checker: Checker&, property: DeclaredType) -> Decl
     return chosen;
 }
 
+// A local value of type Component<P> can supply a parameter such as
+// P & { children?: string }. Keep its bindings as we descend into the literal.
+fn local_callable_object_input(checker: Checker&, source: const u8[:], owner: i64, callee: i64, first: i64) -> i32 {
+    // A sibling may select a different union branch. Project one fresh
+    // object property here and leave whole-object selection to the caller.
+    if first < 0 { return -1; }
+    let field .= checker.expressions[first];
+    if field.right >= 0 || field.left < 0 || field.alternate >= 0 || spells(source, field.token, "...") ||
+       checker.expressions[ungroup(checker.expressions, field.left)].kind != ExpressionKind.Object { return -1; }
+    let value = declared_value_type(checker, source, owner, callee, 12);
+    if value.file != checker.file_id || value.nominal || value.syntax.start >= value.syntax.end { return -1; }
+    let node .= checker.type_members[value.syntax.start];
+    if node.kind != TypeSyntaxKind.Generic || node.base_end != value.syntax.end || node.keyof { return -1; }
+    let input = signature_argument(checker, value, 1, 0);
+    if input.file != checker.file_id || input.bindings < 0 { return -1; }
+    return remember_declared_type(checker, input);
+}
+
+// Use a bound interface as a local checking context only if its name
+// resolves to the same declaration at the object literal.
+fn bound_object_context(checker: Checker&, source: const u8[:], owner: i64, property: DeclaredType) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    if property.file != checker.file_id || property.nominal || property.bindings < 0 ||
+       !signature_atom(checker, property.syntax) { return empty; }
+    let key = checker.type_members[property.syntax.start].token;
+    let argument, parameter = declared_generic_argument(checker, property, source[key.start..key.end]);
+    if !parameter || argument.file != checker.file_id || argument.nominal ||
+       !signature_atom(checker, argument.syntax) { return empty; }
+    let target = resolve_declared_type(checker, argument);
+    if target.file != checker.file_id || !target.nominal { return empty; }
+    let record = annotated_record(checker, source, owner, argument.syntax.start, argument.syntax.end);
+    if record.interface_index < 0 || checker.declaration_base + record.interface_index != target.owner ||
+       record.parameters.start != record.parameters.end { return empty; }
+    return argument.syntax;
+}
+
 fn check_declared_object_child(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                child: i64, offset: i64, name: const u8[:], object: Span, report: bool, context: Span,
                                array: const ArrayCallbackContext&, callback: Span, imported_object: Span,
@@ -4031,6 +4072,7 @@ fn check_declared_object_child(checker: Checker&, source: const u8[:], path: con
     types.bound_object = -1;
     types.declared_callback = false;
     var parameters = callback;
+    var child_context = context;
     if report && name.len > 0 && context.start == context.end && callback.start < 0 &&
        imported_object.start == imported_object.end {
         let value = ungroup(checker.expressions, child);
@@ -4128,9 +4170,14 @@ fn check_declared_object_child(checker: Checker&, source: const u8[:], path: con
                     }
                     return actual;
                 }
-            } else if kind == ExpressionKind.Object { types.declared_object = remember_declared_type(checker, property); }
+            } else if kind == ExpressionKind.Object {
+                types.declared_object = remember_declared_type(checker, property);
+                if contextual_types.declared_object >= 0 && !indexed {
+                    child_context = bound_object_context(checker, source, owner, property);
+                }
+            }
         }
     }
     return check_expression(checker, source, path, checker.declarations, checker.expressions, owner, child, report,
-                            context, array, parameters, imported_object, types, true, nested_array);
+                            child_context, array, parameters, imported_object, types, true, nested_array);
 }

@@ -29329,6 +29329,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             if report && call.alternate == 1 && !call.construct && !call.optional && !call.spread_arguments &&
                call.type_arguments == 0 && callee.kind == ExpressionKind.Leaf && imported_context.start < 0 {
                 input_types.returned_input = returned_factory_input(checker, source, owner, call, argument.left);
+                if input_context.start == input_context.end && input_types.declared_object < 0 && !local_overload &&
+                   overload < 0 && imported_object.start == imported_object.end && !checker.javascript &&
+                   expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Object {
+                    let object .= expressions[ungroup(expressions, argument.left)];
+                    input_types.declared_object = local_callable_object_input(checker, source, owner, callee_index, object.left);
+                }
             }
             let previous_result = checker.contextual_result;
             if dynamic_import { checker.contextual_result = ungroup(expressions, argument.left); }

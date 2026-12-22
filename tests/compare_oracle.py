@@ -23539,6 +23539,29 @@ batch(new Sized(), new Sized());
         ]
     },
     **{
+        f"deep_component_excess_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "interface Component<P> { (p: P & { children?: number }, context?: any): void }\n"
+                            "interface Label { text?: string }\n"
+                            "interface Box<T> { props: T }\n"
+                            "interface Options { icon: Box<Label> }\n"
+                            f"declare const render: Component<{target}>;\n"
+                            f"render({{ icon: {{ props: {value} }} }});\n",
+            },
+        )
+        for name, target, value in [
+            ("nested", "Options", '{ text: "ok", extra: 1 }'),
+            ("union", "Options | { id: string }", '{ extra: 1, text: "ok" }'),
+            ("valid", "Options", '{ text: "ok" }'),
+            ("conflicting", "Options | { icon: Box<{ extra: number }> }", "{ extra: 1 }"),
+            ("indexed_union", "Options | { [key: string]: any }", "{ extra: 1 }"),
+            ("open", "{ icon: Box<{ [key: string]: number }> }", "{ extra: 1 }"),
+        ]
+    },
+    **{
         f"component_argument_context_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
