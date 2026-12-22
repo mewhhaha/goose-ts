@@ -38443,7 +38443,7 @@ def normalize_project_diagnostics(result, directory):
     return code, stdout.replace(prefix, b"<project>/"), stderr.replace(prefix, b"<project>/"), artifact
 
 
-def compare_projects(run_candidate, run_reference=observe_reference, cases=None, label="ts-rust"):
+def compare_projects(run_candidate, run_reference=observe_reference, cases=None, label="ts-rust", *, summary=True):
     cases = PROJECT_CASES if cases is None else cases
     for name, (arguments, artifact, inputs) in cases.items():
         with TemporaryDirectory() as reference, TemporaryDirectory() as candidate:
@@ -38455,7 +38455,7 @@ def compare_projects(run_candidate, run_reference=observe_reference, cases=None,
             actual = run_candidate(["--pretty", "false", *arguments], candidate, artifact)
             if normalize_project_diagnostics(actual, candidate) != normalize_project_diagnostics(expected, reference):
                 raise SystemExit(f"{name} (project)\n  {label}: {expected!r}\n  ts-goose: {actual!r}")
-    if cases:
+    if cases and summary:
         print(f"Matched {label} on {len(cases)} project cases")
 
 
@@ -38509,7 +38509,7 @@ def wtime_worker(host, wasm):
             raise SystemExit(f"goose-wtime worker exited with status {code}")
 
 
-def main(run_candidate, run_reference=observe_reference, cases=None, label="ts-rust"):
+def main(run_candidate, run_reference=observe_reference, cases=None, label="ts-rust", *, summary=True):
     cases = CASES if cases is None else cases
     for name, source in cases.items():
         with TemporaryDirectory() as temporary:
@@ -38545,8 +38545,18 @@ def main(run_candidate, run_reference=observe_reference, cases=None, label="ts-r
                     raise SystemExit(
                         f"{name} ({mode})\n  {label}: {expected!r}\n  ts-goose: {actual!r}"
                     )
-    if cases:
+    if cases and summary:
         print(f"Matched {label} on {len(cases)} cases across single-file emit, output-tree emit, and check-only modes")
+
+
+def fixture_shards(projects, sources, jobs):
+    # Keep a source's three modes together. Each one observes the files left by
+    # the previous mode. Distribute projects and sources evenly across workers.
+    groups = [({}, {}) for _ in range(min(jobs, max(len(projects), len(sources))))]
+    for kind, cases in enumerate((projects, sources)):
+        for i, (name, case) in enumerate(cases.items()):
+            groups[i % len(groups)][kind][name] = case
+    return groups
 
 
 def run_cli():
@@ -38562,11 +38572,16 @@ def run_cli():
                         help="run the reference compiler for every case without updating the cache")
     parser.add_argument("--full-lib-check", action="store_true",
                         help="include declaration-file diagnostics in the reference run")
+    parser.add_argument("--jobs", type=int, default=1, help="parallel fixture workers for --aot (default: 1)")
     parser.add_argument("--case", action="append", default=[], metavar="PATTERN",
                         help="run source and project fixtures matching this name or glob (repeatable)")
     parser.add_argument("--list-cases", action="store_true",
                         help="print fixture names and exit")
     options = parser.parse_args()
+    if options.jobs < 1:
+        parser.error("--jobs must be positive")
+    if options.jobs > 1 and not options.aot:
+        parser.error("parallel fixture comparisons require --aot")
     names = CASES.keys() | PROJECT_CASES.keys()
     for pattern in options.case:
         if not any(fnmatchcase(name, pattern) for name in names):
@@ -38579,6 +38594,34 @@ def run_cli():
     sources = {name: case for name, case in CASES.items() if name in selected}
     projects = {name: case for name, case in PROJECT_CASES.items() if name in selected}
     label = "TypeScript" if options.typescript else "ts-rust"
+    groups = fixture_shards(projects, sources, options.jobs)
+    if len(groups) <= 1:
+        results = [compare_group(options, label, projects, sources)]
+    else:
+        from concurrent.futures import ProcessPoolExecutor
+
+        with ProcessPoolExecutor(max_workers=len(groups)) as pool:
+            tasks = [pool.submit(compare_group, options, label, *group) for group in groups]
+            results = [task.result() for task in tasks]
+
+    if all(result is not None for result in results):
+        hits = sum(result[0] for result in results)
+        misses = sum(result[1] for result in results)
+        if hits + misses != len(projects) + 3 * len(sources) - ("nested_entry" in sources):
+            raise SystemExit("unexpected number of reference observations")
+        cache = f"Reference cache: {hits} hits, {misses} misses"
+    else:
+        cache = None
+    if projects:
+        print(f"Matched {label} on {len(projects)} project cases")
+    if sources:
+        print(f"Matched {label} on {len(sources)} cases across single-file emit, output-tree emit, and check-only modes")
+    if cache:
+        print(cache)
+
+
+def compare_group(options, label, projects, sources):
+    # Each worker owns its Oracle and SQLite connection.
     cache_name = "typescript-reference.sqlite3" if options.typescript else "oracle-reference.sqlite3"
     cache_path = None if options.no_reference_cache else ROOT / "build" / cache_name
     reference_flags = ["--skipLibCheck", "false"] if options.full_lib_check else ["--skipLibCheck"]
@@ -38594,8 +38637,8 @@ def run_cli():
                     arguments = ["--ts-rust", *arguments]
                 return run(arguments, directory, artifact)
 
-            compare_projects(candidate, run_reference, projects, label)
-            main(candidate, run_reference, sources, label)
+            compare_projects(candidate, run_reference, projects, label, summary=False)
+            main(candidate, run_reference, sources, label, summary=False)
 
         if options.wtime:
             host, wasm = (path.resolve(strict=True) for path in options.wtime)
@@ -38613,7 +38656,7 @@ def run_cli():
             compare(run_candidate)
 
         if oracle.connection is not None:
-            print(f"Reference cache: {oracle.hits} hits, {oracle.misses} misses")
+            return oracle.hits, oracle.misses
 
 
 if __name__ == "__main__":

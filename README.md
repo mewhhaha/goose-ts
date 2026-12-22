@@ -397,6 +397,10 @@ from declaration files, including the standard library.
 
 Use `--list-cases` to find fixture names and repeat `--case PATTERN` to run
 just those source or project cases through the same reference cache.
+For standalone AOT comparisons, `--jobs 2` runs two workers in parallel.
+Each worker opens its own cache connection and runs all modes of each
+assigned fixture in order. The default is one worker. Count both sets
+of workers when running the two reference suites together.
 
 For a broader check-only comparison, point the conformance runner at the
 `tests/cases` directory of TypeScript commit `c3bd12d888b86f676718b16e64d7d2abcb423514`,
@@ -412,6 +416,13 @@ The runner lists excluded inputs by harness setting, including virtual file
 layouts and references to other source files. The `exact_matches` total counts
 equal exit codes, stdout and stderr across all configurations, including those
 classified separately as reference configuration diagnostics.
+
+To find related mismatches and nearby passing cases with identical flags, run
+`python3 tests/rank_conformance.py build/typescript-conformance.jsonl`.
+The report compares full diagnostic messages with their locations and
+duplicate counts before grouping similar messages. A configuration with
+several differences can appear in several groups. Use `--json` for every
+group and its suggested regression cases. Verify any fix with the full suite.
 
 ## Benchmark callback checking
 

@@ -12,6 +12,20 @@ def strict_project(source):
     )
 
 
+def regexp_project(source):
+    return (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": (
+                '{"compilerOptions":{"strict":true,"target":"es2018","noUncheckedIndexedAccess":true,'
+                '"exactOptionalPropertyTypes":true},"files":["main.ts"]}'
+            ),
+            "main.ts": source,
+        },
+    )
+
+
 DIAGNOSTIC_PROJECTS = {
     "erasable_syntax_only": (
         ["-p", "tsconfig.json", "--noEmit"],
@@ -10620,6 +10634,155 @@ value();
 class Callable {}
 interface Callable { (): void; }
 new Callable()();
+"""),
+    "disjoint_record_read": strict_project("""\
+type A = { tag: "a"; value: string };
+type B = { tag: "b"; value: number };
+declare let x: A & B;
+x.tag;
+x.value;
+"""),
+    "disjoint_record_alias": strict_project("""\
+type A = { phase: 1 };
+type B = { phase: 2 };
+type Both = B & A;
+declare let x: Both;
+x.phase;
+"""),
+    "disjoint_record_overlap": strict_project("""\
+type A = { tag: "a" | "b"; value: string };
+type B = { tag: "b"; value: number };
+declare let x: A & B;
+x.tag;
+x.value;
+"""),
+    "disjoint_record_write": strict_project("""\
+const fields = { title: "title", count: 1 };
+declare let key: "title" | "count";
+declare let value: any;
+fields[key] = value;
+fields[key] = 0 as never;
+"""),
+    "disjoint_record_assertion": strict_project("""\
+const state = { name: "test", active: true };
+declare let k: "name" | "active";
+state[k] = "yes" as any;
+"""),
+    "disjoint_record_guard": strict_project("""\
+const fields = { title: "title", count: 1 };
+const same = { title: "title", count: "one" };
+declare let key: "title" | "count";
+same[key] = "ok" as any;
+if (key === "title") fields[key] = "ok" as any;
+key = "title";
+fields[key] = "ok" as any;
+"""),
+    "regexp_annotated_captures": regexp_project("""\
+function read(match: RegExpMatchArray, exec: RegExpExecArray) {
+    match[0].length;
+    match[2].length;
+    match.index + 1;
+    match.input.length;
+    exec["0"].length;
+    exec[1].length;
+    exec.index + exec.input.length;
+}
+"""),
+    "regexp_annotated_groups": regexp_project("""\
+function captures(match: RegExpMatchArray, exec: RegExpExecArray) {
+    match.groups["a"].length;
+    exec.groups["b"].length;
+    exec.groups = undefined;
+    match["groups"] = undefined;
+}
+"""),
+    "regexp_annotated_guards": regexp_project("""\
+function safe(match: RegExpMatchArray, exec: RegExpExecArray) {
+    if (match.index != null) match.index.toFixed();
+    if (match.input) match.input.length;
+    if ("input" in match) match.input.length;
+    if ("index" in match) match.index + 1;
+    if (match[1]) match[1].length;
+    if (exec.groups && exec.groups["a"]) exec.groups["a"].length;
+    match.groups?.["a"]?.length;
+    match = exec;
+}
+"""),
+    "regexp_annotated_write": regexp_project("""\
+function assign(match: RegExpMatchArray, exec: RegExpExecArray) {
+    exec = match;
+    match.input = undefined;
+    exec.index = undefined;
+}
+"""),
+    "regexp_annotated_reassign": regexp_project("""\
+function assign(match: RegExpMatchArray, exec: RegExpExecArray) {
+    match = exec;
+    match.input.length;
+    match.index + 1;
+}
+"""),
+    "regexp_annotated_nonexact": strict_project("""\
+function assign(match: RegExpMatchArray, exec: RegExpExecArray) {
+    match.input = undefined;
+    exec = match;
+}
+"""),
+    "regexp_annotated_shadow": regexp_project("""\
+export {};
+interface RegExpMatchArray { input: string; groups: { id: string }; 2: string }
+function read(match: RegExpMatchArray) {
+    match.input.length;
+    match.groups.id.length;
+    match[2].length;
+}
+"""),
+    "default_class_write_constraint": strict_project("""\
+declare class Table<Value = any> { field: Value }
+type Row = Table;
+declare let flag: boolean;
+declare let scalar: number | string;
+function write<T extends Row>(value: T) { flag = value; scalar = value; }
+function direct<T extends Table>(value: T) { scalar = value; }
+"""),
+    "default_class_write_records": strict_project("""\
+declare class Table<Value = string> { field: Value }
+interface Amount { amount: number }
+interface Key { key: string }
+declare let mixed: Amount | string;
+declare let records: Amount | Key;
+function write<T extends Table>(value: T) { mixed = value; records = value; }
+"""),
+    "default_class_write_alias": strict_project("""\
+declare class Table<Value = any> { field: Value }
+type Row = Table;
+declare const first: Row, second: Table;
+declare let scalar: string | number;
+scalar = first;
+scalar = second;
+"""),
+    "default_class_write_shared_key": strict_project("""\
+declare class Table<Value = any> { field: Value }
+interface Valid { field: string }
+declare let target: string | Valid;
+declare let broad: boolean | object;
+function write<T extends Table>(value: T) { target = value; broad = value; }
+"""),
+    "default_class_write_alias_chain": strict_project("""\
+declare class Cell<Value = number> { field: Value }
+type Alias = Cell;
+type Copy = Alias;
+declare const value: Copy;
+declare let flag: boolean;
+flag = value;
+"""),
+    "default_class_write_after_instance": strict_project("""\
+declare class Cell<Value = number> { field: Value }
+declare let target: boolean;
+function write(value: Cell) {
+    if (value instanceof Cell) return;
+    target = value;
+}
 """),
     "symbol_conversion_substitutions": strict_project("""\
 function render(a: symbol, b: string | symbol, c: symbol | number) {

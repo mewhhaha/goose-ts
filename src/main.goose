@@ -27239,21 +27239,41 @@ fn impossible_intersection_call(checker: Checker&, source: const u8[:], owner: i
 }
 
 fn conflicting_record_fields(checker: Checker&, source: const u8[:], left: Span, right: Span) -> bool {
+    return conflicting_record_field(checker, source, left, right) >= 0;
+}
+
+fn conflicting_record_field(checker: Checker&, source: const u8[:], left: Span, right: Span) -> i64 {
     let nodes = checker.type_members;
     var at = left.start;
     let limit = left.end;
     let first = right.start;
     let last = right.end;
-    if first >= last { return false; }
+    if first >= last { return -1; }
     while at < limit {
         let member .= nodes[at];
         let values = Span { start: at + 1, end: member.end };
         at = member.end;
         if member.kind != TypeSyntaxKind.ObjectProperty || values.start >= values.end { continue; }
         let a, b = own_property_annotation(checker, source, object_member_name(source, member.token), first, last);
-        if a < b && conflicting_discriminants(checker, source, values, Span { start: a, end: b }) { return true; }
+        if a < b && conflicting_discriminants(checker, source, values, Span { start: a, end: b }) { return values.start - 1; }
     }
-    return false;
+    return -1;
+}
+
+fn intersection_discriminant(checker: Checker&, source: const u8[:], annotation: Span) -> i64 {
+    let nodes = checker.type_members;
+    if annotation.start < 0 || annotation.start >= annotation.end || annotation.start + 2 < annotation.end ||
+       nodes[annotation.start].kind != TypeSyntaxKind.Name { return -1; }
+    let span = contextual_type_span(checker, source, annotation.start, annotation.end);
+    if span.start + 2 != span.end || !nodes[span.start + 1].intersection { return -1; }
+    for i in span.start..span.end {
+        let part .= nodes[i];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.base_end != i + 1 || part.end != i + 1 { return -1; }
+    }
+    let split = span.start + 1;
+    let a, b = object_member_span(checker, source, checker.declarations, span.start, split);
+    let c, d = object_member_span(checker, source, checker.declarations, split, span.end);
+    return conflicting_record_field(checker, source, Span { start: a, end: b }, Span { start: c, end: d });
 }
 
 // An empty options object supplies no candidates for optional fields.
@@ -41743,6 +41763,62 @@ fn regexp_result(checker: Checker&, source: const u8[:], owner: i64, input: i64)
     return string_array_call(checker, source, expressions, owner, index, true);
 }
 
+enum RegExpArrayKind { None, Match, Exec }
+
+fn regexp_array_kind(checker: Checker&, source: const u8[:], annotation: Span) -> RegExpArrayKind {
+    if (checker.libraries & LIB_ES5) == 0 || annotation.start < 0 || annotation.start >= annotation.end {
+        return RegExpArrayKind.None;
+    }
+    let span = contextual_type_span(checker, source, annotation.start, annotation.end);
+    if !signature_atom(checker, span) { return RegExpArrayKind.None; }
+    let token = checker.type_members[span.start].token;
+    let exec = spells(source, token, "RegExpExecArray");
+    if (!exec && !spells(source, token, "RegExpMatchArray")) || !unshadowed_standard_type(checker, source, token) {
+        return RegExpArrayKind.None;
+    }
+    return if exec { RegExpArrayKind.Exec } else { RegExpArrayKind.Match };
+}
+
+fn annotated_regexp_array(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> RegExpArrayKind {
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, input);
+    if owner < 0 || expressions[index].kind != ExpressionKind.Leaf ||
+       expressions[index].token.kind != TokenKind.Identifier { return RegExpArrayKind.None; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+    return regexp_array_kind(checker, source, Span { start: first, end: last });
+}
+
+fn regexp_array_property(checker: Checker&, source: const u8[:], owner: i64, index: i64, nullish: bool) -> u8 {
+    let expressions = checker.expressions;
+    let token = member_key(expressions, index, true);
+    if token.kind == TokenKind.End { return TYPE_UNKNOWN; }
+    let name = object_member_name(source, token);
+    var base = ungroup(expressions, expressions[index].left);
+    // Both result arrays declare element zero. Other captures and named groups
+    // come from index signatures and depend on noUncheckedIndexedAccess.
+    if checker.no_unchecked_indexed_access && (checker.libraries & LIB_REGEXP_GROUPS) != 0 {
+        if expressions[base].kind == ExpressionKind.NonNullAssertion { base = ungroup(expressions, expressions[base].left); }
+        let key = member_key(expressions, base);
+        if key.kind != TokenKind.End && object_member_name(source, key) == "groups" &&
+           annotated_regexp_array(checker, source, owner, expressions[base].left) != RegExpArrayKind.None {
+            return optional_member_types(checker, source, owner, index, TYPE_STRING, true);
+        }
+    }
+    let groups = nullish && name == "groups" && (checker.libraries & LIB_REGEXP_GROUPS) != 0;
+    let position = tuple_index_position(source, token);
+    if !groups && name != "index" && name != "input" && position < 0 { return TYPE_UNKNOWN; }
+    let kind = annotated_regexp_array(checker, source, owner, base);
+    if kind == RegExpArrayKind.None { return TYPE_UNKNOWN; }
+    if groups { return optional_member_types(checker, source, owner, index, TYPE_UNKNOWN); }
+    if position >= 0 {
+        if position == 0 || !checker.no_unchecked_indexed_access { return TYPE_STRING; }
+        return optional_member_types(checker, source, owner, index, TYPE_STRING, true);
+    }
+    let primitive = if name == "index" { TYPE_NUMBER } else { TYPE_STRING };
+    if kind == RegExpArrayKind.Exec { return primitive; }
+    return optional_member_types(checker, source, owner, index, primitive);
+}
+
 fn regexp_result_binding(checker: Checker&, source: const u8[:], owner: i64) -> bool {
     let declaration .= checker.declarations[owner];
     if !checker.strict_null_checks || declaration.type_start < declaration.type_end ||
@@ -44360,10 +44436,12 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                     }
                 }
                 let conflict = private_intersection_key(checker, source, receiver_annotation);
-                if conflict.len > 0 {
+                let field = if conflict.len > 0 { -1 } else { intersection_discriminant(checker, source, receiver_annotation) };
+                if conflict.len > 0 || field >= 0 {
+                    let key = if field >= 0 { object_member_name(source, checker.type_members[field].token) } else { conflict };
                     seek_diagnostic(checker, source, token.start);
                     report_missing_property(checker.diagnostics, path, checker.position, name, "never");
-                    explain_private_intersection(checker, source, receiver_annotation, conflict);
+                    explain_reduced_intersection(checker, source, receiver_annotation, key, field < 0);
                     return TYPE_UNKNOWN;
                 }
                 check_unassigned_array_union(checker, source, path, owner, expression.left, token, receiver_annotation);
@@ -44486,6 +44564,11 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             let builtin = builtin_string_property(checker, source, declarations, expressions, owner, expression);
             if builtin != TYPE_UNKNOWN {
                 property = member_value_after_narrowing(checker, source, expressions, owner, index, builtin);
+            } else {
+                let result = regexp_array_property(checker, source, owner, index, false);
+                if result != TYPE_UNKNOWN {
+                    property = member_value_after_narrowing(checker, source, expressions, owner, index, result, true);
+                }
             }
         }
         if property == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property &&
@@ -47457,6 +47540,10 @@ fn property_nullish_type(checker: Checker&, source: const u8[:], declarations: c
        spells(source, expression.token, "groups") && regexp_result(checker, source, owner, expression.left) {
         return member_value_after_narrowing(checker, source, expressions, owner, index, TYPE_UNDEFINED);
     }
+    let result = regexp_array_property(checker, source, owner, index, true);
+    if (result & TYPE_NULLISH) != 0 {
+        return member_value_after_narrowing(checker, source, expressions, owner, index, result, true) & TYPE_NULLISH;
+    }
     if checker.flow_values.len > 0 && checker.published_predicates.count > 0 {
         let _, field, optional = narrowed_mapped_field(checker, source, owner, index);
         if field.start < field.end && !annotation_absorbs_nullish(checker, source, field) {
@@ -47989,6 +48076,11 @@ fn report_nullish_access(checker: Checker&, source: const u8[:], path: const u8[
         report_nullish_operand(checker.diagnostics, path, checker.position, name, types);
     } else {
         report_nullish_object(checker.diagnostics, path, checker.position, types);
+        // An indexed access spans both its receiver and the key. A diagnostic
+        // on the shorter receiver sorts first when they share a start.
+        if expressions[receiver].kind == ExpressionKind.Element && checker.diagnostics.track_entries {
+            checker.diagnostics.entries[checker.diagnostics.entries.len - 1].extended_span = true;
+        }
     }
     checker.failed = true;
 }
@@ -49161,6 +49253,11 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         annotation_error = check_mapped_intersection_write(checker, source, path, owner, indexed_receiver,
             ungroup(expressions, target_expression.right), statement.expression, assigned, expression_start(expressions, statement.child));
     }
+    if operator == '=' && !projected && !for_in && code == 0 && !annotation_error && statement.expression >= 0 &&
+       target_expression.kind == ExpressionKind.Element && target == TYPE_UNKNOWN && assigned == TYPE_UNKNOWN {
+        annotation_error = check_disjoint_key_write(checker, source, path, owner, target_index, statement.expression,
+                                                   expression_start(expressions, statement.child));
+    }
     if write_receiver.start < write_receiver.end && code == 0 && !record_target {
         let dot = target_expression.kind == ExpressionKind.Property;
         let token = if dot { target_expression.token } else { expressions[ungroup(expressions, target_expression.right)].token };
@@ -49186,6 +49283,12 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
     if iteration_input >= 0 && (assigned == TYPE_UNKNOWN || target == TYPE_UNKNOWN) &&
        code == 0 && !annotation_error && target_expression.kind == ExpressionKind.Leaf {
         annotation_error = check_iterable_union_write(checker, source, path, owner, iteration_input, target_index, target);
+    }
+    if operator == '=' && !projected && !for_in && code == 0 && !annotation_error &&
+       checker.strict_null_checks && assigned == TYPE_UNDEFINED && statement.expression >= 0 &&
+       (target_expression.kind == ExpressionKind.Property || target_expression.kind == ExpressionKind.Element) {
+        annotation_error = check_regexp_undefined_write(checker, source, path, owner, target_index,
+                                                       expression_start(expressions, statement.child));
     }
     if operator == '=' && !projected && !for_in && code == 0 && !annotation_error &&
        target_expression.kind == ExpressionKind.Property && statement.expression >= 0 {
@@ -49224,6 +49327,10 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                                               statement.expression, target_expression.token.start) ||
            check_enum_initializer_type(checker, source, path, expressions, owner, target_expression.token,
                                        Span { start: start, end: end }, statement.expression, target, assigned, target_index) {
+            annotation_error = true;
+        } else if assigned == TYPE_UNKNOWN && checker.has_class_binding &&
+                  check_default_class_write(checker, source, path, owner, statement.expression,
+                                            Span { start: start, end: end }, target_expression.token.start) {
             annotation_error = true;
         } else if start == end && statement.expression >= 0 &&
                   check_inferred_binding_write(checker, source, path, owner, target_index, statement.expression, assigned) {

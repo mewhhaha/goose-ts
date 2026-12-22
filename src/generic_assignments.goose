@@ -10742,6 +10742,20 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
     if value < 0 || actual == TYPE_NEVER || context.start >= context.end { return false; }
     let index = ungroup(checker.expressions, value);
     let array .= checker.expressions[index];
+    if actual == TYPE_UNKNOWN && array.kind == ExpressionKind.Leaf &&
+       regexp_array_kind(checker, source, context) == RegExpArrayKind.Exec &&
+       annotated_regexp_array(checker, source, owner, index) == RegExpArrayKind.Match {
+        let exact = checker.strict_null_checks && checker.exact_optional_property_types;
+        report_assignment_difference(checker, source, path, offset, "RegExpMatchArray", "RegExpExecArray", argument, exact);
+        if checker.strict_null_checks && !exact {
+            checker.diagnostics.text.append("  Types of property 'index' are incompatible.\n");
+            checker.diagnostics.text.append("    Type 'number | undefined' is not assignable to type 'number'.\n");
+            checker.diagnostics.text.append("      Type 'undefined' is not assignable to type 'number'.\n");
+        } else {
+            checker.diagnostics.text.append("  Property 'index' is optional in type 'RegExpMatchArray' but required in type 'RegExpExecArray'.\n");
+        }
+        return true;
+    }
     if !argument && array.kind == ExpressionKind.TypeAssertion && context.start + 2 == context.end {
         let nodes = checker.type_members;
         let target .= nodes[context.start];
@@ -14464,6 +14478,123 @@ fn generic_member_class(checker: Checker&, source: const u8[:], owner: i64, inpu
     return IteratorClass {};
 }
 
+// Instantiation can change field types, but it cannot supply a missing
+// required key on a closed class. Check every arm before rejecting a union.
+fn default_class_write_target(checker: Checker&, source: const u8[:], owner: i64, origin: i64,
+                              target: Span, display: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    var primitives = TYPE_UNKNOWN;
+    var records = Diagnostics {};
+    for i in target.start..target.end {
+        let part .= nodes[i];
+        if part.intersection || part.end != i + 1 || part.keyof || part.kind != TypeSyntaxKind.Name { return false; }
+        let primitive = primitive_type(source, part.token);
+        if primitive == TYPE_STRING || primitive == TYPE_NUMBER || primitive == TYPE_BOOLEAN || primitive == TYPE_BIGINT {
+            primitives |= primitive;
+            continue;
+        }
+        if target.end == target.start + 1 { return false; }
+        let record = simple_interface_record(checker, source, owner, Span { start: i, end: i + 1 });
+        if record.interface_index < 0 { return false; }
+        var missing = false;
+        var at = record.fields.start;
+        while at < record.fields.end {
+            let field .= nodes[at];
+            if field.kind != TypeSyntaxKind.ObjectProperty || field.end <= at || field.end > record.fields.end ||
+               field.token.kind != TokenKind.Identifier { return false; }
+            let name = object_member_name(source, field.token);
+            if !field.optional && !object_prototype_property(name) {
+                let file, _ = instance_field_annotation(checker, origin, name);
+                if file < 0 { missing = true; break; }
+            }
+            at = field.end;
+        }
+        if !missing { return false; }
+        if records.text.len > 0 { records.text.append(" | "); }
+        append_token(source, part.token, records.text);
+    }
+    if primitives != TYPE_UNKNOWN { append_type(display, primitives); }
+    if records.text.len > 0 {
+        if display.text.len > 0 { display.text.append(" | "); }
+        display.text.append(records.text);
+    }
+    return display.text.len > 0;
+}
+
+// A returning guard may make a later assignment unreachable even when the
+// binding has no primitive flow mask. Use the declared class only on a
+// straight-line path to this write.
+fn direct_class_write(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> bool {
+    let declaration .= checker.declarations[owner];
+    if declaration.executable_statement {
+        let binding = assignment_origin(checker, source, owner, index);
+        return direct_record_assignment(checker, source, owner, binding, checker.expressions[index].token.start);
+    }
+    if !declaration.function_declaration || declaration.body < 0 { return false; }
+    let body .= checker.statements[declaration.body];
+    var at = body.child;
+    while at >= 0 {
+        let statement .= checker.statements[at];
+        if statement.kind != StatementKind.Assignment || statement.expression < 0 { return false; }
+        if ungroup(checker.expressions, statement.expression) == index { return true; }
+        at = statement.next;
+    }
+    return false;
+}
+
+fn check_default_class_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                             value: i64, target: Span, offset: i64) -> bool {
+    if owner < 0 || value < 0 || target.start < 0 || target.start >= target.end { return false; }
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, value);
+    if expressions[index].kind != ExpressionKind.Leaf || expressions[index].token.kind != TokenKind.Identifier ||
+       !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, index) { return false; }
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+    if !signature_atom(checker, Span { start: start, end: end }) { return false; }
+    let nodes = checker.type_members;
+    let parameter = assignment_type_parameter(checker, source, start, end);
+    let input = if parameter >= 0 { Span { start: parameter + 1, end: nodes[parameter].base_end } }
+                else { Span { start: start, end: end } };
+    if !signature_atom(checker, input) { return false; }
+    let origin, args = class_annotation_origin(checker, source, input.start, input.end);
+    let local = origin - checker.declaration_base;
+    if local < 0 || local >= checker.declarations.len || args.start != args.end { return false; }
+    let class .= checker.declarations[local];
+    if !class.class_declaration || class.generic_count != 1 || class.anonymous || class.initializer >= 0 ||
+       class.class_index_start >= 0 || contains(checker.augmentation_heads, origin) ||
+       invalid_declaration_arity(checker, local, 0) || merged_class_declaration(checker, source, local, false) { return false; }
+    for &member in checker.all_declarations[origin + 1..origin + 1 + class.class_member_count] {
+        if !member.static_member && (member.computed_key >= 0 || member.accessor == 's') { return false; }
+    }
+    let generic .= nodes[class.generic_start];
+    let defaults = Span { start: generic.base_end, end: generic.end };
+    if !signature_atom(checker, defaults) || !direct_class_write(checker, source, owner, index) { return false; }
+    let token = nodes[defaults.start].token;
+    if !spells(source, token, "any") && primitive_type(source, token) == TYPE_UNKNOWN { return false; }
+    var expected = Diagnostics {};
+    if !default_class_write_target(checker, source, owner, origin, target, expected) { return false; }
+    var instance = Diagnostics {};
+    if !assignment_class_label(checker, source, origin, defaults, instance) { return false; }
+    // Display the alias which instantiated the class, even through copies.
+    var name = nodes[start].token;
+    if parameter < 0 {
+        for _ in checker.declarations.len {
+            let alias = get(checker.aliases, source[name.start..name.end]);
+            if alias == null || alias == local { break; }
+            let declaration .= checker.declarations[alias];
+            if !declaration.alias || declaration.type_start + 1 != declaration.type_end { return false; }
+            let next = nodes[declaration.type_start].token;
+            if spells(source, class.name, source[next.start..next.end]) { break; }
+            name = next;
+        }
+    }
+    let declared = source[name.start..name.end];
+    let supplied = if parameter < 0 && spells(source, class.name, declared) { instance.text[..] } else { declared };
+    report_assignment_difference(checker, source, path, offset, supplied, expected.text, false);
+    if parameter >= 0 { append_assignment_detail(checker.diagnostics, instance.text, expected.text); }
+    return true;
+}
+
 fn check_class_primitive_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                value: i64, primitive: u8, offset: i64, argument: bool = false) -> bool {
     let origin, static = class_primitive_source(checker, source, owner, value, primitive);
@@ -15409,7 +15540,7 @@ fn check_private_intersection_literal(checker: Checker&, source: const u8[:], pa
         return true;
     }
     if !check_never_literal(checker, source, path, value, offset, argument) { return false; }
-    explain_private_intersection(checker, source, annotation, conflict);
+    explain_reduced_intersection(checker, source, annotation, conflict, true);
     return true;
 }
 
@@ -16749,6 +16880,30 @@ fn check_receiver_predicate_write(checker: Checker&, source: const u8[:], path: 
     }
     let subject = if inherited { object_member_name(source, checker.all_declarations[parent].name) } else { a };
     report_missing_required_properties(checker.diagnostics, path, checker.position, subject, b, source, missing[..count], 0, true);
+    return true;
+}
+
+fn check_regexp_undefined_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                target: i64, offset: i64) -> bool {
+    let token = member_key(checker.expressions, target);
+    if token.kind == TokenKind.End { return false; }
+    let name = object_member_name(source, token);
+    let groups = name == "groups" && (checker.libraries & LIB_REGEXP_GROUPS) != 0;
+    if !groups && name != "index" && name != "input" { return false; }
+    let member .= checker.expressions[target];
+    let kind = annotated_regexp_array(checker, source, owner, member.left);
+    if kind == RegExpArrayKind.None { return false; }
+    let optional = groups || kind == RegExpArrayKind.Match;
+    if optional && !checker.exact_optional_property_types { return false; }
+    let expected = if name == "index" { TYPE_NUMBER } else { TYPE_STRING };
+    let label = if groups { "{ [key: string]: string; }" } else { primitive_name(expected) };
+    seek_diagnostic(checker, source, offset);
+    if optional && member.kind == ExpressionKind.Property {
+        report_exact_optional_write(checker.diagnostics, path, checker.position, TYPE_UNDEFINED, TYPE_UNKNOWN, "", label);
+    } else {
+        report_named_type_mismatch(checker.diagnostics, path, checker.position, "undefined", label);
+    }
+    checker.failed = true;
     return true;
 }
 

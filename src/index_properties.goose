@@ -1098,6 +1098,40 @@ fn generic_record_write(checker: Checker&, source: const u8[:], path: const u8[:
     return TYPE_UNKNOWN;
 }
 
+// A write through a union of keys must satisfy every selected property.
+// Even any is not assignable to a disjoint intersection of primitives.
+fn check_disjoint_key_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            target: i64, input: i64, offset: i64) -> bool {
+    if owner < 0 || checker.arrow_scopes.len > 0 { return false; }
+    let expressions = checker.expressions;
+    let access .= expressions[target];
+    let index = ungroup(expressions, access.right);
+    let binding = module_value_reference(checker, source, expressions, owner, index);
+    if binding < 0 || binding >= owner { return false; }
+    let variable .= checker.declarations[binding];
+    let scope .= checker.declarations[owner];
+    if !variable.ambient || variable.type_start + 1 >= variable.type_end ||
+       !scope.executable_statement || scope.body < 0 || checker.statements[scope.body].child != target ||
+       !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, index) ||
+       !binding_input_is_any(checker, source, owner, input) { return false; }
+    let initial = prior_const_initializer(checker, source, expressions, owner, ungroup(expressions, access.left), access.token.start);
+    if initial < 0 || expressions[initial].kind != ExpressionKind.Object { return false; }
+    var common = TYPE_NUMBER | TYPE_STRING | TYPE_BOOLEAN | TYPE_BIGINT | TYPE_NULLISH;
+    for i in variable.type_start..variable.type_end {
+        let part .= checker.type_members[i];
+        if part.kind != TypeSyntaxKind.Name || part.token.kind != TokenKind.String ||
+           part.intersection || part.keyof || part.end != i + 1 { return false; }
+        let field = object_literal_property(source, expressions, expressions[initial].left, object_member_name(source, part.token));
+        if field < 0 { return false; }
+        let kind = inferred_literal_kind(source, expressions, field);
+        if kind == TYPE_UNKNOWN || (!checker.strict_null_checks && (kind & TYPE_NULLISH) != 0) { return false; }
+        common = common & kind;
+    }
+    if common != 0 { return false; }
+    report_assignment_difference(checker, source, path, offset, "any", "never", false);
+    return true;
+}
+
 fn check_mapped_intersection_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                    span: Span, index: i64, input: i64, actual: u8, offset: i64) -> bool {
     if owner < 0 || actual == TYPE_UNKNOWN || actual == TYPE_NEVER || (actual & (actual - 1)) != 0 ||

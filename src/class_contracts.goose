@@ -881,7 +881,8 @@ fn private_intersection_key(checker: Checker&, source: const u8[:], annotation: 
     return "";
 }
 
-fn explain_private_intersection(checker: Checker&, source: const u8[:], annotation: Span, key: const u8[:]) {
+fn explain_reduced_intersection(checker: Checker&, source: const u8[:], annotation: Span, key: const u8[:],
+                                private_conflict: bool) {
     let message = checker.diagnostics;
     message.text.append("  The intersection '");
     for i in annotation.start..annotation.end {
@@ -890,7 +891,8 @@ fn explain_private_intersection(checker: Checker&, source: const u8[:], annotati
     }
     message.text.append("' was reduced to 'never' because property '");
     message.text.append(key);
-    message.text.append("' exists in multiple constituents and is private in some.\n");
+    if private_conflict { message.text.append("' exists in multiple constituents and is private in some.\n"); }
+    else { message.text.append("' has conflicting types in some constituents.\n"); }
     checker.failed = true;
 }
 
