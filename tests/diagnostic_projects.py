@@ -2100,6 +2100,35 @@ function f(item: { value: string | null }) {
     if (item.value !== null) { const valid: string = item.value; }
 }
 """),
+    "generic_declaration_scope_unresolved": strict_project("""\
+const outer = <T>(x: V, y: X) => {
+    function inner<V extends T>() {
+        const write = <X extends T>() => { x = y; };
+    }
+};
+"""),
+    "generic_declaration_scope_forward": strict_project("""\
+function outer<U extends T, T>(x: T, y: U) {
+    const write = <T, U>() => { x = y; y = x; };
+}
+"""),
+    "generic_declaration_scope_primitive_alias": strict_project("""\
+type Count = number;
+function outer<T>(value: T, count: Count) {
+    function inner<Count>() { count = value; value = count; }
+}
+"""),
+    "generic_declaration_scope_boolean_constraint": strict_project("""\
+type Label = string;
+function outer<T extends boolean>(value: T, label: Label) {
+    const write = <Label>() => { label = value; };
+}
+"""),
+    "generic_declaration_scope_distinct": strict_project("""\
+const outer = <T>(x: T) => {
+    const write = <T>(y: T) => { x = y; y = x; };
+};
+"""),
     "record_input_callback_overload": strict_project("""\
 type Entries<K extends string, V> = { readonly [P in K]: V };
 declare const visit: {

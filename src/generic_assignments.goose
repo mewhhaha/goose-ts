@@ -16742,7 +16742,7 @@ fn assignment_type_parameter(checker: Checker&, source: const u8[:], start: i64,
     // Invalid parameter names still produce TS2368, but references to a
     // type keyword keep their usual meaning during error recovery.
     if start >= 0 && start + 1 == end && keyword_type(source, checker.type_members[start].token) { return -1; }
-    let index = index_type_parameter(checker, source, start, end);
+    let index = index_type_parameter(checker, source, start, end, true);
     let class = checker.static_class_generics;
     if index >= class.start && index < class.end { return -1; }
     if index >= 0 || start < 0 || start + 1 != end { return index; }
@@ -17271,15 +17271,33 @@ fn check_parameter_source(checker: Checker&, source: const u8[:], path: const u8
     if parameter < 0 && (target < 0 || (actual != "Object" && actual != "Date" && actual != "object" &&
        (boxed_primitive(actual).len == 0 || !unshadowed_standard_type(checker, source, input.token)))) { return false; }
     var bound = actual;
+    var comparison = first;
     if parameter >= 0 {
-        if !argument && target < 0 && check_constraint_union(checker, source, path, first, offset, source, checker.type_members, parameter) {
+        // A captured target can name a primitive alias even when a nested
+        // type parameter has the same spelling. Compare its declared type.
+        let syntax = Span { start: first, end: last };
+        if !argument && target < 0 && signature_atom(checker, syntax) &&
+           checker.type_members[first].end == last && !keyword_type(source, checker.type_members[first].token) {
+            let alias = type_view_declaration(checker, source, TypeView { syntax: syntax, owner: owner });
+            if alias >= 0 {
+                let decl .= checker.declarations[alias];
+                if decl.alias && !decl.interface_type && decl.generic_count == 0 {
+                    let value = instance_primitive_argument(checker, source, Span { start: decl.type_start, end: decl.type_end });
+                    if value == TYPE_NUMBER || value == TYPE_STRING || value == TYPE_BOOLEAN || value == TYPE_BIGINT {
+                        comparison = decl.type_start;
+                    }
+                }
+            }
+        }
+        if !argument && target < 0 &&
+           check_constraint_union(checker, source, path, comparison, offset, source, checker.type_members, parameter) {
             return true;
         }
         let resolved, matches, known = assignment_constraint(checker, source, parameter, target);
         if matches || !known || resolved == "never" { return false; }
         bound = resolved;
     }
-    return compare_parameter_source(checker, source, path, target, first, offset, actual, bound, argument);
+    return compare_parameter_source(checker, source, path, target, comparison, offset, actual, bound, argument);
 }
 
 fn compare_parameter_source(checker: Checker&, source: const u8[:], path: const u8[:], target: i64, first: i64,
@@ -17641,7 +17659,7 @@ fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: cons
            literal_type(source, expression.token) == TYPE_UNKNOWN && !spells(source, expression.token, "undefined") {
             let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, index);
             if start < end {
-                if index_type_parameter(checker, source, start, end) >= 0 { return false; }
+                if index_type_parameter(checker, source, start, end, true) >= 0 { return false; }
             } else {
                 // A binding initialized with a primitive literal has an independent
                 // type, unlike an unannotated copy of a generic value.

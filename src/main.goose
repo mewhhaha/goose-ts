@@ -6347,19 +6347,30 @@ fn wide_index_key(checker: Checker&, source: const u8[:], expressions: const Exp
            spells(source, item.token, if types == TYPE_STRING { "string" } else { "number" });
 }
 
-fn index_type_parameter(checker: Checker&, source: const u8[:], first: i64, last: i64) -> i64 {
+fn index_type_parameter(checker: Checker&, source: const u8[:], first: i64, last: i64,
+                        at_declaration: bool = false) -> i64 {
     if first + 1 != last { return -1; }
     let head .= checker.type_members[first];
     if head.kind != TypeSyntaxKind.Name || head.keyof || head.end != last || head.token.kind != TokenKind.Identifier { return -1; }
     let name = source[head.token.start..head.token.end];
-    return index_parameter_binding(checker, source, name);
+    return index_parameter_binding(checker, source, name, if at_declaration { head.token.start } else { -1 });
 }
 
-fn index_parameter_binding(checker: Checker&, source: const u8[:], name: const u8[:]) -> i64 {
+fn index_parameter_binding(checker: Checker&, source: const u8[:], name: const u8[:], offset: i64 = -1) -> i64 {
     var depth = checker.arrow_scopes.len;
     while depth > 0 {
         depth -= 1;
         let scope .= checker.arrow_scopes[depth];
+        // A captured parameter keeps the type written in the outer scope.
+        // The entire generic list is in scope even in a forward constraint.
+        if offset >= 0 && scope.generic_start < scope.generic_end {
+            if offset < checker.type_members[scope.generic_start].token.start { continue; }
+            if scope.expression >= 0 {
+                let body = checker.expressions[scope.expression].body;
+                if body >= 0 && checker.statements[body].scope_end > 0 &&
+                   offset >= checker.statements[body].scope_end { continue; }
+            }
+        }
         let parameter = find_type_parameter(checker.type_members, source, name, scope.generic_start, scope.generic_end);
         if parameter >= 0 { return parameter; }
     }
