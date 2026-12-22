@@ -5703,6 +5703,23 @@ const make: MaybeGenerator = function* () {
     return y => { const wrong: boolean = y; return y.length; };
 };
 """),
+    "remapped_handler_key_identity": strict_project("""\
+declare function visit<T extends object>(data: T, handlers: {
+    [P in keyof T as P]: (value: T[P], prop: P) => void
+}): void;
+visit({ count: 0, name: "" }, {
+    count: (v, k) => { v.toFixed(); const key: "count" = k; },
+    name: (v, k) => { v.toUpperCase(); const wrong: "count" = k; }
+});
+"""),
+    "remapped_handler_key_filter": strict_project("""\
+declare function visit<T extends object>(data: T, handlers: {
+    [P in keyof T as T[P] extends string ? P : never]: (value: T[P], prop: P) => void
+}): void;
+visit({ count: 0, name: "" }, { name: (v, k) => v.toUpperCase() });
+visit({ count: 0, name: "" }, { name: (v, k) => v.toFixed() });
+visit({ count: 0, name: "" }, { count: (v, k) => {} });
+"""),
     "computed_callback_key_literal": strict_project("""\
 declare function getName(): "update";
 declare function match<T>(r: { [K in keyof T]: ({key}: {key: K}) => void }): void;

@@ -37060,6 +37060,144 @@ fn check_contextual_record_fields(checker: Checker&, source: const u8[:], path: 
     return check_missing_record_fields(checker, source, path, supplied, wanted, offset);
 }
 
+// Recognize the handler signature (value: T[P], key: P) => void after
+// either an identity remap or a primitive filter on T[P].
+fn remapped_handler_signature(checker: Checker&, source: const u8[:], view: TypeView,
+                              parameter: Token) -> i64, u8 {
+    let nodes = checker.type_members;
+    let start = view.syntax.start;
+    let end = view.syntax.end;
+    let object = object_member_name(source, parameter);
+    if start + 12 > end || nodes[start].kind != TypeSyntaxKind.Mapped || nodes[start].base_end != end ||
+       nodes[start + 1].kind != TypeSyntaxKind.MappedKey || nodes[start + 1].optional ||
+       nodes[start + 2].kind != TypeSyntaxKind.Name || !nodes[start + 2].keyof || nodes[start + 2].end != start + 3 ||
+       !spells(source, nodes[start + 2].token, object) || !scan_spells(source, nodes[start + 2].token.end, "as") {
+        return -1, TYPE_UNKNOWN;
+    }
+    let key = object_member_name(source, nodes[start + 1].token);
+    let fn_start = end - 8;
+    if object == key || nodes[fn_start].kind != TypeSyntaxKind.Function || nodes[fn_start].arguments != 0 ||
+       nodes[fn_start].end != end || nodes[fn_start + 1].kind != TypeSyntaxKind.SignatureParameter ||
+       nodes[fn_start + 1].end != fn_start + 5 || nodes[fn_start + 1].rest || nodes[fn_start + 1].optional ||
+       nodes[fn_start + 5].kind != TypeSyntaxKind.SignatureParameter || nodes[fn_start + 5].end != end - 1 ||
+       nodes[fn_start + 5].rest || nodes[fn_start + 5].optional ||
+       !mapped_source_property(checker, source, type_view_slice(view, fn_start + 2, fn_start + 5), object, key) ||
+       !bare_view_name(checker, source, type_view_slice(view, end - 2, end - 1), key) ||
+       !bare_view_name(checker, source, type_view_slice(view, end - 1, end), "void") { return -1, TYPE_UNKNOWN; }
+    if bare_view_name(checker, source, type_view_slice(view, start + 3, fn_start), key) { return fn_start, TYPE_UNKNOWN; }
+    if fn_start != start + 10 || !mapped_source_property(checker, source, type_view_slice(view, start + 3, start + 6), object, key) {
+        return -1, TYPE_UNKNOWN;
+    }
+    let condition .= nodes[start + 6];
+    let bound .= nodes[start + 7];
+    if condition.kind != TypeSyntaxKind.Conditional || condition.base_end != start + 8 ||
+       condition.arguments != start + 9 || condition.end != fn_start ||
+       bound.kind != TypeSyntaxKind.Name || bound.keyof || bound.end != start + 8 ||
+       !bare_view_name(checker, source, type_view_slice(view, start + 8, start + 9), key) ||
+       !bare_view_name(checker, source, type_view_slice(view, start + 9, fn_start), "never") { return -1, TYPE_UNKNOWN; }
+    let filter = primitive_type(source, bound.token);
+    if filter != TYPE_STRING && filter != TYPE_NUMBER && filter != TYPE_BOOLEAN { return -1, TYPE_UNKNOWN; }
+    return fn_start, filter;
+}
+
+// Fix T from the first literal before checking a remapped set of handlers.
+// The data fields supply both the widened value and the literal key.
+fn remapped_handler_data(checker: Checker&, source: const u8[:], path: const u8[:], object: const Expression&,
+                         context: Span, inputs: const ContextualTypeArguments&) -> i64 {
+    let target = inputs.object_function;
+    let first = inputs.object_first_argument;
+    let expressions = checker.expressions;
+    if target < 0 || first < 0 || inputs.explicit_arguments.start < inputs.explicit_arguments.end ||
+       context.start >= context.end || checker.type_members[context.start].kind != TypeSyntaxKind.Mapped ||
+       object.object_spread || object.left < 0 || checker.values[target].first_overload >= 0 { return -1; }
+    let second = expressions[first].right;
+    if second < 0 || expressions[second].right >= 0 || expressions[second].left < 0 || expressions[first].left < 0 ||
+       expressions[ungroup(expressions, expressions[second].left)].token.start != object.token.start { return -1; }
+    let data .= expressions[ungroup(expressions, expressions[first].left)];
+    let function .= checker.declarations[target];
+    let at = runtime_parameters(source, checker.parameters, function);
+    if data.kind != ExpressionKind.Object || data.left < 0 || data.object_spread || function.generic_count != 1 ||
+       function.parameter_end != at + 2 || checker.type_members[function.generic_start].const_parameter { return -1; }
+    let input .= checker.parameters[at];
+    let handlers .= checker.parameters[at + 1];
+    let generic = Span { start: function.generic_start, end: function.generic_end };
+    if handlers.type_start != context.start || handlers.type_end != context.end ||
+       type_parameter_index(source, checker.type_members, generic, Span { start: input.type_start, end: input.type_end }) != 0 {
+        return -1;
+    }
+    let signature, filter = remapped_handler_signature(checker, source, TypeView { syntax: context, owner: target },
+                                                       checker.type_members[generic.start].token);
+    if signature < 0 { return -1; }
+    var selected = 0;
+    var required = 0;
+    var item = data.left;
+    while item >= 0 {
+        let field .= expressions[item];
+        item = field.right;
+        if field.left < 0 || field.alternate >= 0 || field.token.kind != TokenKind.Identifier { return -1; }
+        let name = object_member_name(source, field.token);
+        if object_literal_property(source, expressions, item, name) >= 0 { return -1; }
+        let actual = literal_assignment_field(checker, source, field.left);
+        if actual.array || (actual.types != TYPE_NUMBER && actual.types != TYPE_STRING && actual.types != TYPE_BOOLEAN) { return -1; }
+        if filter != TYPE_UNKNOWN && filter != actual.types { continue; }
+        selected += 1;
+        if object_literal_property(source, expressions, object.left, name) < 0 { required += 1; }
+    }
+    let expected = callable_annotation(checker, source, signature, context.end);
+    var extra = -1;
+    item = object.left;
+    while item >= 0 {
+        let field .= expressions[item];
+        item = field.right;
+        if field.left < 0 || field.alternate >= 0 || field.token.kind != TokenKind.Identifier { return -1; }
+        let arrow .= expressions[field.left];
+        let name = object_member_name(source, field.token);
+        if arrow.kind != ExpressionKind.Arrow || arrow.generic_start < arrow.generic_end ||
+           object_literal_property(source, expressions, item, name) >= 0 ||
+           callback_arity_mismatch(checker, source, arrow, expected) { return -1; }
+        let value = object_literal_property(source, expressions, data.left, name);
+        if extra < 0 && (value < 0 || (filter != TYPE_UNKNOWN && filter != literal_assignment_field(checker, source, value).types)) {
+            extra = field.token.start;
+        }
+    }
+    if selected > 0 && extra >= 0 {
+        let token = scan(source, extra);
+        let name = object_member_name(source, token);
+        var best = (name.len * 2 / 5 + 1) * 10;
+        var closest = -1;
+        var display = Diagnostics {};
+        display.text.append("{ ");
+        item = data.left;
+        while item >= 0 {
+            let field .= expressions[item];
+            let types = literal_assignment_field(checker, source, field.left).types;
+            if filter == TYPE_UNKNOWN || filter == types {
+                let distance = property_spelling_distance(name, object_member_name(source, field.token), best);
+                if distance < best { best = distance; closest = item; }
+                append_token(source, field.token, display.text);
+                display.text.append(": (");
+                append_token(source, checker.type_members[signature + 1].token, display.text);
+                display.text.append(": ");
+                append_type(display, types);
+                display.text.append(", ");
+                append_token(source, checker.type_members[signature + 5].token, display.text);
+                display.text.append(": ");
+                append_mapped_key(source, field.token.start as i32, display);
+                display.text.append(") => void; ");
+            }
+            item = field.right;
+        }
+        display.text.push('}');
+        seek_diagnostic(checker, source, extra);
+        report_excess_property(checker.diagnostics, path, checker.position, name, display.text,
+                               if closest >= 0 { object_member_name(source, expressions[closest].token) } else { "" });
+        checker.failed = true;
+    }
+    // Only use the direct context for complete handler sets. Incomplete
+    // sets also need the inferred signatures for a missing-property error.
+    return if required == 0 { data.left } else { -1 };
+}
+
 recursive fn check_collection_expression(checker: Checker&, source: const u8[:], path: const u8[:],
                                          declarations: const Declaration[:], expressions: const Expression[:],
                                          owner: i64, expression: const Expression&, report: bool, context: Span,
@@ -37179,6 +37317,9 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
     var excess = -1;
     var incompatible = false;
     var index_mismatch = false;
+    let handler_data = if report && expression.kind == ExpressionKind.Object && contextual_types.object_function >= 0 {
+        remapped_handler_data(checker, source, path, expression, context, contextual_types)
+    } else { -1 };
     var position = 0;
     var next = expression.left;
     while next >= 0 {
@@ -37504,8 +37645,20 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                 }
             }
             let sibling = contextual_types.sibling_record;
+            let handler = if handler_data >= 0 { object_literal_property(source, expressions, handler_data, name) } else { -1 };
             let actual = if shorthand {
                 check_leaf_expression(checker, source, path, declarations, expressions, owner, member.left, report, true)
+            } else if handler >= 0 && callback_context.start < 0 && property_context.start == property_context.end {
+                let start = checker.imported_context_types.len;
+                let field = literal_assignment_field(checker, source, handler);
+                checker.imported_context_types.push(CallbackParameter { types: field.types });
+                let key = DeclaredType { file: checker.file_id, combined: TYPE_STRING, mapped_key: member.token.start as i32 };
+                push_declared_callback_parameter(checker, key, false, false);
+                var inputs = contextual_types;
+                inputs.declared_callback = true;
+                check_expression(checker, source, path, declarations, expressions, owner, member.left, report,
+                                 property_context, tagged_context, Span { start: start, end: start + 2 }, object_context,
+                                 inputs, true, nested_array)
             } else if report && sibling.start < sibling.end && expression.kind == ExpressionKind.Object &&
                       value.kind == ExpressionKind.Arrow && named && property_context.start == property_context.end &&
                       callback_context.start < 0 {

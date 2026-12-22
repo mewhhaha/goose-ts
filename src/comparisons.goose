@@ -293,6 +293,17 @@ fn comparison_literal(checker: Checker&, source: const u8[:], owner: i64, input:
         }
     }
     let local = local_reference(checker, index);
+    if local < 0 && checker.declared_context_scopes > 0 {
+        let name = object_member_name(source, value.token);
+        let formal = arrow_parameter(checker, source, expressions, owner, name);
+        if formal >= 0 && expressions[formal].binding < 0 {
+            let argument = declared_callback_type(checker, formal);
+            if argument.combined == TYPE_STRING && argument.mapped_key >= 0 {
+                append_mapped_key(source, argument.mapped_key, display);
+                return true;
+            }
+        }
+    }
     var initial = if local >= 0 && !checker.locals[local].mutable && checker.locals[local].binding_source < 0 &&
                      checker.locals[local].type_start == checker.locals[local].type_end { checker.locals[local].initializer }
                   else { prior_const_initializer(checker, source, expressions, owner, index, value.token.start) };

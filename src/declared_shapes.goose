@@ -3243,7 +3243,9 @@ fn contextual_declared_callback(checker: Checker&, input: DeclaredType) -> Span 
 
 fn push_declared_callback_parameter(checker: Checker&, annotation: DeclaredType, rest: bool, optional: bool) {
     let types = declared_primitive_type(checker, annotation);
-    let slot = if types == TYPE_UNKNOWN && !rest { remember_declared_type(checker, annotation) } else { -1 };
+    let slot = if (types == TYPE_UNKNOWN || annotation.mapped_key >= 0) && !rest {
+        remember_declared_type(checker, annotation)
+    } else { -1 };
     let resolved = if types == TYPE_UNKNOWN { resolve_declared_type(checker, annotation) } else { DeclaredType {} };
     let unknown = resolved.file >= 0 && !resolved.nominal && resolved.syntax.start + 1 == resolved.syntax.end &&
                   spells(declared_type_source(checker, resolved.file),
