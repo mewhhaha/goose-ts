@@ -544,6 +544,39 @@ let assigned = 0;
 ({ [key]: assigned } = { name: 3 });
 """
     ),
+    "empty_object_binding_assignment": strict_project("""\
+({} = null);
+({} = undefined);
+({} = {});
+const {} = { x: 1 };
+({} = ({ x: 1, y: 2 }));
+"""),
+    "empty_object_binding_conditional": strict_project("""\
+declare const flag: boolean;
+let {} = flag ? {} : null;
+({} = flag ? undefined : {});
+function test() {
+    const {} = flag ? null : undefined;
+    ({} = flag ? {} : null);
+}
+"""),
+    "empty_object_binding_unknown": strict_project("""\
+declare const flag: boolean;
+function test(value: unknown, unchecked: any) {
+    ({} = value);
+    let {} = flag ? value : null;
+    ({} = flag ? unchecked : undefined);
+}
+"""),
+    "empty_object_binding_flow": strict_project("""\
+function test(input: {} | null, unchecked: any | null) {
+    let value: {} | undefined = {};
+    ({} = value);
+    ({} = input);
+    if (input !== null) ({} = input);
+    ({} = input ? unchecked : null);
+}
+"""),
     "empty_binding_checks": strict_project(
         """\
 declare const v: void;

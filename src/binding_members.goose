@@ -267,6 +267,52 @@ fn check_empty_binding(checker: Checker&, source: const u8[:], path: const u8[:]
     }
 }
 
+// An object arm can erase the primitive mask of a conditional expression.
+// Combine just the nullish parts for destructuring, respecting the union
+// rules for any and unknown before testing object coercibility.
+recursive fn empty_object_input(checker: Checker&, source: const u8[:], owner: i64,
+                                input: i64, remaining: i64) -> u8, bool {
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, input);
+    let item .= expressions[index];
+    if item.kind == ExpressionKind.Conditional && remaining > 0 {
+        let left, unknown_left = empty_object_input(checker, source, owner, item.right, remaining - 1);
+        let right, unknown_right = empty_object_input(checker, source, owner, item.alternate, remaining - 1);
+        if left == TYPE_ALL || right == TYPE_ALL { return TYPE_ALL, false; }
+        if unknown_left || unknown_right { return TYPE_UNKNOWN, true; }
+        return left | right, false;
+    }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+    if first < last && (untyped_annotation(checker, source, first, last, false) ||
+       jsx_union_is_any(checker, source, contextual_type_span(checker, source, first, last))) { return TYPE_ALL, false; }
+    if expression_has_unknown_type(checker, source, checker.declarations, expressions, owner, index) ||
+       unknown_binding_type(checker, source, checker.declarations, expressions, owner, index) == UnknownBindingType.Unknown {
+        return TYPE_UNKNOWN, true;
+    }
+    let types = check_expression(checker, source, "", checker.declarations, expressions, owner, index, false);
+    if types == TYPE_VOID { return TYPE_UNDEFINED, false; }
+    if types == TYPE_ALL { return TYPE_ALL, false; }
+    if types != TYPE_UNKNOWN { return types & TYPE_NULLISH, false; }
+    // A concrete object initializer narrows a nullable annotation without
+    // adding a primitive bit. Check the reaching value before the annotation.
+    if item.kind == ExpressionKind.Leaf && item.token.kind == TokenKind.Identifier && first < last {
+        let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, index);
+        var flow = if slot >= 0 { flow_at(checker, slot, index).value } else { -1 };
+        while flow >= 0 && checker.flow_values[flow].kind == FlowValueKind.Narrow { flow = checker.flow_values[flow].left; }
+        let initial = reaching_initializer(checker, source, owner, index, slot, flow);
+        if initial >= 0 && (expressions[initial].kind == ExpressionKind.Object ||
+                            expressions[initial].kind == ExpressionKind.Array) { return TYPE_UNKNOWN, false; }
+    }
+    return expression_nullish_type(checker, source, checker.declarations, expressions, owner, index, true), false;
+}
+
+fn check_empty_object_input(checker: Checker&, source: const u8[:], path: const u8[:],
+                            owner: i64, offset: i64, input: i64) {
+    if !checker.strict_null_checks { return; }
+    let types, unknown = empty_object_input(checker, source, owner, input, 16);
+    check_empty_binding(checker, source, path, offset, types, unknown);
+}
+
 // Async iteration also accepts a synchronous iterator. A plain Iterator
 // promises a next method, but need not itself be iterable.
 fn non_iterable_annotation(checker: Checker&, source: const u8[:], annotation: Span, asynchronous: bool) -> bool {
@@ -373,6 +419,10 @@ fn check_binding_initializer(checker: Checker&, source: const u8[:], path: const
         if !array && context.start < context.end {
             let types = resolve_annotation(checker, source, checker.declarations, checker.type_members, context.start, context.end);
             check_empty_binding(checker, source, path, expressions[pattern].token.start, types, annotation_is_unknown(checker, source, context));
+            return;
+        }
+        if !array {
+            check_empty_object_input(checker, source, path, owner, expressions[pattern].token.start, input);
             return;
         }
         if binding_input_is_any(checker, source, owner, input) { return; }

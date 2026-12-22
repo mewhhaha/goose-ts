@@ -48195,6 +48195,8 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
             } else if expressions[ungroup(expressions, value)].kind == ExpressionKind.Object {
                 check_literal_binding(checker, source, path, owner, target_index, ungroup(expressions, value),
                                       true, false, true, 16, true);
+            } else if target_expression.left < 0 {
+                check_empty_object_input(checker, source, path, owner, target_expression.token.start, value);
             }
             var start, end, unused = expression_annotation(checker, source, declarations, expressions, owner, value);
             // A returned tuple keeps its slots. Combining all its element
