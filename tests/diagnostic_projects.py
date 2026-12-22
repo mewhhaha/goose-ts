@@ -10621,6 +10621,57 @@ class Callable {}
 interface Callable { (): void; }
 new Callable()();
 """),
+    "assignment_guard_boolean_alternatives": strict_project("""\
+function check(x: string | number | boolean) {
+    let a: number | boolean, b: boolean;
+    return typeof x === "string" || ((a = x) ||
+        (typeof x === "number" ? x : ((b = x) && x.toString())));
+}
+"""),
+    "assignment_guard_boolean_reverse": strict_project("""\
+function check(x: boolean) {
+    let a: boolean, b: boolean;
+    return (a = x) && ((b = x) || x.toString());
+}
+"""),
+    "assignment_guard_boolean_survivor": strict_project("""\
+function check(x: boolean | string, other: boolean) {
+    let a: boolean | string, b: boolean | string;
+    (a = x) || ((b = x) && x.toString());
+    (a = x) || ((x = other) && x.toString());
+}
+"""),
+    "assignment_guard_boolean_intervening_write": strict_project("""\
+declare function ok(value: boolean): boolean;
+function check(x: boolean, other: boolean) {
+    if (x && ok(x = other) && !x) x.toString();
+    if (x && !(x = false) && !x) x.toString();
+    if (x !== false && ok(x = false) && !x) x.toString();
+    if (x !== false && ok(other || (x = other)) && !x) x.toString();
+}
+"""),
+    "assignment_guard_boolean_unrelated_write": strict_project("""\
+declare function ok(value: boolean): boolean;
+function check(x: boolean, value: string | number) {
+    let other: boolean;
+    if (x && ok(other = true)) { const yes: true = x; }
+    const text = typeof value === "string";
+    if (text && ok(other = true)) value.toLowerCase();
+}
+"""),
+    "assignment_guard_boolean_relaxed": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"strictNullChecks":false},"files":["main.ts"]}',
+            "main.ts": """\
+function check(x: boolean) {
+    let a: boolean, b: boolean;
+    return (a = x) || ((b = x) && x.toString());
+}
+""",
+        },
+    ),
     "switch_true_return_repeated": strict_project("""\
 type Shape = { kind: "circle", radius: number } | { kind: "square", side: number };
 function check(shape: Shape) {

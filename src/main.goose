@@ -878,6 +878,9 @@ struct FlowFact {
     // primitive type, or TYPE_ALL when the element is not a known primitive.
     evolving_elements: u8 = TYPE_UNKNOWN,
     boolean_values: u8 = BOOLEAN_BOTH,
+    // The last assignment to this binding, or the join of different writes.
+    // Narrowing the same value preserves its identity.
+    binding_write: i32 = -1,
     literal_start: i32 = 0,
     literal_end: i32 = 0,
     guarded_members: bool = false,
@@ -17181,12 +17184,34 @@ fn remaining_instance_class(checker: Checker&, source: const u8[:], function: co
     return remaining as i32;
 }
 
+// Replaying a compound condition must not transfer a Boolean test to a
+// later assignment. Writes to other bindings leave the guard intact.
+fn stale_boolean_guard(checker: Checker&, slot: i64, read: i64) -> bool {
+    let saved .= checker.saved_facts[read];
+    return checker.strict_null_checks && saved.slot == slot && saved.fact.binding_write != checker.flow_facts[slot].binding_write;
+}
+
 recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: const Declaration&,
                               expressions: const Expression[:], index: i64, truthy: bool) {
     if index < 0 || checker.flow_facts.len == 0 { return; }
     let root = ungroup(expressions, index);
     let expression .= expressions[root];
     let token = expression.token;
+    if checker.strict_null_checks && expression.kind == ExpressionKind.Assignment && spells(source, token, "=") {
+        // A simple assignment tests the value read on its right. A later
+        // operand may already have reassigned it when a condition is replayed.
+        let left = ungroup(expressions, expression.left);
+        let right = ungroup(expressions, expression.right);
+        if expressions[left].kind == ExpressionKind.Leaf && expressions[left].token.kind == TokenKind.Identifier &&
+           expressions[right].kind == ExpressionKind.Leaf && expressions[right].token.kind == TokenKind.Identifier {
+            let slot = flow_slot(checker, source, function, expressions, right);
+            if slot >= 0 && slot != flow_slot(checker, source, function, expressions, left) &&
+               checker.saved_facts[right].slot == slot && !stale_boolean_guard(checker, slot, right) {
+                narrow_condition(checker, source, function, expressions, right, truthy);
+            }
+        }
+        return;
+    }
     if expression.kind == ExpressionKind.Assignment && logical_assignment(assignment_operator(source, token)) {
         let operator = assignment_operator(source, token);
         narrow_condition(checker, source, function, expressions, expression.left, truthy);
@@ -17542,7 +17567,7 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
                 // The unequal branch admits only the opposite boolean,
                 // but may still contain non-boolean union constituents.
                 let slot = flow_slot(checker, source, function, expressions, target);
-                if slot >= 0 {
+                if slot >= 0 && !stale_boolean_guard(checker, slot, target) {
                     var fact = checker.flow_facts[slot];
                     fact.boolean_values = if spells(source, other.token, "true") { BOOLEAN_FALSE } else { BOOLEAN_TRUE };
                     write_flow(checker, slot, fact);
@@ -17568,8 +17593,17 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
     if expression.kind == ExpressionKind.Leaf {
         let slot = flow_slot(checker, source, function, expressions, root);
         if slot >= 0 {
+            if stale_boolean_guard(checker, slot, root) { return; }
+            let saved .= checker.saved_facts[root];
+            let wanted = if truthy { BOOLEAN_TRUE } else { BOOLEAN_FALSE };
+            if checker.strict_null_checks && (checker.flow_facts[slot].boolean_values & wanted) == 0 &&
+               saved.slot == slot && (saved.fact.boolean_values & wanted) == 0 {
+                // Both Boolean literals are excluded. Other constituents,
+                // such as a broad string or number, can still survive.
+                narrow_reference(checker, source, function, expressions, root, TYPE_ALL & ~TYPE_BOOLEAN);
+            }
             var fact = checker.flow_facts[slot];
-            fact.boolean_values = if truthy { BOOLEAN_TRUE } else { BOOLEAN_FALSE };
+            fact.boolean_values = wanted;
             write_flow(checker, slot, fact);
         }
         let initializer = const_guard_initializer(checker, source, function, expressions, root);
@@ -18098,7 +18132,8 @@ recursive fn save_assignment_flow(checker: Checker&, source: const u8[:], functi
     let empty = simple && (evolving_slot(checker, slot) || checker.flow_facts[slot].evolving_elements != TYPE_UNKNOWN) &&
                 empty_array_initializer(expressions, right);
     write_flow(checker, slot, FlowFact { value: value, assigned: assigned,
-                                       evolving_elements: if empty { TYPE_NEVER } else { TYPE_UNKNOWN } });
+                                       evolving_elements: if empty { TYPE_NEVER } else { TYPE_UNKNOWN },
+                                       binding_write: value as i32 });
 }
 
 fn write_flow(checker: Checker&, slot: i64, fact: FlowFact) {
@@ -18107,7 +18142,7 @@ fn write_flow(checker: Checker&, slot: i64, fact: FlowFact) {
        previous.evolving_elements == fact.evolving_elements &&
        previous.guarded_members == fact.guarded_members && previous.element_mask == fact.element_mask &&
        previous.boolean_values == fact.boolean_values && previous.literal_start == fact.literal_start &&
-       previous.literal_end == fact.literal_end &&
+       previous.literal_end == fact.literal_end && previous.binding_write == fact.binding_write &&
        previous.discriminant == fact.discriminant && previous.class_origin == fact.class_origin { return; }
     checker.flow_changes.push(FlowChange { slot: slot, previous: previous });
     checker.flow_facts[slot] = fact;
@@ -18399,6 +18434,7 @@ fn join_fact(checker: Checker&, left: FlowFact, right: FlowFact, switch_clause: 
                       } else { TYPE_UNKNOWN },
                       element_mask: left.element_mask | right.element_mask,
                       boolean_values: left.boolean_values | right.boolean_values,
+                      binding_write: if left.binding_write == right.binding_write { left.binding_write } else { value as i32 },
                       literal_start: if left.literal_start == right.literal_start && left.literal_end == right.literal_end { left.literal_start } else { 0 },
                       literal_end: if left.literal_start == right.literal_start && left.literal_end == right.literal_end { left.literal_end } else { 0 },
                       guarded_members: left.guarded_members && right.guarded_members,
