@@ -10635,6 +10635,61 @@ class Callable {}
 interface Callable { (): void; }
 new Callable()();
 """),
+    "unknown_guard_member_test": strict_project("""\
+class Entry {
+    selected = false;
+    value = 1;
+    read(input: unknown) {
+        if (this.selected = (input instanceof Entry)) input.value;
+    }
+}
+"""),
+    "unknown_guard_member_scope": strict_project("""\
+class Entry {
+    selected = false;
+    value = 1;
+    read(input: unknown) {
+        if (this.selected = input instanceof Entry) {
+            input = null;
+            input.value;
+        } else input.value;
+    }
+}
+"""),
+    "unknown_guard_member_missing": strict_project("""\
+class Entry {
+    selected = false;
+    read(input: unknown) {
+        if (this.selected = input instanceof Entry) input.absent;
+    }
+}
+"""),
+    "unknown_guard_union": strict_project("""\
+interface Success { kind: "ok"; value: number }
+interface Failure { kind: "error"; message: string }
+type Result = Success | Failure;
+declare function isResult(arg: unknown): arg is Result;
+function read(arg: unknown) {
+    if (isResult(arg) && arg.kind === "ok") arg.value;
+}
+"""),
+    "unknown_guard_union_missing": strict_project("""\
+interface A { kind: "a" }
+interface B { kind: "b" }
+type Item = A | B;
+declare function isItem(arg: unknown): arg is Item;
+function read(arg: unknown) {
+    if (isItem(arg)) arg.absent;
+}
+"""),
+    "unknown_guard_union_unknown": strict_project("""\
+interface A { kind: "a" }
+type Item = A | unknown;
+declare function isItem(arg: unknown): arg is Item;
+function read(arg: unknown) {
+    if (isItem(arg)) arg.kind;
+}
+"""),
     "disjoint_record_read": strict_project("""\
 type A = { tag: "a"; value: string };
 type B = { tag: "b"; value: number };

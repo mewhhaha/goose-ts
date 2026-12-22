@@ -4017,6 +4017,18 @@ fn mapped_object_predicate(checker: Checker&, source: const u8[:], declarations:
     return Span { start: 0, end: 0 };
 }
 
+fn predicate_object_union(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
+                          start: i64, end: i64) -> bool {
+    let span = contextual_type_span(checker, source, start, end);
+    if !direct_object_union(checker, source, span) { return false; }
+    // A union only gives an unknown parameter an object shape if every
+    // constituent does. An unknown or primitive alternative is significant.
+    for i in span.start..span.end {
+        if !object_member_span_is_present(checker, source, declarations, i, i + 1) { return false; }
+    }
+    return true;
+}
+
 fn make_predicate(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                   parameter: i64, start: i64, end: i64, formal: i64 = 0) -> PublishedPredicate {
     if parameter < 0 { return PublishedPredicate {}; }
@@ -4045,6 +4057,7 @@ fn make_predicate(checker: Checker&, source: const u8[:], declarations: const De
     let structural = class_origin >= 0 || is_record || imported_record || asserted.kind == TypeSyntaxKind.Object ||
                      standard_predicate_target(checker, source, start, end).len > 0 ||
                      object_member_span_is_present(checker, source, declarations, start, end) ||
+                     predicate_object_union(checker, source, declarations, start, end) ||
                      mapped_object_predicate(checker, source, declarations, start, end).end > 0;
     let nonnullable = asserted.kind == TypeSyntaxKind.Generic && asserted.arguments == 1 &&
                       asserted.base_end == end && standard_nonnullable(checker, source, asserted.token);
@@ -17239,12 +17252,22 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
     let root = ungroup(expressions, index);
     let expression .= expressions[root];
     let token = expression.token;
-    if checker.strict_null_checks && expression.kind == ExpressionKind.Assignment && spells(source, token, "=") {
+    if expression.kind == ExpressionKind.Assignment && spells(source, token, "=") {
         // A simple assignment tests the value read on its right. A later
         // operand may already have reassigned it when a condition is replayed.
         let left = ungroup(expressions, expression.left);
         let right = ungroup(expressions, expression.right);
-        if expressions[left].kind == ExpressionKind.Leaf && expressions[left].token.kind == TokenKind.Identifier &&
+        let test .= expressions[right];
+        if expressions[left].kind == ExpressionKind.Property && test.kind == ExpressionKind.Binary &&
+           spells(source, test.token, "instanceof") {
+            let read = ungroup(expressions, test.left);
+            let slot = flow_slot(checker, source, function, expressions, read);
+            if slot >= 0 && expressions[read].kind == ExpressionKind.Leaf && !stale_boolean_guard(checker, slot, read) {
+                narrow_condition(checker, source, function, expressions, right, truthy);
+            }
+        }
+        if checker.strict_null_checks && expressions[left].kind == ExpressionKind.Leaf &&
+           expressions[left].token.kind == TokenKind.Identifier &&
            expressions[right].kind == ExpressionKind.Leaf && expressions[right].token.kind == TokenKind.Identifier {
             let slot = flow_slot(checker, source, function, expressions, right);
             if slot >= 0 && slot != flow_slot(checker, source, function, expressions, left) &&
@@ -44029,6 +44052,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             }
             let root_kind = expressions[root].kind;
             if left == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property && root_kind == ExpressionKind.Leaf {
+                if binding == UnknownBindingType.Other && check_guarded_unknown_member(checker, source, path, owner, root, token) {
+                    return TYPE_UNKNOWN;
+                }
                 let key = guarded_unknown_key(checker, source, owner, root);
                 let name = source[token.start..token.end];
                 if key >= 0 && object_member_name(source, expressions[key].token) != name && !object_prototype_property(name) {

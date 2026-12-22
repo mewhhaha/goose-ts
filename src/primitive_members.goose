@@ -958,27 +958,32 @@ fn direct_object_union(checker: Checker&, source: const u8[:], annotation: Span)
 
 // A string index signature accepts any spelling and places no constraint
 // on a suggestion supplied by another constituent.
+fn instance_property_presence(checker: Checker&, source: const u8[:], origin: i64,
+                              name: const u8[:]) -> PropertyPresence, const u8[:], bool {
+    collect_class_members(checker, origin);
+    var distance = (name.len * 2 / 5 + 1) * 10;
+    var closest = -1;
+    for index in checker.class_members_range.start..checker.class_members_range.end {
+        let member .= checker.class_members[index];
+        if member.static_member { continue; }
+        if member.name == name { return PropertyPresence.Present, "", false; }
+        let score = property_spelling_distance(name, member.name, distance);
+        if score < distance && member.visibility == 0 { distance = score; closest = index; }
+    }
+    if !checker.class_members_complete { return PropertyPresence.Unknown, "", false; }
+    if checker.has_class_indexes {
+        let _, covered = class_index_type(checker, source, origin, false, TYPE_STRING, name);
+        if covered { return PropertyPresence.Present, "", true; }
+    }
+    return PropertyPresence.Missing, if closest < 0 { "" } else { checker.class_members[closest].name }, false;
+}
+
 fn named_union_property(checker: Checker&, source: const u8[:], span: Span, name: const u8[:],
                         instantiated: bool = false) -> PropertyPresence, const u8[:], bool {
     let origin, _ = class_annotation_origin(checker, source, span.start, span.end);
     if origin >= 0 && checker.all_declarations[origin].class_declaration {
         if !instantiated && checker.all_declarations[origin].generic_count != 0 { return PropertyPresence.Unknown, "", false; }
-        collect_class_members(checker, origin);
-        var distance = (name.len * 2 / 5 + 1) * 10;
-        var closest = -1;
-        for index in checker.class_members_range.start..checker.class_members_range.end {
-            let member .= checker.class_members[index];
-            if member.static_member { continue; }
-            if member.name == name { return PropertyPresence.Present, "", false; }
-            let score = property_spelling_distance(name, member.name, distance);
-            if score < distance && member.visibility == 0 { distance = score; closest = index; }
-        }
-        if !checker.class_members_complete { return PropertyPresence.Unknown, "", false; }
-        if checker.has_class_indexes {
-            let _, covered = class_index_type(checker, source, origin, false, TYPE_STRING, name);
-            if covered { return PropertyPresence.Present, "", true; }
-        }
-        return PropertyPresence.Missing, if closest < 0 { "" } else { checker.class_members[closest].name }, false;
+        return instance_property_presence(checker, source, origin, name);
     }
     let presence, _ = object_property_presence(checker, source, checker.declarations, span, name, 12);
     if presence != PropertyPresence.Missing { return presence, "", false; }
@@ -1852,6 +1857,39 @@ fn check_ambient_union_property(checker: Checker&, source: const u8[:], path: co
     report_missing_union_member(checker, source, path, token, if alias.len > 0 { alias } else { display.text[..] },
                                 absent.text, suggestion);
     return true;
+}
+
+fn check_guarded_unknown_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                root: i64, token: Token) -> bool {
+    if checker.flow_facts.len == 0 || owner < 0 { return false; }
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, root);
+    if slot < checker.locals.len || slot >= checker.locals.len + checker.parameters.len ||
+       !checker.parameter_unknown[slot - checker.locals.len] { return false; }
+    let fact = flow_at(checker, slot, root);
+    if fact.value < 0 || fact.discriminant >= 0 || fact.array { return false; }
+    let flow .= checker.flow_values[fact.value];
+    if flow.kind != FlowValueKind.Narrow || !flow.structural || flow.left >= 0 { return false; }
+    let name = object_member_name(source, token);
+    if object_prototype_property(name) { return false; }
+    if flow.instance_constructor >= 0 {
+        let origin = class_value_origin(checker, source, checker.expressions, owner, flow.instance_constructor);
+        if origin < 0 || !plain_instanceof_class(checker, source, origin) ||
+           checker.all_declarations[origin].generic_count != 0 { return false; }
+        let presence, suggestion, _ = instance_property_presence(checker, source, origin, name);
+        if presence != PropertyPresence.Missing { return false; }
+        let label = object_member_name(source, checker.all_declarations[origin].name);
+        seek_diagnostic(checker, source, token.start);
+        report_missing_property(checker.diagnostics, path, checker.position, name, label, suggestion);
+        checker.failed = true;
+        return true;
+    }
+    if flow.right < 0 { return false; }
+    let annotation = Span { start: flow.right + 1, end: checker.type_members[flow.right].end };
+    if !predicate_object_union(checker, source, checker.declarations, annotation.start, annotation.end) { return false; }
+    let resolved = contextual_type_span(checker, source, annotation.start, annotation.end);
+    let label = if signature_atom(checker, annotation) { object_member_name(source, checker.type_members[annotation.start].token) }
+                else { "" };
+    return check_ambient_union_property(checker, source, path, resolved, token, -1, label);
 }
 
 // For a union, identify the first constituent without the member. Leave
