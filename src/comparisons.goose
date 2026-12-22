@@ -145,11 +145,63 @@ fn comparison_annotation(checker: Checker&, source: const u8[:], owner: i64, inp
     return Span { start: first, end: last };
 }
 
+// A variant can use more than one string tag. Collect the individual
+// literals still possible at this read, including tags shared by variants.
+fn disjoint_property_literals(checker: Checker&, source: const u8[:], owner: i64, input: i64,
+                              literal: Token, display: Diagnostics&) -> bool {
+    let expressions = checker.expressions;
+    let access .= expressions[input];
+    if owner < 0 || access.optional || literal.kind != TokenKind.String ||
+       !plain_discriminant_literal(source, literal) { return false; }
+    let key = discriminant_member_key(expressions, input);
+    if key.kind == TokenKind.End || (access.kind == ExpressionKind.Element && !plain_discriminant_literal(source, key)) {
+        return false;
+    }
+    let receiver = ungroup(expressions, access.left);
+    if expressions[receiver].kind != ExpressionKind.Leaf { return false; }
+    let declared = literal_reference_annotation(checker, source, owner, receiver);
+    let span = contextual_type_span(checker, source, declared.start, declared.end);
+    let nodes = checker.type_members;
+    if span.start >= span.end || nodes[span.start].end >= span.end { return false; }
+    let name = object_member_name(source, key);
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, receiver);
+    if slot >= 0 && !union_shape_preserved(checker, flow_at(checker, slot, receiver).value, 16, false) { return false; }
+    let discriminant = flow_discriminant_for_expression(checker, source, checker.declarations[owner], expressions, receiver);
+    var choices: Token[>..<] = [];
+    var index = span.start;
+    while index < span.end {
+        let part .= nodes[index];
+        if part.intersection || part.keyof || part.base_end != part.end || part.end <= index || part.end > span.end ||
+           (part.kind != TypeSyntaxKind.Object && part.kind != TypeSyntaxKind.Name) { return false; }
+        let first, last = property_annotation_named(checker, source, checker.declarations, name, index, part.end);
+        if first <= 0 || first >= last || nodes[first - 1].optional ||
+           !discriminant_literals(checker, source, Span { start: first, end: last }) { return false; }
+        for at in first..last {
+            let tag = nodes[at].token;
+            if tag.kind != TokenKind.String { return false; }
+            if discriminant >= 0 {
+                let filter .= checker.flow_discriminants[discriminant];
+                if filter.property_presence || filter.previous_conjunction >= 0 ||
+                   object_member_name(source, filter.key) != name { return false; }
+                if !matches_discriminant(checker, source, Span { start: at, end: at + 1 }, filter) { continue; }
+            }
+            if discriminant_literal_equal(source, tag, literal) { return false; }
+            choices.push(tag);
+        }
+        index = part.end;
+    }
+    return choices.len > 0 && append_sorted_string_literals(source, choices, display);
+}
+
 fn disjoint_literal_union(checker: Checker&, source: const u8[:], owner: i64, input: i64, other: i64,
                           annotation: Span, other_type: Span, display: Diagnostics&) -> bool {
     let index = ungroup(checker.expressions, input);
     let value .= checker.expressions[index];
     var literal = checker.expressions[ungroup(checker.expressions, other)];
+    if (value.kind == ExpressionKind.Property || value.kind == ExpressionKind.Element) &&
+       literal.kind == ExpressionKind.Leaf {
+        return disjoint_property_literals(checker, source, owner, index, literal.token, display);
+    }
     if literal.token.kind == TokenKind.Identifier && signature_atom(checker, other_type) &&
        checker.type_members[other_type.start].token.kind == TokenKind.Number {
         literal.token = checker.type_members[other_type.start].token;

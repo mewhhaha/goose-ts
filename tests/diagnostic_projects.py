@@ -10621,6 +10621,38 @@ class Callable {}
 interface Callable { (): void; }
 new Callable()();
 """),
+    "tag_union_equality_multi": strict_project("""\
+type Message = { kind: "A", data: string } | { kind: "B" | "C", size: number } | { kind: "D" };
+function check(m: Message) {
+    if (m.kind === "C") {}
+    if (m.kind === "X") {}
+    if ("Y" !== m["kind"]) {}
+}
+"""),
+    "tag_union_equality_exclusions": strict_project("""\
+type Message = { kind: "A" | "B" } | { kind: "B" | "C" };
+function check(m: Message) {
+    if (m.kind === "A") return;
+    if (m.kind === "B") {}
+    if ("X" === m.kind) {}
+}
+"""),
+    "tag_union_equality_named": strict_project("""\
+interface Start { tag: "open" }
+interface End { tag: "closed" | "done" }
+type Status = Start | End;
+function check(s: Status) {
+    if (s.tag === "ready") {}
+    if (s.tag === "done") {}
+}
+"""),
+    "tag_union_equality_wide": strict_project("""\
+type Message = { kind: string } | { kind: "B" };
+function check(m: Message, key: string) {
+    if (m.kind === "other") {}
+    if (m.kind === key) {}
+}
+"""),
     "const_property_equality_directives": strict_project("""\
 // @ts-expect-error
 (({ enabled: true } as const).enabled === false);

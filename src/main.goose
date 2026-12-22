@@ -12205,17 +12205,18 @@ recursive fn narrowed_published_property(checker: Checker&, source: const u8[:],
     return PublishedProperty {};
 }
 
-recursive fn union_shape_preserved(checker: Checker&, value: i64, remaining: i64 = 24) -> bool {
+recursive fn union_shape_preserved(checker: Checker&, value: i64, remaining: i64 = 24,
+                                  allow_member_writes: bool = true) -> bool {
     if value < 0 { return true; }
     if remaining == 0 { return false; }
     let flow .= checker.flow_values[value];
     if flow.kind == FlowValueKind.Join {
-        return union_shape_preserved(checker, flow.left, remaining - 1) &&
-               union_shape_preserved(checker, flow.right, remaining - 1);
+        return union_shape_preserved(checker, flow.left, remaining - 1, allow_member_writes) &&
+               union_shape_preserved(checker, flow.right, remaining - 1, allow_member_writes);
     }
-    if flow.kind == FlowValueKind.MemberNarrow || flow.kind == FlowValueKind.MemberWrite ||
+    if flow.kind == FlowValueKind.MemberNarrow || (allow_member_writes && flow.kind == FlowValueKind.MemberWrite) ||
        (flow.kind == FlowValueKind.Narrow && !flow.structural) {
-        return union_shape_preserved(checker, flow.left, remaining - 1);
+        return union_shape_preserved(checker, flow.left, remaining - 1, allow_member_writes);
     }
     return false;
 }
