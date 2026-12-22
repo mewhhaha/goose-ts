@@ -16527,9 +16527,96 @@ fn check_namespace_object_write(checker: Checker&, source: const u8[:], path: co
     return failed;
 }
 
+fn receiver_predicate_class(checker: Checker&, source: const u8[:], parent: i64, name: const u8[:]) -> i64 {
+    let index = single_instance_method(checker, source, parent, name);
+    if index < 0 { return -1; }
+    let method .= checker.all_declarations[index];
+    if method.parameter_start != method.parameter_end || method.generic_count != 0 ||
+       method.accessor != 0 || method.overload_signature || scan_spells(source, method.name.end, "?") { return -1; }
+    let predicate = get(checker.published_predicates, index);
+    if predicate == null || predicate.assertion || predicate.parameter >= 0 { return -1; }
+    let origin = predicate.class_origin as i64;
+    if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len ||
+       predicate_base(checker, source, origin) != parent || checker.all_declarations[origin].generic_count != 0 ||
+       contains(checker.augmentation_heads, origin) { return -1; }
+    return origin;
+}
+
+// Assigning one receiver guard to another requires the supplied predicate
+// to imply the target predicate. Sibling classes may be structurally equal.
+fn check_receiver_predicate_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                  target: i64, value: i64, offset: i64) -> bool {
+    let expressions = checker.expressions;
+    let lhs .= expressions[target];
+    let rhs .= expressions[ungroup(expressions, value)];
+    if rhs.kind != ExpressionKind.Property || rhs.optional ||
+       expressions[ungroup(expressions, lhs.left)].kind != ExpressionKind.Leaf ||
+       !same_key_reference(source, expressions, lhs.left, rhs.left) { return false; }
+    let to = object_member_name(source, lhs.token);
+    let from = object_member_name(source, rhs.token);
+    if to == from || (checker.class_predicate_name_mask & class_property_name_bit(to)) == 0 ||
+       (checker.class_predicate_name_mask & class_property_name_bit(from)) == 0 { return false; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, lhs.left);
+    if first < 0 || first + 1 != last { return false; }
+    let origin, _ = class_annotation_origin(checker, source, first, last);
+    if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len { return false; }
+    let receiver .= checker.all_declarations[origin];
+    var parent = origin;
+    if receiver.interface_type {
+        let fields = declaration_type_shape(checker.type_members, receiver);
+        if interface_heritage_end(checker.type_members, fields.start, fields.end) != fields.end { return false; }
+        parent = predicate_base(checker, source, origin);
+    } else if receiver.class_declaration && receiver.initializer >= 0 {
+        let view = DeclaredType { file: checker.file_id, owner: origin };
+        if !declared_class_member(checker, view, to, -1).present &&
+           !declared_class_member(checker, view, from, -1).present { parent = direct_class_base(checker, origin, false); }
+    }
+    if parent < checker.declaration_base || parent >= checker.declaration_base + checker.declarations.len ||
+       !checker.all_declarations[parent].class_declaration || checker.all_declarations[parent].generic_count != 0 { return false; }
+    if checker.all_declarations[parent].initializer >= 0 || contains(checker.augmentation_heads, parent) { return false; }
+    let expected = receiver_predicate_class(checker, source, parent, to);
+    let supplied = receiver_predicate_class(checker, source, parent, from);
+    if expected < 0 || supplied < 0 || expected == supplied { return false; }
+    var missing: Span[5] = default<Span[5]>();
+    let count = missing_own_members(checker, source, expected, supplied, missing);
+    if count <= 0 || count > missing.len { return false; }
+    let view = DeclaredType { file: checker.file_id, owner: parent };
+    for field in missing[..count] {
+        if declared_class_member(checker, view, source[field.start..field.end], -1).present { return false; }
+    }
+    let a = object_member_name(source, checker.all_declarations[supplied].name);
+    let b = object_member_name(source, checker.all_declarations[expected].name);
+    var actual = Diagnostics {};
+    var wanted = Diagnostics {};
+    actual.text.append("() => this is ");
+    actual.text.append(a);
+    wanted.text.append("() => this is ");
+    wanted.text.append(b);
+    report_assignment_difference(checker, source, path, offset, actual.text, wanted.text, false);
+    checker.diagnostics.text.append("  Type predicate 'this is ");
+    checker.diagnostics.text.append(a);
+    checker.diagnostics.text.append("' is not assignable to 'this is ");
+    checker.diagnostics.text.append(b);
+    checker.diagnostics.text.append("'.\n  ");
+    // With no own instance members, the comparison continues at the base.
+    var inherited = true;
+    for &member in checker.all_declarations[supplied + 1..supplied + 1 + checker.all_declarations[supplied].class_member_count] {
+        if !member.static_member && !member.static_block { inherited = false; break; }
+    }
+    if inherited {
+        append_assignment_detail(checker.diagnostics, a, b);
+        checker.diagnostics.text.append("    ");
+    }
+    let subject = if inherited { object_member_name(source, checker.all_declarations[parent].name) } else { a };
+    report_missing_required_properties(checker.diagnostics, path, checker.position, subject, b, source, missing[..count], 0, true);
+    return true;
+}
+
 fn check_typed_member_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                             target: i64, value: i64, actual: u8, offset: i64, expected_type: u8) -> bool {
     let expressions = checker.expressions;
+    if checker.class_predicate_name_mask != 0 && owner >= 0 && value >= 0 &&
+       check_receiver_predicate_write(checker, source, path, owner, target, value, offset) { return true; }
     if checker.namespace_declarations.count > 0 && expected_type == TYPE_UNKNOWN && owner >= 0 && value >= 0 &&
        check_namespace_object_write(checker, source, path, owner, target, value, offset) { return true; }
     if expected_type == TYPE_UNKNOWN && check_nullish_class_write(checker, source, path, owner, target, actual, offset) {

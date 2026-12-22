@@ -9762,6 +9762,50 @@ untyped.then(value => value);
 """,
         },
     ),
+    "receiver_guard_assignment_inherited": strict_project("""\
+class Item {
+    isEmpty(): this is Empty { return this instanceof Empty; }
+    isFull(): this is Full { return this instanceof Full; }
+}
+class Empty extends Item { static count = 0; }
+class Full extends Item { size!: number; name!: string; }
+declare const item: Item;
+item.isFull = item.isEmpty;
+"""),
+    "receiver_guard_assignment_methods": strict_project("""\
+class Item {
+    isBox(): this is Box { return this instanceof Box; }
+    isBag(): this is Bag { return this instanceof Bag; }
+}
+class Box extends Item { open() {} }
+class Bag extends Item { carry() {} }
+const item: Item = new Box();
+item.isBox = item.isBag;
+item.isBag = item.isBox;
+"""),
+    "receiver_guard_assignment_interface": strict_project("""\
+class Base {
+    isA(): this is A { return this instanceof A; }
+    isB(): this is B { return this instanceof B; }
+}
+class A extends Base { a!: number; }
+class B extends Base { b!: string; }
+interface View extends Base {}
+declare const view: View;
+view.isA = view.isB;
+"""),
+    "receiver_guard_assignment_structural": strict_project("""\
+class Base {
+    isA(): this is A { return this instanceof A; }
+    isB(): this is B { return this instanceof B; }
+}
+class A extends Base { value!: number; }
+class B extends Base { value!: number; }
+function assign(item: Base) {
+    item.isB = item.isA;
+    item.isA = item.isA;
+}
+"""),
     "instanceof_optional_union_after_in": strict_project("""\
 class A { a?: string; }
 class B { b?: string; }
