@@ -12158,13 +12158,61 @@ fn returned_argument_bound(checker: Checker&, source: const u8[:], owner: i64, c
     return instance_primitive_argument(checker, source, Span { start: begin, end: end });
 }
 
+// Only an inferred return exposes the guarded type of an arrow parameter.
+// An explicit callable annotation supplies its own parameter type instead.
+fn returned_query_input(checker: Checker&, source: const u8[:], owner: i64,
+                        factory: const Expression&, optional: bool) -> u8 {
+    if factory.kind != ExpressionKind.Call || factory.construct || factory.optional || factory.spread_arguments ||
+       factory.type_arguments > 0 { return TYPE_UNKNOWN; }
+    let expressions = checker.expressions;
+    let target = result_function_target(checker, source, expressions, owner, factory.left);
+    if target < 0 || checker.values[target].first_overload >= 0 { return TYPE_UNKNOWN; }
+    let function .= checker.declarations[target];
+    if function.generic_count > 0 || function.body < 0 || function.async_function || function.generator ||
+       function.type_start < function.type_end || !checker.controls[function.body].reachable_return ||
+       (!optional && checker.controls[function.body].falls_through) { return TYPE_UNKNOWN; }
+    var result = -1;
+    var next = checker.statements[function.body].child;
+    while next >= 0 {
+        let statement .= checker.statements[next];
+        // An empty return contributes undefined, skipped by an optional call.
+        if !optional || statement.kind != StatementKind.Return || statement.expression >= 0 {
+            single_value_return(checker, next, result, true);
+            if result == -2 { return TYPE_UNKNOWN; }
+        }
+        next = statement.next;
+    }
+    if result < 0 { return TYPE_UNKNOWN; }
+    var value = ungroup(expressions, result);
+    if expressions[value].kind == ExpressionKind.Leaf {
+        let local = local_reference(checker, value);
+        if local < function.local_start || local < 0 || local >= function.local_end { return TYPE_UNKNOWN; }
+        let binding .= checker.locals[local];
+        if binding.mutable || binding.type_start != binding.type_end || binding.binding_root >= 0 ||
+           binding.initializer < 0 || binding.name.start >= expressions[value].token.start { return TYPE_UNKNOWN; }
+        value = ungroup(expressions, binding.initializer);
+    }
+    let arrow .= expressions[value];
+    if arrow.kind != ExpressionKind.Arrow || arrow.right < 0 || arrow.generic_start != arrow.generic_end { return TYPE_UNKNOWN; }
+    let item .= expressions[arrow.right];
+    if item.right >= 0 || item.left < 0 || item.left + 1 != item.alternate { return TYPE_UNKNOWN; }
+    let saved = get(checker.query_guards, item.left);
+    return if saved != null { saved.narrowed } else { TYPE_UNKNOWN };
+}
+
 fn check_returned_argument(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                            call: const Expression&, callee: i64) {
     let nodes = checker.expressions;
     let input = pipeline_argument(nodes, call, 0);
     let value .= nodes[input];
     if value.kind != ExpressionKind.Object && value.kind != ExpressionKind.Leaf { return; }
-    let expected = returned_argument_bound(checker, source, owner, callee);
+    var expected = if checker.has_class_binding && !call.optional {
+        returned_argument_bound(checker, source, owner, callee)
+    } else { TYPE_UNKNOWN };
+    if expected == TYPE_UNKNOWN && nodes[callee].kind == ExpressionKind.Call && checker.query_guards.count > 0 &&
+       nodes[ungroup(nodes, nodes[callee].left)].kind == ExpressionKind.Leaf {
+        expected = returned_query_input(checker, source, owner, nodes[callee], call.optional);
+    }
     if expected != TYPE_STRING && expected != TYPE_NUMBER && expected != TYPE_BOOLEAN { return; }
     var from = Diagnostics {};
     if value.kind == ExpressionKind.Leaf {
@@ -12385,6 +12433,52 @@ fn check_factory_parameter(checker: Checker&, source: const u8[:], path: const u
     report_missing_property(checker.diagnostics, path, checker.position, name, display.text,
                             primitive_suggestion(name, primitive_members(a)));
     checker.failed = true;
+}
+
+// A primitive P can absorb the first candidate for T in (T, P | T).
+// In (P & T), a disjoint primitive candidate reduces the input to never.
+fn check_primitive_inference_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                   call: const Expression&, generic: Span, context: Span,
+                                   value: i64, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    if generic.start + 1 != generic.end || nodes[generic.start].const_parameter ||
+       nodes[context.start].end != context.start + 1 || nodes[context.start + 1].end != context.end { return false; }
+    let intersection = nodes[context.start + 1].intersection;
+    if call.alternate != (if intersection { 1 } else { 2 }) { return false; }
+    let left = Span { start: context.start, end: context.start + 1 };
+    let right = Span { start: left.end, end: context.end };
+    let fixed = if type_parameter_index(source, nodes, generic, right) == 0 { left }
+                else if type_parameter_index(source, nodes, generic, left) == 0 { right }
+                else { return false; };
+    let primitive = instance_primitive_argument(checker, source, fixed);
+    let expressions = checker.expressions;
+    let input .= expressions[ungroup(expressions, value)];
+    if input.kind != ExpressionKind.Leaf { return false; }
+    let actual = literal_type(source, input.token);
+    let scalars = TYPE_STRING | TYPE_NUMBER | TYPE_BOOLEAN | TYPE_BIGINT;
+    if (primitive & scalars) == 0 || (actual & scalars) == 0 || primitive == actual { return false; }
+    let target = module_value_reference(checker, source, expressions, owner, call.left);
+    if target < 0 || checker.values[target].first_overload >= 0 { return false; }
+    let function .= checker.declarations[target];
+    if !function.function_declaration || function.generic_start != generic.start ||
+       type_parameter_index(source, nodes, generic, Span { start: function.type_start, end: function.type_end }) != 0 ||
+       function.parameter_end - function.parameter_start != call.alternate { return false; }
+    for i in function.parameter_start..function.parameter_end {
+        let parameter .= checker.parameters[i];
+        if parameter.optional || parameter.default_value >= 0 || parameter.binding >= 0 { return false; }
+    }
+    if intersection {
+        var supplied = Diagnostics {};
+        if !assignment_literal_text(source, input.token, supplied) { return false; }
+        report_assignment_difference(checker, source, path, offset, supplied.text, "never", true);
+    } else {
+        let first .= checker.parameters[function.parameter_start];
+        let seed .= expressions[ungroup(expressions, expressions[call.right].left)];
+        if type_parameter_index(source, nodes, generic, Span { start: first.type_start, end: first.type_end }) != 0 ||
+           seed.kind != ExpressionKind.Leaf || literal_type(source, seed.token) != primitive { return false; }
+        report_assignment_difference(checker, source, path, offset, primitive_name(actual), primitive_name(primitive), true);
+    }
+    return true;
 }
 
 // Direct occurrences of T share a candidate set. Different literals of

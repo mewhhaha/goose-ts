@@ -10712,6 +10712,88 @@ class Box {
     set value(item) { item = 1; }
 }
 """),
+    "primitive_call_union_seed": strict_project("""\
+declare function choose<T>(first: T, second: string | T): T;
+const bad = choose("abc", 1);
+const good = choose(1, "abc");
+const explicit = choose<string | number>("abc", 1);
+"""),
+    "primitive_call_reordered_union": strict_project("""\
+declare function choose<T>(first: T, second: T | number): T;
+const bad = choose(3, false);
+const good = choose(false, 3);
+"""),
+    "primitive_call_intersection": strict_project("""\
+declare function asText<T>(input: T & string): T;
+const bad = asText(42);
+const good = asText("ok");
+"""),
+    "primitive_call_intersection_number": strict_project("""\
+declare function asNumber<T>(input: number & T): T;
+const bad = asNumber("text");
+const good = asNumber(1);
+"""),
+    "primitive_call_constructor_overloads": strict_project("""\
+declare const source: { new(value: boolean): boolean; new(value: string): string };
+function build(C: typeof source) {
+    new C(false);
+    new C("abc");
+    new C(null);
+    new C(undefined);
+    new C(1);
+}
+"""),
+    "primitive_call_constructor_namespace": strict_project("""\
+declare const source: { new(value: boolean): boolean; new(value: number): number };
+namespace Nested {
+    declare const source: { new(value: string): string; new(value: boolean): boolean };
+    function build(C: typeof source) {
+        new C("abc");
+        new C(null);
+    }
+}
+"""),
+    "primitive_call_constructor_fallback": strict_project("""\
+declare const source: { new(value: boolean): boolean; new<T>(value: T): T };
+function build(C: typeof source) { return new C(1); }
+"""),
+    "primitive_call_returned_query": strict_project("""\
+function make(input: number | string) {
+    if (typeof input === "number") {
+        const accept = (item: typeof input) => true;
+        return accept;
+    }
+    return;
+}
+make(1)?.(2);
+make(1)?.("");
+"""),
+    "primitive_call_direct_query": strict_project("""\
+function make(input: number | string) {
+    if (typeof input === "string") return (item: typeof input) => true;
+    throw new Error();
+}
+make("")("text");
+make("")(1);
+"""),
+    "primitive_call_prior_query": strict_project("""\
+function make(input: number | string) {
+    const accept = (item: typeof input) => true;
+    if (typeof input === "number") return accept;
+    throw new Error();
+}
+make(1)("");
+"""),
+    "primitive_call_annotated_query": strict_project("""\
+function make(input: number | string) {
+    if (typeof input === "number") {
+        const accept: { (item: typeof input): boolean } = () => true;
+        return accept;
+    }
+    return;
+}
+make(1)?.("");
+"""),
     "unary_callback_parameter_order": strict_project("""\
 declare function read<A, B>(value: A, fn: (item: B) => void): void;
 declare function write<B, A>(value: A, fn: (item: B) => void): void;

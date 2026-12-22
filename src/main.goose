@@ -3268,6 +3268,52 @@ fn report_expression_mismatch(checker: Checker&, source: const u8[:], path: cons
     report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected, distinct, label, literal.text, fallback);
 }
 
+// A parameter typed as typeof a constructor value inherits all its signatures.
+// Only reject a literal when every overload has a known, incompatible input.
+fn check_queried_constructor_overloads(checker: Checker&, source: const u8[:], path: const u8[:],
+                                        owner: i64, callee: i64, query_index: i64, argument: i64) {
+    let nodes = checker.type_members;
+    let query .= nodes[query_index];
+    if owner < 0 || query.kind != TypeSyntaxKind.Query || query.keyof || query.arguments > 0 ||
+       query.base_end != query_index + 1 || checker.arrow_scopes.len > 0 { return; }
+    let expressions = checker.expressions;
+    let function .= checker.declarations[owner];
+    let parameter = find_parameter(checker, source, function, object_member_name(source, expressions[callee].token));
+    if parameter < 0 || checker.parameters[parameter].type_start != query_index ||
+       checker.parameters[parameter].optional || checker.parameters[parameter].binding >= 0 ||
+       !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, callee) { return; }
+    let name = source[query.token.start..query.token.end];
+    if find_parameter(checker, source, function, name) >= 0 || local_value_in_type(checker, source, query.token, name, function) { return; }
+    let target = flow_value_binding(checker, source, function, name);
+    if target < 0 { return; }
+    let variable .= checker.declarations[target];
+    if variable.function_declaration || variable.binding_leaf || variable.type_start >= variable.type_end ||
+       nodes[variable.type_start].kind != TypeSyntaxKind.Object || nodes[variable.type_start].keyof ||
+       nodes[variable.type_start].base_end != variable.type_end { return; }
+    let input .= expressions[argument];
+    if input.left < 0 || expressions[input.left].kind != ExpressionKind.Leaf { return; }
+    let actual = if undefined_guard(checker, source, function, expressions, input.left) { TYPE_UNDEFINED }
+                 else { literal_type(source, expressions[input.left].token) };
+    if actual == TYPE_UNKNOWN { return; }
+    var next = variable.type_start + 1;
+    var count = 0;
+    var expected = TYPE_UNKNOWN;
+    while next < variable.type_end {
+        let signature = construct_signature_at(checker, source, next);
+        if signature.marker < 0 || signature.generic_count != 0 || signature.abstract ||
+           signature.minimum != 1 || signature.maximum != 1 { return; }
+        expected = instance_primitive_argument(checker, source,
+            Span { start: signature.parameters.start + 1, end: signature.parameters.end });
+        if expected == TYPE_UNKNOWN || expected == TYPE_NEVER || assignable(actual, expected, checker.strict_null_checks) { return; }
+        count += 1;
+        next = nodes[next].end;
+    }
+    if count > 1 {
+        report_overload_mismatch(checker, source, path,
+            OverloadMismatch { offset: input.token.start, actual: actual, expected: expected });
+    }
+}
+
 fn annotated_constructor(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                           start: i64, end: i64, arguments: i64 = -1, owner: i64 = -1, input: i64 = -1) -> ConstructSignature {
     let span = contextual_type_span(checker, source, start, end);
@@ -17916,6 +17962,22 @@ recursive fn save_expression_flow(checker: Checker&, source: const u8[:], functi
         }
     }
     if expression.kind == ExpressionKind.Arrow {
+        // A parameter type query observes the enclosing guard when the
+        // arrow is created, even if a later statement returns the arrow.
+        if expression.right >= 0 && expression.alternate < 0 && expression.generic_start == expression.generic_end &&
+           function.function_declaration {
+            let item .= expressions[expression.right];
+            if item.right < 0 && item.binding < 0 && !item.rest && !item.optional && item.default_value < 0 &&
+               item.left >= 0 && item.left + 1 == item.alternate {
+                let query .= checker.type_members[item.left];
+                if query.kind == TypeSyntaxKind.Query && !query.keyof && query.base_end == item.alternate {
+                    let name = object_member_name(source, query.token);
+                    if !spells(source, item.token, name) && find_parameter(checker, source, function, name) >= 0 {
+                        save_query_guards(checker, source, function, item.left, item.alternate);
+                    }
+                }
+            }
+        }
         save_captured_arrow_facts(checker, index);
         return;
     }
@@ -28415,6 +28477,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             signature, interface_generics, interface_argument, interface_element =
                 local_generic_interface_call(checker, source, Span { start: first, end: last }, true);
             if signature.start < signature.end { construct_type = construct_signature_at(checker, source, signature.start); }
+            else if report && first + 1 == last && call.alternate == 1 && call.right >= 0 {
+                check_queried_constructor_overloads(checker, source, path, owner, callee_index, first, call.right);
+            }
         }
         // Check direct statements and initializers only. A conditional around
         // the call can narrow a class instance to a constructor.
@@ -30429,6 +30494,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
            context.start < context.end && checker.diagnostics.text.len == before_arguments {
             rejected_argument = check_instantiated_unary_callback(checker, source, path, owner, call, local_generics,
                 parameter_start, index, context, argument.left, argument.token.start);
+            if !rejected_argument && index + 1 == parameter_count && context.start + 2 == context.end &&
+               call.type_arguments == 0 && expected_result.start == expected_result.end {
+                rejected_argument = check_primitive_inference_member(checker, source, path, owner, call, local_generics,
+                                                                    context, argument.left, argument.token.start);
+            }
         }
         if report && !rejected_argument && local_signature && !local_overload && !call.construct && !call.spread_arguments &&
            call.type_arguments == 0 && call.alternate >= minimum_arguments && call.alternate <= parameter_count &&
@@ -30760,9 +30830,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
        !local_overload && checker.diagnostics.text.len == before_arguments {
         check_recursive_call_bound(checker, source, path, owner, call, callee_index);
     }
-    if report && owner >= 0 && checker.has_class_binding && !signature_known && !handled_callee &&
-       !call.construct && !call.optional && !call.spread_arguments && call.type_arguments == 0 && call.alternate == 1 &&
-       (callee.kind == ExpressionKind.Leaf || callee.kind == ExpressionKind.Call) &&
+    if report && owner >= 0 && !signature_known && !handled_callee &&
+       !call.construct && !call.spread_arguments && call.type_arguments == 0 && call.alternate == 1 &&
+       ((checker.has_class_binding && !call.optional && (callee.kind == ExpressionKind.Leaf || callee.kind == ExpressionKind.Call)) ||
+        (callee.kind == ExpressionKind.Call && checker.query_guards.count > 0)) &&
        checker.diagnostics.text.len == before_arguments {
         check_returned_argument(checker, source, path, owner, call, callee_index);
     }
