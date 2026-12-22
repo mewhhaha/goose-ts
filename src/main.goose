@@ -17166,12 +17166,25 @@ fn remaining_instance_class(checker: Checker&, source: const u8[:], function: co
     let binding = flow_value_binding(checker, source, function, name);
     if binding < 0 || !checker.declarations[binding].class_declaration { return -1; }
     let tested = checker.declaration_base + binding;
+    let heritage = get(checker.class_heritage, tested);
+    let base = if heritage != null { heritage.base } else { -1 };
+    if base >= 0 {
+        if !plain_instanceof_class(checker, source, base) || checker.all_declarations[base].generic_count != 0 { return -1; }
+        for i in base + 1..base + 1 + checker.all_declarations[base].class_member_count {
+            let member .= checker.all_declarations[i];
+            if member.static_member && member.computed_key >= 0 { return -1; }
+        }
+    }
     var remaining = -1;
     for index in input.type_start..input.type_end {
         let part .= checker.type_members[index];
         if part.kind != TypeSyntaxKind.Name || part.intersection || part.end != index + 1 || part.keyof { return -1; }
         let origin, _ = class_annotation_origin(checker, source, index, index + 1);
-        if !plain_instanceof_class(checker, source, origin) || checker.all_declarations[origin].generic_count != 0 { return -1; }
+        if !plain_instanceof_class(checker, source, origin, base >= 0) || checker.all_declarations[origin].generic_count != 0 { return -1; }
+        if base >= 0 {
+            let sibling = get(checker.class_heritage, origin);
+            if sibling == null || sibling.base != base { return -1; }
+        }
         if origin == tested {
             // A custom Symbol.hasInstance can change the meaning of the test.
             for i in binding + 1..binding + 1 + checker.declarations[binding].class_member_count {
@@ -35406,6 +35419,18 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
     }
     var construction = -1;
     if !static && !this_receiver {
+        // A later instanceof can intersect an earlier class refinement.
+        // If only the new class supplies the key, check that declaration,
+        // including its visibility, instead of diagnosing the first class.
+        if receiver.kind == ExpressionKind.Leaf && receiver_index < checker.saved_facts.len &&
+           checker.saved_facts[receiver_index].fact.class_origin == origin && source[access.token.start] != '#' {
+            let key = object_member_name(source, access.token);
+            let guarded, _ = guarded_instance_field(checker, source, expressions, owner, receiver_index, key);
+            if guarded >= 0 && guarded != origin && checker.all_declarations[guarded].generic_count == 0 &&
+               lookup_class_member_key(checker, source, origin, false, key, SymbolSource.None) < 0 {
+                origin = guarded;
+            }
+        }
         let count = checker.all_declarations[origin].generic_count;
         if arguments.end - arguments.start != count {
             if arguments.start != arguments.end || annotation.start < annotation.end ||
@@ -48194,11 +48219,11 @@ fn builtin_instanceof_target(checker: Checker&, source: const u8[:], declaration
 
 // Inheritance and merging can supply call signatures or Symbol.hasInstance.
 // Only instance members contribute to the type of the constructed object.
-fn plain_instanceof_class(checker: Checker&, source: const u8[:], origin: i64) -> bool {
+fn plain_instanceof_class(checker: Checker&, source: const u8[:], origin: i64, allow_base: bool = false) -> bool {
     let local = origin - checker.declaration_base;
     if local < 0 || local >= checker.declarations.len { return false; }
     let declaration .= checker.declarations[local];
-    if !declaration.class_declaration || declaration.ambient || declaration.initializer >= 0 ||
+    if !declaration.class_declaration || declaration.ambient || (!allow_base && declaration.initializer >= 0) ||
        merged_class_declaration(checker, source, local, false) { return false; }
     for i in local + 1..local + 1 + declaration.class_member_count {
         let member .= checker.declarations[i];
@@ -50405,6 +50430,68 @@ fn switch_true_discriminant(checker: Checker&, source: const u8[:], function: co
     return selected, access, covered;
 }
 
+// On direct entry to an instanceof clause, retain the tested instance
+// alongside the constructor expression. Two distinct tests on the same
+// two-class parameter can also account for every direct entry to default.
+fn switch_instance_case(checker: Checker&, source: const u8[:], function: const Declaration&,
+                       expressions: const Expression[:], test: const Expression&,
+                       first_slot: i64, first_class: i64) -> i64, i64 {
+    if !checker.has_class_binding || checker.arrow_scopes.len > 0 || !function.function_declaration ||
+       test.kind != ExpressionKind.Binary || !spells(source, test.token, "instanceof") { return -1, -1; }
+    let target = ungroup(expressions, test.left);
+    let constructor = ungroup(expressions, test.right);
+    if expressions[target].kind != ExpressionKind.Leaf || expressions[constructor].kind != ExpressionKind.Leaf ||
+       local_reference(checker, constructor) >= 0 { return -1, -1; }
+    let slot = flow_slot(checker, source, function, expressions, target);
+    let parameter = slot - checker.locals.len;
+    if slot >= checker.flow_facts.len || parameter < 0 ||
+       parameter < function.parameter_start || parameter >= function.parameter_end { return -1, -1; }
+    let input .= checker.parameters[parameter];
+    let count = input.type_end - input.type_start;
+    if input.optional || input.default_value >= 0 || (count != 1 && count != 2) { return -1, -1; }
+    var fact = checker.flow_facts[slot];
+    if fact.value < 0 { return -1, -1; }
+    let flow .= checker.flow_values[fact.value];
+    if flow.kind != FlowValueKind.Narrow || flow.instance_constructor != constructor || fact.binding_write >= 0 ||
+       (flow.left >= 0 && fact.class_origin < 0 && checker.flow_values[flow.left].kind != FlowValueKind.Join) { return -1, -1; }
+    let tested = class_value_origin(checker, source, expressions, checker.type_owner, constructor);
+    let binding = tested - checker.declaration_base;
+    if binding < 0 || binding >= checker.declarations.len || checker.declarations[binding].generic_count != 0 ||
+       checker.declarations[binding].ambient || merged_class_declaration(checker, source, binding, false) { return -1, -1; }
+    for i in binding + 1..binding + 1 + checker.declarations[binding].class_member_count {
+        let member .= checker.declarations[i];
+        if member.static_member && member.computed_key >= 0 { return -1, -1; }
+    }
+    var matched = false;
+    for index in input.type_start..input.type_end {
+        let part .= checker.type_members[index];
+        if part.kind != TypeSyntaxKind.Name || part.intersection || part.end != index + 1 || part.keyof { return -1, -1; }
+        let origin, _ = class_annotation_origin(checker, source, index, index + 1);
+        if origin < 0 || !checker.all_declarations[origin].class_declaration ||
+           checker.all_declarations[origin].generic_count != 0 { return -1, -1; }
+        if origin == tested || (count == 1 && derives_from_class(checker, tested, origin)) {
+            matched = true;
+        } else if derives_from_class(checker, origin, tested) || derives_from_class(checker, tested, origin) {
+            return -1, -1;
+        }
+    }
+    if !matched { return -1, -1; }
+    if count == 2 && slot == first_slot && first_class >= 0 && fact.class_origin == first_class {
+        // A preceding guard left only the first class. Failing that
+        // label leaves no possible direct receiver in the second clause.
+        let next = checker.flow_values.len;
+        checker.flow_values.push(FlowValue { kind: FlowValueKind.Narrow, left: fact.value, mask: TYPE_NEVER, asserts_type: true });
+        fact.value = next;
+        fact.class_origin = -1;
+    } else {
+        if fact.class_origin >= 0 && fact.class_origin != tested { return -1, -1; }
+        fact.class_origin = tested as i32;
+    }
+    write_flow(checker, slot, fact);
+    if count == 1 { return -1, -1; }
+    return slot, tested;
+}
+
 recursive fn prepare_switch(checker: Checker&, source: const u8[:], function: const Declaration&,
                             expressions: const Expression[:], index: i64, reachable: bool) -> ControlFlow {
     let statement .= checker.statements[index];
@@ -50420,6 +50507,9 @@ recursive fn prepare_switch(checker: Checker&, source: const u8[:], function: co
     var test_slot = -1;
     var key_access = -1;
     var exhausted_default = false;
+    var instance_slot = -1;
+    var first_instance = -1;
+    var covered_instances = false;
     if switch_true {
         let slot, access, covered = switch_true_discriminant(checker, source, function, expressions, statement.child);
         test_slot = slot;
@@ -50443,6 +50533,14 @@ recursive fn prepare_switch(checker: Checker&, source: const u8[:], function: co
             if switch_true {
                 let before = checker.flow_discriminants.len;
                 narrow_condition(checker, source, function, expressions, expression, true);
+                let slot, origin = switch_instance_case(checker, source, function, expressions, test, instance_slot, first_instance);
+                if clause == statement.child {
+                    instance_slot = slot;
+                    first_instance = origin;
+                } else {
+                    covered_instances = slot >= 0 && slot == instance_slot && origin != first_instance;
+                    instance_slot = -1;
+                }
                 if test_slot >= 0 {
                     let filter = checker.flow_facts[test_slot].discriminant;
                     if filter >= before { checker.flow_discriminants[filter].key = expressions[key_access].token; }
@@ -50484,7 +50582,10 @@ recursive fn prepare_switch(checker: Checker&, source: const u8[:], function: co
             }
         }
         capture_branch(checker, baseline);
-        merge_branches(checker, start, middle, fallthrough, true, true);
+        // An exhaustive final default can still be entered by falling
+        // through. Preserve that path, including intervening assignments.
+        let only_fallthrough = covered_instances && branch.expression < 0 && branch.next < 0 && fallthrough;
+        merge_branches(checker, start, middle, fallthrough, !only_fallthrough, true);
         if branch.child >= 0 {
             last_body = clause;
             if first_label >= 0 && first_label != clause {

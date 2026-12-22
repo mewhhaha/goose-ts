@@ -13922,6 +13922,20 @@ fn check_object_union_against_never(checker: Checker&, source: const u8[:], path
                                     value: i64, offset: i64) -> bool {
     let expressions = checker.expressions;
     let input = ungroup(expressions, value);
+    if expressions[input].kind == ExpressionKind.Leaf && input < checker.saved_facts.len {
+        let fact .= checker.saved_facts[input].fact;
+        if fact.class_origin >= 0 && fact.value >= 0 {
+            let flow .= checker.flow_values[fact.value];
+            if flow.kind == FlowValueKind.Narrow && flow.instance_constructor >= 0 &&
+               class_value_origin(checker, source, expressions, owner, flow.instance_constructor) == fact.class_origin {
+                let name = class_display_name(checker, fact.class_origin);
+                if name.len > 0 {
+                    report_assignment_difference(checker, source, path, offset, name, "never", false);
+                    return true;
+                }
+            }
+        }
+    }
     let origin = module_value_reference(checker, source, expressions, owner, input);
     if origin < 0 { return false; }
     let binding .= checker.declarations[origin];

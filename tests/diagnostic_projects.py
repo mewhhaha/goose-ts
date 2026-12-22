@@ -10746,6 +10746,73 @@ function check(x: boolean) {
 """,
         },
     ),
+    "switch_class_base_read": strict_project("""\
+class Base { base = ""; }
+class A extends Base { a = 1; }
+function check(x: Base) {
+    switch (true) {
+        case x instanceof A: x.a;
+        default: x.base;
+    }
+}
+"""),
+    "switch_class_default_fallthrough": strict_project("""\
+class Base { base = ""; }
+class A extends Base { a = 1; }
+class B extends Base { b = 2; }
+function check(x: A | B) {
+    switch (true) {
+        case x instanceof A: break;
+        case x instanceof B: x.b;
+        default: const n: never = x;
+    }
+}
+"""),
+    "switch_class_prior_return": strict_project("""\
+class Base { base = ""; }
+class A extends Base { a = 1; }
+class B extends Base { b = 2; }
+function check(x: A | B) {
+    if (x instanceof B) return;
+    switch (true) {
+        case x instanceof A: break;
+        case x instanceof B: x.b;
+        default: const n: never = x;
+    }
+}
+"""),
+    "switch_class_repeated_test": strict_project("""\
+class Base { base = ""; }
+class A extends Base { a = 1; }
+class B extends Base { b = 2; }
+function check(x: A | B) {
+    if (x instanceof B) return;
+    switch (true) {
+        case x instanceof B: x.b; break;
+        case x instanceof A: x.a; break;
+    }
+}
+"""),
+    "switch_class_default_break": strict_project("""\
+class A { a = 1; }
+class B { b = 2; }
+function check(x: A | B) {
+    switch (true) {
+        case x instanceof A: break;
+        case x instanceof B: break;
+        default: const n: never = x;
+    }
+}
+"""),
+    "switch_class_reassigned": strict_project("""\
+class Base { base = ""; }
+class A extends Base { a = 1; }
+function check(x: Base) {
+    switch (true) {
+        case x instanceof A: x = new Base(); x.a;
+    }
+}
+"""),
     "switch_true_return_repeated": strict_project("""\
 type Shape = { kind: "circle", radius: number } | { kind: "square", side: number };
 function check(shape: Shape) {
