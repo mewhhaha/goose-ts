@@ -561,6 +561,40 @@ fn check_excess_property(checker: Checker&, source: const u8[:], path: const u8[
     checker.failed = true;
 }
 
+// Plain assignment preserves the freshness of its right operand. The inner
+// write already checked the expressions, so only compare keys and literal
+// values with the outer contract here.
+fn check_assigned_literal_keys(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                               context: Span, value: i64) {
+    let target .= checker.type_members[context.start];
+    if target.kind != TypeSyntaxKind.Object || target.keyof || target.base_end != context.end { return; }
+    let expressions = checker.expressions;
+    var index = ungroup(expressions, value);
+    while expressions[index].kind == ExpressionKind.Assignment && spells(source, expressions[index].token, "=") {
+        index = ungroup(expressions, expressions[index].right);
+    }
+    if expressions[index].kind != ExpressionKind.Object { return; }
+    var excess = -1;
+    var next = expressions[index].left;
+    while next >= 0 {
+        let member .= expressions[next];
+        if member.left < 0 || member.alternate >= 0 || spells(source, member.token, "...") { return; }
+        let name = object_member_name(source, member.token);
+        let first, last = own_property_annotation(checker, source, name, context.start + 1, context.end);
+        if first == last {
+            if excess < 0 { excess = next; }
+        } else {
+            // An incompatible known property takes precedence over excess keys.
+            let expected = assignment_field_type(checker, source, Span { start: first, end: last });
+            let actual = literal_assignment_field(checker, source, member.left);
+            if expected.types == TYPE_UNKNOWN || actual.types == TYPE_UNKNOWN || expected.array != actual.array ||
+               !assignable(actual.types, expected.types, checker.strict_null_checks) { return; }
+        }
+        next = member.right;
+    }
+    if excess >= 0 { check_excess_property(checker, source, path, owner, context, expressions[excess].token); }
+}
+
 fn check_union_tag(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                    union: Span, field: const Expression&, actual: u8) {
     let key = object_member_name(source, field.token);

@@ -10635,6 +10635,59 @@ class Callable {}
 interface Callable { (): void; }
 new Callable()();
 """),
+    "flow_read_assignment_chain": strict_project("""\
+function write(a: { x?: number }, b: { x?: number, y?: number }) {
+    a = b = { x: 1, y: 2 };
+    b = a = { x: 1, y: 2 };
+    a = a = { x: 1, y: 2 };
+}
+"""),
+    "flow_read_assignment_return": strict_project("""\
+function make(): { x?: number } {
+    let item: { x?: number, y?: number };
+    return item = { x: 1, y: 2 };
+}
+"""),
+    "flow_read_assignment_stored": strict_project("""\
+function write(a: { x?: number }, b: { x?: number, y?: number }) {
+    const item = { x: 1, y: 2 };
+    a = b = item;
+    a = b = { x: 1 };
+}
+"""),
+    "flow_read_assignment_indexed": strict_project("""\
+function write(a: { [key: string]: number }, b: { x: number, y: number }) {
+    a = b = { x: 1, y: 2 };
+}
+"""),
+    "flow_read_record_key": strict_project("""\
+function read(obj: Record<string, unknown>, key: string) {
+    if (typeof obj[key] === "string") obj[key].toUpperCase();
+    if (typeof obj[key] === "number") obj[key].toFixed();
+}
+"""),
+    "flow_read_record_member": strict_project("""\
+function read(obj: Record<string, unknown>, key: string) {
+    if (typeof obj[key] === "string") obj[key].missing;
+    if (typeof obj[key] === "number") obj[key].toUpperCase();
+}
+"""),
+    "flow_read_record_distinct": strict_project("""\
+function read(obj: Record<string, unknown>, key: string, other: string) {
+    if (typeof obj[key] === "string") {
+        obj[other].toUpperCase();
+        obj[key] = 1;
+        obj[key].toUpperCase();
+    }
+    obj[key].toUpperCase();
+}
+"""),
+    "flow_read_record_written": strict_project("""\
+function read(obj: Record<string, unknown>, key: string) {
+    if (typeof obj[key] === "string") obj[key].toUpperCase();
+    key = "another";
+}
+"""),
     "unknown_guard_member_test": strict_project("""\
 class Entry {
     selected = false;
