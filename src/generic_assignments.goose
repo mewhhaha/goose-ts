@@ -10122,6 +10122,31 @@ fn common_interface_conflict(checker: Checker&, source: const u8[:], path: const
                                        false, RecordContainer {}, -1, detail);
 }
 
+// A property declared as Base[] cannot supply Derived[] if the derived
+// interface introduces required fields. Resolve each element in its own scope.
+fn check_property_array_records(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                context: Span, value: i64, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let target = inference_projection(checker, source, nodes, context.start, context.end);
+    if target.kind != InferenceShapeKind.Array && target.kind != InferenceShapeKind.ReadonlyArray { return false; }
+    let wanted = simple_interface_record(checker, source, owner, Span { start: target.start, end: target.end });
+    if wanted.site < 0 { return false; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, value);
+    if first <= 0 || first >= last || nodes[first - 1].kind != TypeSyntaxKind.ObjectProperty ||
+       nodes[first - 1].optional { return false; }
+    let array = inference_projection(checker, source, nodes, first, last);
+    if array.kind != InferenceShapeKind.Array { return false; }
+    let scope = annotation_scope(checker, nodes[array.start].token);
+    let given = simple_interface_record(checker, source, scope, Span { start: array.start, end: array.end });
+    if given.site < 0 || given.interface_index == wanted.interface_index { return false; }
+    let own = interface_assignment_fields(checker, source, given, wanted);
+    if own.fields.start == wanted.fields.start || !independent_interface_fields(checker, source, own.fields, given.fields) ||
+       merged_assignment_record(checker, source, given) || merged_assignment_record(checker, source, wanted) { return false; }
+    return check_missing_record_fields(checker, source, path, given, own, offset,
+                                       Span { start: 0, end: 0 }, false, false, true, false,
+                                       RecordContainer { array: target.kind });
+}
+
 // Without a mapper Array.from preserves the input element type. Keep its
 // annotation so a missing property can be reported below the array mismatch.
 fn check_array_from_records(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -10763,6 +10788,9 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
             return check_primitive_structure(checker, source, path, owner, context, value, actual, offset, argument);
         }
         let literal .= checker.expressions[ungroup(checker.expressions, value)];
+        if !argument && owner >= 0 && literal.kind == ExpressionKind.Property && !literal.optional &&
+           inferred_element.start == inferred_element.end &&
+           check_property_array_records(checker, source, path, owner, context, value, offset) { return true; }
         if literal.kind == ExpressionKind.Call && inferred_element.start == inferred_element.end &&
            check_array_from_records(checker, source, path, owner, context, literal, offset, argument) { return true; }
         if literal.kind == ExpressionKind.Array &&

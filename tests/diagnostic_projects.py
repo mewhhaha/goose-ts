@@ -10621,6 +10621,47 @@ class Callable {}
 interface Callable { (): void; }
 new Callable()();
 """),
+    "namespace_array_property_derived": strict_project("""\
+namespace N {
+    interface Item { id: number }
+    interface Row extends Item { name: string }
+    interface List { items: Item[] }
+    class C { read(list: List) { const rows: Row[] = list.items; } }
+}
+"""),
+    "namespace_array_property_optional": strict_project("""\
+namespace N {
+    interface Item { id: number }
+    interface Row extends Item { name?: string }
+    interface List { items: Item[] }
+    class C { read(list: List) { const rows: Row[] = list.items; } }
+}
+"""),
+    "namespace_array_property_return": strict_project("""\
+namespace N {
+    interface Result {}
+    class C { f(flag: boolean): Result { if (flag) return this.f(false); } }
+}
+"""),
+    "namespace_array_property_return_arity": strict_project("""\
+namespace N {
+    class Result<T> {}
+    class C { f(): Result {} g(): Result<string, number> {} }
+}
+"""),
+    "namespace_array_property_return_default": strict_project("""\
+namespace N {
+    interface Result<T = string> {}
+    class C { f(): Result {} g(): Result<number> {} }
+}
+"""),
+    "namespace_array_property_nullable_return": strict_project("""\
+namespace N {
+    interface Result {}
+    type Optional = Result | undefined;
+    class C { f(flag: boolean): Optional { if (flag) return {}; } }
+}
+"""),
     "intersection_index_arrow_parameters": strict_project("""\
 declare function use(arg: { a: (x: number) => void } & { [k: string]: (x: any) => void }): void;
 use({ a: x => x.toUpperCase(), b: x => x.toUpperCase() });

@@ -56686,6 +56686,21 @@ recursive fn return_end_member(checker: Checker&, source: const u8[:], index: i6
         let alias .= checker.local_type_aliases[local];
         return return_end_annotation(checker, source, alias.type_start, alias.type_end, depth);
     }
+    if member.kind == TypeSyntaxKind.Name || member.kind == TypeSyntaxKind.Generic {
+        let scope = annotation_scope(checker, token);
+        if scope >= 0 {
+            let target = type_view_target(checker, source, scope, name);
+            if target >= 0 && checker.declarations[target].namespace_owner >= 0 {
+                if invalid_declaration_arity(checker, target, member.arguments) { return ReturnEndType.Unresolved; }
+                let declaration .= checker.declarations[target];
+                if declaration.interface_type || declaration.class_declaration { return ReturnEndType.Required; }
+                if declaration.alias && declaration.generic_count == 0 {
+                    return return_end_annotation(checker, source, declaration.type_start, declaration.type_end, depth);
+                }
+                return ReturnEndType.Unresolved;
+            }
+        }
+    }
     if contains(checker.imports, name) {
         let imported .= imported_named_type(checker, source, Span { start: index, end: member.end }, true);
         return imported.return_end;
@@ -58946,10 +58961,14 @@ fn invalid_local_type_arity(checker: Checker&, source: const u8[:], start: i64, 
     } else if node.kind != TypeSyntaxKind.Qualified { return false; }
     let local = local_record_declaration(checker, source, Span { start: start, end: end }, checker.type_owner);
     if local < 0 { return false; }
+    return invalid_declaration_arity(checker, local, node.arguments);
+}
+
+fn invalid_declaration_arity(checker: Checker&, local: i64, count: i64) -> bool {
     let state .= checker.alias_states[local];
     let declaration .= checker.declarations[if state.parameter_source >= 0 { state.parameter_source } else { local }];
     let required, maximum = type_argument_limits(checker, declaration.generic_start, declaration.generic_end, state.merged_required);
-    return node.arguments < required || node.arguments > maximum;
+    return count < required || count > maximum;
 }
 
 fn check_type_arguments(checker: Checker&, source: const u8[:], path: const u8[:],
