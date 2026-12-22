@@ -1773,7 +1773,7 @@ fn check_property_redeclaration(checker: Checker&, source: const u8[:], path: co
     if first.optional == next.optional &&
        !different_parameter_types(checker, source, owner, Span { start: previous + 1, end: first.end },
                                   Span { start: current + 1, end: next.end }) { return; }
-    let token = type_property_token(source, next);
+    let token = resolved_property_label(source, next);
     seek_diagnostic(checker, source, token.start);
     report_repeated_property(checker.diagnostics, path, checker.position, source[token.start..token.end],
                              TYPE_UNKNOWN, TYPE_UNKNOWN, before.text, after.text);
@@ -1899,6 +1899,75 @@ fn check_merged_properties(checker: Checker&, source: const u8[:], path: const u
     }
 }
 
+// Bind constant identifier keys after ordinary names. The first declaration
+// supplies the duplicate label, but TS2717 quotes the later field's spelling.
+fn resolved_property_literal(checker: Checker&, source: const u8[:], field: const TypeSyntax&) -> Token {
+    if field.kind == TypeSyntaxKind.ObjectProperty { return field.token; }
+    if field.kind != TypeSyntaxKind.ComputedProperty || field.arguments <= 0 ||
+       field.token.kind != TokenKind.Identifier { return default<Token>(); }
+    let close = scan(source, field.token.end);
+    if !spells(source, close, "]") { return default<Token>(); }
+    let origin = get(checker.symbols, object_member_name(source, field.token));
+    if origin == null { return default<Token>(); }
+    let decl .= checker.declarations[origin];
+    if !spells(source, decl.keyword, "const") || decl.type_start != decl.type_end ||
+       decl.initializer < 0 || decl.namespace_owner >= 0 { return default<Token>(); }
+    let value .= checker.expressions[ungroup(checker.expressions, decl.initializer)];
+    if value.kind != ExpressionKind.Leaf || (value.token.kind != TokenKind.String && value.token.kind != TokenKind.Number) {
+        return default<Token>();
+    }
+    return value.token;
+}
+
+fn resolved_property_label(source: const u8[:], field: const TypeSyntax&) -> Token {
+    var label = type_property_token(source, field);
+    if field.kind == TypeSyntaxKind.ComputedProperty && spells(source, label, "[") {
+        let close = scan(source, field.token.end);
+        if spells(source, close, "]") { label.end = close.end; }
+    }
+    return label;
+}
+
+fn check_late_properties(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64) {
+    let part .= checker.declarations[owner];
+    let members = checker.type_members;
+    let first = interface_heritage_end(members, part.type_start, part.type_end);
+    if first >= part.type_end || members[first].end == part.type_end { return; }
+    var cursor = first;
+    while cursor < part.type_end && members[cursor].kind != TypeSyntaxKind.ComputedProperty {
+        cursor = members[cursor].end;
+    }
+    if cursor == part.type_end { return; }
+    var seen = HashTable<const u8[:], PropertyBinding> {};
+    var bytes: u8[>..] = [];
+    for late in [false, true] {
+        cursor = first;
+        while cursor < part.type_end {
+            let index = cursor;
+            let field .= members[index];
+            cursor = field.end;
+            if field.object_accessor != 0 || (field.kind == TypeSyntaxKind.ComputedProperty) != late { continue; }
+            let key = resolved_property_literal(checker, source, field);
+            if key.kind == TokenKind.End { continue; }
+            let token = resolved_property_label(source, field);
+            var sep = scan(source, token.end);
+            if spells(source, sep, "?") { sep = scan(source, sep.end); }
+            if !spells(source, sep, ":") { continue; }
+            let name, _ = member_binding_key(source, key, bytes);
+            let binding: PropertyBinding& = get_or_insert(seen, name, PropertyBinding { first: index });
+            if binding.first == index { continue; }
+            if late {
+                let prior = resolved_property_label(source, members[binding.first]);
+                let label = source[prior.start..prior.end];
+                if !binding.duplicate { export_error(checker, source, path, prior.start, label, 2300); }
+                export_error(checker, source, path, token.start, label, 2300);
+                check_property_redeclaration(checker, source, path, binding.first, index, owner);
+            }
+            binding.duplicate = true;
+        }
+    }
+}
+
 fn merge_interface_declarations(checker: Checker&, source: const u8[:], path: const u8[:],
                                 merged: HashTable<i64, bool>&) {
     var heads = HashTable<const u8[:], i64> {};
@@ -1907,6 +1976,7 @@ fn merge_interface_declarations(checker: Checker&, source: const u8[:], path: co
         if (!part.interface_type && !part.class_declaration) || part.anonymous || part.default_export ||
            part.global_augmentation { continue; }
         let name = source[part.name.start..part.name.end];
+        if part.interface_type && part.namespace_owner < 0 { check_late_properties(checker, source, path, index); }
         let head: i64& = get_or_insert(heads, name, -1);
         if head >= 0 {
             if previous.len == 0 { previous.resize(checker.declarations.len, -1); }

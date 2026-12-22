@@ -11999,6 +11999,101 @@ export {}; function make() { return { self() { return this; } }; }
     "context_call_property": declaration_check_project("""\
 function make() { return { n: 1, getValue() { return this.n; } }; }
 """),
+    "late_key_namespace": strict_project("""\
+namespace N { export declare const k: unique symbol; }
+const o = { [N.k]: 1, [N.k]: 2 };
+"""),
+    "late_key_namespace_class": strict_project("""\
+namespace N { export declare const k: unique symbol; }
+class C { [N.k] = 1; [N.k] = 2; }
+"""),
+    "late_key_distinct": strict_project("""\
+namespace N { export declare const k: unique symbol; }
+namespace M { export declare const k: unique symbol; }
+class C { [N.k] = 1; [M.k] = 2; static [N.k] = 3; }
+"""),
+    "late_key_readonly": strict_project("""\
+interface S { readonly k: unique symbol; }
+declare const x: S, y: S;
+const o = { [x.k]: 1, [y.k]: 2 };
+"""),
+    "late_key_readonly_class": strict_project("""\
+interface S { readonly k: unique symbol; }
+declare const x: S;
+class C { [x.k] = 1; [x.k] = 2; }
+"""),
+    "late_key_calls": strict_project("""\
+declare const s: unique symbol;
+declare function f(): typeof s;
+declare function g(): typeof s;
+const o = { [f()]: 1, [g()]: 2 };
+"""),
+    "late_key_call_and_symbol": strict_project("""\
+declare const s: unique symbol;
+declare function f(): typeof s;
+const o = { [s]: 1, [f()]: 2 };
+"""),
+    "late_key_call_class": strict_project("""\
+declare const s: unique symbol;
+declare function f(): typeof s;
+class C { [f()] = 1; [f()] = 2; }
+"""),
+    "late_key_wide": strict_project("""\
+declare function f(): symbol;
+const o = { [f()]: 1, [f()]: 2 };
+"""),
+    "late_key_ordinary_first": strict_project("""\
+const x = "1", y = 1;
+interface I { 1: number; [x]: string; }
+"""),
+    "late_key_computed_first": strict_project("""\
+const x = "1", y = 1;
+interface I { [x]: number; 1: string; }
+"""),
+    "late_key_two_computed": strict_project("""\
+const x = "1", y = 1;
+interface I { [x]: number; [y]: string; }
+"""),
+    "late_key_same_type": strict_project("""\
+const x = "1", y = 1;
+interface I { [x]: number; [x]: number; }
+"""),
+    "late_key_distinct_names": strict_project("""\
+const x = "a", y = "b";
+interface I { [x]: number; [y]: string; }
+"""),
+    "late_key_assignment_same": strict_project("""\
+const x = "1", y = 1;
+interface A { [x]: number; }
+interface B { [x]: string; }
+declare let a: A, b: B;
+a = b;
+b = a;
+"""),
+    "late_key_assignment_alias": strict_project("""\
+const x = "1", y = 1;
+interface A { [x]: number; }
+interface B { [y]: string; }
+declare let a: A, b: B;
+a = b;
+b = a;
+"""),
+    "late_key_assignment_named": strict_project("""\
+const x = "1", y = 1;
+interface A { [x]: number; }
+interface B { 1: string; }
+declare let a: A, b: B;
+a = b;
+b = a;
+"""),
+    "late_key_assignment_different": strict_project("""\
+const x = "1", y = 1;
+interface A { [x]: number; }
+interface B { 2: string; }
+declare let a: A, b: B;
+a = b;
+b = a;
+"""),
     "constructor_guard_0_0": strict_project("""\
 interface A { foo:string; aa:number; }
 interface B { foo:string; bb:number; }

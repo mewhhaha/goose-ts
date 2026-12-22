@@ -160,7 +160,7 @@ fn assignment_field(checker: Checker&, source: const u8[:], record: AssignmentRe
     }
     let members = checker.type_members;
     let property .= members[index];
-    if property.kind != TypeSyntaxKind.ObjectProperty { return AssignmentField {}; }
+    if resolved_property_literal(checker, source, property).kind == TokenKind.End { return AssignmentField {}; }
     var span = Span { start: index + 1, end: property.end };
     let ordinal = type_parameter_index(source, members, record.parameters, span);
     if ordinal >= 0 { span = ambient_callback_alias_argument(members, record.site, record.parameters, ordinal); }
@@ -963,6 +963,18 @@ fn check_overload_object_result(checker: Checker&, source: const u8[:], path: co
     return true;
 }
 
+fn record_property_annotation(checker: Checker&, source: const u8[:], name: const u8[:],
+                              fields: Span) -> i64, i64 {
+    var index = fields.start;
+    while index < fields.end {
+        let field .= checker.type_members[index];
+        let key = resolved_property_literal(checker, source, field);
+        if key.kind != TokenKind.End && object_member_name(source, key) == name { return index + 1, field.end; }
+        index = field.end;
+    }
+    return 0, 0;
+}
+
 fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: const u8[:],
                                supplied: AssignmentRecord, wanted: AssignmentRecord, offset: i64,
                                union: Span = Span { start: 0, end: 0 }, argument: bool = false,
@@ -982,7 +994,7 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
         if indexed && member.kind == TypeSyntaxKind.Function {
             if signature >= 0 { return false; }
             signature = at;
-        } else if member.kind != TypeSyntaxKind.ObjectProperty &&
+        } else if resolved_property_literal(checker, source, member).kind == TokenKind.End &&
                   !(indexed && member.kind == TypeSyntaxKind.IndexSignature) { return false; }
         at = member.end;
     }
@@ -1035,12 +1047,14 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
                 item = entry.end;
                 continue;
             }
-            if entry.kind != TypeSyntaxKind.ObjectProperty || entry.end <= current { return false; }
+            if entry.end <= current || resolved_property_literal(checker, source, entry).kind == TokenKind.End { return false; }
             item = entry.end;
             if entry.optional { continue; }
         }
-        let token = if wanted.literal >= 0 { checker.expressions[current].token } else { members[current].token };
-        let name = object_member_name(source, token);
+        let token = if wanted.literal >= 0 { checker.expressions[current].token }
+                    else { resolved_property_label(source, members[current]) };
+        let key = if wanted.literal >= 0 { token } else { resolved_property_literal(checker, source, members[current]) };
+        let name = object_member_name(source, key);
         if object_prototype_property(name) || (signature >= 0 && function_object_property(name)) { continue; }
         if wrapper == "Number" && contains_sorted_name(NUMBER_MEMBERS, name) { continue; }
         if wrapper == "String" && contains_sorted_name(STRING_MEMBERS, name) {
@@ -1054,7 +1068,7 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
         if supplied.literal >= 0 {
             if object_literal_property(source, checker.expressions, supplied.literal, name) >= 0 { continue; }
         } else {
-            let start, end = own_property_annotation(checker, source, name, supplied.fields.start, supplied.fields.end);
+            let start, end = record_property_annotation(checker, source, name, supplied.fields);
             if start < end { continue; }
             if container.intersection.start < container.intersection.end {
                 let first, last = own_property_annotation(checker, source, name, container.intersection.start, container.intersection.end);
@@ -3293,14 +3307,15 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
                 signature = current;
                 continue;
             }
-            if item <= current || members[current].kind != TypeSyntaxKind.ObjectProperty { return false; }
+            if item <= current || resolved_property_literal(checker, source, members[current]).kind == TokenKind.End { return false; }
             if current + 1 < item && members[current + 1].kind == TypeSyntaxKind.Function &&
                check_record_method(checker, source, path, supplied, wanted, object_member_name(source, members[current].token),
                                    offset, argument) { return true; }
             if members[current].optional && supplied.literal < 0 { continue; }
         }
         let optional_target = wanted.literal < 0 && members[current].optional;
-        let token = if wanted.literal >= 0 { expressions[current].token } else { members[current].token };
+        let token = if wanted.literal >= 0 { expressions[current].token }
+                    else { resolved_property_literal(checker, source, members[current]) };
         let key = object_member_name(source, token);
         let expected = assignment_field(checker, source, wanted, current);
         if expected.types == TYPE_UNKNOWN && !expected.array {
@@ -3317,7 +3332,7 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
             }
             if index < 0 { continue; }
         } else {
-            let start, end = own_property_annotation(checker, source, key, supplied.fields.start, supplied.fields.end);
+            let start, end = record_property_annotation(checker, source, key, supplied.fields);
             if start >= end { continue; }
             index = start - 1;
             optional = members[index].optional;
@@ -3339,7 +3354,11 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
         report_assignment_difference(checker, source, path, offset, right.text, left.text, argument);
         let nullable_target = optional_target && !checker.exact_optional_property_types && checker.strict_null_checks &&
                               !actual.array && actual.types == TYPE_NULL;
-        append_record_field_difference(checker.diagnostics, key, actual, expected, undefined_part, nullable_target);
+        let label = if wanted.literal < 0 && members[current].kind == TypeSyntaxKind.ComputedProperty {
+            let name = resolved_property_label(source, members[current]);
+            source[name.start..name.end]
+        } else { key };
+        append_record_field_difference(checker.diagnostics, label, actual, expected, undefined_part, nullable_target);
         return true;
     }
     if supplied.interface_index >= 0 && augmented_wrapper(checker, source, wanted.interface_index) == "Boolean" &&

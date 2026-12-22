@@ -346,6 +346,61 @@ fn append_literal_name(checker: Checker&, source: const u8[:], owner: i64,
     return false;
 }
 
+// A unique symbol is identified by its declaration, even when two
+// receivers refer to the same readonly field or a function returns typeof it.
+fn symbol_key_origin(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> i64 {
+    if input < 0 || owner < 0 || owner >= checker.declarations.len { return -1; }
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, input);
+    let key .= expressions[index];
+    var target = -1;
+    if key.kind == ExpressionKind.Property && !key.optional {
+        let name = object_member_name(source, key.token);
+        let parent = local_namespace_receiver(checker, source, checker.declarations[owner], expressions, owner, key.left);
+        if parent >= 0 {
+            target = scoped_namespace_member(checker, source, parent, name, false, false, true);
+        } else {
+            let root = ungroup(expressions, key.left);
+            let receiver .= expressions[root];
+            if receiver.kind != ExpressionKind.Leaf || local_reference(checker, root) >= 0 { return -1; }
+            let symbol = get(checker.symbols, object_member_name(source, receiver.token));
+            if symbol == null { return -1; }
+            let variable .= checker.declarations[symbol];
+            if variable.type_start >= variable.type_end { return -1; }
+            let view = DeclaredType { file: checker.file_id, syntax: Span { start: variable.type_start, end: variable.type_end },
+                                      owner: checker.declaration_base + symbol };
+            let field = declared_member(checker, view, name, -1, 12);
+            let value = field.annotation;
+            if !field.present || value.file != checker.file_id || value.syntax.start + 1 != value.syntax.end { return -1; }
+            let annotation .= checker.type_members[value.syntax.start];
+            return if annotation.unique_symbol { annotation.token.start } else { -1 };
+        }
+    } else if key.kind == ExpressionKind.Call && !key.construct && !key.optional {
+        let callee = ungroup(expressions, key.left);
+        if expressions[callee].kind != ExpressionKind.Leaf || local_reference(checker, callee) >= 0 { return -1; }
+        let symbol = get(checker.symbols, object_member_name(source, expressions[callee].token));
+        if symbol == null { return -1; }
+        let function .= checker.declarations[symbol];
+        if !function.function_declaration || function.overload_signature || function.type_start + 1 != function.type_end { return -1; }
+        let query .= checker.type_members[function.type_start];
+        if query.kind != TypeSyntaxKind.Query || query.keyof || query.arguments != 0 { return -1; }
+        let result = get(checker.symbols, object_member_name(source, query.token));
+        if result == null { return -1; }
+        target = result;
+    } else if key.kind == ExpressionKind.Leaf && key.token.kind == TokenKind.Identifier && local_reference(checker, index) < 0 {
+        let symbol = get(checker.symbols, object_member_name(source, key.token));
+        if symbol == null { return -1; }
+        target = symbol;
+    }
+    if target < 0 { return -1; }
+    let declaration .= checker.declarations[target];
+    if !spells(source, declaration.keyword, "const") { return -1; }
+    if declaration.type_start < declaration.type_end {
+        if declaration.type_start + 1 != declaration.type_end || !checker.type_members[declaration.type_start].unique_symbol { return -1; }
+    } else if declaration.initializer < 0 || !symbol_factory(checker, source, target, declaration.initializer) { return -1; }
+    return declaration.name.start;
+}
+
 fn literal_binding_key(checker: Checker&, source: const u8[:], owner: i64,
                        member: const Expression&, bytes: const u8[:], span: const Span&?) -> const u8[:], bool, bool {
     if span != null { return bytes[span.start..span.end], false, true; }
@@ -432,6 +487,7 @@ fn check_literal_names(checker: Checker&, source: const u8[:], path: const u8[:]
     }
     var names = HashTable<const u8[:], LiteralBinding> {};
     var symbols = HashTable<const u8[:], LiteralBinding> {};
+    var unique = HashTable<i64, LiteralBinding> {};
     var next = first;
     while next >= 0 {
         let index = next;
@@ -439,8 +495,10 @@ fn check_literal_names(checker: Checker&, source: const u8[:], path: const u8[:]
         next = member.right;
         if member.left < 0 || spells(source, member.token, "...") { continue; }
         let name, symbol, bound = literal_binding_key(checker, source, owner, member, bytes, get(normalized, index));
-        if !bound { continue; }
-        let group: LiteralBinding& = if symbol { get_or_insert(symbols, name, LiteralBinding { first: index }) }
+        let origin = if symbol || !bound { symbol_key_origin(checker, source, owner, member.alternate) } else { -1 };
+        if !bound && origin < 0 { continue; }
+        let group: LiteralBinding& = if origin >= 0 { get_or_insert(unique, origin, LiteralBinding { first: index }) }
+                                     else if symbol { get_or_insert(symbols, name, LiteralBinding { first: index }) }
                                      else { get_or_insert(names, name, LiteralBinding { first: index }) };
         let value .= expressions[member.left];
         var kind = LITERAL_DATA;

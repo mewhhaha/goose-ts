@@ -53856,15 +53856,24 @@ fn first_field_declaration(checker: Checker&, source: const u8[:], path: const u
     }
     if field.computed_key < 0 || field.function_declaration { return field; }
     let key .= checker.expressions[ungroup(checker.expressions, field.computed_key)];
-    if key.kind != ExpressionKind.Leaf || key.token.kind != TokenKind.Identifier { return field; }
-    let _, _, bound = constant_property_key(checker, source, owner, field.computed_key);
-    if !bound { return field; }
+    if key.kind != ExpressionKind.Property && (key.kind != ExpressionKind.Leaf || key.token.kind != TokenKind.Identifier) {
+        return field;
+    }
+    let origin = symbol_key_origin(checker, source, owner, field.computed_key);
+    if origin < 0 {
+        if key.kind == ExpressionKind.Property { return field; }
+        let _, _, bound = constant_property_key(checker, source, owner, field.computed_key);
+        if !bound { return field; }
+    }
     var first = -1;
     var reported = false;
     for &other, index in members {
         if other.name.start >= field.name.start { break; }
-        if other.static_member != field.static_member || other.function_declaration || other.computed_key < 0 ||
-           !same_key_reference(source, checker.expressions, field.computed_key, other.computed_key) { continue; }
+        if other.static_member != field.static_member || other.function_declaration || other.computed_key < 0 { continue; }
+        if origin >= 0 {
+            let previous .= checker.expressions[ungroup(checker.expressions, other.computed_key)];
+            if previous.kind == ExpressionKind.Call || symbol_key_origin(checker, source, owner, other.computed_key) != origin { continue; }
+        } else if !same_key_reference(source, checker.expressions, field.computed_key, other.computed_key) { continue; }
         if first < 0 { first = index; } else { reported = true; break; }
     }
     if first < 0 { return field; }
