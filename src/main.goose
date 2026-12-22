@@ -39712,6 +39712,14 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                                                        standard_assignment_annotation(checker, source, property_context, true),
                                                        member.left, actual, member.token.start, false) {
                     incompatible = true;
+                } else if expression.kind == ExpressionKind.Object && optional && simple &&
+                          (actual == TYPE_BOOLEAN || actual == TYPE_NUMBER || actual == TYPE_STRING) &&
+                          part.base_end < property_context.end && part.end == property_context.end &&
+                          checker.type_members[part.end - 1].kind == TypeSyntaxKind.ArraySuffix &&
+                          (!expression.object_spread || member.right < 0) &&
+                          check_primitive_structure(checker, source, path, owner, property_context, member.left,
+                                                    actual, member.token.start, false, false, true) {
+                    incompatible = true;
                 } else if (expression.kind == ExpressionKind.Array || numeric_indexed) && !(optional && actual == TYPE_UNDEFINED) &&
                           check_primitive_structure(checker, source, path, owner, property_context, member.left,
                                                     actual, member.token.start, false, true) {
@@ -50908,8 +50916,11 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         annotation_error = check_nullable_object_assignment(checker, source, path, owner, Span { start: first, end: last },
                                                              statement.expression, target_expression.token.start, optional);
         if !annotation_error && operator == '=' && !optional && statement.expression >= 0 {
-            annotation_error = check_nested_object_write(checker, source, path, owner, Span { start: first, end: last },
-                                                         statement.expression, target_expression.token.start);
+            let context = Span { start: first, end: last };
+            annotation_error = check_optional_record_write(checker, source, path, owner, context, statement.expression,
+                                                           target_expression.token.start) ||
+                               check_nested_object_write(checker, source, path, owner, context, statement.expression,
+                                                         target_expression.token.start);
         }
         if !annotation_error && operator == '=' && statement.expression >= 0 && first < last {
             annotation_error = check_index_assignment(checker, source, path, owner, Span { start: first, end: last },

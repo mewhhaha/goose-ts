@@ -2832,6 +2832,61 @@ fn check_shared_tag_union(checker: Checker&, source: const u8[:], path: const u8
     return true;
 }
 
+// A weak nested object with no common keys fails at the property itself,
+// before elaborating a particular constituent of the outer intersection.
+fn check_nested_weak_intersection(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                  annotation: Span, span: Span, value: i64, offset: i64) -> bool {
+    if !checker.strict_null_checks || checker.exact_optional_property_types || owner < 0 { return false; }
+    let nodes = checker.type_members;
+    let input = ungroup(checker.expressions, value);
+    let from = literal_reference_annotation(checker, source, owner, input);
+    let fields = common_check_fields(checker, source, owner, from, false);
+    if fields.start >= fields.end || nodes[fields.start].end != fields.end || nodes[fields.start].optional ||
+       nodes[fields.start].token.kind != TokenKind.Identifier ||
+       !unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, input) { return false; }
+    let key = object_member_name(source, nodes[fields.start].token);
+    let supplied = Span { start: fields.start + 1, end: fields.end };
+    if !plain_object_fields(checker, source, supplied) || supplied.start + 1 >= supplied.end { return false; }
+    var inner = Span { start: 0, end: 0 };
+    var at = span.start;
+    while at < span.end {
+        let part .= nodes[at];
+        if part.end <= at || part.end > span.end || (at > span.start && !part.intersection) { return false; }
+        let weak = common_check_fields(checker, source, owner, Span { start: at, end: part.end }, true);
+        if weak.start >= weak.end || part.kind != TypeSyntaxKind.Object { return false; }
+        let first, last = own_property_annotation(checker, source, key, weak.start, weak.end);
+        if first < last {
+            if inner.start < inner.end { return false; }
+            inner = Span { start: first, end: last };
+        }
+        at = part.end;
+    }
+    if !plain_object_fields(checker, source, inner) || inner.start + 1 >= inner.end { return false; }
+    at = inner.start + 1;
+    while at < inner.end {
+        if !nodes[at].optional { return false; }
+        let name = object_member_name(source, nodes[at].token);
+        let first, last = own_property_annotation(checker, source, name, supplied.start + 1, supplied.end);
+        if first < last { return false; }
+        at = nodes[at].end;
+    }
+    var left = Diagnostics {};
+    var right = Diagnostics {};
+    var detail = Diagnostics {};
+    if !append_intersection_property_type(checker, source, checker.declarations, from, left) ||
+       !append_intersection_property_type(checker, source, checker.declarations, annotation, right) { return false; }
+    detail.text.append("  Types of property '");
+    detail.text.append(key);
+    detail.text.append("' are incompatible.\n    Type '");
+    if !append_intersection_property_type(checker, source, checker.declarations, supplied, detail) { return false; }
+    detail.text.append("' has no properties in common with type '");
+    if !append_intersection_property_type(checker, source, checker.declarations, inner, detail) { return false; }
+    detail.text.append("'.\n");
+    report_assignment_difference(checker, source, path, offset, left.text, right.text, false);
+    checker.diagnostics.text.append(detail.text);
+    return true;
+}
+
 // An intersection requires every constituent. Report the first failing
 // record under the complete target, keeping an alias in the outer message.
 fn check_intersection_fields(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -2840,6 +2895,9 @@ fn check_intersection_fields(checker: Checker&, source: const u8[:], path: const
     let span = contextual_type_span(checker, source, annotation.start, annotation.end);
     if span.start >= span.end || members[span.start].end >= span.end { return false; }
     if check_shared_tag_union(checker, source, path, owner, annotation, span, value, offset, argument) { return true; }
+    if !argument && check_nested_weak_intersection(checker, source, path, owner, annotation, span, value, offset) {
+        return true;
+    }
     if span.start == annotation.start && span.end == annotation.end &&
        check_intersection_tag(checker, source, path, owner, span, value, offset, argument) { return true; }
     var conflict = -1;
@@ -17846,6 +17904,102 @@ fn invalid_nested_write(checker: Checker&, source: const u8[:], owner: i64, inde
     if actual == TYPE_UNKNOWN { return false; }
     return !assignable(actual, expected) || (annotation_nullish_type(checker, source, from.start, from.end) &
                                            ~annotation_nullish_type(checker, source, field.start, field.end)) != 0;
+}
+
+// An optional destination allows absence, but a present property must still
+// agree. Keep the original intersection or alias for the outer diagnostic.
+fn check_optional_record_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                               target: Span, value: i64, offset: i64) -> bool {
+    if !checker.strict_null_checks || checker.exact_optional_property_types || target.start >= target.end { return false; }
+    let input = ungroup(checker.expressions, value);
+    let expression .= checker.expressions[input];
+    if expression.kind != ExpressionKind.Leaf || expression.token.kind != TokenKind.Identifier { return false; }
+    let wanted = annotated_record(checker, source, owner, target.start, target.end);
+    if wanted.fields.start >= wanted.fields.end || wanted.parameters.start < wanted.parameters.end { return false; }
+    let nodes = checker.type_members;
+    var field = wanted.fields.start;
+    var optional = false;
+    while field < wanted.fields.end {
+        if nodes[field].kind != TypeSyntaxKind.ObjectProperty || nodes[field].token.kind != TokenKind.Identifier ||
+           nodes[field].end != field + 2 { return false; }
+        if nodes[field].optional { optional = true; }
+        field = nodes[field].end;
+    }
+    if !optional || merged_assignment_record(checker, source, wanted) ||
+       !unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, input) { return false; }
+    let declared = literal_reference_annotation(checker, source, owner, input);
+    let span = contextual_type_span(checker, source, declared.start, declared.end);
+    if span.start >= span.end { return false; }
+
+    // Only combine disjoint properties. A duplicate could narrow the
+    // selected type or reduce the entire intersection to never.
+    var properties: i64[32] = default<i64[32]>();
+    var count = 0;
+    var omitted = -1;
+    var at = span.start;
+    while at < span.end {
+        let part .= nodes[at];
+        if part.end <= at || part.end > span.end || (at > span.start && !part.intersection) { return false; }
+        if plain_object_fields(checker, source, Span { start: at, end: part.end }) {
+            var k = at + 1;
+            while k < part.end {
+                if count == properties.len { return false; }
+                let key = object_member_name(source, nodes[k].token);
+                for prior in properties[..count] {
+                    if spells(source, nodes[prior].token, key) { return false; }
+                }
+                properties[count] = k;
+                count += 1;
+                k = nodes[k].end;
+            }
+        } else if part.kind == TypeSyntaxKind.Generic && part.arguments == 2 && part.end == at + 3 &&
+                  part.base_end == part.end && !part.keyof && spells(source, part.token, "Omit") &&
+                  unshadowed_standard_type(checker, source, part.token) && wanted.interface_index >= 0 &&
+                  annotated_record(checker, source, owner, at + 1, at + 2).interface_index == wanted.interface_index &&
+                  nodes[at + 2].token.kind == TokenKind.String && omitted < 0 {
+            omitted = at + 2;
+        } else {
+            let param = assignment_type_parameter(checker, source, at, part.end);
+            if param < 0 || nodes[param].base_end != param + 2 || !spells(source, nodes[param + 1].token, "object") {
+                return false;
+            }
+        }
+        at = part.end;
+    }
+    var mismatch = -1;
+    var actual = AssignmentField {};
+    for index in wanted.fields.start..wanted.fields.end {
+        if nodes[index].kind != TypeSyntaxKind.ObjectProperty { continue; }
+        let key = object_member_name(source, nodes[index].token);
+        var found = -1;
+        for prop in properties[..count] {
+            if spells(source, nodes[prop].token, key) { found = prop; break; }
+        }
+        if omitted >= 0 && object_member_name(source, nodes[omitted].token) != key {
+            if found >= 0 { return false; }
+            continue;
+        }
+        if found < 0 {
+            if !nodes[index].optional { return false; }
+            continue;
+        }
+        let supplied = assignment_field_type(checker, source, Span { start: found + 1, end: nodes[found].end });
+        let required = assignment_field(checker, source, wanted, index);
+        if supplied.types == TYPE_UNKNOWN || required.types == TYPE_UNKNOWN || nodes[found].optional { return false; }
+        if assignable(supplied.types, required.types, true) ||
+           (nodes[index].optional && supplied.types == TYPE_UNDEFINED) { continue; }
+        if !nodes[index].optional { return false; }
+        if mismatch < 0 { mismatch = index; actual = supplied; }
+    }
+    if mismatch < 0 { return false; }
+    var from = Diagnostics {};
+    var to = Diagnostics {};
+    if !append_intersection_property_type(checker, source, checker.declarations, declared, from) ||
+       !append_assignment_record(checker, source, wanted, to) { return false; }
+    report_assignment_difference(checker, source, path, offset, from.text, to.text, false);
+    append_record_field_difference(checker.diagnostics, object_member_name(source, nodes[mismatch].token),
+                                   actual, assignment_field(checker, source, wanted, mismatch), false, actual.types == TYPE_NULL);
+    return true;
 }
 
 // For inline records, report the first failing level. A nullable source may

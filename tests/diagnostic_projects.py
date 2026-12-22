@@ -12010,6 +12010,104 @@ export {}; function make() { return { self() { return this; } }; }
     "context_call_property": declaration_check_project("""\
 function make() { return { n: 1, getValue() { return this.n; } }; }
 """),
+    "optional_record_present_null": strict_project("""\
+declare let target: { a?: number; b: string };
+declare let value: { a: null; b: string };
+target = value;
+"""),
+    "optional_record_split_null": strict_project("""\
+declare let target: { a?: number; b: string };
+declare let value: { a: null } & { b: string };
+target = value;
+"""),
+    "optional_record_reversed": strict_project("""\
+declare let target: { a?: number; b: string };
+declare let value: { b: string } & { a: boolean };
+target = value;
+"""),
+    "optional_record_split_undefined": strict_project("""\
+declare let target: { a?: number; b: string };
+declare let value: { a: undefined } & { b: string };
+target = value;
+"""),
+    "optional_record_absent": strict_project("""\
+declare let target: { a?: number; b: string };
+declare let value: { b: string };
+target = value;
+"""),
+    "optional_record_conflict": strict_project("""\
+declare let target: { a?: number; b: string };
+declare let value: { a: null } & { a: number; b: string };
+target = value;
+"""),
+    "optional_record_omit_replaced": strict_project("""\
+interface To { item?: number; name: string }
+type From = { item: null } & Omit<To, "item">;
+function assign(value: From) {
+    let target: To;
+    target = value;
+    target.item = value.item;
+}
+"""),
+    "optional_record_omit_valid": strict_project("""\
+interface To { item?: number; name: string }
+type From = { item: number } & Omit<To, "item">;
+function assign(value: From) {
+    let target: To;
+    target = value;
+}
+"""),
+    "optional_record_generic_before": strict_project("""\
+function assign<T extends object>(target: { key?: string }, value: T & { key: boolean }) {
+    target = value;
+}
+"""),
+    "optional_record_generic_after": strict_project("""\
+function assign<T extends object>(target: { key?: string }, value: { key: null } & T) {
+    target = value;
+}
+"""),
+    "optional_record_generic_valid": strict_project("""\
+function assign<T extends object>(target: { key?: string }, value: T & { key: string }) {
+    target = value;
+}
+"""),
+    "optional_record_nested_weak": strict_project("""\
+declare let value: { data: { y: string } };
+let target: { data?: { x?: number } } & { label?: string } = value;
+"""),
+    "optional_record_nested_shared": strict_project("""\
+declare let value: { data: { x: number } };
+let target: { data?: { x?: number } } & { label?: string } = value;
+"""),
+    "optional_record_nested_empty": strict_project("""\
+declare let value: { data: {} };
+let target: { data?: { x?: number } } & { label?: string } = value;
+"""),
+    "optional_record_array_spread": strict_project("""\
+interface Result { readonly items?: string[] }
+function build<T extends object>(value: T): Result {
+    return { ...value, items: true };
+}
+"""),
+    "optional_record_array_scalar": strict_project("""\
+interface Result { items?: string[] }
+function build(): Result {
+    return { items: 123 };
+}
+"""),
+    "optional_record_array_valid": strict_project("""\
+interface Result { items?: string[] }
+function build<T extends object>(value: T): Result {
+    return { ...value, items: ["ok"] };
+}
+"""),
+    "optional_record_array_undefined": strict_project("""\
+interface Result { items?: string[] }
+function build<T extends object>(value: T): Result {
+    return { ...value, items: undefined };
+}
+"""),
     "template_overload_scalar0": es5_library_project("""\
 declare function tag(s: TemplateStringsArray, x: string): string;
 declare function tag(s: TemplateStringsArray, x: number): number;
