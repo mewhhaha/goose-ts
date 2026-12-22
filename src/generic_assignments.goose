@@ -891,7 +891,8 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
                                union: Span = Span { start: 0, end: 0 }, argument: bool = false,
                                overload: bool = false, report: bool = true, indexed: bool = false,
                                container: RecordContainer = RecordContainer {}, receiver: i64 = -1,
-                               parameter_detail: Diagnostics? = null, supplied_label: const u8[:] = "") -> bool {
+                               parameter_detail: Diagnostics? = null, supplied_label: const u8[:] = "",
+                               detail_indent: const u8[:] = "  ") -> bool {
     let members = checker.type_members;
     // An index signature constrains property values without guaranteeing a
     // named property. Call and construct signatures likewise add no fields.
@@ -1025,7 +1026,7 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
     let nested = union.start < union.end || supplied.object_keyword || wrapped;
     let shown = if count > 5 { 4 } else { count };
     if parameter_detail != null {
-        parameter_detail.text.append("  ");
+        parameter_detail.text.append(detail_indent);
         report_missing_required_properties(parameter_detail, path, checker.position, right.text, left.text,
                                            source, missing[..shown], count - shown, true);
         return true;

@@ -43547,7 +43547,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         }
         if !builtin_instanceof_target(checker, source, declarations[owner], expressions, owner, operand) {
             let right = check_expression(checker, source, path, declarations, expressions, owner, expression.right, report);
-            if report { check_instanceof_operand(checker, source, path, expressions, owner, expression.right, right, false); }
+            if report {
+                check_instanceof_operand(checker, source, path, expressions, owner, expression.right, right, false);
+                if right == TYPE_UNKNOWN { check_has_instance_method(checker, source, path, owner, expression); }
+            }
         }
         return TYPE_BOOLEAN;
     }
@@ -47117,6 +47120,90 @@ fn track_instanceof_target(checker: Checker&, source: const u8[:], expressions: 
     if !plain_instanceof_annotation(checker, source, variable.type_start, variable.type_end) { return false; }
     checker.values[binding].guarded_receiver = true;
     return true;
+}
+
+fn invalid_has_instance_result(checker: Checker&, source: const u8[:], result: Span) -> bool {
+    let span = contextual_type_span(checker, source, result.start, result.end);
+    if span.start >= span.end { return false; }
+    let item .= checker.type_members[span.start];
+    if item.end != span.end || item.base_end != span.end || item.keyof { return false; }
+    if item.kind == TypeSyntaxKind.Object { return true; }
+    if !signature_atom(checker, span) { return false; }
+    let types = annotation_member_type(source, item.token);
+    if !checker.strict_null_checks && (types & TYPE_NULLISH) != 0 { return false; }
+    return (types & ~(TYPE_BOOLEAN | TYPE_NEVER)) != 0 || spells(source, item.token, "object") ||
+           spells(source, item.token, "unknown");
+}
+
+fn has_instance_argument_error(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                              left: i64, arity: CallableArity, signature: CallableAnnotation,
+                              input: Span, detail: Diagnostics&) -> bool {
+    if arity.minimum == arity.maximum && (arity.minimum > 1 || arity.maximum == 0) {
+        detail.text.append("  Expected ");
+        format(detail.text, arity.minimum as i64);
+        detail.text.append(" arguments, but got 1.\n");
+        return true;
+    }
+    let first = signature.parameters.start;
+    if first >= signature.parameters.end { return false; }
+    let parameter .= checker.type_members[first];
+    if parameter.rest || parameter.end <= first + 1 || spells(source, parameter.token, "this") { return false; }
+    let wanted = annotated_record(checker, source, owner, first + 1, parameter.end);
+    if wanted.site < 0 || merged_assignment_record(checker, source, wanted) { return false; }
+    let index = ungroup(checker.expressions, left);
+    if checker.expressions[index].kind != ExpressionKind.Leaf { return false; }
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, index);
+    if !uses_declared_operand_type(checker, slot, index) { return false; }
+    if input.start >= input.end { return false; }
+    let supplied = annotated_record(checker, source, owner, input.start, input.end);
+    return supplied.site >= 0 && check_missing_record_fields(checker, source, path, supplied, wanted, -1,
+        Span { start: 0, end: 0 }, true, false, true, false, RecordContainer {}, -1, detail, "", "");
+}
+
+// An explicit Symbol.hasInstance is called with the left operand. Its
+// argument and result can each produce a diagnostic on the same expression.
+fn check_has_instance_method(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                             expression: const Expression&) {
+    let expressions = checker.expressions;
+    let rhs = ungroup(expressions, expression.right);
+    if expressions[rhs].kind != ExpressionKind.Leaf || !standard_value(checker.libraries, "Symbol") { return; }
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, rhs);
+    if start >= end { return; }
+    let record = annotated_record(checker, source, owner, start, end);
+    if record.site < 0 || record.parameters.start < record.parameters.end ||
+       merged_assignment_record(checker, source, record) { return; }
+    var method = Span { start: 0, end: 0 };
+    var at = record.fields.start;
+    while at < record.fields.end {
+        let field .= checker.type_members[at];
+        if field.end <= at { return; }
+        if symbol_type_member(checker, source, field, "hasInstance") {
+            // Overload selection can change both the parameter and the result.
+            if field.optional || method.start != 0 { return; }
+            method = Span { start: at + 1, end: field.end };
+        }
+        at = field.end;
+    }
+    if method.start >= method.end { return; }
+    let signature = callable_annotation(checker, source, method.start, method.end);
+    if signature.generic_count > 0 || signature.returns.start >= signature.returns.end { return; }
+    let arity = annotated_callable_arity(checker, source, method);
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, expression.left);
+    var detail = Diagnostics {};
+    if has_instance_argument_error(checker, source, path, owner, expression.left, arity, signature,
+                                   Span { start: first, end: last }, detail) {
+        seek_diagnostic(checker, source, expression_start(expressions, expression.left));
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append("TS2860: The left-hand side of an 'instanceof' expression must be assignable to the first argument of the right-hand side's '[Symbol.hasInstance]' method.\n");
+        checker.diagnostics.text.append(detail.text);
+        checker.failed = true;
+    }
+    if invalid_has_instance_result(checker, source, signature.returns) {
+        seek_diagnostic(checker, source, expression_start(expressions, expression.right));
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append("TS2861: An object's '[Symbol.hasInstance]' method must return a boolean value for it to be used on the right-hand side of an 'instanceof' expression.\n");
+        checker.failed = true;
+    }
 }
 
 fn check_instanceof_operand(checker: Checker&, source: const u8[:], path: const u8[:],
@@ -71685,13 +71772,17 @@ fn conditional_type_projection(checker: Checker&, source: const u8[:], view: Typ
 }
 
 fn iterator_member(checker: Checker&, source: const u8[:], member: const TypeSyntax&, asynchronous: bool = false) -> bool {
+    return symbol_type_member(checker, source, member, if asynchronous { "asyncIterator" } else { "iterator" });
+}
+
+fn symbol_type_member(checker: Checker&, source: const u8[:], member: const TypeSyntax&, key: const u8[:]) -> bool {
     if member.kind != TypeSyntaxKind.ComputedProperty || !spells(source, member.token, "Symbol") ||
        contains(checker.symbols, "Symbol") || contains(checker.imports, "Symbol") { return false; }
     let dot = scan(source, member.token.end);
     if !spells(source, dot, ".") { return false; }
     let name = scan(source, dot.end);
     let close = scan(source, name.end);
-    return spells(source, name, if asynchronous { "asyncIterator" } else { "iterator" }) && spells(source, close, "]");
+    return spells(source, name, key) && spells(source, close, "]");
 }
 
 struct IteratorNextProjection {

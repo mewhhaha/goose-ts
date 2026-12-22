@@ -2106,6 +2106,19 @@ CASES = {
         '  if (typeof obj === "function") return x instanceof obj;\n'
         '}\n'
     ),
+    "instanceof_symbol_method_contracts": (
+        'declare const obj: { other: string }, ok: { key: number };\n'
+        'declare const valid: { [Symbol.hasInstance](v: { key: number }): boolean };\n'
+        'declare const bad: { [Symbol.hasInstance](v: { key: number }): number };\n'
+        'obj instanceof valid; ok instanceof valid; obj instanceof bad; ok instanceof bad;\n'
+    ),
+    "instanceof_symbol_method_arguments": (
+        'declare const obj: any;\n'
+        'declare const zero: { [Symbol.hasInstance](): boolean };\n'
+        'declare const two: { [Symbol.hasInstance](x: unknown, y: string): boolean };\n'
+        'declare const guard: { [Symbol.hasInstance](x: unknown): x is Date };\n'
+        'obj instanceof zero; obj instanceof two; obj instanceof guard;\n'
+    ),
     "boxed_number_addition": (
         'export {};\n'
         'declare const a: Number;\n'
