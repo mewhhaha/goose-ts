@@ -61770,8 +61770,66 @@ fn append_interface_syntax(members: TypeSyntax[>..]&, first: i64, end: i64) {
     }
 }
 
+struct InterfaceIndexGroup {
+    owner: i64,
+    exported: bool,
+    previous: i64,
+    signatures: i64[3] = [-1, -1, -1],
+}
+
+// Mark the original signatures before creating merged lookup copies. Only
+// exported members of separate namespace blocks share a declaration space.
+fn mark_interface_indexes(source: const u8[:], declarations: const Declaration[:], members: TypeSyntax[>..]&) {
+    var heads = HashTable<const u8[:], i64> {};
+    var groups: InterfaceIndexGroup[>..<] = [];
+    let keys: u8[3] = [TYPE_STRING, TYPE_NUMBER, INDEX_SYMBOL_KEY];
+    for &part in declarations {
+        if !part.interface_type || part.global_augmentation { continue; }
+        var group = -1;
+        var at = interface_heritage_end(members, part.type_start, part.type_end);
+        while at < part.type_end {
+            let index = at;
+            let item = members[index];
+            if item.end <= index || item.end > part.type_end { break; }
+            at = item.end;
+            if item.kind != TypeSyntaxKind.IndexSignature || item.arguments == 0 { continue; }
+            let mask = broad_index_keys(source, members, index + 1, item.base_end);
+            if mask == 0 { continue; }
+            if group < 0 {
+                let name = source[part.name.start..part.name.end];
+                let head: i64& = get_or_insert(heads, name, -1);
+                let owner = part.namespace_owner;
+                let exported = if owner < 0 { part.exported } else { exported_namespace_child(declarations, part) };
+                group = head;
+                while group >= 0 {
+                    let other .= groups[group];
+                    if other.exported == exported && (owner == other.owner ||
+                       (exported && same_namespace_scope(source, declarations, owner, other.owner))) { break; }
+                    group = other.previous;
+                }
+                if group < 0 {
+                    group = groups.len;
+                    groups.push(InterfaceIndexGroup { owner: owner, exported: exported, previous: head });
+                    head = group;
+                }
+            }
+            for slot in keys.len {
+                let key = keys[slot];
+                if (mask & key) == 0 { continue; }
+                let previous = groups[group].signatures[slot];
+                if previous >= 0 {
+                    members[previous].duplicate_index_keys |= key;
+                    members[index].duplicate_index_keys |= key;
+                }
+                groups[group].signatures[slot] = index;
+            }
+        }
+    }
+}
+
 fn merge_interface_syntax(source: const u8[:], declarations: Declaration[>..]&, first: i64,
                           members: TypeSyntax[>..]&) {
+    mark_interface_indexes(source, declarations[first..], members);
     var interface_heads = HashTable<ScopedMemberName, i64> {};
     var previous: i64[>..<] = [];
     for index in first..declarations.len {

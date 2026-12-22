@@ -10621,6 +10621,27 @@ class Callable {}
 interface Callable { (): void; }
 new Callable()();
 """),
+    "merged_interface_indexes_ambient": strict_project("""\
+declare namespace Collections { interface Dict<T> { [key: string]: T } }
+declare namespace Collections { interface Dict<T> { [name: string]: T } }
+"""),
+    "merged_interface_indexes_exported": strict_project("""\
+namespace N { export interface Values { readonly [name: number | string]: number } }
+namespace N { export interface Values { [index: number]: number } }
+"""),
+    "merged_interface_indexes_three_parts": strict_project("""\
+interface Properties { [name: symbol]: number }
+interface Properties { [name: symbol]: number }
+interface Properties { [name: symbol]: number }
+"""),
+    "merged_interface_indexes_separate": strict_project("""\
+namespace N { interface Local { [key: string]: number } }
+namespace N { interface Local { [key: string]: number } }
+declare namespace A { interface Dict { [key: string]: number } }
+declare namespace B { interface Dict { [key: string]: number } }
+interface Values { [key: string]: number }
+interface Values { [index: number]: number }
+"""),
     "class_result_union_override": strict_project("""\
 class B { read() { return 1; } }
 class D extends B { read() { return 1 as string | number; } }
