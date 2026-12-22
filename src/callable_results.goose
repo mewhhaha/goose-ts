@@ -2245,6 +2245,185 @@ fn callback_rest_fields(checker: Checker&, source: const u8[:], path: const u8[:
                                        true, false, true, false, RecordContainer {}, -1, detail);
 }
 
+// A union of arrays of keys and arrays of records containing keys has two
+// possible element projections. Adding undefined to the target prevents a
+// direct match between the source and target instantiations of the alias.
+fn ambiguous_key_arrays(checker: Checker&, source: const u8[:], index: i64) -> bool {
+    let alias .= checker.declarations[index];
+    if !alias.alias || alias.generic_count != 1 { return false; }
+    let nodes = checker.type_members;
+    let generic = Span { start: alias.generic_start, end: alias.generic_end };
+    var plain = false;
+    var wrapped = false;
+    var at = alias.type_start;
+    while at < alias.type_end {
+        let next = nodes[at].end;
+        if nodes[at].intersection || next <= at || next > alias.type_end { return false; }
+        let element = array_element_annotation(checker, source, at, next);
+        if type_parameter_index(source, nodes, generic, element) == 0 {
+            if plain { return false; }
+            plain = true;
+        } else {
+            let first = element.start;
+            if wrapped || first + 3 != element.end || nodes[first].kind != TypeSyntaxKind.Object ||
+               nodes[first + 1].kind != TypeSyntaxKind.ObjectProperty || nodes[first + 1].optional ||
+               type_parameter_index(source, nodes, generic, Span { start: first + 2, end: element.end }) != 0 {
+                return false;
+            }
+            wrapped = true;
+        }
+        at = next;
+    }
+    return plain && wrapped;
+}
+
+// With no covariant key candidate, a nullable callback parameter infers
+// a type outside the constraint. Check the callback against the fallback
+// constraint, retaining the supplied parameter names and literal union.
+fn check_constrained_callback_record(checker: Checker&, source: const u8[:], path: const u8[:],
+                                     owner: i64, target: i64, generic: Span, context: Span, value: i64) -> bool {
+    let nodes = checker.type_members;
+    let expressions = checker.expressions;
+    let object .= expressions[ungroup(expressions, value)];
+    if owner < 0 || !checker.strict_null_checks || object.kind != ExpressionKind.Object || object.object_spread ||
+       generic.start + 2 != generic.end || nodes[generic.start].base_end != generic.end ||
+       !signature_atom(checker, Span { start: generic.start + 1, end: generic.end }) ||
+       context.start + 2 != context.end || nodes[context.start].kind != TypeSyntaxKind.Generic ||
+       nodes[context.start].base_end != context.end || nodes[context.start].keyof ||
+       type_parameter_index(source, nodes, generic, Span { start: context.start + 1, end: context.end }) != 0 {
+        return false;
+    }
+    let bound = primitive_type(source, nodes[generic.start + 1].token);
+    if bound != TYPE_STRING && bound != TYPE_NUMBER { return false; }
+    let index = local_record_declaration(checker, source, context, target);
+    if index < 0 { return false; }
+    let props .= checker.declarations[index];
+    if props.generic_count != 1 || (!props.alias && !props.interface_type) ||
+       multiple_named_interfaces(checker, object_member_name(source, props.name)) { return false; }
+    let params = Span { start: props.generic_start, end: props.generic_end };
+    var fields = declaration_type_shape(nodes, props);
+    if !props.interface_type {
+        if fields.start >= fields.end || nodes[fields.start].kind != TypeSyntaxKind.Object ||
+           nodes[fields.start].base_end != fields.end { return false; }
+        fields.start += 1;
+    }
+    var callback = -1;
+    var options = -1;
+    var at = fields.start;
+    while at < fields.end {
+        let item .= nodes[at];
+        if item.kind != TypeSyntaxKind.ObjectProperty || item.end <= at + 1 ||
+           item.token.kind != TokenKind.Identifier { return false; }
+        if nodes[at + 1].kind == TypeSyntaxKind.Function {
+            if callback >= 0 || item.optional || !scan_spells(source, item.token.end, ":") { return false; }
+            callback = at;
+        } else {
+            if options >= 0 { return false; }
+            options = at;
+        }
+        at = item.end;
+    }
+    if callback < 0 || options < 0 { return false; }
+    var entry = -1;
+    var supplied = Span { start: 0, end: 0 };
+    var data = Span { start: 0, end: 0 };
+    var next = object.left;
+    while next >= 0 {
+        let item .= expressions[next];
+        if item.left < 0 || item.alternate >= 0 || item.token.kind != TokenKind.Identifier { return false; }
+        let input = ungroup(expressions, item.left);
+        if expressions[input].kind != ExpressionKind.Leaf || expressions[input].token.kind != TokenKind.Identifier {
+            return false;
+        }
+        let annotation = literal_reference_annotation(checker, source, owner, input);
+        if annotation.start >= annotation.end { return false; }
+        let name = object_member_name(source, item.token);
+        if spells(source, nodes[callback].token, name) && entry < 0 {
+            supplied = annotation;
+            entry = next;
+        } else if spells(source, nodes[options].token, name) && data.start == data.end {
+            data = annotation;
+        } else { return false; }
+        next = item.right;
+    }
+    if entry < 0 || nodes[supplied.start].kind != TypeSyntaxKind.Function ||
+       nodes[supplied.start].end != supplied.end { return false; }
+    let expected = Span { start: callback + 1, end: nodes[callback].end };
+    let from = unary_callback_formal(checker, source, TypeView { syntax: supplied, owner: owner }).syntax;
+    let to = unary_callback_formal(checker, source, TypeView { syntax: expected, owner: index }).syntax;
+    if from.start >= from.end || type_parameter_index(source, nodes, params, to) != 0 ||
+       from.end + 1 != supplied.end || to.end + 1 != expected.end ||
+       !spells(source, nodes[from.end].token, "void") || !spells(source, nodes[to.end].token, "void") { return false; }
+    let null_only = from.start + 1 == from.end && spells(source, nodes[from.start].token, "null");
+    var nullish: u8 = 0;
+    if !null_only {
+        if from.start + 1 >= from.end || nodes[from.start].end != from.start + 1 || nodes[from.start].keyof ||
+           nodes[from.start].kind != TypeSyntaxKind.Name { return false; }
+        for i in from.start + 1..from.end {
+            let kind = primitive_type(source, nodes[i].token);
+            if nodes[i].intersection || nodes[i].end != i + 1 || nodes[i].keyof ||
+               (kind != TYPE_NULL && kind != TYPE_UNDEFINED) { return false; }
+            nullish |= kind;
+        }
+    }
+    if data.start < data.end {
+        let option = options + 1;
+        let end = nodes[options].end;
+        let nullable = option + 3 == end && !nodes[option + 2].intersection &&
+                       spells(source, nodes[option + 2].token, "undefined");
+        if (!nullable && (option + 2 != end || !nodes[options].optional || checker.exact_optional_property_types)) ||
+           nodes[option].kind != TypeSyntaxKind.Generic || nodes[option].base_end != option + 2 ||
+           type_parameter_index(source, nodes, params, Span { start: option + 1, end: option + 2 }) != 0 ||
+           data.start + 2 != data.end || nodes[data.start].kind != TypeSyntaxKind.Generic ||
+           nodes[data.start].base_end != data.end || nodes[data.start + 1].kind != TypeSyntaxKind.Name ||
+           (!null_only && !spells(source, nodes[data.start + 1].token, object_member_name(source, nodes[from.start].token))) {
+            return false;
+        }
+        let collection = local_record_declaration(checker, source, data, owner);
+        if collection < 0 || collection != local_record_declaration(checker, source, Span { start: option, end: option + 2 }, index) ||
+           !ambiguous_key_arrays(checker, source, collection) { return false; }
+    } else if !nodes[options].optional { return false; }
+    // A single literal key is inferred directly from the array. Without
+    // that argument the callback alone still falls back to the constraint.
+    var literal = Diagnostics {};
+    if !null_only || data.start < data.end {
+        let site = if null_only { data.start + 1 } else { from.start };
+        let key = local_record_declaration(checker, source, Span { start: site, end: site + 1 }, owner);
+        if key < 0 { return false; }
+        let alias .= checker.declarations[key];
+        let domain = Span { start: alias.type_start, end: alias.type_end };
+        if !alias.alias || alias.generic_count != 0 || domain.start >= domain.end { return false; }
+        if domain.start + 1 == domain.end {
+            let token = nodes[domain.start].token;
+            if literal_type(source, token) == bound {
+                if (!null_only && data.start < data.end) || !append_assignment_literal(source, token, literal) { return false; }
+            } else if !null_only || primitive_type(source, token) != bound { return false; }
+        } else if bound == TYPE_STRING {
+            if !string_literal_union_annotation(source, nodes, domain.start, domain.end) { return false; }
+        } else if !numeric_literal_union(checker, source, domain) || reduce_numeric_union(checker, source, domain) != domain {
+            return false;
+        }
+    }
+    var input = Diagnostics {};
+    if !null_only && literal.text.len > 0 { input.text.append(literal.text); }
+    else { append_token(source, nodes[from.start].token, input.text); }
+    if (nullish & TYPE_NULL) != 0 { input.text.append(" | null"); }
+    if (nullish & TYPE_UNDEFINED) != 0 { input.text.append(" | undefined"); }
+    let inferred: const u8[:] = if null_only && literal.text.len > 0 { literal.text[..] } else { primitive_name(bound) };
+    let rejected: const u8[:] = if !null_only && literal.text.len > 0 { literal.text[..] } else { input.text[..] };
+    var actual = Diagnostics {};
+    var required = Diagnostics {};
+    let a = nodes[from.start - 1].token;
+    let b = nodes[to.start - 1].token;
+    append_unary_candidate(source, a, input.text, "void", actual);
+    append_unary_candidate(source, b, inferred, "void", required);
+    report_assignment_difference(checker, source, path, expressions[entry].token.start, actual.text, required.text, false);
+    append_parameter_conflict(source, a, b, checker.diagnostics);
+    checker.diagnostics.text.append("  ");
+    append_assignment_detail(checker.diagnostics, inferred, rejected);
+    return true;
+}
+
 // When a fixed parameter still needs contextual typing, a trailing rest
 // annotation does not infer a narrower element type for the entire callback.
 // Check it against the first remaining parameter, including a repeated rest.

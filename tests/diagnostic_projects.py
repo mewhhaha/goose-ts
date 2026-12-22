@@ -939,6 +939,46 @@ function outer<Base>() {
 function valid<P, Q extends P, R extends P, S extends Q | R>(p: P, s: S) { p = s; }
 """
     ),
+    "constrained_callback_array_union": strict_project("""\
+type Choice = "one" | "two";
+type List<V extends string> = Array<{ id: V }> | Array<V>;
+type Props<K extends string> = { items?: List<K>; change: (key: K) => void };
+declare function select<T extends string>(props: Props<T>): void;
+function run(items: List<Choice>, change: (status: Choice | null) => void) {
+    select({items, change});
+    select<Choice>({items, change});
+}
+"""),
+    "constrained_callback_number_union": strict_project("""\
+type Key = 1 | 2;
+type Values<K> = K[] | { value: K }[];
+interface Input<K> { data?: Values<K>; onChange: (id: K) => void }
+declare function select<T extends number>(params: Input<T>): void;
+function run(a: Values<Key>, b: (v: Key | undefined) => void) {
+    select({onChange: b, data: a});
+    select({onChange: b});
+}
+"""),
+    "constrained_callback_singleton": strict_project("""\
+type Key = "only";
+type Values<K> = K[] | { value: K }[];
+type Input<K> = { data?: Values<K>; onChange: (id: K) => void };
+declare function select<T extends string>(params: Input<T>): void;
+function run(data: Values<Key>, cb: (v: Key | null) => void, other: (v: null) => void) {
+    select({data, onChange: cb});
+    select({data, onChange: other});
+    select({onChange: cb});
+}
+"""),
+    "constrained_callback_direct_candidate": strict_project("""\
+type Choice = "one" | "two";
+type List<K> = Array<{ id: K }> | K[];
+type Props<K> = { items: List<K>; change: (key: K) => void };
+declare function select<T extends string>(props: Props<T>): void;
+function run(items: List<Choice>, change: (status: Choice | null) => void) {
+    select({items, change});
+}
+"""),
     "contextual_generic_elements": strict_project(
         """\
 function invalid<T, U>(): [[T, U]] {

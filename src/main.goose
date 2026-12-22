@@ -29757,6 +29757,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             if !rejected_argument && call.type_arguments == 0 && generic_count == 1 {
                 rejected_argument = check_partial_rest_callback(checker, source, path, owner, arrow_generic,
                                                                  context, argument.left, argument.token.start);
+                if !rejected_argument && !call.optional {
+                    rejected_argument = check_constrained_callback_record(checker, source, path, owner, signature_owner,
+                                                                          arrow_generic, context, argument.left);
+                }
             }
         }
         if report && !rejected_argument && single_input && local_generic && generic_count == 2 && parameter_count == 1 &&
