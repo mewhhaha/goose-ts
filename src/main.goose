@@ -17053,6 +17053,49 @@ fn narrow_equal_reference(checker: Checker&, source: const u8[:], function: cons
     narrow_reference(checker, source, function, expressions, target, mask);
 }
 
+// A failed instanceof test on a two-class parameter can select the other
+// class. Preserve that class for member reads, including optional fields.
+fn remaining_instance_class(checker: Checker&, source: const u8[:], function: const Declaration&,
+                            expressions: const Expression[:], slot: i64, constructor: i64) -> i32 {
+    let parameter = slot - checker.locals.len;
+    if !checker.has_class_binding || checker.arrow_scopes.len > 0 ||
+       parameter < 0 || parameter < function.parameter_start || parameter >= function.parameter_end { return -1; }
+    let input .= checker.parameters[parameter];
+    if input.optional || input.default_value >= 0 || input.type_end != input.type_start + 2 { return -1; }
+    let fact = checker.flow_facts[slot];
+    if fact.class_origin >= 0 { return -1; }
+    if fact.value >= 0 {
+        let previous .= checker.flow_values[fact.value];
+        if previous.kind != FlowValueKind.Narrow || previous.left >= 0 || previous.mask != TYPE_ALL ||
+           previous.instance_constructor != -1 || previous.interface_guard != -1 || previous.structural { return -1; }
+    }
+    let value .= expressions[constructor];
+    if value.kind != ExpressionKind.Leaf || value.token.kind != TokenKind.Identifier ||
+       local_reference(checker, constructor) >= 0 { return -1; }
+    let name = source[value.token.start..value.token.end];
+    if find_parameter(checker, source, function, name) >= 0 { return -1; }
+    let binding = flow_value_binding(checker, source, function, name);
+    if binding < 0 || !checker.declarations[binding].class_declaration { return -1; }
+    let tested = checker.declaration_base + binding;
+    var remaining = -1;
+    for index in input.type_start..input.type_end {
+        let part .= checker.type_members[index];
+        if part.kind != TypeSyntaxKind.Name || part.intersection || part.end != index + 1 || part.keyof { return -1; }
+        let origin, _ = class_annotation_origin(checker, source, index, index + 1);
+        if !plain_instanceof_class(checker, source, origin) || checker.all_declarations[origin].generic_count != 0 { return -1; }
+        if origin == tested {
+            // A custom Symbol.hasInstance can change the meaning of the test.
+            for i in binding + 1..binding + 1 + checker.declarations[binding].class_member_count {
+                if checker.declarations[i].static_member && checker.declarations[i].computed_key >= 0 { return -1; }
+            }
+        } else {
+            if remaining >= 0 { return -1; }
+            remaining = origin;
+        }
+    }
+    return remaining as i32;
+}
+
 recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: const Declaration&,
                               expressions: const Expression[:], index: i64, truthy: bool) {
     if index < 0 || checker.flow_facts.len == 0 { return; }
@@ -17277,7 +17320,15 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
             if truthy { narrow_optional_chain(checker, source, function, expressions, expression.left); }
             else if !spells(source, key, "ArrayBuffer") && !spells(source, key, "SharedArrayBuffer") {
                 let slot = flow_slot(checker, source, function, expressions, ungroup(expressions, expression.left));
-                if slot < 0 || !is_module_flow_slot(checker, slot) || evolving_module_slot(checker, slot) { return; }
+                if slot < 0 { return; }
+                if !is_module_flow_slot(checker, slot) {
+                    let remaining = remaining_instance_class(checker, source, function, expressions, slot, constructor);
+                    if remaining >= 0 {
+                        narrow_reference(checker, source, function, expressions, expression.left, TYPE_ALL, false, -1, false, remaining);
+                    }
+                    return;
+                }
+                if evolving_module_slot(checker, slot) { return; }
                 let binding = checker.module_flow_declarations[slot - checker.module_flow_slots.start];
                 if binding < 0 || !checker.values[binding].tracked_union || checker.declarations[binding].initializer < 0 { return; }
             }

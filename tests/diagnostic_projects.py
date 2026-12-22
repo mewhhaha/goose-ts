@@ -9762,6 +9762,33 @@ untyped.then(value => value);
 """,
         },
     ),
+    "instanceof_optional_union_after_in": strict_project("""\
+class A { a?: string; }
+class B { b?: string; }
+function read(x: A | B) {
+    if ("a" in x) x.a = "value";
+    else {
+        const result: string = x instanceof A ? x.a : x.b;
+    }
+}
+"""),
+    "instanceof_optional_union_reverse": strict_project("""\
+class A { a?: number; }
+class B { b?: number; }
+function read(x: B | A) {
+    const result: number = x instanceof A ? x.a : x.b;
+    const allowed: number | undefined = x instanceof B ? x.b : x.a;
+}
+"""),
+    "instanceof_optional_union_negative": strict_project("""\
+class A { a?: string; }
+class B { b?: string; }
+function read(x: A | B) {
+    if (!(x instanceof A)) {
+        const result: string = x.b;
+    }
+}
+"""),
     "getter_logical_guard_pair": strict_project("""\
 declare var source: string | number;
 var result: string | number;
