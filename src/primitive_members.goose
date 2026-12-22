@@ -2395,10 +2395,25 @@ fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8
     let enum_type = checker.has_enum_bindings && primitive_enum_display(checker, source, owner, receiver,
                           if constraint.start < constraint.end { constraint } else { annotation }, display);
     let substitution = conditional_input(checker, source, owner, receiver, types);
+    var mapped_key: i32 = -1;
+    if !enum_type && types == TYPE_STRING && checker.declared_context_scopes > 0 {
+        if node.kind == ExpressionKind.Property {
+            mapped_key = declared_contextual_property(checker, source, owner, receiver, 12).annotation.mapped_key;
+        } else if node.kind == ExpressionKind.Leaf && node.token.kind == TokenKind.Identifier &&
+                  local_reference(checker, receiver) < 0 {
+            let binding = object_member_name(source, node.token);
+            let formal = arrow_parameter(checker, source, expressions, owner, binding);
+            if formal >= 0 && expressions[formal].binding >= 0 {
+                mapped_key = declared_callback_binding(checker, source, formal, binding).mapped_key;
+            }
+        }
+    }
     if substitution.len > 0 {
         display.text.append(substitution);
         display.text.append(" & ");
         append_type(display, types);
+    } else if mapped_key >= 0 {
+        append_mapped_key(source, mapped_key, display);
     } else if !enum_type && parameter >= 0 && missing == types {
         append_token(source, checker.type_members[parameter].token, display.text);
         if checker.type_members[parameter].base_end == parameter + 1 {

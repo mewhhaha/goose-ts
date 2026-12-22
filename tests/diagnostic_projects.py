@@ -5703,6 +5703,26 @@ const make: MaybeGenerator = function* () {
     return y => { const wrong: boolean = y; return y.length; };
 };
 """),
+    "computed_callback_key_literal": strict_project("""\
+declare function getName(): "update";
+declare function match<T>(r: { [K in keyof T]: ({key}: {key: K}) => void }): void;
+match({ [getName()]: ({key}) => {} });
+match({ [getName()]: ({missing}) => {} });
+match({ [getName()]: item => item.bad });
+match({ [getName()]: item => item.key.toFixed() });
+"""),
+    "computed_callback_key_selector": strict_project("""\
+type Fields = { total: number, label: string };
+type Format = { [K in keyof Fields]: (x: Fields[K]) => Fields[K] };
+const pick = <P extends string>(p: P): P => p;
+const valid: Format = { [pick("total")]: x => x, label: x => x.toUpperCase() };
+const invalid: Format = { [pick("total")]: x => x.toUpperCase(), label: x => true };
+"""),
+    "computed_callback_key_broad": strict_project("""\
+declare function getName(): string;
+declare function match<T>(r: { [K in keyof T]: ({key}: {key: K}) => void }): void;
+match({ [getName()]: ({key}) => {} });
+"""),
     "computed_index_callback_context": strict_project("""\
 interface Handlers {
     [name: string]: (value: string) => number;

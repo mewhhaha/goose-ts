@@ -11,6 +11,7 @@ struct DeclaredType {
     distributed: bool = false,
     combined: u8 = TYPE_UNKNOWN,
     array: bool = false,
+    mapped_key: i32 = -1,
     callback_expression: i64 = -1,
     callback_declaration: i64 = -1,
 }
@@ -622,6 +623,12 @@ recursive fn declared_member(checker: Checker&, input: DeclaredType, name: const
         view = resolve_declared_type(checker, nonnull);
     }
     if view.file < 0 { return DeclaredMember {}; }
+    if view.mapped_key >= 0 && view.file == checker.file_id && view.syntax.start + 3 == view.syntax.end {
+        let field = checker.type_members[view.syntax.start + 1].token;
+        if object_member_name(declared_type_source(checker, view.file), field) != name { return DeclaredMember {}; }
+        let value = DeclaredType { file: view.file, combined: TYPE_STRING, mapped_key: view.mapped_key };
+        return DeclaredMember { annotation: value, present: true };
+    }
     if view.nominal && checker.all_declarations[view.owner].class_declaration {
         let member = declared_class_member(checker, view, name, arity, false, key);
         if member.present { return member; }
@@ -2494,6 +2501,35 @@ fn append_bound_callback_shape(checker: Checker&, source: const u8[:], view: Dec
     return at > view.syntax.start + 1;
 }
 
+fn append_mapped_key(source: const u8[:], offset: i32, display: Diagnostics&) {
+    let token = scan(source, offset);
+    display.text.push('"');
+    for byte in object_member_name(source, token) {
+        if byte == '"' { display.text.push('\\'); }
+        display.text.push(byte);
+    }
+    display.text.push('"');
+}
+
+fn check_mapped_key_field(checker: Checker&, source: const u8[:], path: const u8[:],
+                          formal: i64, token: Token, annotation: Span) -> bool {
+    if formal < 0 || checker.declared_context_scopes == 0 { return false; }
+    let view = declared_callback_type(checker, formal);
+    if view.mapped_key < 0 || view.file != checker.file_id || view.syntax != annotation ||
+       annotation.start + 3 != annotation.end { return false; }
+    let field = checker.type_members[annotation.start + 1].token;
+    let name = object_member_name(source, token);
+    if name == object_member_name(source, field) || object_prototype_property(name) { return true; }
+    var display = Diagnostics {};
+    display.text.append("{ ");
+    append_token(source, field, display.text);
+    display.text.append(": ");
+    append_mapped_key(source, view.mapped_key, display);
+    display.text.append("; }");
+    missing_binding_member(checker, source, path, token, display.text);
+    return true;
+}
+
 fn check_callback_interface_property(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                      receiver: i64, token: Token) {
     let expressions = checker.expressions;
@@ -2506,6 +2542,8 @@ fn check_callback_interface_property(checker: Checker&, source: const u8[:], pat
     let present = if input.bindings >= 0 { nonnull_declared_type(checker, input) } else { input };
     let view = resolve_declared_type(checker, present);
     if view.file < 0 || view.syntax.start >= view.syntax.end { return; }
+    if view.mapped_key >= 0 && unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, index) &&
+       check_mapped_key_field(checker, source, path, formal, token, view.syntax) { return; }
     if !view.nominal {
         if view.file != checker.file_id { return; }
         let part .= checker.type_members[view.syntax.start];
@@ -3351,7 +3389,44 @@ fn declared_member_callback(checker: Checker&, view: DeclaredType, name: const u
     return contextual_declared_callback(checker, expected.callable);
 }
 
-fn contextual_declared_signature_callback(checker: Checker&, view: DeclaredType, signature: CallableAnnotation) -> Span {
+// In { [K in keyof R]: (x: R[K]) => R[K] }, a known property selects
+// the same member of R for the parameter and for the callback result.
+fn mapped_callback_annotation(checker: Checker&, callable: DeclaredType, span: Span, name: const u8[:],
+                              key_offset: i64 = -1) -> DeclaredType {
+    let start = callable.syntax.start;
+    if name.len == 0 || callable.file != checker.file_id || start < 3 || span.start + 3 != span.end { return DeclaredType {}; }
+    let nodes = checker.type_members;
+    let source = declared_type_source(checker, callable.file);
+    let record .= nodes[start - 3];
+    let key .= nodes[start - 2];
+    let domain .= nodes[start - 1];
+    if record.kind != TypeSyntaxKind.Mapped || record.base_end != callable.syntax.end ||
+       key.kind != TypeSyntaxKind.MappedKey || domain.kind != TypeSyntaxKind.Name || !domain.keyof ||
+       domain.end != start || !scan_spells(source, domain.token.end, "]") ||
+       nodes[start].kind != TypeSyntaxKind.Function || nodes[start].arguments != 0 { return DeclaredType {}; }
+    let input .= nodes[span.start];
+    let index .= nodes[span.start + 2];
+    // A parameter such as { key: K } carries the literal key itself.
+    if key_offset >= 0 && input.kind == TypeSyntaxKind.Object && input.base_end == span.end &&
+       nodes[span.start + 1].kind == TypeSyntaxKind.ObjectProperty && !nodes[span.start + 1].optional &&
+       nodes[span.start + 1].token.kind == TokenKind.Identifier && nodes[span.start + 1].end == span.end &&
+       index.kind == TypeSyntaxKind.Name && !index.keyof && spells(source, index.token, object_member_name(source, key.token)) {
+        var object = declared_type_slice(callable, span.start, span.end);
+        object.mapped_key = key_offset as i32;
+        return object;
+    }
+    if input.kind != TypeSyntaxKind.Name || input.keyof || input.end != span.end ||
+       nodes[span.start + 1].kind != TypeSyntaxKind.IndexSuffix || index.kind != TypeSyntaxKind.Name || index.keyof ||
+       !spells(source, input.token, object_member_name(source, domain.token)) ||
+       !spells(source, index.token, object_member_name(source, key.token)) { return DeclaredType {}; }
+    let target = declared_type_slice(callable, span.start, span.start + 1);
+    let member = declared_member(checker, target, name, -1, 12);
+    if !member.optional && contextual_parameter_primitive(checker, member.annotation) != TYPE_UNKNOWN { return member.annotation; }
+    return DeclaredType {};
+}
+
+fn contextual_declared_signature_callback(checker: Checker&, view: DeclaredType, signature: CallableAnnotation,
+                                          name: const u8[:] = "", key_offset: i64 = -1) -> Span {
     if view.file < 0 { return Span { start: -1, end: -1 }; }
     // Keep method type parameters scoped to the signature. A method can
     // shadow a parameter of the same name on its enclosing interface.
@@ -3364,7 +3439,8 @@ fn contextual_declared_signature_callback(checker: Checker&, view: DeclaredType,
     while index < signature.parameters.end {
         let parameter .= nodes[index];
         if !spells(text, parameter.token, "this") {
-            let annotation = declared_type_slice(callable, index + 1, parameter.end);
+            let mapped = mapped_callback_annotation(checker, callable, Span { start: index + 1, end: parameter.end }, name, key_offset);
+            let annotation = if mapped.file >= 0 { mapped } else { declared_type_slice(callable, index + 1, parameter.end) };
             push_declared_callback_parameter(checker, annotation, parameter.rest, parameter.optional);
         }
         index = parameter.end;
@@ -4157,7 +4233,7 @@ fn callback_result_element(checker: Checker&, source: const u8[:], arrow: const 
 fn check_declared_object_child(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                child: i64, offset: i64, name: const u8[:], object: Span, report: bool, context: Span,
                                array: const ArrayCallbackContext&, callback: Span, imported_object: Span,
-                               contextual_types: const ContextualTypeArguments&, nested_array: bool) -> u8 {
+                               contextual_types: const ContextualTypeArguments&, nested_array: bool, key_offset: i64) -> u8 {
     var types = contextual_types;
     types.declared_object = -1;
     types.bound_object = -1;
@@ -4247,12 +4323,14 @@ fn check_declared_object_child(checker: Checker&, source: const u8[:], path: con
                         return actual;
                     }
                 }
-                parameters = contextual_declared_signature_callback(checker, callable, signature);
+                let key = if !indexed && targets.len == 0 { name } else { "" };
+                parameters = contextual_declared_signature_callback(checker, callable, signature, key, key_offset);
                 types.declared_callback = parameters.start >= 0;
+                let result = mapped_callback_annotation(checker, callable, signature.returns, key);
                 if types.declared_callback && !indexed && targets.len == 0 {
                     types.declared_object = callback_result_element(checker, source, checker.expressions[index], callable, signature);
                 }
-                if (indexed || targets.len > 1) && types.declared_callback && property.file == checker.file_id &&
+                if (indexed || targets.len > 1 || result.file >= 0) && types.declared_callback && property.file == checker.file_id &&
                    (object.start < checker.asserted_context.start || object.start >= checker.asserted_context.end) {
                     let actual = check_expression(checker, source, path, checker.declarations, checker.expressions, owner,
                                                   child, report, context, array, parameters, imported_object, types, true, nested_array);
@@ -4260,7 +4338,7 @@ fn check_declared_object_child(checker: Checker&, source: const u8[:], path: con
                         check_union_callback_result(checker, source, path, index, offset, parameters, targets);
                     } else {
                         check_assigned_member_result(checker, source, path, index, offset,
-                                                     CallbackArityError { callable: property }, parameters, true);
+                                                     CallbackArityError { callable: property }, parameters, true, result);
                     }
                     return actual;
                 }

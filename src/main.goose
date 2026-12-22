@@ -36089,6 +36089,54 @@ fn computed_context_name(checker: Checker&, source: const u8[:], expressions: co
     return checker.published_sources[text.start..text.end];
 }
 
+// A literal call result can select a callback signature even when the key
+// isn't a bindable property name. Keep this local to contextual typing.
+fn callback_call_key(checker: Checker&, source: const u8[:], owner: i64, key: i64) -> Token {
+    let expressions = checker.expressions;
+    let call .= expressions[ungroup(expressions, key)];
+    let empty = Token { kind: TokenKind.End, start: 0, end: 0, line_break: false };
+    if call.kind != ExpressionKind.Call || call.construct || call.optional || call.spread_arguments ||
+       call.type_arguments != 0 || call.alternate > 1 { return empty; }
+    let callee = ungroup(expressions, call.left);
+    let token = expressions[callee].token;
+    if expressions[callee].kind != ExpressionKind.Leaf || token.kind != TokenKind.Identifier ||
+       (checker.declarations[owner].namespace_owner >= 0 &&
+        lexical_namespace_member(checker, source, object_member_name(source, token), false) >= 0) { return empty; }
+    let nodes = checker.type_members;
+    if call.alternate == 0 {
+        let target = result_function_target(checker, source, expressions, owner, callee);
+        if target < 0 || checker.values[target].first_overload >= 0 { return empty; }
+        let function .= checker.declarations[target];
+        if function.async_function || function.generator || function.generic_count != 0 ||
+           function.parameter_start != function.parameter_end || function.type_start + 1 != function.type_end { return empty; }
+        let result .= nodes[function.type_start];
+        if result.kind == TypeSyntaxKind.Name && !result.keyof && plain_projection_literal(source, result.token) { return result.token; }
+        return empty;
+    }
+    // An explicitly typed identity selector preserves its string literal.
+    let index = prior_const_initializer(checker, source, expressions, owner, callee, call.token.start);
+    if index < 0 || call.right < 0 || expressions[call.right].left < 0 { return empty; }
+    let arrow .= expressions[index];
+    if arrow.kind != ExpressionKind.Arrow || arrow.generator || arrow.async_function || arrow.right < 0 ||
+       arrow.generic_start + 2 != arrow.generic_end { return empty; }
+    let generic .= nodes[arrow.generic_start];
+    let bound .= nodes[arrow.generic_start + 1];
+    let parameter .= expressions[arrow.right];
+    let parameters = Span { start: arrow.generic_start, end: arrow.generic_end };
+    if generic.end != parameters.end || generic.base_end != parameters.end ||
+       bound.kind != TypeSyntaxKind.Name || bound.keyof || !spells(source, bound.token, "string") ||
+       parameter.binding >= 0 || parameter.right >= 0 || parameter.optional || parameter.rest || parameter.default_value >= 0 ||
+       type_parameter_index(source, nodes, parameters, Span { start: parameter.left, end: parameter.alternate }) != 0 ||
+       type_parameter_index(source, nodes, parameters, Span { start: arrow.type_start, end: arrow.type_end }) != 0 { return empty; }
+    let returned = sole_return_expression(checker, arrow);
+    if returned < 0 { return empty; }
+    let body .= expressions[ungroup(expressions, returned)];
+    if body.kind != ExpressionKind.Leaf || !spells(source, body.token, object_member_name(source, parameter.token)) { return empty; }
+    let value .= expressions[ungroup(expressions, expressions[call.right].left)];
+    if value.kind == ExpressionKind.Leaf && plain_projection_literal(source, value.token) { return value.token; }
+    return empty;
+}
+
 fn contextual_tag_matches(checker: Checker&, source: const u8[:], owner: i64, value: i64,
                           tags: Span, optional: bool) -> bool, bool {
     if value < 0 { return optional, optional; }
@@ -37231,11 +37279,16 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
             }
             var pick = -1;
             let simple = member.alternate < 0 && !spells(source, member.token, "...");
-            let name = if simple { object_member_name(source, member.token) }
+            let known = if simple { object_member_name(source, member.token) }
                        else if report && expression.kind == ExpressionKind.Object && member.alternate >= 0 &&
                                (object_annotation.start < object_annotation.end || remote.start < remote.end) {
                            computed_context_name(checker, source, expressions, owner, member.alternate)
                        } else { "" };
+            let call_key = if known.len == 0 && report && expression.kind == ExpressionKind.Object && member.alternate >= 0 &&
+                              value.kind == ExpressionKind.Arrow && object_annotation.start < object_annotation.end {
+                callback_call_key(checker, source, owner, member.alternate)
+            } else { Token { kind: TokenKind.End, start: 0, end: 0, line_break: false } };
+            let name = if call_key.kind == TokenKind.String { object_member_name(source, call_key) } else { known };
             let named = simple || name.len > 0;
             if report && expression.kind == ExpressionKind.Object &&
                (named || computed_type == TYPE_STRING || computed_type == TYPE_NUMBER) {
@@ -37469,9 +37522,11 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                 check_expression(checker, source, path, declarations, expressions, owner, member.left, report,
                                  property_context, tagged_context, callback_context, object_context, inputs, true, nested_array)
             } else if declared_object || (expression.kind == ExpressionKind.Object && contextual_types.declared_object >= 0) {
+                let key_offset = if call_key.kind == TokenKind.String { call_key.start }
+                                 else if simple && member.token.kind == TokenKind.Identifier { member.token.start } else { -1 };
                 check_declared_object_child(checker, source, path, owner, member.left, member.token.start, name, object_annotation,
                                             report, property_context, tagged_context, callback_context, object_context,
-                                            contextual_types, nested_array)
+                                            contextual_types, nested_array, key_offset)
             } else {
                 check_expression(checker, source, path, declarations, expressions, owner, member.left, report,
                                  property_context, tagged_context, callback_context, object_context,
@@ -44298,7 +44353,8 @@ recursive fn check_object_binding_properties(checker: Checker&, source: const u8
         }
         if ambient && annotation_is_unknown(checker, source, annotation) {
             if !object_prototype_property(object_member_name(source, token)) { missing_binding_member(checker, source, path, token, "{}"); }
-        } else if !check_tagged_input_property(checker, source, path, formal, token, true) {
+        } else if !check_tagged_input_property(checker, source, path, formal, token, true) &&
+                  !check_mapped_key_field(checker, source, path, formal, token, annotation) {
             check_binding_member(checker, source, path, annotation, token);
         }
         var binding = item.left;

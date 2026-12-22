@@ -2034,7 +2034,8 @@ fn assigned_method_result(checker: Checker&, view: DeclaredType, index: i64) -> 
 }
 
 fn check_assigned_member_result(checker: Checker&, source: const u8[:], path: const u8[:], index: i64, offset: i64,
-                                arity: CallbackArityError, context: Span, indexed: bool = false) {
+                                arity: CallbackArityError, context: Span, indexed: bool = false,
+                                mapped_result: DeclaredType = DeclaredType {}) {
     let arrow .= checker.expressions[index];
     if arrow.generator || arrow.generic_start < arrow.generic_end { return; }
     let view = arity.callable;
@@ -2051,7 +2052,9 @@ fn check_assigned_member_result(checker: Checker&, source: const u8[:], path: co
         }
         if callable.file != checker.file_id || target.generic_count > 0 { return; }
         signature = target;
-        expected = declared_primitive_type(checker, declared_type_slice(callable, target.returns.start, target.returns.end));
+        let result = if mapped_result.file >= 0 { mapped_result }
+                     else { declared_type_slice(callable, target.returns.start, target.returns.end) };
+        expected = declared_primitive_type(checker, result);
     } else if !overloaded {
         expected = assigned_method_result(checker, view, arity.method);
     }
