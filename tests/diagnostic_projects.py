@@ -9762,6 +9762,37 @@ untyped.then(value => value);
 """,
         },
     ),
+    "enclosing_namespace_guard_logical": strict_project("""\
+var size: number;
+var result: string | number;
+namespace Outer {
+    var local: string | number;
+    export var shared: string | number;
+    namespace Inner {
+        size = typeof local === "string" && local.length;
+        result = typeof shared === "string" && shared;
+    }
+}
+"""),
+    "enclosing_namespace_guard_branches": strict_project("""\
+var size: number;
+namespace Outer {
+    export let value: string | number;
+    namespace Inner {
+        if (typeof value !== "string") size = value;
+        else size = value;
+    }
+}
+"""),
+    "enclosing_namespace_guard_private_let": strict_project("""\
+var size: number;
+namespace Outer {
+    let value: string | number;
+    namespace Inner {
+        if (typeof value !== "string") size = value;
+    }
+}
+"""),
     "namespace_definite_assignment": strict_project("""\
 let n: string;
 namespace M {

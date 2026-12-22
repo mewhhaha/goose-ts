@@ -42015,12 +42015,13 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
                 check_early_class_or_enum(checker, source, path, owner, scoped, token);
             }
             if member.function_declaration || member.class_declaration { return TYPE_UNKNOWN; }
+            let slot = checker.values[scoped].module_flow_slot as i64;
+            let tracked = slot >= 0 && index < checker.saved_facts.len && checker.saved_facts[index].slot == slot;
+            let assigned = tracked && checker.saved_facts[index].fact.assigned;
             if report && (member.namespace_owner == namespace_owner ||
                (!member.exported && spells(source, member.keyword, "let"))) && !declarations[owner].function_declaration &&
                !member.ambient && !member.binding_leaf && runs_in_current_flow(checker, -1) &&
                (spells(source, member.keyword, "var") || spells(source, member.keyword, "let") || spells(source, member.keyword, "const")) {
-                let slot = checker.values[scoped].module_flow_slot as i64;
-                let assigned = slot >= 0 && checker.saved_facts[index].slot == slot && checker.saved_facts[index].fact.assigned;
                 let before = !alias && scoped >= owner && !spells(source, member.keyword, "var");
                 let unassigned = !asserted && !assigned && (scoped >= owner || (member.initializer < 0 && member.assignment_assertion < 0)) &&
                     requires_assignment(checker, source, member.type_start, member.type_end, checker.values[scoped].types);
@@ -42029,6 +42030,18 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
                     report_early_reference(checker.diagnostics, path, checker.position, source[member.name.start..member.name.end],
                                            before, unassigned);
                     checker.failed = true;
+                }
+            }
+            // Inside a nested namespace, guards apply to the captured binding.
+            // An uninitialized private let still requires definite assignment.
+            let declared = checker.values[scoped].annotation;
+            if tracked && scoped < owner && member.namespace_owner != namespace_owner &&
+               !member.ambient && !member.binding_leaf && mutable_module_slot(checker, slot) &&
+               !evolving_module_slot(checker, slot) && declared != TYPE_UNKNOWN && (declared & (declared - 1)) != 0 &&
+               (assigned || member.exported || member.initializer >= 0 || spells(source, member.keyword, "var")) {
+                let value = checker.saved_facts[index].fact.value;
+                if value >= 0 && checker.flow_values[value].kind == FlowValueKind.Narrow {
+                    return flow_type(checker, source, declarations, expressions, owner, slot, value);
                 }
             }
             return infer_value(checker, source, declarations, expressions, scoped);
