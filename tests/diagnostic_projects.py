@@ -10621,6 +10621,24 @@ class Callable {}
 interface Callable { (): void; }
 new Callable()();
 """),
+    "class_result_union_override": strict_project("""\
+class B { read() { return 1; } }
+class D extends B { read() { return 1 as string | number; } }
+"""),
+    "class_result_union_implementation": strict_project("""\
+class B { read() { return 1; } }
+class D implements B { read(): number | boolean { return 1; } }
+"""),
+    "class_result_union_recursive_field": strict_project("""\
+class B { next!: B | string; read() { return 1; } }
+class D extends B { next!: D | string; read() { return 1 as number | string; } }
+class E implements B { next!: string | E; read() { return 1 as string | number; } }
+"""),
+    "class_result_union_compatible": strict_project("""\
+class B { next!: B | string; read(): number | string { return 1; } }
+class D extends B { next!: D | string; read() { return 1; } }
+class E implements B { next!: string | E; read() { return "ok"; } }
+"""),
     "function_property_partial_module": strict_project("""\
 declare const enabled: boolean;
 function f() {}

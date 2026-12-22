@@ -161,6 +161,17 @@ fn class_contract_type(checker: Checker&, source: const u8[:], index: i64) -> u8
     if checker.statements[field.body].child < 0 { return TYPE_VOID, method; }
     let returned = sole_block_return(checker, field.body);
     if returned < 0 { return TYPE_UNKNOWN, method; }
+    let result .= checker.expressions[ungroup(checker.expressions, returned)];
+    if method && result.kind == ExpressionKind.TypeAssertion && result.type_start + 1 < result.type_end {
+        let members = checker.type_members;
+        let types = ambient_primitive_type(source, members, result.type_start, result.type_end);
+        if types != TYPE_UNKNOWN {
+            for i in result.type_start..result.type_end {
+                if primitive_type(source, members[i].token) == TYPE_UNKNOWN { return TYPE_UNKNOWN, method; }
+            }
+            return types, method;
+        }
+    }
     let literal = literal_assignment_field(checker, source, returned);
     return if literal.array { TYPE_UNKNOWN } else { literal.types }, method;
 }
@@ -363,6 +374,7 @@ fn check_contract_member(checker: Checker&, source: const u8[:], path: const u8[
         message.text.append("' is not assignable to type '");
         append_type(message, expected);
         message.text.append("'.\n");
+        append_union_mismatch(message, actual, expected, false, "", "    ");
     } else if !method && !callable && (actual & (actual - 1)) != 0 {
         message.text.append("  ");
         append_union_mismatch(message, actual, expected);
@@ -1027,6 +1039,94 @@ fn begin_class_implementation_error(checker: Checker&, source: const u8[:], path
     checker.failed = true;
 }
 
+fn required_public_member(source: const u8[:], field: const Declaration&) -> bool {
+    if field.static_member || field.computed_key >= 0 || field.name.kind != TokenKind.Identifier ||
+       source[field.name.start] == '#' { return false; }
+    // Readonly is immaterial here. Exclude optional, private and protected members.
+    return (class_field_modifiers(source, field.statement_start, field.name) & (1 | 4 | 8)) == 0;
+}
+
+fn self_union_primitive(checker: Checker&, source: const u8[:], field: const Declaration&, owner: i64) -> u8 {
+    if field.function_declaration || field.type_start + 2 != field.type_end || !required_public_member(source, field) {
+        return TYPE_UNKNOWN;
+    }
+    let nodes = checker.type_members;
+    for i in field.type_start..field.type_end {
+        let part .= nodes[i];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.end != i + 1 { return TYPE_UNKNOWN; }
+    }
+    let first = primitive_type(source, nodes[field.type_start].token);
+    let arm = if first == TYPE_UNKNOWN { field.type_start } else { field.type_start + 1 };
+    let other = if first == TYPE_UNKNOWN { primitive_type(source, nodes[arm + 1].token) } else { first };
+    if other != TYPE_STRING && other != TYPE_NUMBER { return TYPE_UNKNOWN; }
+    let name = checker.all_declarations[owner].name;
+    if !spells(source, nodes[arm].token, source[name.start..name.end]) { return TYPE_UNKNOWN; }
+    let origin, _ = class_annotation_origin(checker, source, arm, arm + 1);
+    return if origin == owner { other } else { TYPE_UNKNOWN };
+}
+
+// A method result can also explain why a field of type Self | Primitive
+// fails. Reuse that mismatch instead of recursively comparing the classes.
+fn check_class_method_results(checker: Checker&, source: const u8[:], path: const u8[:],
+                              owner: i64, base: i64, implementation: bool) {
+    let origin = checker.declaration_base + owner;
+    let derived .= checker.declarations[owner];
+    let parent .= checker.all_declarations[base];
+    if derived.generic_count != 0 || parent.generic_count != 0 || derived.anonymous || parent.anonymous ||
+       derived.namespace_owner >= 0 || parent.namespace_owner >= 0 || checker.has_class_interface_merges { return; }
+    var mismatch = ContractDifference {};
+    var ambiguous = false;
+    for i in origin + 1..origin + 1 + derived.class_member_count {
+        let member .= checker.all_declarations[i];
+        if !member.function_declaration || member.accessor != 0 || member.parameter_start != member.parameter_end ||
+           member.generic_count != 0 || !required_public_member(source, member) || is_constructor(source, member) { continue; }
+        let key = object_member_name(source, member.name);
+        let prior = single_instance_method(checker, source, base, key);
+        if prior < 0 || single_instance_method(checker, source, origin, key) != i { continue; }
+        let required .= checker.all_declarations[prior];
+        if !required_public_member(source, required) { continue; }
+        let expected, method = class_contract_type(checker, source, prior);
+        if !method { continue; }
+        let difference = contract_difference(checker, source, i, expected, true, false);
+        if difference.index < 0 { continue; }
+        if implementation {
+            check_contract_member(checker, source, path, derived.name, parent.name, i, expected, true);
+        }
+        if mismatch.index >= 0 { ambiguous = true; }
+        mismatch = difference;
+    }
+    if ambiguous || mismatch.index < 0 { return; }
+    for i in origin + 1..origin + 1 + derived.class_member_count {
+        let field .= checker.all_declarations[i];
+        let other = self_union_primitive(checker, source, field, origin);
+        if other == TYPE_UNKNOWN { continue; }
+        let prior = lookup_class_member_key(checker, source, base, false, object_member_name(source, field.name), SymbolSource.None);
+        if prior <= base || prior > base + parent.class_member_count ||
+           self_union_primitive(checker, source, checker.all_declarations[prior], base) != other { continue; }
+        begin_contract_error(checker, source, path, field.name, derived.name, parent.name);
+        let message = checker.diagnostics;
+        append_type(message, other);
+        message.text.append(" | ");
+        append_token(source, derived.name, message.text);
+        message.text.append("' is not assignable to type '");
+        append_type(message, other);
+        message.text.append(" | ");
+        append_token(source, parent.name, message.text);
+        message.text.append("'.\n    Type '");
+        append_token(source, derived.name, message.text);
+        message.text.append("' is not assignable to type '");
+        append_type(message, other);
+        message.text.append(" | ");
+        append_token(source, parent.name, message.text);
+        message.text.append("'.\n      Type '");
+        append_token(source, derived.name, message.text);
+        message.text.append("' is not assignable to type '");
+        append_token(source, parent.name, message.text);
+        message.text.append("'.\n");
+        append_contract_difference(message, source, mismatch, checker.all_declarations[mismatch.index].name, true);
+    }
+}
+
 fn check_implemented_class(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64) {
     let origin = checker.declaration_base + owner;
     let parent = checker.declaration_base + base;
@@ -1036,7 +1136,10 @@ fn check_implemented_class(checker: Checker&, source: const u8[:], path: const u
     let target = checker.declarations[base].name;
     let incompatible = comparison.incompatible >= 0 && check_implemented_field(checker, source, path, owner, target, comparison);
     if check_merged_class_contract(checker, source, path, owner, base, comparison) || incompatible { return; }
-    if comparison.count == 0 && comparison.restriction.supplied < 0 { return; }
+    if comparison.count == 0 && comparison.restriction.supplied < 0 {
+        check_class_method_results(checker, source, path, owner, parent, true);
+        return;
+    }
     begin_class_implementation_error(checker, source, path, name, source[target.start..target.end]);
     let message = checker.diagnostics;
     if comparison.count > 0 {
@@ -1048,14 +1151,17 @@ fn check_implemented_class(checker: Checker&, source: const u8[:], path: const u
     }
 }
 
-fn append_contract_difference(message: Diagnostics&, source: const u8[:], difference: ContractDifference, name: Token) {
+fn append_contract_difference(message: Diagnostics&, source: const u8[:], difference: ContractDifference,
+                              name: Token, nested: bool = false) {
     let returned = difference.callable && difference.method;
+    if nested { message.text.append("      "); }
     message.text.append(if returned { "  The types returned by '" } else { "  Types of property '" });
     let brackets = returned && (name.kind == TokenKind.String || name.kind == TokenKind.Number);
     if brackets { message.text.push('['); }
     append_token(source, name, message.text);
     if brackets { message.text.push(']'); }
     message.text.append(if returned { "()' are incompatible between these types.\n" } else { "' are incompatible.\n" });
+    if nested { message.text.append("      "); }
     message.text.append("    Type '");
     if difference.callable && !returned { message.text.append("() => "); }
     append_type(message, difference.actual);
@@ -1064,7 +1170,7 @@ fn append_contract_difference(message: Diagnostics&, source: const u8[:], differ
     append_type(message, difference.expected);
     message.text.append("'.\n");
     if difference.method == difference.callable {
-        append_union_mismatch(message, difference.actual, difference.expected, false, "", "    ");
+        append_union_mismatch(message, difference.actual, difference.expected, false, "", if nested { "          " } else { "    " });
     }
 }
 
@@ -3636,7 +3742,11 @@ fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[
             incompatible = true;
         }
     }
-    if incompatible || generic || declaration.generic_count > 0 { return; }
+    if incompatible {
+        check_class_method_results(checker, source, path, owner, base, false);
+        return;
+    }
+    if generic || declaration.generic_count > 0 { return; }
     let actual = checker.declaration_base + owner;
     var conflict = class_restriction(checker, actual, base, false);
     let key, supplied, required = class_index_difference(checker, source, actual, base);
