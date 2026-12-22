@@ -45119,6 +45119,20 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                             }
                         } else if !positional && (numeric_index || static_index) {
                             property = array.types;
+                            if static_index && checker.type_members[span.start].end < span.end {
+                                let bound = fixed_tuple_union_length(checker, source, receiver_annotation, span);
+                                let position = tuple_index_position(source, index.token);
+                                if bound >= 0 && position >= bound &&
+                                   unrefined_tuple_union(checker, source, owner, expression.left) {
+                                    indexed_collection = true;
+                                    property = TYPE_UNDEFINED;
+                                    if report {
+                                        seek_diagnostic(checker, source, index.token.start);
+                                        let alias = object_member_name(source, checker.type_members[start].token);
+                                        report_tuple_union_index(checker, path, alias, position);
+                                    }
+                                }
+                            }
                         } else if indexed_collection && named_key && object_member_name(source, index.token) == "length" {
                             property = TYPE_NUMBER;
                         }

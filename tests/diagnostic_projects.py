@@ -11317,6 +11317,75 @@ function read(data: Input): number {
     }
 }
 """),
+    "type_relation_tuple_bounds": strict_project("""\
+type Row = [string] | [number, boolean];
+type Key = Row[2];
+function read(row: Row, i: number) {
+    return [row[1], row[2], row[i]];
+}
+"""),
+    "type_relation_tuple_binding": strict_project("""\
+type Row = [string] | [number, boolean];
+function unpack(row: Row) {
+    let [a, b, c] = row;
+    [a, b, c] = row;
+    return [a, b, c];
+}
+"""),
+    "type_relation_tuple_optional": strict_project("""\
+type Row = [boolean] | [number, boolean?];
+type Tail = Row[1];
+type Extra = Row[2];
+"""),
+    "type_relation_tuple_rest": strict_project("""\
+type Row = [boolean] | [number, ...string[]];
+type Tail = Row[3];
+function read(row: Row) {
+    let [, b, c] = row;
+    return [b, c, row[4]];
+}
+"""),
+    "type_relation_common_bound": strict_project("""\
+function read<T extends number | string | undefined, U extends boolean | string | undefined>(x: T & U) {
+    const narrow: string = x;
+    const accepted: string | undefined = x;
+    const rejected: number | undefined = x;
+}
+"""),
+    "type_relation_narrow_bound": strict_project("""\
+function read<T extends string | number | undefined, U extends string | null | undefined>(x: T & U) {
+    if (x !== undefined) { const s: string | number = x; }
+    const value: string | number = x;
+}
+"""),
+    "type_relation_bound_overlap": strict_project("""\
+function read<T extends number | string, U extends boolean | string>(x: T & U) {
+    const accepted: string = x;
+    const rejected: number | undefined = x;
+}
+"""),
+    "type_relation_disjoint_bounds": strict_project("""\
+function read<T extends number | string, U extends boolean | undefined>(x: T & U) {
+    const value: number | undefined = x;
+}
+"""),
+    "type_relation_union_target": strict_project("""\
+function read<T extends string | number | boolean, U extends number | string>(x: T & U) {
+    const value: number | undefined = x;
+}
+"""),
+    "type_relation_loose_target": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":false,"target":"es2015"},"files":["main.ts"]}',
+            "main.ts": """\
+function read<T extends number | string | undefined, U extends string | null | undefined>(x: T & U) {
+    const value: null | undefined = x;
+}
+""",
+        },
+    ),
     "unary_callback_parameter_order": strict_project("""\
 declare function read<A, B>(value: A, fn: (item: B) => void): void;
 declare function write<B, A>(value: A, fn: (item: B) => void): void;

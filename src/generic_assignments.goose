@@ -18215,6 +18215,53 @@ fn check_remapped_parameter(checker: Checker&, source: const u8[:], path: const 
     return true;
 }
 
+// Do not widen literal constraints to their primitive while intersecting
+// two bounds. The domains must be unions of whole primitive types.
+fn assignment_primitive_domain(source: const u8[:], nodes: const TypeSyntax[:], span: Span, strict: bool) -> u8 {
+    var types = TYPE_UNKNOWN;
+    for at in span.start..span.end {
+        let part .= nodes[at];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.end != at + 1 { return TYPE_UNKNOWN; }
+        let value = primitive_type(source, part.token);
+        if value == TYPE_UNKNOWN || value == TYPE_VOID || value == TYPE_NEVER { return TYPE_UNKNOWN; }
+        types |= value;
+    }
+    if strict || types == TYPE_UNKNOWN { return types; }
+    if (types & ~TYPE_NULLISH) != 0 { return types & ~TYPE_NULLISH; }
+    return primitive_type(source, nodes[span.start].token);
+}
+
+fn check_intersected_constraints(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                                 start: i64, target: Span) -> bool {
+    let nodes = checker.type_members;
+    let left = assignment_type_parameter(checker, source, start, start + 1);
+    let right = assignment_type_parameter(checker, source, start + 1, start + 2);
+    if left < 0 || right < 0 || left == right { return false; }
+    let a = parameter_constraint(checker, left);
+    let b = parameter_constraint(checker, right);
+    if a.start >= a.end || b.start >= b.end || (a.end == a.start + 1 && b.end == b.start + 1) { return false; }
+    let strict = checker.strict_null_checks;
+    let actual = assignment_primitive_domain(source, nodes, a, strict) & assignment_primitive_domain(source, nodes, b, strict);
+    if actual == TYPE_UNKNOWN { return false; }
+    let expected = assignment_primitive_domain(source, nodes, target, strict);
+    if expected == TYPE_UNKNOWN || assignable(actual, expected, strict) { return false; }
+    seek_diagnostic(checker, source, offset);
+    if (actual & (actual - 1)) == 0 {
+        report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
+    } else {
+        // Keep the full target at the top level. Only the failing
+        // constituent is compared to the non-nullable target.
+        var left_label = Diagnostics {};
+        var right_label = Diagnostics {};
+        append_type(left_label, actual);
+        append_type(right_label, expected);
+        report_named_type_mismatch(checker.diagnostics, path, checker.position, left_label.text, right_label.text);
+        append_union_mismatch(checker.diagnostics, actual, expected);
+    }
+    checker.failed = true;
+    return true;
+}
+
 fn check_parameter_source(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           target: i64, first: i64, index: i64, offset: i64, last: i64 = -1,
                           argument: bool = false) -> bool {
@@ -18225,6 +18272,9 @@ fn check_parameter_source(checker: Checker&, source: const u8[:], path: const u8
         if fact >= 0 && checker.flow_values[fact].kind != FlowValueKind.Assignment { return false; }
     }
     let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, index);
+    if !argument && target < 0 && first >= 0 && last > first && start >= 0 && start + 2 == end &&
+       checker.type_members[start + 1].intersection &&
+       check_intersected_constraints(checker, source, path, offset, start, Span { start: first, end: last }) { return true; }
     if !argument && target < 0 && first >= 0 && first + 2 == last && start >= 0 && start + 1 == end &&
        check_remapped_parameter(checker, source, path, owner, first, start, offset) { return true; }
     if !argument && target < 0 && first >= 0 && first + 1 == last && start >= 0 && start + 3 == end &&

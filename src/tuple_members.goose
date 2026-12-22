@@ -45,6 +45,52 @@ recursive fn append_tuple_diagnostic(checker: Checker&, source: const u8[:], tup
     return true;
 }
 
+// A numeric property is absent from a tuple union only when every
+// arm is fixed and the position is beyond even the longest one.
+fn fixed_tuple_union_length(checker: Checker&, source: const u8[:], annotation: Span, resolved: Span) -> i64 {
+    let members = checker.type_members;
+    if annotation.start + 1 != annotation.end || members[annotation.start].kind != TypeSyntaxKind.Name ||
+       members[annotation.start].token.kind != TokenKind.Identifier || resolved.start >= resolved.end ||
+       members[resolved.start].end >= resolved.end { return -1; }
+    var length = 0;
+    var at = resolved.start;
+    while at < resolved.end {
+        let arm .= members[at];
+        if arm.intersection || arm.keyof || arm.end <= at || arm.end > resolved.end { return -1; }
+        let tuple = contextual_type_span(checker, source, at, arm.end);
+        if tuple.start >= tuple.end || members[tuple.start].kind != TypeSyntaxKind.Tuple ||
+           members[tuple.start].base_end != tuple.end || members[tuple.start].keyof { return -1; }
+        let size = fixed_tuple_length(members, tuple);
+        if size < 0 { return -1; }
+        length = max(length, size);
+        at = arm.end;
+    }
+    return length;
+}
+
+// An initializer or a guard may narrow a union to a single tuple, which
+// requires a tuple-length diagnostic instead of a missing property.
+fn unrefined_tuple_union(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> bool {
+    if input < 0 || owner < 0 { return false; }
+    let expressions = checker.expressions;
+    let root = ungroup(expressions, input);
+    let read .= expressions[root];
+    if read.kind != ExpressionKind.Leaf || read.token.kind != TokenKind.Identifier ||
+       local_reference(checker, root) >= 0 ||
+       !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, root) { return false; }
+    let name = source[read.token.start..read.token.end];
+    if find_parameter(checker, source, checker.declarations[owner], name) >= 0 { return true; }
+    let symbol = module_value_reference(checker, source, expressions, owner, root);
+    return symbol >= 0 && checker.declarations[symbol].ambient;
+}
+
+fn report_tuple_union_index(checker: Checker&, path: const u8[:], name: const u8[:], position: i64) {
+    var label = Diagnostics {};
+    format(label.text, position);
+    report_missing_property(checker.diagnostics, path, checker.position, label.text, name);
+    checker.failed = true;
+}
+
 struct TupleKeyError { label: Span, missing: bool }
 
 fn check_tuple_type_index(checker: Checker&, source: const u8[:], path: const u8[:], index: i64) {
@@ -63,6 +109,16 @@ fn check_tuple_type_index(checker: Checker&, source: const u8[:], path: const u8
     }
     if !literal { return; }
     let tuple = contextual_type_span(checker, source, index, suffix);
+    if keys == suffix + 2 {
+        let bound = fixed_tuple_union_length(checker, source, Span { start: index, end: suffix }, tuple);
+        let key = members[suffix + 1].token;
+        let position = tuple_index_position(source, key);
+        if bound >= 0 && position >= bound {
+            seek_diagnostic(checker, source, key.start);
+            report_tuple_union_index(checker, path, object_member_name(source, head.token), position);
+            return;
+        }
+    }
     if tuple.start >= tuple.end || members[tuple.start].kind != TypeSyntaxKind.Tuple ||
        members[tuple.start].base_end != tuple.end { return; }
     let length = fixed_tuple_length(members, tuple);
@@ -378,10 +434,15 @@ recursive fn check_tuple_pattern(checker: Checker&, source: const u8[:], path: c
     }
     var display = Diagnostics {};
     var length = -1;
+    var multiple = false;
     if annotation.start < annotation.end {
         let tuple, positional, _ = indexed_collection_annotation(checker, source, checker.declarations, annotation.start, annotation.end);
-        if !positional { return -1; }
-        length = fixed_tuple_length(checker.type_members, tuple);
+        if positional { length = fixed_tuple_length(checker.type_members, tuple); }
+        else {
+            length = fixed_tuple_union_length(checker, source, annotation, tuple);
+            if length < 0 || !unrefined_tuple_union(checker, source, owner, input) { return -1; }
+            multiple = true;
+        }
         if length < 0 { return -1; }
         let head .= checker.type_members[annotation.start];
         if head.kind == TypeSyntaxKind.Name {
@@ -402,7 +463,7 @@ recursive fn check_tuple_pattern(checker: Checker&, source: const u8[:], path: c
         length = binding_tuple_literal(checker, source, owner, array, exact || frozen >= 0, display, pattern);
         if length < 0 { return -1; }
     }
-    report_tuple_pattern_bounds(checker, source, path, expressions, root.left, length, display);
+    report_tuple_pattern_bounds(checker, source, path, expressions, root.left, length, display, multiple);
     return length;
 }
 
@@ -412,7 +473,8 @@ fn report_tuple_pattern_bounds(checker: Checker&, source: const u8[:], path: con
 }
 
 fn report_tuple_pattern_bounds(checker: Checker&, source: const u8[:], path: const u8[:],
-                               expressions: const Expression[:], first: i64, length: i64, display: Diagnostics&) {
+                               expressions: const Expression[:], first: i64, length: i64, display: Diagnostics&,
+                               multiple: bool = false) {
     var next = first;
     var position = 0;
     while next >= 0 {
@@ -425,7 +487,8 @@ fn report_tuple_pattern_bounds(checker: Checker&, source: const u8[:], path: con
                 if target.kind == ExpressionKind.Array {
                     report_non_iterable(checker.diagnostics, path, checker.position, "undefined", false);
                 }
-                report_tuple_index_out_of_bounds(checker.diagnostics, path, checker.position, display.text, length, position);
+                if multiple { report_tuple_union_index(checker, path, display.text, position); }
+                else { report_tuple_index_out_of_bounds(checker.diagnostics, path, checker.position, display.text, length, position); }
                 // A member target spans the entire access. Diagnostics on
                 // just its receiver sort before the tuple bounds error.
                 if checker.diagnostics.track_entries &&
