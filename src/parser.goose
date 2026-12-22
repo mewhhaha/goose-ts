@@ -317,7 +317,8 @@ struct Expression {
     generator_method: bool = false,
     type_accessor: bool = false,
     delegated_yield: bool = false,
-    invalid_yield_scope: bool = false,
+    // Yield and new.target each carry the scope check for their own kind.
+    invalid_scope: bool = false,
     rest: bool = false,
     parameter_start: i64 = -1,
     spread_arguments: bool = false,
@@ -329,7 +330,6 @@ struct Expression {
     leading_space: bool = false,
     trailing_space: bool = false,
     indirect_call: bool = false,
-    invalid_new_target_scope: bool = false,
 }
 
 struct LocalDeclaration {
@@ -2121,7 +2121,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         }
         return add_expression(parser, Expression {
             kind: ExpressionKind.Yield, token: first, left: operand, delegated_yield: delegated,
-            invalid_yield_scope: !parser.yield_allowed,
+            invalid_scope: !parser.yield_allowed,
         });
     }
     var left = -1;
@@ -2166,7 +2166,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         }
         constructing = false;
         left = add_expression(parser, Expression {
-            kind: ExpressionKind.NewTarget, token: first, invalid_new_target_scope: !parser.new_target_allowed,
+            kind: ExpressionKind.NewTarget, token: first, invalid_scope: !parser.new_target_allowed,
         });
     } else if constructing {
         if !parser.jsx_allowed && spells(source, parser.current, "<") {

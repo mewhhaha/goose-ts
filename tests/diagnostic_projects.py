@@ -12,6 +12,17 @@ def strict_project(source):
     )
 
 
+def override_project(source):
+    return (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"noImplicitOverride":true},"files":["main.ts"]}',
+            "main.ts": source,
+        },
+    )
+
+
 def regexp_project(source):
     return (
         ["-p", "tsconfig.json", "--noEmit"],
@@ -11875,6 +11886,132 @@ interface Box<T> { visit(f: (a: T, b: T) => string): void; }
 declare function wrap<T>(items?: T[]): Box<T>;
 var box = wrap([{ n: 2 }, { n: 3, extra: "ok" }]);
 box.visit((x, y) => y.n.charAt(0));
+"""),
+    "heritage_tag_returned_member": override_project("""\
+class Base { read() {} }
+function make() { return class extends Base { read() {} }; }
+"""),
+    "heritage_tag_returned_miss": override_project("""\
+class Base { read() {} }
+function make() { return class extends Base { override write() {} }; }
+"""),
+    "heritage_tag_returned_root": override_project("""\
+function make() { return class { override read() {} }; }
+"""),
+    "heritage_tag_returned_valid": override_project("""\
+class Base { read() {} }
+function make() { return class extends Base { override read() {} }; }
+"""),
+    "heritage_tag_inline_base": override_project("""\
+class Child extends (class { read() {} }) { read() {} override write() {} }
+"""),
+    "heritage_tag_inline_static": override_project("""\
+class Child extends (class { static read() {} }) { static read() {} }
+"""),
+    "heritage_tag_static_instance": override_project("""\
+class Child extends (class { static read() {} }) { read() {} }
+"""),
+    "heritage_tag_override_optional": strict_project("""\
+class Child extends (class { read() {} }) { read() {} }
+"""),
+    "heritage_tag_shared_constraint": strict_project("""\
+class Bound { value!: number; }
+class Base<P> { item!: P; }
+class Child<T extends Bound, U extends Bound> extends Base<T> {
+    [k: string]: T;
+    item!: U;
+}
+"""),
+    "heritage_tag_concrete_constraint": strict_project("""\
+class Bound { value!: number; }
+class Base<P> { item!: P; }
+class Child<T> extends Base<Bound> {
+    [k: string]: Bound;
+    item!: T;
+}
+"""),
+    "heritage_tag_transitive_constraint": strict_project("""\
+class Bound { value!: number; }
+class Base<P> { item!: P; }
+class Child<T extends Bound, U extends T, V extends U> extends Base<T> {
+    [k: string]: T;
+    item!: V;
+}
+"""),
+    "heritage_tag_mutual_parameter": strict_project("""\
+class Link<X> { value!: X; }
+class Base<P> { item!: P; }
+class Child<T extends Link<U>, U extends Link<T>> extends Base<T> {
+    [k: string]: T;
+    item!: U;
+}
+"""),
+    "heritage_tag_mutual_instance": strict_project("""\
+class Link<X> { value!: X; }
+class Base<P> { item!: Link<P>; }
+class Child<T extends Link<U>, U extends Link<T>> extends Base<T> {
+    [k: string]: T;
+    item!: T;
+}
+"""),
+    "heritage_tag_mutual_compatible": strict_project("""\
+class Link<X> { value!: X; }
+class Base<P> { item!: Link<P>; }
+class Child<T extends Link<T>> extends Base<T> {
+    [k: string]: T;
+    item!: T;
+}
+"""),
+    "heritage_tag_callback": strict_project("""\
+declare function tag<T, U>(parts: TemplateStringsArray, value: T, f: (x: U) => void): void;
+tag`${null}${null}`;
+"""),
+    "heritage_tag_callback_inferred": strict_project("""\
+declare function tag<T>(parts: TemplateStringsArray, value: T, f: (x: T) => void): void;
+tag`${42}${null}`;
+"""),
+    "heritage_tag_callback_explicit": strict_project("""\
+declare function tag<T, U>(parts: TemplateStringsArray, value: T, f: (x: U) => void): void;
+tag<string, string>`${"ok"}${null}`;
+"""),
+    "heritage_tag_callback_number": strict_project("""\
+declare function tag<T, U>(parts: TemplateStringsArray, value: T, f: (x: U) => void): void;
+tag`${null}${1}`;
+"""),
+    "heritage_tag_callback_valid": strict_project("""\
+declare function tag<U, T>(parts: TemplateStringsArray, value: T, f: (x: U) => void): void;
+tag`${null}${(x: number) => x}`;
+"""),
+    "heritage_tag_forwarded_callback": strict_project("""\
+declare function wrap<T>(parts: TemplateStringsArray, value: T): T;
+declare function tag<A, B>(parts: TemplateStringsArray, f: (x: A) => A, g: (y: B) => B): void;
+var forwarded = wrap`${tag}`;
+forwarded`${null}${null}`;
+"""),
+    "heritage_tag_conflicting_substitutions": strict_project("""\
+declare function tag<T>(parts: TemplateStringsArray, a: T, b: T, c: T): T;
+var value = tag`${""}${0}${[]}`;
+var value: {};
+"""),
+    "heritage_tag_nullable_array": strict_project("""\
+declare function tag<T>(parts: TemplateStringsArray, a: T, b: T, c: T): T;
+var value = tag`${[]}${null}${undefined}`;
+var value: any[];
+"""),
+    "heritage_tag_unequal_keys": strict_project("""\
+declare function tag<T>(parts: TemplateStringsArray, a: T, b: T, c: T): T;
+var value = tag`${undefined}${{ x: 1, z: new Date() }}${{ x: 2, y: "" }}`;
+var value: {};
+"""),
+    "heritage_tag_matching_nullable_keys": strict_project("""\
+declare function tag<T>(parts: TemplateStringsArray, a: T, b: T, c: T): T;
+var value = tag`${undefined}${{ x: 1 }}${{ x: 2 }}`;
+var value: {};
+"""),
+    "heritage_tag_matching_keys": strict_project("""\
+declare function tag<T>(parts: TemplateStringsArray, a: T, b: T, c: T): T;
+var value = tag`${{ x: 1 }}${{ x: 2 }}${{ x: 3 }}`;
+var value: { x: number };
 """),
     "unary_callback_parameter_order": strict_project("""\
 declare function read<A, B>(value: A, fn: (item: B) => void): void;

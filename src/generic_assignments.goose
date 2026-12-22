@@ -16564,8 +16564,16 @@ fn check_constructor_literal_write(checker: Checker&, source: const u8[:], path:
 
 struct MemberInstance {
     origin: i64 = -1,
-    argument: const u8[:] = "",
+    argument: i64 = -1,
+    primitive: u8 = TYPE_UNKNOWN,
     parameter: bool = false,
+}
+
+// Keep only indices while resolving the other side of a write. Inference
+// may resize its diagnostic buffers before the arguments are compared.
+fn member_argument_name(checker: Checker&, source: const u8[:], instance: MemberInstance) -> const u8[:] {
+    if instance.argument >= 0 { return object_member_name(source, checker.type_members[instance.argument].token); }
+    return if instance.primitive == TYPE_UNKNOWN { "unknown" } else { primitive_name(instance.primitive) };
 }
 
 fn member_instance(checker: Checker&, source: const u8[:], annotation: Span, parent: i64,
@@ -16588,14 +16596,13 @@ fn member_instance(checker: Checker&, source: const u8[:], annotation: Span, par
             // Only a concrete receiver substitutes its argument.
             if on_this {
                 if nodes[generics.start].base_end != generics.start + 1 { return MemberInstance {}; }
-                return MemberInstance { origin: origin, argument: object_member_name(source, nodes[args.start].token),
-                                        parameter: true };
+                return MemberInstance { origin: origin, argument: args.start, parameter: true };
             }
             argument = arguments;
             if arguments.start == arguments.end {
                 let ctor, known = class_constructor_signature(checker, source, parent);
                 if !known || ctor.declared || generics.start + 1 != generics.end { return MemberInstance {}; }
-                return MemberInstance { origin: origin, argument: "unknown" };
+                return MemberInstance { origin: origin };
             }
         }
     }
@@ -16603,7 +16610,7 @@ fn member_instance(checker: Checker&, source: const u8[:], annotation: Span, par
        nodes[argument.start].kind != TypeSyntaxKind.Name { return MemberInstance {}; }
     let name = object_member_name(source, nodes[argument.start].token);
     if !contains_sorted_name("bigint boolean number string unknown", name) { return MemberInstance {}; }
-    return MemberInstance { origin: origin, argument: name };
+    return MemberInstance { origin: origin, argument: argument.start };
 }
 
 // Getter reads and setter writes can expose different instantiations of
@@ -16635,7 +16642,7 @@ fn property_instance(checker: Checker&, source: const u8[:], owner: i64, index: 
 
 fn check_member_instance_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                target: MemberInstance, value: i64, offset: i64) -> bool {
-    if target.origin < 0 || target.argument == "unknown" { return false; }
+    if target.origin < 0 || member_argument_name(checker, source, target) == "unknown" { return false; }
     let expressions = checker.expressions;
     var index = ungroup(expressions, value);
     var supplied = MemberInstance {};
@@ -16660,9 +16667,10 @@ fn check_member_instance_write(checker: Checker&, source: const u8[:], path: con
         if origin != target.origin { return false; }
         let actual = instance_primitive_argument(checker, source, Span { start: node.type_start, end: node.type_end });
         if actual == TYPE_UNKNOWN || actual == TYPE_NEVER { return false; }
-        supplied = MemberInstance { origin: origin, argument: primitive_name(actual) };
+        supplied = MemberInstance { origin: origin, primitive: actual };
     }
-    if supplied.origin != target.origin || supplied.argument == target.argument { return false; }
+    if supplied.origin != target.origin ||
+       member_argument_name(checker, source, supplied) == member_argument_name(checker, source, target) { return false; }
     return report_instance_arguments(checker, source, path, offset, supplied, target, "");
 }
 
@@ -16825,33 +16833,35 @@ fn check_interface_arguments(checker: Checker&, source: const u8[:], path: const
     if matches || !known || bound == "never" { return false; }
     let constraint, _, resolved = assignment_constraint(checker, source, target, -1);
     if !resolved { return false; }
-    let left = MemberInstance { origin: origin, argument: object_member_name(source, nodes[supplied].token), parameter: true };
-    let right = MemberInstance { origin: origin, argument: object_member_name(source, nodes[target].token), parameter: true };
+    let left = MemberInstance { origin: origin, argument: supplied, parameter: true };
+    let right = MemberInstance { origin: origin, argument: target, parameter: true };
     return report_instance_arguments(checker, source, path, offset, left, right, if bound == constraint { constraint } else { "" });
 }
 
 fn report_instance_arguments(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
                              supplied: MemberInstance, target: MemberInstance, constraint: const u8[:]) -> bool {
     let class .= checker.all_declarations[target.origin];
+    let provided = member_argument_name(checker, source, supplied);
+    let required = member_argument_name(checker, source, target);
     seek_diagnostic(checker, source, offset);
     let message = checker.diagnostics;
     append_diagnostic_position(message, path, checker.position);
     message.text.append("TS2322: Type '");
     append_token(source, class.name, message.text);
     message.text.push('<');
-    message.text.append(supplied.argument);
+    message.text.append(provided);
     message.text.append(">' is not assignable to type '");
     append_token(source, class.name, message.text);
     message.text.push('<');
-    message.text.append(target.argument);
+    message.text.append(required);
     message.text.append(">'.\n  Type '");
-    message.text.append(supplied.argument);
+    message.text.append(provided);
     message.text.append("' is not assignable to type '");
-    message.text.append(target.argument);
+    message.text.append(required);
     message.text.append("'.\n");
     if target.parameter {
         message.text.append("  ");
-        append_parameter_mismatch(message, supplied.argument, target.argument, constraint);
+        append_parameter_mismatch(message, provided, required, constraint);
     }
     checker.failed = true;
     return true;

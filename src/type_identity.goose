@@ -1029,10 +1029,94 @@ fn indexed_variable_union(checker: Checker&, source: const u8[:], left: Variable
     return text.start, number.start, a, b;
 }
 
+// In a widened pair of object literals, fields absent from one branch
+// are optional there. Keep each property's original declaration order.
+fn append_tag_object_branch(checker: Checker&, source: const u8[:], owner: i64, pair: TemplateCandidates,
+                            selected: i64, display: Diagnostics&) -> bool {
+    let expressions = checker.expressions;
+    if checker.exact_optional_property_types { return false; }
+    display.text.push('{');
+    for row in [pair.first, pair.second] {
+        let object .= expressions[row];
+        if object.object_spread || object.left < 0 { return false; }
+        var field = object.left;
+        while field >= 0 {
+            let item .= expressions[field];
+            field = item.right;
+            if item.alternate >= 0 || item.left < 0 || item.token.kind != TokenKind.Identifier { return false; }
+            let name = object_member_name(source, item.token);
+            if name == "__proto__" || object_literal_property(source, expressions, object.left, name) != item.left { return false; }
+            if row != selected && object_literal_property(source, expressions, expressions[selected].left, name) >= 0 { continue; }
+            display.text.push(' ');
+            display.text.append(name);
+            if row != selected {
+                display.text.append("?: undefined;");
+                continue;
+            }
+            display.text.append(": ");
+            let value .= expressions[ungroup(expressions, item.left)];
+            if value.kind == ExpressionKind.Leaf {
+                let types = literal_type(source, value.token);
+                if types == TYPE_UNKNOWN || types == TYPE_NULL { return false; }
+                append_type(display, types);
+            } else if value.kind == ExpressionKind.Call && value.construct && value.alternate == 0 &&
+                      value.type_arguments == 0 && !contains(checker.aliases, "Date") &&
+                      standard_static_receiver(checker, source, checker.declarations, expressions, owner, value.left, "Date") {
+                display.text.append("Date");
+            } else { return false; }
+            display.text.push(';');
+        }
+    }
+    display.text.append(" }");
+    return true;
+}
+
+fn template_variable_difference(checker: Checker&, source: const u8[:], owner: i64, tag: const Expression&,
+                                annotation: Span, before: Diagnostics&, after: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    let empty = annotation.start + 1 == annotation.end && nodes[annotation.start].kind == TypeSyntaxKind.Object;
+    let array = inference_projection(checker, source, nodes, annotation.start, annotation.end);
+    if !empty && !(array.kind == InferenceShapeKind.Array && array.start + 1 == array.end &&
+                   spells(source, nodes[array.start].token, "any")) { return false; }
+    let candidates = template_candidates(checker, source, owner, tag);
+    if candidates.first < 0 { return false; }
+    let first .= checker.expressions[candidates.first];
+    if candidates.conflict >= 0 && empty && candidates.nullish == TYPE_UNKNOWN {
+        append_type(before, literal_type(source, first.token));
+    } else if first.kind == ExpressionKind.Array && !empty && candidates.nullish != TYPE_UNKNOWN {
+        before.text.append("never[]");
+    } else if candidates.second >= 0 && empty {
+        if !append_tag_object_branch(checker, source, owner, candidates, candidates.first, before) { return false; }
+        var other = Diagnostics {};
+        if !append_tag_object_branch(checker, source, owner, candidates, candidates.second, other) { return false; }
+        if before.text[..before.text.len] != other.text[..other.text.len] {
+            before.text.append(" | ");
+            before.text.append(other.text);
+        }
+    } else { return false; }
+    if candidates.nullish != TYPE_UNKNOWN {
+        before.text.append(" | ");
+        append_type(before, candidates.nullish);
+    }
+    after.text.append(if empty { "{}" } else { "any[]" });
+    return true;
+}
+
 fn compare_variables(checker: Checker&, source: const u8[:], path: const u8[:], token: Token,
                      name: const u8[:], left: VariableIdentity, right: VariableIdentity) {
     let first = variable_array_annotation(checker, source, left);
     let second = variable_array_annotation(checker, source, right);
+    if first.start == first.end && left.initializer >= 0 && second.start < second.end && right.initializer < 0 {
+        let tag .= checker.expressions[ungroup(checker.expressions, left.initializer)];
+        if tag.kind == ExpressionKind.TaggedTemplate {
+            var previous = Diagnostics {};
+            var current = Diagnostics {};
+            if template_variable_difference(checker, source, left.view.owner, tag, second, previous, current) {
+                report_redeclared_variable_type(checker, source, path, token, name, left.types, right.types, previous.text, current.text);
+                return;
+            }
+        }
+    }
     if first.start < first.end && second.start == second.end && right.initializer >= 0 {
         let call .= checker.expressions[ungroup(checker.expressions, right.initializer)];
         if call.kind == ExpressionKind.Object && checker.type_members[first.start].kind == TypeSyntaxKind.Object &&

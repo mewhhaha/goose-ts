@@ -3688,6 +3688,75 @@ fn declared_signature_result(checker: Checker&, source: const u8[:], owner: i64,
     return declared_type_slice(bound, signature.returns.start, signature.returns.end);
 }
 
+// A tag whose runtime substitutions and result are all the same bare
+// type parameter can forward one argument or infer from several.
+fn identity_tag_arity(checker: Checker&, source: const u8[:], owner: i64, tag: const Expression&) -> i64 {
+    if owner < 0 || tag.kind != ExpressionKind.TaggedTemplate || tag.type_arguments > 0 || tag.optional { return 0; }
+    let expressions = checker.expressions;
+    let target = result_function_target(checker, source, expressions, owner, tag.left);
+    if target < 0 || checker.values[target].first_overload >= 0 { return 0; }
+    let function .= checker.declarations[target];
+    let nodes = checker.type_members;
+    if function.generic_count != 1 || !plain_generic_parameters(checker, function) || nodes[function.generic_start].const_parameter ||
+       function.parameter_start + 1 >= function.parameter_end || function.overload_signature { return 0; }
+    let generic = Span { start: function.generic_start, end: function.generic_end };
+    let strings .= checker.parameters[function.parameter_start];
+    if strings.type_start + 1 != strings.type_end || !template_array_type(checker, source, nodes[strings.type_start]) ||
+       type_parameter_index(source, nodes, generic, Span { start: function.type_start, end: function.type_end }) != 0 { return 0; }
+    var chunk = tag.right;
+    for &parameter in checker.parameters[function.parameter_start + 1..function.parameter_end] {
+        let span = Span { start: parameter.type_start, end: parameter.type_end };
+        if expressions[chunk].left < 0 || parameter.rest || parameter.optional || parameter.default_value >= 0 ||
+           type_parameter_index(source, nodes, generic, span) != 0 { return 0; }
+        chunk = expressions[chunk].right;
+    }
+    return if expressions[chunk].left < 0 { function.parameter_end - function.parameter_start - 1 } else { 0 };
+}
+
+struct TemplateCandidates {
+    first: i64 = -1,
+    second: i64 = -1,
+    conflict: i64 = -1,
+    nullish: u8 = TYPE_UNKNOWN,
+}
+
+fn template_candidates(checker: Checker&, source: const u8[:], owner: i64, tag: const Expression&) -> TemplateCandidates {
+    let empty = TemplateCandidates {};
+    if identity_tag_arity(checker, source, owner, tag) < 2 { return empty; }
+    let expressions = checker.expressions;
+    var result = empty;
+    var chunk = tag.right;
+    while expressions[chunk].left >= 0 {
+        let index = ungroup(expressions, expressions[chunk].left);
+        chunk = expressions[chunk].right;
+        let item .= expressions[index];
+        if item.kind == ExpressionKind.Leaf {
+            let types = literal_type(source, item.token);
+            if types == TYPE_NULL || spells(source, item.token, "undefined") {
+                if types != TYPE_NULL {
+                    if local_reference(checker, index) >= 0 || contains(checker.symbols, "undefined") ||
+                       contains(checker.imports, "undefined") || find_parameter(checker, source, checker.declarations[owner], "undefined") >= 0 ||
+                       arrow_parameter(checker, source, expressions, owner, "undefined") >= 0 { return empty; }
+                }
+                if checker.strict_null_checks {
+                    result.nullish |= if types == TYPE_NULL { TYPE_NULL } else { TYPE_UNDEFINED };
+                }
+                continue;
+            }
+            if types == TYPE_UNKNOWN { return empty; }
+        } else if item.kind != ExpressionKind.Object && !(item.kind == ExpressionKind.Array && item.left < 0) { return empty; }
+        if result.first < 0 { result.first = index; continue; }
+        let first .= expressions[result.first];
+        if first.kind == ExpressionKind.Leaf && item.kind == ExpressionKind.Leaf &&
+           literal_type(source, first.token) != literal_type(source, item.token) {
+            if result.conflict < 0 { result.conflict = index; }
+        } else if first.kind == ExpressionKind.Object && item.kind == first.kind && result.second < 0 {
+            result.second = index;
+        } else if !(result.conflict >= 0 && item.kind == ExpressionKind.Array) { return empty; }
+    }
+    return result;
+}
+
 struct DeclaredTemplateContext {
     view: DeclaredType = DeclaredType {},
     parameters: Span = Span { start: 0, end: 0 },
@@ -3710,6 +3779,18 @@ fn declared_template_context(checker: Checker&, source: const u8[:], owner: i64,
         }
     }
     let file = declaration_source_index(checker, origin);
+    if file == checker.file_id && root.kind == ExpressionKind.Leaf && !checker.all_declarations[origin].function_declaration {
+        let local = origin - checker.declaration_base;
+        let binding .= checker.declarations[local];
+        if binding.initializer >= 0 && binding.type_start == binding.type_end && !binding.binding_leaf &&
+           binding.name.start < root.token.start {
+            let init .= checker.expressions[ungroup(checker.expressions, binding.initializer)];
+            if identity_tag_arity(checker, source, local, init) == 1 {
+                let forwarded = result_function_target(checker, source, checker.expressions, local, checker.expressions[init.right].left);
+                if forwarded >= 0 { origin = checker.declaration_base + forwarded; }
+            }
+        }
+    }
     let arguments = Span { start: tag.type_start, end: tag.type_end };
     if file >= 0 && checker.all_declarations[origin].function_declaration {
         // When arity alone selects an overload, take the callback types
@@ -3917,20 +3998,94 @@ fn template_tag_rest(checker: Checker&, source: const u8[:], path: const u8[:], 
     return TYPE_UNKNOWN;
 }
 
-fn check_nullish_template_callback(checker: Checker&, source: const u8[:], path: const u8[:],
-                                    context: DeclaredTemplateContext, position: i64, actual: u8, offset: i64) -> bool {
+// A non-callable substitution contributes no callback input candidates.
+// Recover a shared input only from a single bare, widening literal position.
+fn append_tag_callback(checker: Checker&, source: const u8[:], context: DeclaredTemplateContext,
+                       tag: const Expression&, slot: i64, callback: CallableAnnotation, display: Diagnostics&) -> bool {
+    let function .= checker.all_declarations[context.view.owner];
+    let nodes = checker.type_members;
+    let at = callback.parameters.start;
+    if !plain_generic_parameters(checker, function) || callback.generic_count != 0 || at >= callback.parameters.end ||
+       nodes[at].end != callback.parameters.end || nodes[at].rest || nodes[at].optional ||
+       spells(source, nodes[at].token, "this") { return false; }
+    let generic = Span { start: function.generic_start, end: function.generic_end };
+    let input = Span { start: at + 1, end: nodes[at].end };
+    let variable = type_parameter_index(source, nodes, generic, input);
+    if variable < 0 || (type_parameter_index(source, nodes, generic, callback.returns) != variable &&
+       !(callback.returns.start + 1 == callback.returns.end && spells(source, nodes[callback.returns.start].token, "void"))) {
+        return false;
+    }
+    let name = object_member_name(source, nodes[input.start].token);
+    var shared = false;
+    for index in context.parameters.start..context.parameters.end {
+        if index == slot { continue; }
+        let parameter .= checker.parameters[index];
+        for &part in nodes[parameter.type_start..parameter.type_end] {
+            if spells(source, part.token, name) { shared = true; }
+        }
+    }
+    var inferred = TYPE_UNKNOWN;
+    if shared || tag.type_arguments > 0 {
+        let start = context.parameters.start;
+        if slot != start + 2 || context.parameters.end != slot + 1 || function.type_start + 1 != function.type_end ||
+           !spells(source, nodes[function.type_start].token, "void") || function.overload_signature { return false; }
+        let strings .= checker.parameters[start];
+        let value .= checker.parameters[start + 1];
+        if strings.type_start + 1 != strings.type_end || !template_array_type(checker, source, nodes[strings.type_start]) ||
+           value.rest || value.optional || value.default_value >= 0 { return false; }
+        let other = type_parameter_index(source, nodes, generic, Span { start: value.type_start, end: value.type_end });
+        let expressions = checker.expressions;
+        let first .= expressions[tag.right];
+        if other < 0 || first.left < 0 || expressions[first.right].left < 0 ||
+           expressions[expressions[first.right].right].left >= 0 { return false; }
+        let actual .= expressions[ungroup(expressions, first.left)];
+        if actual.kind != ExpressionKind.Leaf { return false; }
+        let supplied = literal_type(source, actual.token);
+        if supplied != TYPE_NUMBER && supplied != TYPE_STRING && supplied != TYPE_BOOLEAN && supplied != TYPE_BIGINT { return false; }
+        if tag.type_arguments > 0 {
+            if tag.type_arguments != function.generic_count { return false; }
+            let argument = explicit_call_type_argument(nodes, tag, variable);
+            let sibling = explicit_call_type_argument(nodes, tag, other);
+            if !signature_atom(checker, argument) || !signature_atom(checker, sibling) ||
+               primitive_type(source, nodes[sibling.start].token) != supplied { return false; }
+            inferred = primitive_type(source, nodes[argument.start].token);
+            if inferred == TYPE_UNKNOWN { return false; }
+        } else {
+            if other != variable || nodes[generic.start + variable].const_parameter { return false; }
+            inferred = supplied;
+        }
+    }
+    display.text.push('(');
+    append_token(source, nodes[at].token, display.text);
+    display.text.append(": ");
+    if inferred != TYPE_UNKNOWN { append_type(display, inferred); }
+    else if !append_inferred_signature_atom(checker, source, generic, input, display) { return false; }
+    display.text.append(") => ");
+    if inferred != TYPE_UNKNOWN && type_parameter_index(source, nodes, generic, callback.returns) == variable {
+        append_type(display, inferred);
+        return true;
+    }
+    return append_inferred_signature_atom(checker, source, generic, callback.returns, display);
+}
+
+fn check_template_callback_value(checker: Checker&, source: const u8[:], path: const u8[:],
+                                 context: DeclaredTemplateContext, tag: const Expression&, position: i64,
+                                 actual: u8, offset: i64) -> bool {
     let slot = context.parameters.start + position;
     if !context.function || context.view.file != checker.file_id || slot >= context.parameters.end { return false; }
     let param .= checker.parameters[slot];
     let optional = param.optional || param.default_value >= 0;
-    if param.rest || (optional && actual == TYPE_UNDEFINED) || param.type_start + 1 != param.type_end { return false; }
+    if param.rest || (optional && actual == TYPE_UNDEFINED) || param.type_start >= param.type_end { return false; }
     let head .= checker.type_members[param.type_start];
-    if head.kind != TypeSyntaxKind.Name || head.keyof { return false; }
+    if head.keyof || (actual == TYPE_NUMBER && head.kind != TypeSyntaxKind.Function) { return false; }
     let signature = callable_annotation(checker, source, param.type_start, param.type_end);
     if signature.returns.start == signature.returns.end { return false; }
     var expected = Diagnostics {};
-    append_token(source, head.token, expected.text);
-    if optional { expected.text.append(" | undefined"); }
+    if head.kind == TypeSyntaxKind.Name && param.type_start + 1 == param.type_end {
+        append_token(source, head.token, expected.text);
+        if optional { expected.text.append(" | undefined"); }
+    } else if optional || head.kind != TypeSyntaxKind.Function || head.end != param.type_end ||
+              !append_tag_callback(checker, source, context, tag, slot, signature, expected) { return false; }
     report_assignment_difference(checker, source, path, offset, primitive_name(actual), expected.text, true);
     return true;
 }
@@ -3953,7 +4108,8 @@ fn check_template_interpolations(checker: Checker&, source: const u8[:], path: c
         let arrow = expressions[root].kind == ExpressionKind.Arrow;
         let nullish = checker.strict_null_checks && expressions[root].kind == ExpressionKind.Leaf &&
                       (spells(source, expressions[root].token, "null") || spells(source, expressions[root].token, "undefined"));
-        if !found_context && (arrow || nullish) {
+        let numeric = expressions[root].kind == ExpressionKind.Leaf && expressions[root].token.kind == TokenKind.Number;
+        if !found_context && (arrow || nullish || numeric) {
             var arity = position;
             var cursor = chunk;
             while expressions[cursor].left >= 0 {
@@ -3981,8 +4137,8 @@ fn check_template_interpolations(checker: Checker&, source: const u8[:], path: c
         let actual = check_expression(checker, source, path, checker.declarations, expressions, owner, input, true,
                                       Span { start: 0, end: 0 }, EMPTY_ARRAY_CALLBACK_CONTEXT, callback,
                                       Span { start: 0, end: 0 }, contextual);
-        if !mismatch && nullish && (actual == TYPE_NULL || actual == TYPE_UNDEFINED) {
-            mismatch = check_nullish_template_callback(checker, source, path, context, position, actual,
+        if !mismatch && ((nullish && (actual == TYPE_NULL || actual == TYPE_UNDEFINED)) || (numeric && actual == TYPE_NUMBER)) {
+            mismatch = check_template_callback_value(checker, source, path, context, tag, position, actual,
                                                        expression_start(expressions, substitution));
         }
         if !mismatch && expected != TYPE_UNKNOWN && actual != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
@@ -3993,6 +4149,18 @@ fn check_template_interpolations(checker: Checker&, source: const u8[:], path: c
         }
         chunk = expressions[chunk].right;
         position += 1;
+    }
+    if !mismatch && position > 2 {
+        let candidates = template_candidates(checker, source, owner, tag);
+        if candidates.conflict >= 0 && candidates.nullish == TYPE_UNKNOWN {
+            var supplied = Diagnostics {};
+            var wanted = Diagnostics {};
+            if assignment_literal_text(source, expressions[candidates.conflict].token, supplied) &&
+               assignment_literal_text(source, expressions[candidates.first].token, wanted) {
+                report_assignment_difference(checker, source, path, expressions[candidates.conflict].token.start,
+                                             supplied.text, wanted.text, true);
+            }
+        }
     }
 }
 

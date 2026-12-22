@@ -2097,6 +2097,7 @@ root struct Checker {
     alias_stack: i64[>..<] = [],
     arrow_scopes: ArrowScope[>..<] = [],
     local_class_scopes: i64[>..<] = [],
+    pending_local_overrides: LocalOverride[>..] = [],
     array_arrow_stack: i64[>..<] = [],
     collected_record_types: u8[>..<] = [],
     mapped_display: Diagnostics&,
@@ -43880,7 +43881,7 @@ recursive fn check_expression(checker: Checker&, source: const u8[:], path: cons
            (contextual_types.callback_local < 0 || checker.locals[contextual_types.callback_local].binding_pattern < 0) {
             check_yield_result(checker, source, path, owner, index, context, contextual_types.assignment_target);
         }
-        if expression.invalid_yield_scope {
+        if expression.invalid_scope {
             if report && expression.left >= 0 {
                 check_expression(checker, source, path, declarations, expressions, owner, expression.left, true);
             }
@@ -43889,7 +43890,7 @@ recursive fn check_expression(checker: Checker&, source: const u8[:], path: cons
         return check_yield_expression(checker, source, path, declarations, expressions, owner, expression, report);
     }
     if expression.kind == ExpressionKind.NewTarget {
-        if report && expression.invalid_new_target_scope {
+        if report && expression.invalid_scope {
             seek_diagnostic(checker, source, expression.token.start);
             report_new_target_scope(checker.diagnostics, path, checker.position);
             checker.failed = true;
@@ -54259,6 +54260,12 @@ fn check_mixin_constructor(checker: Checker&, source: const u8[:], path: const u
     checker.failed = true;
 }
 
+struct LocalOverride {
+    parent: i64,
+    member: i64,
+    base: i64,
+}
+
 recursive fn check_local_class(checker: Checker&, source: const u8[:], path: const u8[:],
                                declarations: const Declaration[:], expressions: const Expression[:],
                                owner: i64, index: i64, class_expression: bool = false,
@@ -54282,10 +54289,12 @@ recursive fn check_local_class(checker: Checker&, source: const u8[:], path: con
         check_declaration_decorators(checker, source, path, declarations, expressions, owner, declaration, class_expression);
         checker.local_class_scopes.pop();
     }
+    var override_base = -1;
     if declaration.initializer >= 0 {
         let base = class_value_origin(checker, source, expressions, owner, declaration.initializer);
         let target = ungroup(expressions, declaration.initializer);
         let binding = local_reference(checker, target);
+        if base >= 0 && checker.all_declarations[base].class_declaration { override_base = base; }
         if binding < 0 || checker.locals[binding].class_binding {
             if binding >= 0 && !declaration.anonymous { check_class_cycle(checker, source, path, index, true, declaration.name); }
             let handled = check_named_base(checker, source, path, expressions[target], base);
@@ -54367,6 +54376,20 @@ recursive fn check_local_class(checker: Checker&, source: const u8[:], path: con
     for offset in members.len {
         let member .= members[offset];
         check_static_conflict(checker, source, path, owner, declaration, member);
+        // Resolve the base while its scope is active. Check inherited
+        // keys after expression checking, outside the inference cycle.
+        if class_expression && declaration.anonymous && !checker.javascript && !member.static_block &&
+           member.computed_key < 0 && !is_constructor(source, member) && source[member.name.start] != '#' &&
+           (member.override_member || (checker.no_implicit_override && override_base >= 0 &&
+            (!member.ambient || member.function_declaration))) {
+            let anonymous = declaration.initializer < 0 && expression_name.start < 0 &&
+                            static_constructor_name(checker, source, owner, declaration) == "(Anonymous class)";
+            if override_base >= 0 || anonymous {
+                checker.pending_local_overrides.push(LocalOverride {
+                    parent: index, member: index + 1 + offset, base: override_base,
+                });
+            }
+        }
         if member.static_member && declaration.generic_count > 0 {
             checker.static_class_generics = Span { start: declaration.generic_start, end: declaration.generic_end };
             if !member.function_declaration { check_type_names(checker, source, path, member.type_start, member.type_end); }
@@ -79647,25 +79670,32 @@ fn override_candidate(name: const u8[:], key: const u8[:], start: i64, token: To
     return false;
 }
 
-fn inherited_class_member(program: Program&, checker: Checker&, name: const u8[:], symbol: SymbolSource,
-                          start: i64, static_member: bool, modifier: bool, suggestion: Span&) -> InheritedMember {
+fn inherited_class_member(checker: Checker&, name: const u8[:], symbol: SymbolSource, start: i64,
+                          static_member: bool, modifier: bool, suggestion: Span&, expression_base: i64 = -1) -> InheritedMember {
     var base = start;
     var best = if modifier && symbol == SymbolSource.None { (name.len * 2 / 5 + 1) * 10 } else { 0 };
-    var remaining = program.declarations.len;
-    while base >= 0 && remaining > 0 {
-        let heritage = get(program.class_heritage, base);
-        if heritage == null { return InheritedMember.Unknown; }
-        let parsed = program.parsed[heritage.file];
-        let source = program.sources[parsed.source.start..parsed.source.end];
-        let declaration = program.declarations[base];
-        for index in base + 1..base + 1 + declaration.class_member_count {
-            let member = program.declarations[index];
+    var remaining = checker.all_declarations.len;
+    // Expression bases live in the current file's local class table. Their
+    // names and parameter indices still use the same file-relative offsets.
+    let direct = expression_base >= 0;
+    let classes = if direct { checker.local_classes } else { checker.all_declarations };
+    while (direct || base >= 0) && remaining > 0 {
+        let heritage = if !direct { get(checker.class_heritage, base) } else { null };
+        if !direct && heritage == null { return InheritedMember.Unknown; }
+        let file = if heritage != null { heritage.file } else { checker.file_id };
+        let parsed = checker.parsed_files[file];
+        let source = checker.published_sources[parsed.source.start..parsed.source.end];
+        let origin = if direct { expression_base } else { base };
+        let declaration = classes[origin];
+        for index in origin + 1..origin + 1 + declaration.class_member_count {
+            let member = classes[index];
             if member.static_block { continue; }
             let constructor = !member.static_member && member.function_declaration &&
                               member.accessor == 0 && spells(source, member.name, "constructor");
             if !constructor && member.static_member == static_member {
                 var digits: u8[>..] = [];
-                let local = if heritage.file == checker.file_id { index - checker.declaration_base } else { -1 };
+                if direct && member.computed_key >= 0 { return InheritedMember.Unknown; }
+                let local = if !direct && file == checker.file_id { index - checker.declaration_base } else { -1 };
                 let key, kind = override_key(checker, source, member.name, local, member.computed_key, digits);
                 if kind == symbol && override_candidate(name, key, parsed.source.start, member.name, best, suggestion) {
                     return if member.abstract_start >= 0 { InheritedMember.Abstract } else { InheritedMember.Present };
@@ -79673,13 +79703,13 @@ fn inherited_class_member(program: Program&, checker: Checker&, name: const u8[:
             }
             if constructor && !static_member && symbol == SymbolSource.None {
                 let offset = parsed.parameters.start;
-                for parameter in program.parameters[offset + member.parameter_start..offset + member.parameter_end] {
+                for parameter in checker.all_parameters[offset + member.parameter_start..offset + member.parameter_end] {
                     if parameter.property && override_candidate(name, object_member_name(source, parameter.name),
                        parsed.source.start, parameter.name, best, suggestion) { return InheritedMember.Present; }
                 }
             }
         }
-        if heritage.ends_chain { return InheritedMember.Absent; }
+        if heritage == null || heritage.ends_chain { return InheritedMember.Absent; }
         base = heritage.base;
         remaining -= 1;
     }
@@ -79759,10 +79789,11 @@ fn check_inherited_member_form(checker: Checker&, source: const u8[:], path: con
     }
 }
 
-fn check_class_override(program: Program&, checker: Checker&, source: const u8[:], path: const u8[:],
+fn check_class_override(checker: Checker&, source: const u8[:], path: const u8[:],
                         parent: Declaration, base: i64, without_base: bool, name: Token,
-                        modifier: bool, static_member: bool, property_start: i64, abstract: bool = false, index: i64 = -1) {
-    if !modifier && (parent.ambient || !checker.no_implicit_override || base < 0) { return; }
+                        modifier: bool, static_member: bool, property_start: i64, abstract: bool = false,
+                        index: i64 = -1, expression_base: i64 = -1) {
+    if !modifier && (parent.ambient || !checker.no_implicit_override || (base < 0 && expression_base < 0)) { return; }
     let offset = if property_start >= 0 { property_start } else { name.start };
     var digits: u8[>..] = [];
     let input = if index < 0 { -1 } else { checker.declarations[index].computed_key };
@@ -79773,29 +79804,32 @@ fn check_class_override(program: Program&, checker: Checker&, source: const u8[:
         append_diagnostic_position(checker.diagnostics, path, checker.position);
         checker.diagnostics.text.append("TS4127: This member cannot have an 'override' modifier because its name is dynamic.\n");
     } else if without_base {
-        let class_name = if parent.anonymous { "default" } else { source[parent.name.start..parent.name.end] };
+        let class_name = if parent.anonymous && parent.local_class { "(Anonymous class)" }
+                         else if parent.anonymous { "default" } else { source[parent.name.start..parent.name.end] };
         seek_diagnostic(checker, source, offset);
         report_override_without_base(checker.diagnostics, path, checker.position, class_name);
     } else {
-        if base < 0 { return; }
+        if base < 0 && expression_base < 0 { return; }
         var suggestion = Span { start: 0, end: 0 };
-        let inherited = inherited_class_member(program, checker, key, symbol, base, static_member, modifier, suggestion);
+        let inherited = inherited_class_member(checker, key, symbol, base, static_member, modifier, suggestion, expression_base);
         let abstract_override = abstract && inherited == InheritedMember.Abstract;
         if (modifier && inherited != InheritedMember.Absent) ||
            (!modifier && inherited != InheritedMember.Present && !abstract_override) {
             return;
         }
-        let heritage = get(program.class_heritage, base);
-        if heritage == null { return; }
-        let span = program.parsed[heritage.file].source;
-        let declaration = program.declarations[base];
-        let token = declaration.name;
-        let base_name = if declaration.anonymous { "default" }
-                        else { program.sources[span.start + token.start..span.start + token.end] };
+        let base_name = if expression_base >= 0 { "(Anonymous class)" } else {
+            let heritage = get(checker.class_heritage, base);
+            if heritage == null { return; }
+            let span = checker.parsed_files[heritage.file].source;
+            let declaration = checker.all_declarations[base];
+            let token = declaration.name;
+            if declaration.anonymous { "default" }
+            else { checker.published_sources[span.start + token.start..span.start + token.end] }
+        };
         seek_diagnostic(checker, source, offset);
         report_base_override(checker.diagnostics, path, checker.position,
                              base_name, modifier, property_start >= 0, abstract_override,
-                             program.sources[suggestion.start..suggestion.end]);
+                             checker.published_sources[suggestion.start..suggestion.end]);
     }
     checker.failed = true;
 }
@@ -82794,6 +82828,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     checker.class_members_origin = -1;
     var current_class: i64 = -1;
     var class_base: i64 = -1;
+    var expression_base: i64 = -1;
     var class_without_base = false;
     if parsed.check_diagnostics {
         let issues = program.grammar[parsed.grammar.start..parsed.grammar.end];
@@ -83263,6 +83298,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             checker.has_class_binding = checker.has_class_binding || !declaration.anonymous;
             let heritage = get(program.class_heritage, checker.declaration_base + index);
             class_base = if heritage == null { -1 } else { heritage.base };
+            expression_base = -1;
             if class_base >= 0 && !declaration.anonymous {
                 check_class_cycle(checker, source, input_path, checker.declaration_base + index, false, declaration.name);
                 if recursive_base_default(checker, source, index, class_base) {
@@ -83344,6 +83380,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                         check_constructor_overrides(checker, source, input_path, index);
                     } else if class_base < 0 && base.kind == ExpressionKind.Call {
                         check_factory_overrides(program, checker, source, input_path, index, base);
+                    } else if !checker.javascript && class_base < 0 && base.kind == ExpressionKind.Class {
+                        let parent .= checker.local_classes[base.alternate];
+                        if parent.anonymous && parent.initializer < 0 { expression_base = base.alternate; }
                     }
                 }
             }
@@ -83421,18 +83460,18 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 checker.checking_member_key = false;
                 check_field_initialization(checker, source, input_path, current_class, expressions, declaration, class_members);
             }
-            if declaration.override_member || (checker.no_implicit_override && class_base >= 0 &&
+            if declaration.override_member || (checker.no_implicit_override && (class_base >= 0 || expression_base >= 0) &&
                (!declaration.ambient || declaration.function_declaration) && !spells(source, declaration.name, "constructor")) {
-                check_class_override(program, checker, source, input_path, parent,
+                check_class_override(checker, source, input_path, parent,
                                      class_base, class_without_base, declaration.name,
                                      declaration.override_member, declaration.static_member, -1,
-                                     declaration.abstract_start >= 0, index);
+                                     declaration.abstract_start >= 0, index, expression_base);
             }
             for parameter in parameters[declaration.parameter_start..declaration.parameter_end] {
                 if !parameter.property { continue; }
-                check_class_override(program, checker, source, input_path, parent,
+                check_class_override(checker, source, input_path, parent,
                                      class_base, class_without_base, parameter.name,
-                                     parameter.override_start >= 0, false, parameter.property_start);
+                                     parameter.override_start >= 0, false, parameter.property_start, false, -1, expression_base);
             }
         }
         if declaration.function_declaration && declaration.accessor != 'g' &&
@@ -83838,6 +83877,12 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
         }
 
+    }
+    for pending in checker.pending_local_overrides {
+        let parent .= checker.local_classes[pending.parent];
+        let member .= checker.local_classes[pending.member];
+        check_class_override(checker, source, input_path, parent, pending.base, pending.base < 0, member.name,
+                             member.override_member, member.static_member, -1, member.abstract_start >= 0);
     }
     for index in qualified_imports {
         if checker.values[index].unresolved_import_root {
