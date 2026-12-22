@@ -40212,12 +40212,14 @@ fn check_jsx_spread_props(checker: Checker&, source: const u8[:], path: const u8
     check_record_assignment(checker, source, path, owner, -1, value, start, props.start, props.end);
 }
 
-fn jsx_component_input(checker: Checker&, source: const u8[:], owner: i64, root: i64) -> Span {
+fn jsx_component_input(checker: Checker&, source: const u8[:], owner: i64, root: i64,
+                       instance_field: const u8[:] = "") -> Span {
     let empty = Span { start: 0, end: 0 };
     let target = module_value_reference(checker, source, checker.expressions, owner, root);
     if target < 0 || checker.values[target].first_overload >= 0 { return empty; }
     let component .= checker.declarations[target];
     if component.generic_count != 0 || component.overload_signature { return empty; }
+    if instance_field.len > 0 && (component.function_declaration || component.class_declaration) { return empty; }
     if component.function_declaration { return jsx_declared_props(checker, component); }
     if component.class_declaration {
         var input = empty;
@@ -40238,9 +40240,86 @@ fn jsx_component_input(checker: Checker&, source: const u8[:], owner: i64, root:
     let ctor = single_object_call_signature(checker, source, fields, true);
     if ctor.start >= ctor.end { return empty; }
     let signature = construct_signature_at(checker, source, ctor.start);
-    if signature.generic_count != 0 || signature.maximum < 1 { return empty; }
+    if signature.generic_count != 0 { return empty; }
+    if instance_field.len > 0 {
+        let result = signature.returned;
+        if result.start >= result.end || checker.type_members[result.start].kind != TypeSyntaxKind.Object ||
+           checker.type_members[result.start].base_end != result.end { return empty; }
+        let start, end = own_property_annotation(checker, source, instance_field, result.start + 1, result.end);
+        return Span { start, end };
+    }
+    if signature.maximum < 1 { return empty; }
     let first = signature.parameters.start;
     return Span { start: first + 1, end: checker.type_members[first].end };
+}
+
+// ElementAttributesProperty names the instance field holding the props.
+// Empty expression containers contribute no value to ElementChildrenAttribute.
+fn check_jsx_required_child(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, jsx: Expression) {
+    if jsx.left < 0 || jsx.type_start != jsx.type_end { return; }
+    let expressions = checker.expressions;
+    let root = expressions[jsx.left].left;
+    let start = jsx_name_start(source, jsx.token.start + 1);
+    if root < 0 || expressions[root].token.start != start || expressions[root].token.end != jsx_name_end(source, start) ||
+       jsx_intrinsic_name(source[start..expressions[root].token.end]) { return; }
+    let empty = Span { start: 0, end: 0 };
+    let known, _, count = jsx_shape_attributes(checker, source, expressions, jsx, empty, JsxProps {});
+    if !known || count != 0 || jsx_children_type(checker, source, checker.declarations, expressions, owner, jsx, false).count > 0 { return; }
+    let nodes = checker.type_members;
+    var props = -1;
+    var child = -1;
+    for &item in checker.declarations {
+        if item.namespace_owner < 0 || (!item.interface_type && !item.alias) { continue; }
+        let parent .= checker.declarations[item.namespace_owner];
+        if parent.namespace_owner >= 0 || (!parent.ambient && !item.exported) || !spells(source, parent.name, "JSX") { continue; }
+        if spells(source, item.name, "IntrinsicAttributes") || spells(source, item.name, "IntrinsicClassAttributes") ||
+           spells(source, item.name, "LibraryManagedAttributes") { return; }
+        let attributes = spells(source, item.name, "ElementAttributesProperty");
+        if !attributes && !spells(source, item.name, "ElementChildrenAttribute") { continue; }
+        let fields = jsx_own_fields(nodes, declaration_type_shape(nodes, item));
+        if !item.interface_type || fields.start >= fields.end || nodes[fields.start].end != fields.end { return; }
+        if attributes {
+            if props >= 0 { return; }
+            props = fields.start;
+        } else {
+            if child >= 0 { return; }
+            child = fields.start;
+        }
+    }
+    if props < 0 || child < 0 { return; }
+    let input = jsx_component_input(checker, source, owner, root, object_member_name(source, nodes[props].token));
+    var display = Diagnostics {};
+    var missing = JsxMissingProps {};
+    var required = empty;
+    var at = input.start;
+    while at < input.end {
+        let arm .= nodes[at];
+        if arm.kind != TypeSyntaxKind.Object || arm.keyof || arm.end != arm.base_end ||
+           arm.end > input.end || arm.intersection != (at != input.start) { return; }
+        let fields = jsx_own_fields(nodes, Span { start: at + 1, end: arm.end });
+        if fields.start >= fields.end { return; }
+        if at != input.start { display.text.append(" & "); }
+        let first = display.text.len;
+        if !append_jsx_object_annotation(checker, source, checker.declarations, fields, display, 24) { return; }
+        var index = fields.start;
+        while index < fields.end {
+            let field .= nodes[index];
+            if !field.optional {
+                if missing.count != 0 || !spells(source, field.token, object_member_name(source, nodes[child].token)) { return; }
+                add_jsx_missing_prop(missing, Span { start: field.token.start, end: field.token.end });
+                required = Span { start: first, end: display.text.len };
+            }
+            index = field.end;
+        }
+        at = arm.end;
+    }
+    if missing.count != 1 { return; }
+    let nested = required.start != 0 || required.end != display.text.len;
+    if nested { report_assignment_difference(checker, source, path, start, "{}", display.text, false); }
+    else { seek_diagnostic(checker, source, start); }
+    report_missing_required_properties(checker.diagnostics, path, checker.position, "{}", display.text[required.start..required.end],
+                                       source, missing.names[..1], 0, nested);
+    checker.failed = true;
 }
 
 // With both JSX attribute interfaces present, missing common attributes
@@ -40317,6 +40396,7 @@ recursive fn check_jsx_parts(checker: Checker&, source: const u8[:], path: const
     var missing = JsxMissingProps {};
     if report && checker.local_jsx_intrinsics && !checker.check_jsx_excess_attributes {
         jsx_intrinsic_requirements(checker, source, owner, jsx, missing);
+        if missing.count == 0 { check_jsx_required_child(checker, source, path, owner, jsx); }
     }
     let intrinsic = missing.count > 0;
     var namespaced = false;
@@ -60314,6 +60394,8 @@ fn parse_ambient_jsx_namespace(parser: Parser&, source: const u8[:], syntax: Fil
     var depth = 1;
     var intrinsics = false;
     var attributes = false;
+    var props_marker = false;
+    var children_marker = false;
     while token.kind != TokenKind.End {
         if spells(source, token, "}") {
             depth -= 1;
@@ -60324,10 +60406,15 @@ fn parse_ambient_jsx_namespace(parser: Parser&, source: const u8[:], syntax: Fil
             let declaration = scan(source, token.end);
             intrinsics = intrinsics || spells(source, declaration, "IntrinsicElements");
             attributes = attributes || spells(source, declaration, "IntrinsicAttributes");
+            props_marker = props_marker || spells(source, declaration, "ElementAttributesProperty");
+            children_marker = children_marker || spells(source, declaration, "ElementChildrenAttribute");
         }
         token = scan(source, token.end);
     }
     if depth != 0 { return false; }
+    // Keep source-defined marker fields available for instance prop lookup.
+    if parser.global_augmentation && !parser.declaration_file && intrinsics && !attributes &&
+       props_marker && children_marker { return false; }
     if parser.global_augmentation {
         syntax.global_jsx_intrinsics = syntax.global_jsx_intrinsics || intrinsics;
         syntax.global_jsx_attributes = syntax.global_jsx_attributes || attributes;

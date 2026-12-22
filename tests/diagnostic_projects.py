@@ -5093,6 +5093,50 @@ alias({ strict: true, select: v => {
 """,
         },
     ),
+    "jsx_required_child_intersection": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"jsx":"preserve"},"files":["main.tsx"]}',
+            "main.tsx": """\
+export {};
+declare global {
+    namespace JSX {
+        type Element = any;
+        interface ElementAttributesProperty { attributes: {} }
+        interface IntrinsicElements { [key: string]: string }
+        interface ElementChildrenAttribute { body: {} }
+    }
+}
+interface Constructor { new(): { attributes: { label?: string } & { body: () => number } } }
+declare const Panel: Constructor;
+<Panel>{}</Panel>;
+<Panel>{/* no value */}</Panel>;
+<Panel>{() => 1}</Panel>;
+<Panel body={() => 1} />;
+""",
+        },
+    ),
+    "jsx_required_child_object": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"jsx":"preserve"},"files":["main.tsx"]}',
+            "main.tsx": """\
+export {};
+declare global {
+    namespace JSX {
+        type Element = any;
+        interface ElementAttributesProperty { props: {} }
+        interface IntrinsicElements { [key: string]: string }
+        interface ElementChildrenAttribute { children: {} }
+    }
+}
+interface Constructor { new(): { props: { children: number } } }
+interface Optional { new(): { props: { children?: number } } }
+declare const RequiredPanel: Constructor, OptionalPanel: Optional;
+<RequiredPanel />;
+<RequiredPanel></RequiredPanel>;
+<OptionalPanel>{}</OptionalPanel>;
+""",
+        },
+    ),
     "jsx_invalid_namespace_names": (
         ["-p", "tsconfig.json", "--noEmit"], "dist", {
             "tsconfig.json": '{"compilerOptions":{"jsx":"preserve"},"files":["main.tsx"]}',
