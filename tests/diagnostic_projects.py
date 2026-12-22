@@ -10621,6 +10621,24 @@ class Callable {}
 interface Callable { (): void; }
 new Callable()();
 """),
+    "intersection_index_arrow_parameters": strict_project("""\
+declare function use(arg: { a: (x: number) => void } & { [k: string]: (x: any) => void }): void;
+use({ a: x => x.toUpperCase(), b: x => x.toUpperCase() });
+"""),
+    "intersection_index_arrow_reverse": strict_project("""\
+declare function use(arg: { [k: string]: (x: number) => void } & { a: (x: number) => void }): void;
+use({ a: x => x.toFixed(), b: x => x.toUpperCase() });
+"""),
+    "intersection_index_arrow_return": strict_project("""\
+declare function use(arg: { [k: string]: () => any } & { a: () => "ok" }): void;
+use({ a: () => "ok", b: () => "other" });
+use({ a: () => "other" });
+"""),
+    "intersection_index_arrow_object_return": strict_project("""\
+declare function use(arg: { a: () => { tag: "ok" } } & { [k: string]: () => { tag: any } }): void;
+use({ a: () => ({ tag: "ok" }), b: () => ({ tag: "other" }) });
+use({ a: () => ({ tag: "other" }) });
+"""),
     "composed_transform_number": strict_project("""\
 class Box<T> { items!: T[]; }
 declare function stage<T,U>(f: (x: T) => U): (x: Box<T>) => Box<U>;

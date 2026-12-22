@@ -35880,6 +35880,60 @@ fn untyped_method_context(checker: Checker&, source: const u8[:], annotation: Sp
            (spells(source, node.token, "Function") && unshadowed_standard_type(checker, source, node.token));
 }
 
+// A named callback takes precedence over an index signature in another
+// constituent. Keep its full annotation so the arrow also gets a return
+// context. Leave overlapping declarations to the signature merger.
+fn intersection_index_callback(checker: Checker&, source: const u8[:], annotation: Span,
+                               key: u8, name: const u8[:]) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let span = contextual_type_span(checker, source, annotation.start, annotation.end);
+    let nodes = checker.type_members;
+    if span.start >= span.end || nodes[span.start].end >= span.end { return empty; }
+    var properties = empty;
+    var indexed = empty;
+    var index = span.start;
+    while index < span.end {
+        let part .= nodes[index];
+        if part.end <= index || part.end > span.end || (index != span.start && !part.intersection) { return empty; }
+        let object = contextual_type_span(checker, source, index, part.end);
+        if object.start >= object.end || nodes[object.start].kind != TypeSyntaxKind.Object ||
+           nodes[object.start].base_end != object.end || nodes[object.start].keyof { return empty; }
+        let first = object.start + 1;
+        if first < object.end && nodes[first].kind == TypeSyntaxKind.IndexSignature && nodes[first].end == object.end {
+            if indexed.start < indexed.end { return empty; }
+            let selected = select_object_index(checker, source, checker.declarations, nodes, key, true, name,
+                                               first, object.end);
+            if selected < 0 { return empty; }
+            let member .= nodes[selected];
+            indexed = Span { start: member.base_end, end: member.end };
+        } else {
+            if properties.start < properties.end { return empty; }
+            properties = Span { start: first, end: object.end };
+        }
+        index = part.end;
+    }
+    if indexed.start >= indexed.end || properties.start >= properties.end { return empty; }
+    let signature = callable_annotation(checker, source, indexed.start, indexed.end);
+    if signature.returns.start >= signature.returns.end || signature.generic_count != 0 { return empty; }
+    // A conflicting named signature needs a relation check for the entire
+    // argument before the index can be used to type the other properties.
+    var result = indexed;
+    index = properties.start;
+    while index < properties.end {
+        let member .= nodes[index];
+        if member.kind != TypeSyntaxKind.ObjectProperty { return empty; }
+        let field = callable_annotation(checker, source, index + 1, member.end);
+        if field.returns.start >= field.returns.end || field.generic_count != 0 ||
+           incompatible_signature(checker, source, field, signature, false) { return empty; }
+        if object_member_name(source, member.token) == name {
+            if result.start != indexed.start { return empty; }
+            result = Span { start: index + 1, end: member.end };
+        }
+        index = member.end;
+    }
+    return contextual_callable_span(checker, source, result.start, result.end);
+}
+
 // An index supplies the method's context only when the other intersection
 // constituents have no member of that name.
 fn intersection_method_index(checker: Checker&, source: const u8[:], annotation: Span, name: const u8[:]) -> Span {
@@ -38119,6 +38173,10 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                                     broad_index_keys(source, checker.type_members, selected + 1, signature.base_end) == TYPE_NUMBER &&
                                     (context.start < checker.asserted_context.start || context.start >= checker.asserted_context.end);
                             }
+                        }
+                        if simple && expressions[member.left].kind == ExpressionKind.Arrow &&
+                           property_context.start == property_context.end {
+                            property_context = intersection_index_callback(checker, source, object_annotation, key, name);
                         }
                         if simple && expressions[member.left].kind == ExpressionKind.ObjectMethod &&
                            checker.no_implicit_any && property_context.start == property_context.end {
