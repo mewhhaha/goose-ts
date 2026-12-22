@@ -10621,6 +10621,61 @@ class Callable {}
 interface Callable { (): void; }
 new Callable()();
 """),
+    "function_property_partial_module": strict_project("""\
+declare const enabled: boolean;
+function f() {}
+f.id = 1;
+if (enabled) f.ready = false;
+f.ready;
+f.id;
+if (enabled) f.ready = false; else f.ready = true;
+f.ready;
+"""),
+    "function_property_partial_local": strict_project("""\
+function make(flag: boolean) {
+    function f() {}
+    if (flag) f.tag = "ready";
+    f.tag;
+    return f;
+}
+make(false).tag;
+"""),
+    "function_property_partial_const": strict_project("""\
+declare const enabled: boolean;
+const g = function() {};
+if (enabled) g.id = 1;
+const value = g.id;
+g.id = 2;
+g.id;
+"""),
+    "function_property_partial_initializers": strict_project("""\
+declare const enabled: boolean;
+function f() {}
+if (enabled) { f.x = 1; f.y = 2; f.z = 3; }
+f.x ||= 2;
+f.y ??= 3;
+f.x;
+f.y;
+f.z += 1;
+f.z;
+"""),
+    "function_property_partial_and": strict_project("""\
+declare const enabled: boolean;
+function f() {}
+if (enabled) f.x = 1;
+f.x &&= f.x;
+f.x;
+"""),
+    "function_property_partial_optional": strict_project("""\
+declare const enabled: boolean;
+const f = () => {};
+if (enabled) f.id = 1;
+f.id;
+f.id = undefined;
+if (enabled) f.ready = true;
+function later() { return f.ready; }
+{ const f = { ready: false }; f.ready; }
+"""),
     "invokable_union_arrow": strict_project("""\
 interface Link<T> { (value: T): void }
 interface Make { new(): { id: number } }

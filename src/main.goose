@@ -913,6 +913,7 @@ struct FlowValue {
     types: u8 = TYPE_UNKNOWN,
     operator: u8 = '=',
     mask: u8 = TYPE_ALL,
+    initializes_member: bool = false,
     structural: bool = false,
     function_guard: bool = false,
     object_equality: bool = false,
@@ -18075,6 +18076,7 @@ recursive fn save_assignment_flow(checker: Checker&, source: const u8[:], functi
                 let update = right < 0 && !projected;
                 if fact.guarded_members && !update { checker.expression_writes += 1; }
                 checker.flow_values.push(FlowValue { kind: FlowValueKind.MemberWrite, left: fact.value, right: left,
+                                                     initializes_member: simple || operator == '?' || operator == '|',
                                                      operator: if update { operator } else { '=' }, mask: mask });
                 fact.value = value;
                 write_flow(checker, slot, fact);
@@ -43038,6 +43040,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                     check_block_namespace_read(checker, source, path, local, receiver.token, expression.token);
                 }
                 return TYPE_UNKNOWN;
+            }
+            if report && checker.strict_null_checks && !expression.optional && index != checker.write_target &&
+               !(index == checker.accessor_write_target && logical_assignment(checker.accessor_write_operator)) {
+                check_function_property_read(checker, source, path, owner, index, local);
             }
         }
         let script_this = receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "this") &&
@@ -80673,6 +80679,20 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 mark_object_rest_source(checker, source, binding.binding_root, binding.binding_source);
             }
             for &test, test_index in expressions {
+                if checker.strict_null_checks && test.kind == ExpressionKind.Assignment && spells(source, test.token, "=") {
+                    let target .= expressions[ungroup(expressions, test.left)];
+                    if target.kind == ExpressionKind.Property {
+                        let binding = module_expando_function(checker, source, ungroup(expressions, target.left));
+                        if binding >= 0 {
+                            receiver_flow = true;
+                            if checker.values[binding].module_flow_slot < 0 {
+                                checker.values[binding].module_flow_slot = flow_slots as i32;
+                                checker.module_flow_declarations.push(binding);
+                                flow_slots += 1;
+                            }
+                        }
+                    }
+                }
                 // A predicate can narrow a module variable even with strict null checks off.
                 if test.kind == ExpressionKind.Call && checker.published_predicates.count > 0 &&
                    !test.construct && !test.optional && !test.spread_arguments {

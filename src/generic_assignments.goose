@@ -16394,6 +16394,93 @@ fn check_call_method_write(checker: Checker&, source: const u8[:], path: const u
 
 struct FunctionWriteField { key: Token, value: i64, types: u8 }
 
+// Unlike typed variables, a function declaration or an unannotated const
+// function can acquire a property by assigning it in the declaring scope.
+fn module_expando_function(checker: Checker&, source: const u8[:], receiver: i64) -> i64 {
+    let node .= checker.expressions[receiver];
+    if node.kind != ExpressionKind.Leaf || node.token.kind != TokenKind.Identifier ||
+       local_reference(checker, receiver) >= 0 { return -1; }
+    let name = object_member_name(source, node.token);
+    let binding = get(checker.symbols, name);
+    if binding == null { return -1; }
+    let item .= checker.declarations[binding];
+    if !item.function_declaration && (!spells(source, item.keyword, "const") || item.initializer < 0 ||
+       item.type_start < item.type_end || checker.expressions[ungroup(checker.expressions, item.initializer)].kind != ExpressionKind.Arrow) {
+        return -1;
+    }
+    if item.namespace_owner >= 0 || contains(checker.namespace_declarations, name) ||
+       checker.values[binding].first_overload >= 0 { return -1; }
+    return binding;
+}
+
+// Keep the incoming alternatives distinct. A join of two definite writes
+// is definite even if their values differ. Bound visits to shared parents.
+recursive fn function_property_writes(checker: Checker&, source: const u8[:], access: i64,
+                                      value: i64, budget: i64&) -> bool, bool {
+    if value < 0 { return false, true; }
+    if budget <= 0 { return false, false; }
+    budget -= 1;
+    let flow .= checker.flow_values[value];
+    if flow.kind == FlowValueKind.Join {
+        let a, missing_a = function_property_writes(checker, source, access, flow.left, budget);
+        let b, missing_b = function_property_writes(checker, source, access, flow.right, budget);
+        return a || b, missing_a || missing_b;
+    }
+    if flow.kind == FlowValueKind.MemberNarrow && (flow.mask & TYPE_UNDEFINED) == 0 &&
+       same_member_path(source, checker.expressions, flow.right, access) { return false, false; }
+    if flow.kind == FlowValueKind.MemberWrite && flow.initializes_member &&
+       same_member_path(source, checker.expressions, flow.right, access) {
+        return (flow.mask & TYPE_UNDEFINED) == 0, false;
+    }
+    if flow.kind == FlowValueKind.MemberWrite || flow.kind == FlowValueKind.Narrow || flow.kind == FlowValueKind.MemberNarrow {
+        return function_property_writes(checker, source, access, flow.left, budget);
+    }
+    return false, flow.kind == FlowValueKind.Assignment || flow.kind == FlowValueKind.ModuleInitializer;
+}
+
+fn check_function_property_read(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                access: i64, local: i64) {
+    let expressions = checker.expressions;
+    let field .= expressions[access];
+    let root = ungroup(expressions, field.left);
+    if owner < 0 || root >= checker.saved_facts.len { return; }
+    let saved .= checker.saved_facts[root];
+    if saved.slot < 0 || saved.fact.unreachable || saved.fact.value < 0 { return; }
+    if local >= 0 {
+        let binding .= checker.locals[local];
+        if saved.slot != local || !runs_in_current_flow(checker, checker.local_states[local].function_expression) { return; }
+        if !binding.function_binding && (binding.mutable || binding.type_start < binding.type_end || binding.initializer < 0 ||
+           expressions[ungroup(expressions, binding.initializer)].kind != ExpressionKind.Arrow) { return; }
+    } else {
+        if checker.declarations[owner].function_declaration || checker.declarations[owner].namespace_owner >= 0 ||
+           checker.arrow_scopes.len > 0 { return; }
+        let binding = module_expando_function(checker, source, root);
+        if binding < 0 || checker.values[binding].module_flow_slot != saved.slot { return; }
+    }
+    let key = object_member_name(source, field.token);
+    if function_object_property(key) || object_prototype_property(key) { return; }
+    var budget = 64;
+    let assigned, missing = function_property_writes(checker, source, access, saved.fact.value, budget);
+    if !assigned || !missing || budget <= 0 { return; }
+    // The inferred property type includes later assignments. A property
+    // allowing undefined need not be initialized before the read.
+    for &write in expressions {
+        if write.kind != ExpressionKind.Assignment || write.right < 0 || !spells(source, write.token, "=") { continue; }
+        let target = ungroup(expressions, write.left);
+        let member .= expressions[target];
+        if member.kind != ExpressionKind.Property && member.kind != ExpressionKind.Element { continue; }
+        let receiver = ungroup(expressions, member.left);
+        if checker.saved_facts[receiver].slot != saved.slot || !same_member_path(source, expressions, target, access) { continue; }
+        if (member_assignment_nullish_mask(source, expressions, write.right) & TYPE_UNDEFINED) != 0 { return; }
+    }
+    seek_diagnostic(checker, source, field.token.start);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append("TS2565: Property '");
+    checker.diagnostics.text.append(key);
+    checker.diagnostics.text.append("' is used before being assigned.\n");
+    checker.failed = true;
+}
+
 // Assignment expressions in initializers and control statements contribute
 // properties too. Collect the whole shape before deciding whether a key exists.
 fn function_write_fields(checker: Checker&, source: const u8[:], target: i64, name: const u8[:], key: const u8[:],
