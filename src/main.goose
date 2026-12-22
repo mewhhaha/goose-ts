@@ -43622,7 +43622,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
     if expression.kind == ExpressionKind.Template {
         var chunk = expression;
         while chunk.left >= 0 {
-            check_expression(checker, source, path, declarations, expressions, owner, chunk.left, report);
+            let value = check_expression(checker, source, path, declarations, expressions, owner, chunk.left, report);
+            if report { check_template_symbol(checker, source, path, owner, chunk.left, value); }
             chunk = expressions[chunk.right];
         }
         return TYPE_STRING;
@@ -44727,7 +44728,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         }
         if left == TYPE_UNKNOWN {
             if report && (source[token.start] == '+' || source[token.start] == '-' || source[token.start] == '~') {
-                if symbol_source(checker, source, owner, expression.left) != SymbolSource.None {
+                if operator_symbol(checker, source, owner, expression.left, source[token.start] == '+') != SymbolSource.None {
                     seek_diagnostic(checker, source, expression_start(expressions, expression.left));
                     report_symbol_operator(checker.diagnostics, path, checker.position, source[token.start..token.end]);
                     checker.failed = true;

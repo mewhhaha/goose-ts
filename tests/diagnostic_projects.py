@@ -10621,6 +10621,50 @@ class Callable {}
 interface Callable { (): void; }
 new Callable()();
 """),
+    "symbol_conversion_substitutions": strict_project("""\
+function render(a: symbol, b: string | symbol, c: symbol | number) {
+    return `first ${a} and ${b}, finally ${c}`;
+}
+"""),
+    "symbol_conversion_constraint": strict_project("""\
+type Key = string | symbol;
+function render<T extends Key>(value: T) { return `key=${value}`; }
+function convert<T extends symbol>(value: T | string) {
+    value + "";
+    "" + value;
+    +value;
+}
+"""),
+    "symbol_conversion_mixed": strict_project("""\
+function convert<T extends string>(value: T | symbol) {
+    `${value}`;
+    value + "";
+    +value;
+}
+"""),
+    "symbol_conversion_explicit": strict_project("""\
+declare function tag(parts: TemplateStringsArray, value: unknown): string;
+function render(key: symbol, maybe: string | symbol) {
+    tag`${key}`;
+    String(key);
+    key.toString();
+    if (typeof maybe === "string") return `${maybe}`;
+    return "";
+}
+"""),
+    "symbol_conversion_non_symbol": strict_project("""\
+function render<T = symbol>(key: T, a: unknown | symbol, b: any | symbol) {
+    return `${key}${a}${b}`;
+}
+"""),
+    "symbol_conversion_alias_union": strict_project("""\
+type Loose = any;
+type Safe = unknown;
+type Key = number | symbol;
+function render<T extends Safe | symbol>(a: Loose | symbol, b: symbol | Safe, c: T | string, d: Key | string) {
+    return `${a}${b}${c}${d}`;
+}
+"""),
     "global_nan_equality_comparisons": strict_project("""\
 declare const x: number;
 if (x === ((NaN))) {}

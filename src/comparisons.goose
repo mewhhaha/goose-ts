@@ -14,14 +14,80 @@ fn symbol_operand_name(checker: Checker&, source: const u8[:], index: i64, kind:
     }
 }
 
+// A union with any or unknown loses its symbol constituent. A type
+// parameter with that constraint still preserves other union members.
+enum SymbolConversion { Absent, Possible, Absorbed }
+
+fn symbol_conversion_union(checker: Checker&, source: const u8[:], span: Span) -> SymbolConversion {
+    let nodes = checker.type_members;
+    var result = SymbolConversion.Absent;
+    for i in span.start..span.end {
+        let part .= nodes[i];
+        if part.intersection || part.end != i + 1 { return SymbolConversion.Absorbed; }
+        let resolved = contextual_type_span(checker, source, i, part.end);
+        if !signature_atom(checker, resolved) { return SymbolConversion.Absorbed; }
+        let token = nodes[resolved.start].token;
+        let name = source[token.start..token.end];
+        if name == "any" || name == "unknown" { return SymbolConversion.Absorbed; }
+        if name == "symbol" || (name == "PropertyKey" && unshadowed_standard_type(checker, source, token)) {
+            result = SymbolConversion.Possible;
+        }
+    }
+    return result;
+}
+
+fn possible_symbol_conversion(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> bool {
+    let expressions = checker.expressions;
+    let root = ungroup(expressions, index);
+    let item .= expressions[root];
+    if item.kind != ExpressionKind.Leaf || item.token.kind != TokenKind.Identifier ||
+       !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, root) { return false; }
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, root);
+    if start < 0 || start >= end { return false; }
+    let span = contextual_type_span(checker, source, start, end);
+    let nodes = checker.type_members;
+    var found = false;
+    for i in span.start..span.end {
+        let part .= nodes[i];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.end != i + 1 { return false; }
+        let parameter = assignment_type_parameter(checker, source, i, part.end);
+        if parameter < 0 {
+            let resolved = contextual_type_span(checker, source, i, part.end);
+            let result = symbol_conversion_union(checker, source, resolved);
+            if result == SymbolConversion.Absorbed { return false; }
+            if result == SymbolConversion.Possible { found = true; }
+        } else if parameter + 1 < nodes[parameter].base_end {
+            let bound = contextual_type_span(checker, source, parameter + 1, nodes[parameter].base_end);
+            if symbol_conversion_union(checker, source, bound) == SymbolConversion.Possible { found = true; }
+        }
+    }
+    return found;
+}
+
+fn operator_symbol(checker: Checker&, source: const u8[:], owner: i64, index: i64, conversion: bool) -> SymbolSource {
+    let kind = symbol_source(checker, source, owner, index);
+    if kind != SymbolSource.None || !conversion { return kind; }
+    return if possible_symbol_conversion(checker, source, owner, index) { SymbolSource.Widened } else { SymbolSource.None };
+}
+
+fn check_template_symbol(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, index: i64, value: u8) {
+    if value != TYPE_UNKNOWN || operator_symbol(checker, source, owner, index, true) == SymbolSource.None { return; }
+    seek_diagnostic(checker, source, expression_start(checker.expressions, index));
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append("TS2731: Implicit conversion of a 'symbol' to a 'string' will fail at runtime. Consider wrapping this expression in 'String(...)'.\n");
+    checker.failed = true;
+}
+
 fn check_symbol_operator(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                          lhs: i64, rhs: i64, left: u8, right: u8, operator: const u8[:],
                          equality: bool = false, skip_left: bool = false) {
-    let a = if !skip_left && left == TYPE_UNKNOWN { symbol_source(checker, source, owner, lhs) } else { SymbolSource.None };
-    let b = if rhs >= 0 && right == TYPE_UNKNOWN { symbol_source(checker, source, owner, rhs) } else { SymbolSource.None };
+    let addition = operator == "+" || operator == "+=";
+    let a = if !skip_left && left == TYPE_UNKNOWN { operator_symbol(checker, source, owner, lhs, addition && right == TYPE_STRING) }
+            else { SymbolSource.None };
+    let b = if rhs >= 0 && right == TYPE_UNKNOWN { operator_symbol(checker, source, owner, rhs, addition && left == TYPE_STRING) }
+            else { SymbolSource.None };
     if a == SymbolSource.None && b == SymbolSource.None { return; }
     let expressions = checker.expressions;
-    let addition = operator == "+" || operator == "+=";
     let relational = operator == "<" || operator == ">" || operator == "<=" || operator == ">=";
     let first = expression_start(expressions, lhs);
     if relational || (addition && ((a == SymbolSource.None && (left == TYPE_UNKNOWN || left == TYPE_STRING)) ||
