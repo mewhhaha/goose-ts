@@ -15769,10 +15769,14 @@ fn frozen_array_elements(source: const u8[:], expressions: const Expression[:], 
 
 // Object.freeze preserves fresh literals when the object is passed directly.
 // Freezing an already widened variable does not restore its original values.
-fn frozen_property_initializer(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> i64 {
+fn frozen_property_initializer(checker: Checker&, source: const u8[:], owner: i64, input: i64,
+                               allow_element: bool = false) -> i64 {
     let expressions = checker.expressions;
-    let access .= expressions[ungroup(expressions, input)];
-    if access.kind != ExpressionKind.Property || access.optional { return -1; }
+    let index = ungroup(expressions, input);
+    let access .= expressions[index];
+    if access.optional || (access.kind != ExpressionKind.Property && !allow_element) { return -1; }
+    let key = member_key(expressions, index);
+    if key.kind == TokenKind.End { return -1; }
     let base, _, frozen = const_literal_source(checker, source, expressions, owner, access.left);
     var object = base;
     if expressions[base].kind == ExpressionKind.Call {
@@ -15781,7 +15785,7 @@ fn frozen_property_initializer(checker: Checker&, source: const u8[:], owner: i6
         if expressions[object].kind == ExpressionKind.ConstAssertion { object = ungroup(expressions, expressions[object].left); }
     } else if !frozen { return -1; }
     if expressions[object].kind != ExpressionKind.Object { return -1; }
-    return object_literal_property(source, expressions, expressions[object].left, object_member_name(source, access.token));
+    return object_literal_property(source, expressions, expressions[object].left, object_member_name(source, key));
 }
 
 fn inferred_literal_kind(source: const u8[:], expressions: const Expression[:], input: i64) -> u8 {

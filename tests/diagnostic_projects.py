@@ -10621,6 +10621,28 @@ class Callable {}
 interface Callable { (): void; }
 new Callable()();
 """),
+    "const_property_equality_directives": strict_project("""\
+// @ts-expect-error
+(({ enabled: true } as const).enabled === false);
+(({ enabled: true } as const).enabled === false);
+// @ts-expect-error
+(({ enabled: true } as const).enabled === true);
+"""),
+    "const_property_equality_brackets": strict_project("""\
+const config = { mode: "light", count: 2 } as const;
+config["mode"] !== "dark";
+2 == config.count;
+3 != config["count"];
+"light" === config.mode;
+"""),
+    "const_property_equality_frozen": strict_project("""\
+const fixed = Object.freeze({ ready: true });
+const mutable = { ready: true };
+const wide: { ready: boolean } = { ready: true } as const;
+false === fixed.ready;
+false === mutable.ready;
+false === wide.ready;
+"""),
     "enum_discriminant_flow_module": strict_project("""\
 const enum Status { Active = "open", Finished = "closed" }
 type Job = Active | Finished;

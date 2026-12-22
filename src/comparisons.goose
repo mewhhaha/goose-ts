@@ -1156,6 +1156,23 @@ fn invalid_typeof_tag(source: const u8[:], token: Token) -> bool {
     return typeof_mask(source, token) == TYPE_UNKNOWN && name != "symbol" && name != "function";
 }
 
+// A const assertion or Object.freeze retains the property's literal even
+// when the ordinary member lookup only carries its primitive type.
+fn frozen_comparison_literal(checker: Checker&, source: const u8[:], owner: i64,
+                             input: i64, other: i64, display: Diagnostics&) -> bool {
+    if owner < 0 { return false; }
+    let expressions = checker.expressions;
+    let literal .= expressions[ungroup(expressions, other)];
+    if literal.kind != ExpressionKind.Leaf { return false; }
+    let kind = literal_type(source, literal.token);
+    if kind != TYPE_BOOLEAN && kind != TYPE_STRING && kind != TYPE_NUMBER { return false; }
+    let initial = frozen_property_initializer(checker, source, owner, input, true);
+    if initial < 0 { return false; }
+    let value .= expressions[ungroup(expressions, initial)];
+    return value.kind == ExpressionKind.Leaf && literal_type(source, value.token) == kind &&
+           comparison_token(source, value.token, display);
+}
+
 fn check_equality_overlap(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           expression: const Expression&, lhs: u8, rhs: u8) {
     if lhs == TYPE_STRING && rhs == TYPE_STRING {
@@ -1211,8 +1228,10 @@ fn check_equality_overlap(checker: Checker&, source: const u8[:], path: const u8
     let b_type = comparison_annotation(checker, source, owner, expression.right, expression.left);
     var a = Diagnostics {};
     var b = Diagnostics {};
-    let left_known = comparison_literal(checker, source, owner, expression.left, a_type, a);
-    let right_known = comparison_literal(checker, source, owner, expression.right, b_type, b);
+    let left_known = comparison_literal(checker, source, owner, expression.left, a_type, a) ||
+                     frozen_comparison_literal(checker, source, owner, expression.left, expression.right, a);
+    let right_known = comparison_literal(checker, source, owner, expression.right, b_type, b) ||
+                      frozen_comparison_literal(checker, source, owner, expression.right, expression.left, b);
     if !left_known && !right_known {
         if left == TYPE_UNKNOWN && right != TYPE_STRING {
             if !disjoint_record_union(checker, source, owner, expression.left, a_type, b, right, a) { return; }
