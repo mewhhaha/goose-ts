@@ -10635,6 +10635,83 @@ class Callable {}
 interface Callable { (): void; }
 new Callable()();
 """),
+    "receiver_type_query_this": strict_project("""\
+function read(this: { value: number } | undefined) {
+    let before: typeof this.value;
+    if (this) { let inside: typeof this.value; }
+    if (!this) return;
+    let after: typeof this.value;
+}
+"""),
+    "receiver_type_query_null": strict_project("""\
+function read(this: { value: number } | null) {
+    let before: typeof this.value;
+    if (this != null) { let inside: typeof this.value; }
+}
+"""),
+    "receiver_type_query_global": strict_project("""\
+var present = 1;
+const read = () => {
+    let ok: typeof this.present;
+    let bad: typeof this.absent;
+};
+"""),
+    "receiver_type_query_module": strict_project("""\
+export {};
+const read = () => { let value: typeof this.missing; };
+"""),
+    "receiver_type_query_optional": strict_project("""\
+interface Options { source?: { item?: { value?: string } } }
+function read(p: Options) {
+    if (p.source) {
+        type Item = typeof p.source.item;
+        type Value = typeof p.source.item.value;
+        if (p.source.item) { type Guarded = typeof p.source.item.value; }
+    }
+}
+"""),
+    "receiver_type_query_required": strict_project("""\
+interface Options { source?: { item: { value?: string } } }
+function read(p: Options) {
+    if (p.source) { type Value = typeof p.source.item.value; }
+}
+"""),
+    "receiver_type_inferred_setter": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":false,"target":"es2015"},"files":["main.ts"]}',
+            "main.ts": """\
+class Box {
+    get first() { return undefined; }
+    set first(value) { value = 1; }
+    set second(value) { value = "text"; }
+    get second() { return null; }
+}
+""",
+        },
+    ),
+    "receiver_type_widened_getter": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":false,"noImplicitAny":true},"files":["main.ts"]}',
+            "main.ts": """\
+class Box {
+    get first() { return undefined; }
+    set first(value) { value = 1; }
+    set second(value: number) {}
+    get second() { return undefined; }
+}
+""",
+        },
+    ),
+    "receiver_type_strict_setter": strict_project("""\
+class Box {
+    get value() { return undefined; }
+    set value(item) { item = 1; }
+}
+"""),
     "unary_callback_parameter_order": strict_project("""\
 declare function read<A, B>(value: A, fn: (item: B) => void): void;
 declare function write<B, A>(value: A, fn: (item: B) => void): void;

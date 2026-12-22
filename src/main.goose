@@ -435,10 +435,16 @@ struct InferredPrimitiveBinding {
     types: u8,
 }
 
+struct QueryGuard {
+    narrowed: u8 = TYPE_UNKNOWN,
+    receiver_mask: u8 = TYPE_NULLISH,
+}
+
 struct LocalAliasState {
     resolution: AliasState = AliasState {},
     previous: i64 = -1,
     duplicate: bool = false,
+    optional_query_receiver: bool = false,
 }
 
 struct ArrowReturnType {
@@ -1683,7 +1689,7 @@ root struct Checker {
     tagged_annotations: HashTable<i64, Span>&,
     local_query_properties: HashTable<i64, i64>&,
     local_query_literals: HashTable<i64, Span>&,
-    narrowed_queries: HashTable<i64, u8>&,
+    query_guards: HashTable<i64, QueryGuard>&,
     local_query_properties_ready: bool = false,
     has_projected_classes: bool = false,
     checking_member_key: bool = false,
@@ -51280,6 +51286,73 @@ fn jump_frame(checker: Checker&, source: const u8[:], label_start: i64, repeat: 
     return if target < boundary { -1 } else { target };
 }
 
+// Compare a guarded expression with a prefix of a qualified type query.
+// The parameter slot already fixes the root binding.
+fn query_guard_matches(checker: Checker&, source: const u8[:], first: i64, last: i64, path: i64) -> bool {
+    if path < 0 { return false; }
+    let expressions = checker.expressions;
+    var current = unwrap_member_path(expressions, path);
+    var at = last;
+    while at > first {
+        let key = member_key(expressions, current);
+        if key.kind == TokenKind.End || !spells(source, checker.type_members[at].token, object_member_name(source, key)) {
+            return false;
+        }
+        current = unwrap_member_path(expressions, expressions[current].left);
+        at -= 1;
+    }
+    return expressions[current].kind == ExpressionKind.Leaf;
+}
+
+// In typeof p.a.b.c, guarding p.a does not establish that p.a.b exists.
+// Only the receivers are dereferenced. The final property can be optional.
+fn optional_query_receiver(checker: Checker&, source: const u8[:], function: const Declaration&,
+                            first: i64, end: i64) -> bool {
+    if !checker.strict_null_checks || checker.arrow_scopes.len > 0 || first + 2 >= end { return false; }
+    let members = checker.type_members;
+    let query .= members[first];
+    if query.kind != TypeSyntaxKind.Query || query.keyof || query.arguments > 0 || query.base_end != end { return false; }
+    let name = source[query.token.start..query.token.end];
+    if name == "this" { return false; }
+    let parameter = find_parameter(checker, source, function, name);
+    if parameter < 0 || local_value_in_type(checker, source, query.token, name, function) { return false; }
+    let slot = checker.locals.len + parameter;
+    if slot >= checker.flow_facts.len { return false; }
+    let input .= checker.parameters[parameter];
+    if input.optional || input.rest || input.binding >= 0 { return false; }
+    var start = input.type_start;
+    var stop = input.type_end;
+    var missing = false;
+    for index in first + 1..end {
+        let key .= members[index];
+        if key.kind != TypeSyntaxKind.QueryProperty { return false; }
+        let from, to = object_member_span(checker, source, checker.declarations, start, stop);
+        let left, right = own_property_annotation(checker, source, object_member_name(source, key.token), from, to);
+        if left >= right { return false; }
+        if index + 1 == end { return missing; }
+        start = left;
+        stop = right;
+        if !members[left - 1].optional { continue; }
+        var value = checker.flow_facts[slot].value;
+        var guarded = false;
+        while value >= 0 {
+            let flow .= checker.flow_values[value];
+            // Leave writes, joins and refinements of the root to flow analysis.
+            if flow.kind != FlowValueKind.MemberNarrow { return false; }
+            if (flow.mask & TYPE_UNDEFINED) == 0 && query_guard_matches(checker, source, first, index, flow.right) {
+                guarded = true;
+                break;
+            }
+            value = flow.left;
+        }
+        if !guarded {
+            if missing { return false; }
+            missing = true;
+        }
+    }
+    return false;
+}
+
 // A local alias can be resolved after a write to its queried binding. Capture
 // the guard at the type query itself, before preparing later statements.
 fn save_query_guards(checker: Checker&, source: const u8[:], function: const Declaration&,
@@ -51288,9 +51361,32 @@ fn save_query_guards(checker: Checker&, source: const u8[:], function: const Dec
     let members = checker.type_members;
     for index in first..end {
         let query .= members[index];
-        if query.kind != TypeSyntaxKind.Query || query.keyof || query.arguments > 0 || query.base_end != index + 1 { continue; }
+        if query.kind != TypeSyntaxKind.Query || query.keyof || query.arguments > 0 { continue; }
         let token = query.token;
         let name = source[token.start..token.end];
+        if query.base_end != index + 1 {
+            if name == "this" && checker.strict_null_checks && !function.class_member {
+                let receiver = find_parameter(checker, source, function, name);
+                let slot = checker.locals.len + receiver;
+                if receiver >= 0 && slot < checker.flow_facts.len {
+                    // This receiver cannot be reassigned. Preserve only the
+                    // nullish constituents still possible at the query site.
+                    var mask = TYPE_NULLISH;
+                    var value = checker.flow_facts[slot].value;
+                    while value >= 0 {
+                        let step .= checker.flow_values[value];
+                        if step.kind == FlowValueKind.Narrow {
+                            mask &= step.mask;
+                        } else if step.kind != FlowValueKind.MemberNarrow && step.kind != FlowValueKind.MemberWrite {
+                            break;
+                        }
+                        value = step.left;
+                    }
+                    insert(checker.query_guards, index, QueryGuard { receiver_mask: mask });
+                }
+            }
+            continue;
+        }
         if signature_query_parameter(source, members, first, index, name) ||
            local_value_in_type(checker, source, token, name, function) { continue; }
         let parameter = find_parameter(checker, source, function, name);
@@ -51311,7 +51407,7 @@ fn save_query_guards(checker: Checker&, source: const u8[:], function: const Dec
         if value < 0 || checker.flow_values[value].kind != FlowValueKind.Narrow { continue; }
         let narrowed = declared & checker.flow_values[value].mask;
         if narrowed != declared && (narrowed == TYPE_STRING || narrowed == TYPE_NUMBER || narrowed == TYPE_BOOLEAN) {
-            insert(checker.narrowed_queries, index, narrowed);
+            insert(checker.query_guards, index, QueryGuard { narrowed: narrowed });
         }
     }
 }
@@ -51409,6 +51505,10 @@ recursive fn prepare_statement(checker: Checker&, source: const u8[:], function:
     } else if statement.kind == StatementKind.TypeAlias {
         let alias .= checker.local_type_aliases[statement.child];
         save_query_guards(checker, source, function, alias.type_start, alias.type_end);
+        if alias.generic_start == alias.type_start {
+            checker.local_alias_states[statement.child].optional_query_receiver =
+                optional_query_receiver(checker, source, function, alias.type_start, alias.type_end);
+        }
     } else if statement.kind == StatementKind.Local {
         for local in statement.child..statement.alternate {
             if checker.locals[local].binding_owner != statement.token.start { continue; }
@@ -54094,6 +54194,11 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
             let unary = generics && checker.type_members[alias.generic_start].end == alias.type_start;
             if !generics && !state.duplicate && !state.resolution.circular {
                 check_alias_argument_cycle(checker, source, path, name, alias.type_start, alias.type_end);
+                if state.optional_query_receiver {
+                    seek_diagnostic(checker, source, checker.type_members[alias.type_start].token.start);
+                    report_nullish_object(checker.diagnostics, path, checker.position, TYPE_UNDEFINED);
+                    checker.failed = true;
+                }
             }
             check_intrinsic_alias(checker, source, path, name, alias.type_start, alias.type_end, unary, false);
             check_type_names(checker, source, path, alias.type_start, alias.type_end);
@@ -55790,8 +55895,8 @@ recursive fn resolve_type_query(checker: Checker&, source: const u8[:],
                                 declarations: const Declaration[:], members: const TypeSyntax[:],
                                 syntax: TypeSyntax, child_start: i64) -> u8 {
     if syntax.arguments > 0 { return TYPE_UNKNOWN; }
-    let narrowed = get(checker.narrowed_queries, child_start - 1);
-    if narrowed != null { return narrowed; }
+    let saved = get(checker.query_guards, child_start - 1);
+    if saved != null && saved.narrowed != TYPE_UNKNOWN { return saved.narrowed; }
     let token = syntax.token;
     let name = source[token.start..token.end];
     if name == "this" && !syntax.keyof && child_start + 1 == syntax.base_end {
@@ -58488,6 +58593,29 @@ fn check_intrinsic_alias(checker: Checker&, source: const u8[:], path: const u8[
     }
 }
 
+fn check_this_query_receiver(checker: Checker&, source: const u8[:], path: const u8[:],
+                             owner: i64, index: i64, key: Token) {
+    var mask = TYPE_UNKNOWN;
+    if file_this_scope(checker, source, checker.declarations, checker.expressions, owner) {
+        if !checker.is_module {
+            check_global_this_property(checker, source, path, key, true);
+            return;
+        }
+        if checker.strict_null_checks { mask = TYPE_UNDEFINED; }
+    } else if checker.strict_null_checks && checker.declarations[owner].function_declaration && checker.arrow_scopes.len == 0 {
+        let receiver = find_parameter(checker, source, checker.declarations[owner], "this");
+        if receiver < 0 { return; }
+        let input .= checker.parameters[receiver];
+        mask = annotation_nullish_type(checker, source, input.type_start, input.type_end);
+        let saved = get(checker.query_guards, index);
+        if saved != null { mask &= saved.receiver_mask; }
+    }
+    if mask == 0 { return; }
+    seek_diagnostic(checker, source, checker.type_members[index].token.start);
+    report_nullish_operand(checker.diagnostics, path, checker.position, "this", mask);
+    checker.failed = true;
+}
+
 fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                     start: i64, end: i64, ambient_module: bool = false, modules: const AmbientModule[:] = []) {
     let members = checker.type_members[start..end];
@@ -58971,6 +59099,9 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                     }
                 } else if declaration.function_declaration || checker.arrow_scopes.len > 0 {
                     check_this_expression(checker, source, path, checker.declarations, checker.expressions, owner, token, true);
+                    if index + 1 < members.len && members[index + 1].kind == TypeSyntaxKind.QueryProperty {
+                        check_this_query_receiver(checker, source, path, owner, start + index, members[index + 1].token);
+                    }
                 } else if declaration.interface_type && checker.no_implicit_this {
                     seek_diagnostic(checker, source, token.start);
                     report_implicit_this(checker.diagnostics, path, checker.position, false);
@@ -80131,7 +80262,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     var extracted_values = HashTable<ScopedMemberName, CallbackParameter> {};
     var local_query_properties = HashTable<i64, i64> {};
     var local_query_literals = HashTable<i64, Span> {};
-    var narrowed_queries = HashTable<i64, u8> {};
+    var query_guards = HashTable<i64, QueryGuard> {};
     var derived_type_slots = HashTable<i64, i64> {};
     var merged_parameters = HashTable<i64, MergedParameter> {};
     var checker_captured_arrow_spans = HashTable<i64, Span> {};
@@ -80215,7 +80346,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         array_result_discriminants: checker_array_result_discriminants, initializer_contexts: initializer_contexts,
         tagged_annotations: tagged_annotations,
         local_query_properties: local_query_properties, local_query_literals: local_query_literals,
-        narrowed_queries: narrowed_queries,
+        query_guards: query_guards,
         extracted_values: extracted_values, derived_type_slots: derived_type_slots,
         merged_parameters: merged_parameters,
         captured_arrow_spans: checker_captured_arrow_spans,
@@ -81629,7 +81760,11 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 if getter >= 0 {
                     let read = infer_value(checker, source, declarations, expressions, getter);
                     let declared = checker.values[getter].annotation;
-                    checker.parameter_types[slot] = if declared == TYPE_UNKNOWN { read } else { declared };
+                    // Match accessor_pair_type when the setter inherits an inferred getter.
+                    let inferred = declarations[getter].type_start == declarations[getter].type_end;
+                    checker.parameter_types[slot] = if declared != TYPE_UNKNOWN { declared }
+                                                    else if inferred && !checker.strict_null_checks { read & ~TYPE_NULLISH }
+                                                    else { read };
                 }
             } else if getter >= 0 && declarations[getter].type_start == declarations[getter].type_end &&
                       checker.parameter_types[slot] != TYPE_UNKNOWN {
@@ -82700,11 +82835,16 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             // widens to any. A bare return instead infers void.
             if checker.no_implicit_any && !checker.strict_null_checks && declaration.body >= 0 &&
                declaration.type_start == declaration.type_end && !declaration.generator &&
-               !declaration.anonymous && declaration.accessor == 0 && declaration.name.kind == TokenKind.Identifier &&
+               !declaration.anonymous && declaration.accessor != 's' && declaration.name.kind == TokenKind.Identifier &&
                !is_constructor(source, declaration) {
                 var returned = -1;
                 single_value_return(checker, declaration.body, returned, true);
-                if returned >= 0 && widening_any_depth(checker, source, index, returned, 16) == 0 {
+                let setter = if declaration.accessor == 'g' { paired_accessor(checker, source, current_class, declaration) }
+                             else { -1 };
+                let typed_setter = setter >= 0 && declarations[setter].parameter_start < declarations[setter].parameter_end &&
+                                    parameters[declarations[setter].parameter_end - 1].type_start <
+                                    parameters[declarations[setter].parameter_end - 1].type_end;
+                if !typed_setter && returned >= 0 && widening_any_depth(checker, source, index, returned, 16) == 0 {
                     let name = declaration.name;
                     seek_diagnostic(checker, source, name.start);
                     report_implicit_any_return(checker.diagnostics, input_path, checker.position, source[name.start..name.end]);
