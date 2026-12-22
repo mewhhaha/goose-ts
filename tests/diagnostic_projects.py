@@ -3304,6 +3304,59 @@ class Example {
 """,
         },
     ),
+    "object_assign_type_parameter_inherited": strict_project("""\
+type Update<A, B> = Omit<A, keyof B> & B;
+class StorageBase<Item> { constructor(public current: Item) {} }
+class Store<T> extends StorageBase<T> {
+    change() {
+        const updated: Update<T, { count: number }> = Object.assign(this.current, { count: 1 });
+        return updated;
+    }
+}
+class Concrete extends StorageBase<{ count: number }> {
+    change() { return Object.assign(this.current, { count: 1 }); }
+}
+"""),
+    "object_assign_type_parameter_function": strict_project("""\
+type Replace<Source, Changes> = Omit<Source, keyof Changes> & Changes;
+function rename<Value>(input: Value) {
+    const update: Replace<Value, { name: string }> = Object.assign(input, { name: "new" });
+    if (input != null) Object.assign(input, { ok: true });
+    return update;
+}
+function valid<T extends object>(target: T) { Object.assign(target, { ok: true }); }
+"""),
+    "object_assign_type_parameter_receiver": strict_project("""\
+class Container<T> {
+    constructor(public data: T) {}
+    replace(this: { data: object }) { Object.assign(this.data, { done: true }); }
+    merge(this: this) { Object.assign((this.data), { done: true }); }
+    update() { Object.assign(this?.data, { done: true }); }
+}
+"""),
+    "object_assign_type_parameter_shadow": strict_project("""\
+export {};
+const Object = { assign<T, U>(target: T, changes: U) { return changes; } };
+function write<T>(input: T) { Object.assign(input, { valid: true }); }
+"""),
+    "object_assign_type_parameter_scopes": strict_project("""\
+type Update<A, B> = Omit<A, keyof B> & B;
+function write<T>(input: T) {
+    type Update<A, B> = B;
+    const changed: Update<T, { count: number }> = Object.assign(input, { count: 1 });
+}
+namespace Local {
+    const Object = { assign(target: any, changes: any) { return changes; } };
+    export function write<T>(input: T) { Object.assign(input, { count: 1 }); }
+}
+"""),
+    "object_assign_type_parameter_augmented": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts","globals.d.ts"]}',
+            "globals.d.ts": "interface ObjectConstructor { assign<T, U>(target: T, source: U): U }\n",
+            "main.ts": "function write<T>(input: T) { Object.assign(input, { ok: true }); }\n",
+        },
+    ),
     "nullable_object_assignment": strict_project("""\
 interface Thing { value: number; next?: Thing; }
 function use(input: Thing | null) {}

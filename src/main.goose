@@ -28022,6 +28022,16 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
        !call.spread_arguments && call.type_arguments == 0 {
         if call.alternate == 2 { check_array_identity_callback(checker, source, path, owner, callee, call); }
         if spells(source, callee.token, "concat") { check_literal_concat(checker, source, path, owner, callee, call); }
+        if spells(source, callee.token, "assign") {
+            let parameter = object_assign_rejected_target(checker, source, owner, call);
+            if parameter >= 0 {
+                let argument = pipeline_argument(expressions, call, 0);
+                begin_last_overload_error(checker, source, path, expression_start(expressions, argument));
+                checker.diagnostics.text.append("Argument of type '");
+                append_token(source, checker.type_members[parameter].token, checker.diagnostics.text);
+                checker.diagnostics.text.append("' is not assignable to parameter of type 'object'.\n");
+            }
+        }
     }
     if parameter_start < 0 && !handled_callee && !call.construct {
         var first, last, initializer = expression_annotation(checker, source, declarations, expressions, owner, callee_index);
@@ -38050,9 +38060,8 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
     }
 }
 
-fn jsx_assign_arguments(checker: Checker&, source: const u8[:], expressions: const Expression[:],
-                        owner: i64, index: i64) -> i64 {
-    let call .= expressions[index];
+fn object_assign_arguments(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                           owner: i64, call: const Expression&) -> i64 {
     if call.kind != ExpressionKind.Call || (checker.libraries & LIB_ES2015_CORE) == 0 ||
        call.construct || call.optional || call.spread_arguments ||
        call.alternate != 2 || call.type_arguments != 0 { return -1; }
@@ -38064,10 +38073,59 @@ fn jsx_assign_arguments(checker: Checker&, source: const u8[:], expressions: con
     return call.right;
 }
 
+// Preserve the class parameter through inherited fields and constructor
+// properties. Fully resolving the member would replace it by its bound.
+fn instance_field_parameter(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> i64 {
+    let expressions = checker.expressions;
+    let field .= expressions[index];
+    if field.kind != ExpressionKind.Property || checker.declarations[owner].static_member { return -1; }
+    let receiver .= expressions[ungroup(expressions, field.left)];
+    if receiver.kind != ExpressionKind.Leaf || !spells(source, receiver.token, "this") { return -1; }
+    let parent = class_this_owner(checker, source, expressions, owner);
+    if parent < 0 || checker.declarations[parent].generic_count == 0 ||
+       member_flow_value(checker, source, expressions, owner, index) >= 0 { return -1; }
+    let annotation, _ = explicit_this_annotation(checker, source, owner, -1);
+    if annotation.start < annotation.end && (annotation.start + 1 != annotation.end ||
+       !spells(source, checker.type_members[annotation.start].token, "this")) { return -1; }
+    let class = DeclaredType { file: checker.file_id, owner: checker.declaration_base + parent, nominal: true };
+    let member = declared_member(checker, class, object_member_name(source, field.token), -1, 8);
+    if !member.present || member.optional { return -1; }
+    var view = member.annotation;
+    for _ in 8 {
+        if view.file < 0 || view.syntax.start + 1 != view.syntax.end || view.nominal { return -1; }
+        let node .= declared_type_members(checker, view.file)[view.syntax.start];
+        if node.kind != TypeSyntaxKind.Name || node.keyof || node.token.kind != TokenKind.Identifier { return -1; }
+        let name = object_member_name(declared_type_source(checker, view.file), node.token);
+        if view.owner == class.owner { return declared_type_parameter(checker, class, name, class.owner); }
+        let argument, found = declared_generic_argument(checker, view, name);
+        if !found { return -1; }
+        view = argument;
+    }
+    return -1;
+}
+
+// Under strict null checks an unconstrained T satisfies neither the {}
+// target of the two-argument overload nor the final object overload.
+fn object_assign_rejected_target(checker: Checker&, source: const u8[:], owner: i64,
+                                 call: const Expression&) -> i64 {
+    if owner < 0 || !checker.strict_null_checks ||
+       object_assign_arguments(checker, source, checker.expressions, owner, call) < 0 ||
+       contains(checker.interface_heads, "ObjectConstructor") || global_binding(checker, "ObjectConstructor").has_type ||
+       enclosing_namespace_value(checker, source, checker.declarations[owner].namespace_owner, "Object") >= 0 { return -1; }
+    let target = pipeline_argument(checker.expressions, call, 0);
+    let parameter = if checker.expressions[target].kind == ExpressionKind.Property {
+        instance_field_parameter(checker, source, owner, target)
+    } else { operand_type_parameter(checker, source, owner, target) };
+    if parameter < 0 || !unbounded_parameter(checker, source, owner, parameter, parameter_constraint(checker, parameter)) {
+        return -1;
+    }
+    return parameter;
+}
+
 fn jsx_component_object(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                         owner: i64, value: i64) -> i64 {
     var index = ungroup(expressions, value);
-    let arguments = jsx_assign_arguments(checker, source, expressions, owner, index);
+    let arguments = object_assign_arguments(checker, source, expressions, owner, expressions[index]);
     if arguments >= 0 { index = ungroup(expressions, expressions[expressions[arguments].right].left); }
     while expressions[index].kind == ExpressionKind.ConstAssertion || expressions[index].kind == ExpressionKind.Group {
         index = expressions[index].left;
@@ -38180,7 +38238,7 @@ fn jsx_component_member_annotation(checker: Checker&, source: const u8[:], expre
     var index = ungroup(expressions, value);
     var limit = expression_start(expressions, index);
     loop {
-        let arguments = jsx_assign_arguments(checker, source, expressions, owner, index);
+        let arguments = object_assign_arguments(checker, source, expressions, owner, expressions[index]);
         if arguments >= 0 {
             index = ungroup(expressions, expressions[arguments].left);
             continue;

@@ -15328,10 +15328,67 @@ fn check_private_intersection_literal(checker: Checker&, source: const u8[:], pa
     return true;
 }
 
+// On overload failure Object.assign still supplies the source record as
+// its recovery type. A replacement alias also requires the untouched keys
+// of the target, which that record alone cannot guarantee.
+fn check_object_assign_result(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                              first: i64, last: i64, value: i64, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let head .= nodes[first];
+    if head.kind != TypeSyntaxKind.Generic || head.arguments != 2 || head.base_end != last ||
+       head.end != last || head.keyof || first + 5 != last || nodes[first + 1].end != first + 2 ||
+       nodes[first + 2].kind != TypeSyntaxKind.Object || nodes[first + 2].end != last { return false; }
+    let call .= checker.expressions[ungroup(checker.expressions, value)];
+    let parameter = object_assign_rejected_target(checker, source, owner, call);
+    if parameter < 0 || assignment_type_parameter(checker, source, first + 1, first + 2) != parameter ||
+       local_type_alias(checker, object_member_name(source, head.token), head.token.start) >= 0 { return false; }
+    let target = type_view_declaration(checker, source, TypeView { syntax: Span { start: first, end: last }, owner: owner });
+    if target < 0 { return false; }
+    let alias .= checker.declarations[target];
+    if !alias.alias || alias.interface_type || alias.generic_count != 2 { return false; }
+    let body = declaration_type_shape(nodes, alias);
+    let at = body.start;
+    if body.end != at + 4 || nodes[at].end != at + 3 || !nodes[at + 3].intersection { return false; }
+    let omitted = TypeView { syntax: Span { start: at, end: at + 3 }, owner: target };
+    let a = nodes[alias.generic_start].token;
+    let b = nodes[nodes[alias.generic_start].end].token;
+    if !projection_builtin(checker, source, omitted, "Omit", 2) ||
+       !bare_view_name(checker, source, type_argument_view(checker, omitted, 0), source[a.start..a.end]) ||
+       !nodes[at + 2].keyof || nodes[at + 2].kind != TypeSyntaxKind.Name ||
+       !spells(source, nodes[at + 2].token, source[b.start..b.end]) ||
+       !bare_view_name(checker, source, type_view_slice(omitted, at + 3, body.end), source[b.start..b.end]) { return false; }
+    let field .= nodes[first + 3];
+    let literal .= checker.expressions[pipeline_argument(checker.expressions, call, 1)];
+    if field.kind != TypeSyntaxKind.ObjectProperty || field.optional || field.token.kind != TokenKind.Identifier ||
+       field.end != last || literal.kind != ExpressionKind.Object || literal.left < 0 { return false; }
+    var item = literal.left;
+    while item >= 0 {
+        let entry .= checker.expressions[item];
+        if entry.left < 0 || entry.token.kind != TokenKind.Identifier ||
+           literal_assignment_field(checker, source, entry.left).types == TYPE_UNKNOWN { return false; }
+        item = entry.right;
+    }
+    var supplied = Diagnostics {};
+    var expected = Diagnostics {};
+    if !append_assignment_record(checker, source, AssignmentRecord { literal: literal.left }, supplied) ||
+       !append_assignment_record(checker, source, AssignmentRecord { site: first }, expected) { return false; }
+    report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, false);
+    checker.diagnostics.text.append("  Type '");
+    checker.diagnostics.text.append(supplied.text);
+    checker.diagnostics.text.append("' is not assignable to type 'Omit<");
+    append_token(source, nodes[parameter].token, checker.diagnostics.text);
+    checker.diagnostics.text.append(", \"");
+    append_token(source, field.token, checker.diagnostics.text);
+    checker.diagnostics.text.append("\">'.\n");
+    return true;
+}
+
 fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               first: i64, last: i64, value: i64, actual: u8, offset: i64, constant: bool = false) -> bool {
     if first < 0 || last <= first { return false; }
     if check_private_intersection_literal(checker, source, path, Span { start: first, end: last }, value, offset) { return true; }
+    if owner >= 0 && value >= 0 && first + 5 == last &&
+       check_object_assign_result(checker, source, path, owner, first, last, value, offset) { return true; }
     // An identity alias resolves to its argument before record checking.
     // Preserve the literal choices lost in its primitive type mask.
     if owner >= 0 && value >= 0 && (actual == TYPE_NUMBER || actual == TYPE_STRING) &&
