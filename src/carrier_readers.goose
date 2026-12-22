@@ -9,6 +9,127 @@ fn single_carrier(checker: Checker&, source: const u8[:], owner: i64, span: Span
     return origin as i32, type_argument_view(checker, view, 0).syntax;
 }
 
+// A phantom argument cannot be inferred by matching the interface name.
+fn exposes_carrier_argument(checker: Checker&, source: const u8[:], origin: i32) -> bool {
+    if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len { return false; }
+    let decl .= checker.all_declarations[origin];
+    if !decl.interface_type || decl.generic_count != 1 ||
+       multiple_named_interfaces(checker, object_member_name(source, decl.name)) { return false; }
+    let nodes = checker.type_members;
+    let fields = declaration_type_shape(nodes, decl);
+    if fields.start + 2 != fields.end || nodes[fields.start].kind != TypeSyntaxKind.ObjectProperty ||
+       nodes[fields.start].optional { return false; }
+    let generic = Span { start: decl.generic_start, end: decl.generic_end };
+    return type_parameter_index(source, nodes, generic, Span { start: fields.start + 1, end: fields.end }) == 0;
+}
+
+// Resolve the true branch of F extends { result: unknown }
+// ? (F & { input: A })["result"] : ... . The concrete F must expose
+// result as a carrier of this["input"], with an unknown input slot.
+fn type_lambda_carrier(checker: Checker&, source: const u8[:], owner: i64,
+                       application: Span, instance: Span) -> i32 {
+    if !signature_atom(checker, instance) { return -1; }
+    let index = local_record_declaration(checker, source, application, owner);
+    let concrete = local_record_declaration(checker, source, instance, owner);
+    if index < 0 || concrete < 0 { return -1; }
+    let alias .= checker.declarations[index];
+    let nodes = checker.type_members;
+    let start = alias.type_start;
+    if !alias.alias || alias.generic_count != 2 || start + 5 >= alias.type_end ||
+       nodes[start].kind != TypeSyntaxKind.Name || nodes[start].keyof ||
+       !spells(source, nodes[start].token, object_member_name(source, nodes[alias.generic_start].token)) ||
+       nodes[start + 1].kind != TypeSyntaxKind.Conditional || nodes[start + 1].end != alias.type_end ||
+       nodes[start + 1].base_end != start + 5 || nodes[start + 2].kind != TypeSyntaxKind.Object ||
+       nodes[start + 3].kind != TypeSyntaxKind.ObjectProperty || nodes[start + 3].optional ||
+       !spells(source, nodes[start + 4].token, "unknown") { return -1; }
+    let result = object_member_name(source, nodes[start + 3].token);
+    let group = start + 5;
+    let suffix = nodes[group].base_end;
+    if nodes[group].kind != TypeSyntaxKind.Group || nodes[group].keyof || suffix <= group + 1 ||
+       suffix + 2 != nodes[group].end || nodes[group].end != nodes[start + 1].arguments ||
+       nodes[suffix].kind != TypeSyntaxKind.IndexSuffix || nodes[suffix + 1].token.kind != TokenKind.String ||
+       object_member_name(source, nodes[suffix + 1].token) != result { return -1; }
+    let second = nodes[alias.generic_start].end;
+    let shape = tag_intersection(source, nodes, nodes[second].token, group + 1, suffix);
+    if shape.alias < 0 || !spells(source, nodes[shape.alias].token, object_member_name(source, nodes[start].token)) { return -1; }
+    let slot = object_member_name(source, nodes[shape.record + 1].token);
+    var fields: i64[>..<] = [];
+    if slot == result || multiple_named_interfaces(checker, object_member_name(source, checker.declarations[concrete].name)) ||
+       !constraint_interface_fields(checker, source, checker.declaration_base + concrete, fields) { return -1; }
+    var input = false;
+    var output: i32 = -1;
+    for field in fields {
+        let member .= nodes[field];
+        if member.optional { continue; }
+        let name = object_member_name(source, member.token);
+        if name == slot && field + 2 == member.end && spells(source, nodes[field + 1].token, "unknown") { input = true; }
+        if name != result { continue; }
+        let origin, payload = single_carrier(checker, source, concrete, Span { start: field + 1, end: member.end });
+        let at = payload.start;
+        if origin < 0 || at + 3 != payload.end || !spells(source, nodes[at].token, "this") ||
+           nodes[at + 1].kind != TypeSyntaxKind.IndexSuffix || nodes[at + 2].token.kind != TokenKind.String ||
+           object_member_name(source, nodes[at + 2].token) != slot { return -1; }
+        output = origin;
+    }
+    return if input { output } else { -1 };
+}
+
+fn carrier_reference(checker: Checker&, source: const u8[:], owner: i64, value: i64) -> Span {
+    let index = ungroup(checker.expressions, value);
+    let item .= checker.expressions[index];
+    if item.kind != ExpressionKind.Leaf || item.token.kind != TokenKind.Identifier { return Span { start: 0, end: 0 }; }
+    return literal_reference_annotation(checker, source, owner, index);
+}
+
+// In make(instance)(container, callback), the outer call binds the type
+// constructor. Its projection tells us which input supplies the callback type.
+fn curried_carrier_callback(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&) -> Span {
+    let empty = Span { start: -1, end: -1 };
+    let expressions = checker.expressions;
+    if owner < 0 || call.optional || call.construct || call.spread_arguments || call.type_arguments != 0 ||
+       call.alternate != 2 { return empty; }
+    let callee = ungroup(expressions, call.left);
+    let init = if expressions[callee].kind == ExpressionKind.Call { callee }
+               else { prior_const_initializer(checker, source, expressions, owner, callee, call.token.start) };
+    if init < 0 { return empty; }
+    let factory .= expressions[init];
+    if factory.kind != ExpressionKind.Call || factory.optional || factory.construct || factory.spread_arguments ||
+       factory.alternate != 1 || factory.type_arguments != 0 { return empty; }
+    let syntax = carrier_reference(checker, source, owner, factory.left);
+    let outer = callable_annotation(checker, source, syntax.start, syntax.end);
+    if outer.generic_count != 1 || outer.parameters.start >= outer.parameters.end { return empty; }
+    let formal, next = required_object_parameter(checker, source, outer.parameters.start, false);
+    if next != outer.parameters.end { return empty; }
+    let expected, parameter = single_carrier(checker, source, owner, formal);
+    if !exposes_carrier_argument(checker, source, expected) ||
+       type_parameter_index(source, checker.type_members, outer.generics, parameter) != 0 { return empty; }
+    let argument = carrier_reference(checker, source, owner, pipeline_argument(expressions, factory, 0));
+    let actual, instance = single_carrier(checker, source, owner, argument);
+    if actual != expected { return empty; }
+    let inner = callable_annotation(checker, source, outer.returns.start, outer.returns.end);
+    if inner.generic_count != 2 || inner.parameters.start >= inner.parameters.end { return empty; }
+    let input, second = required_object_parameter(checker, source, inner.parameters.start, false);
+    let nodes = checker.type_members;
+    if second >= inner.parameters.end || input.start >= input.end || nodes[input.start].kind != TypeSyntaxKind.Generic ||
+       nodes[input.start].arguments != 2 || nodes[input.start].base_end != input.end || nodes[input.start].keyof { return empty; }
+    let callback, last = required_object_parameter(checker, source, second, false);
+    if last != inner.parameters.end || callback.start >= callback.end { return empty; }
+    let view = TypeView { syntax: input, owner: owner };
+    let item = unary_callback_formal(checker, source, TypeView { syntax: callback, owner: owner });
+    if type_parameter_index(source, nodes, outer.generics, type_argument_view(checker, view, 0).syntax) != 0 ||
+       type_parameter_index(source, nodes, inner.generics, type_argument_view(checker, view, 1).syntax) != 0 ||
+       type_parameter_index(source, nodes, inner.generics, item.syntax) != 0 { return empty; }
+    let container = carrier_reference(checker, source, owner, pipeline_argument(expressions, call, 0));
+    let origin, payload = single_carrier(checker, source, owner, container);
+    if !exposes_carrier_argument(checker, source, origin) || payload.start >= payload.end ||
+       type_lambda_carrier(checker, source, owner, input, instance) != origin { return empty; }
+    let value = DeclaredType { file: checker.file_id, syntax: payload, owner: checker.declaration_base + owner };
+    let offset = checker.imported_context_types.len;
+    push_declared_callback_parameter(checker, value, false, false);
+    insert(checker.callback_type_arguments, offset, payload);
+    return Span { start: offset, end: offset + 1 };
+}
+
 fn signature_reader_carrier(checker: Checker&, source: const u8[:], owner: i64, syntax: Span) -> i32 {
     if syntax.start >= syntax.end || checker.type_members[syntax.start].kind != TypeSyntaxKind.GenericFunction { return -1; }
     let call = callable_annotation(checker, source, syntax.start, syntax.end);

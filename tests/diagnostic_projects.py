@@ -2100,6 +2100,35 @@ function f(item: { value: string | null }) {
     if (item.value !== null) { const valid: string = item.value; }
 }
 """),
+    "curried_type_lambda_input": strict_project("""\
+interface Lambda { readonly input: unknown }
+interface Instance<F extends Lambda> { readonly impl: F }
+interface Box<T> { value: T }
+interface BoxLambda extends Lambda { readonly result: Box<this["input"]> }
+type Apply<F extends Lambda, A> = F extends { readonly result: unknown }
+    ? (F & { readonly input: A })["result"] : never;
+declare const map: <F extends Lambda>(f: Instance<F>) =>
+    <A, B>(box: Apply<F, A>, fn: (x: A) => B) => Apply<F, B>;
+declare const instance: Instance<BoxLambda>;
+declare const box: Box<number>;
+map(instance)(box, x => x.toFixed());
+map(instance)(box, x => x.toUpperCase());
+"""),
+    "curried_type_lambda_local": strict_project("""\
+interface Base { readonly arg: unknown }
+interface Class<F extends Base> { readonly tag: F }
+interface Cell<T> { item: T }
+interface Fun extends Base { readonly out: Cell<this["arg"]> }
+type Apply<F extends Base, X> = F extends { readonly out: unknown }
+    ? (F & { readonly arg: X })["out"] : never;
+declare const map: <H extends Base>(f: Class<H>) =>
+    <X, Y>(cell: Apply<H, X>, fn: (value: X) => Y) => Apply<H, Y>;
+declare const instance: Class<Fun>;
+declare const cell: Cell<string>;
+const run = map(instance);
+run(cell, value => value.toUpperCase());
+run(cell, value => value.missing());
+"""),
     "curried_array_callback_inputs": strict_project("""\
 const make = <T,>(f: (x: T) => unknown) => (xs: T[]) => xs.map(f);
 const a: (xs: string[]) => unknown[] = make(x => x.length);
