@@ -483,16 +483,22 @@ fn match_literal_class_key(checker: Checker&, source: const u8[:], fields: Span,
     return false, closest, limit;
 }
 
+fn object_conversion_signature(name: const u8[:]) -> const u8[:] {
+    if name == "toString" || name == "toLocaleString" { return "() => string"; }
+    return if name == "valueOf" { "() => Object" } else { "" };
+}
+
 fn check_excess_property(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                          context: Span, token: Token, class_fields: Span = Span { start: 0, end: 0 },
-                         union: Span = Span { start: 0, end: 0 }, intersection: Span = Span { start: 0, end: 0 }) {
+                         union: Span = Span { start: 0, end: 0 }, intersection: Span = Span { start: 0, end: 0 },
+                         inherited_callback: i64 = -1) {
     if context.start >= context.end { return; }
     let node .= checker.type_members[context.start];
     let target = if node.kind == TypeSyntaxKind.Object && node.base_end == context.end && !node.keyof {
         AssignmentRecord { fields: Span { start: context.start + 1, end: context.end }, site: context.start }
     } else { annotated_record(checker, source, owner, context.start, context.end) };
     if target.fields.start >= target.fields.end && class_fields.start >= class_fields.end {
-        check_record_excess_key(checker, source, path, context, token);
+        if inherited_callback < 0 { check_record_excess_key(checker, source, path, context, token); }
         return;
     }
     let name = object_member_name(source, token);
@@ -537,6 +543,26 @@ fn check_excess_property(checker: Checker&, source: const u8[:], path: const u8[
             if index != target.interface_index && (declaration.interface_type || declaration.class_declaration) &&
                spells(source, declaration.name, object_member_name(source, original.name)) { return; }
         }
+    }
+    // A declared member takes precedence over Object's zero-argument
+    // conversion methods. Check the inherited signature only after all
+    // target fields have been considered and the arrow body was checked.
+    if inherited_callback >= 0 {
+        let index = ungroup(checker.expressions, inherited_callback);
+        let arrow .= checker.expressions[index];
+        let supplied = arrow_call_signature(checker, source, checker.declarations, checker.expressions, arrow);
+        if supplied.known && supplied.minimum > 0 {
+            report_callback_count_difference(checker, source, path, index, token.start,
+                                             object_conversion_signature(name), supplied.minimum, 0, false);
+        } else if supplied.known && name != "valueOf" && !arrow.async_function && !arrow.generator &&
+                  arrow.type_start == arrow.type_end && arrow.body < 0 && arrow.left >= 0 {
+            let result .= checker.expressions[ungroup(checker.expressions, arrow.left)];
+            let kind = literal_type(source, result.token);
+            if result.kind == ExpressionKind.Leaf && (kind == TYPE_NUMBER || kind == TYPE_BOOLEAN || kind == TYPE_BIGINT) {
+                report_assignment_difference(checker, source, path, result.token.start, primitive_name(kind), "string", false);
+            }
+        }
+        return;
     }
     var display = Diagnostics {};
     if union.start < union.end {
@@ -13900,7 +13926,7 @@ fn check_object_methods(checker: Checker&, source: const u8[:], path: const u8[:
         if result == TYPE_UNKNOWN || (!checker.strict_null_checks && (result & TYPE_NULLISH) != 0) { return false; }
         if direct {
             report_assignment_difference(checker, source, path, field.token.start, primitive_name(result),
-                                         if name == "valueOf" { "() => Object" } else { "() => string" }, false);
+                                         object_conversion_signature(name), false);
             return true;
         }
         display.text.append("{ ");
@@ -13924,7 +13950,7 @@ fn check_object_methods(checker: Checker&, source: const u8[:], path: const u8[:
     message.text.append(if reverse { "      Type '" } else { "    Type '" });
     append_type(message, from);
     message.text.append("' is not assignable to type '");
-    if !callable { message.text.append(if name == "valueOf" { "() => Object" } else { "() => string" }); }
+    if !callable { message.text.append(object_conversion_signature(name)); }
     else { append_type(message, to); }
     message.text.append("'.\n");
     if callable { append_union_mismatch(message, from, to, false, "", "    "); }

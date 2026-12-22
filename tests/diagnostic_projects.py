@@ -11646,6 +11646,115 @@ declare class Items<T> {
 const xs = new Items<string | null>();
 xs.filter(function (value): value is string { return !!value; }, { active: true });
 """),
+    "object_flow_null_tag": strict_project("""\
+function assign(x: { kind: null; id: number } | { kind: string; label: string }) {
+    x = { kind: null, id: 1, label: "extra" };
+}
+"""),
+    "object_flow_undefined_tag": strict_project("""\
+function assign(x: { kind: undefined; id: number } | { kind: string; label: string }) {
+    x = { kind: undefined, id: 1, label: "extra" };
+}
+"""),
+    "object_flow_distinct_tag": strict_project("""\
+function assign(x: { kind: 0; id: number } | { kind: string; label: string }) {
+    x = { kind: 0, id: 1, label: "extra" };
+    x = { kind: "ok", label: "valid" };
+}
+"""),
+    "object_flow_generic_tag": strict_project("""\
+function read<T>(x: { kind: 0; id: number } | { kind: T; label: string }) {
+    if (x.kind === 0) { x.id; }
+}
+"""),
+    "object_flow_generic_common": strict_project("""\
+function read<T>(x: { kind: "one"; id: number } | { kind: T; id: string }) {
+    if (x.kind === "one") { x.id; }
+}
+"""),
+    "object_flow_boolean_default": strict_project("""\
+function read(x: { kind: true; a: string } | { kind: false; b: string } | { kind: string; c: string }) {
+    switch (x.kind) {
+        case false: return x.b;
+        case true: return x.a;
+        default: return x.c;
+    }
+}
+"""),
+    "object_flow_default_absent": strict_project("""\
+function read(x: { kind: true; a: string } | { kind: false; b: string } | { kind: string; c: string }) {
+    switch (x.kind) {
+        case true: break;
+        case false: break;
+        default: x.b;
+    }
+}
+"""),
+    "object_flow_immediate_local": strict_project("""\
+function use() {
+    let value: number;
+    (function () { value = 1; })();
+    return value;
+}
+"""),
+    "object_flow_immediate_module": strict_project("""\
+let result: number | undefined;
+(function () { result = 1; })();
+result++;
+"""),
+    "object_flow_immediate_deferred": strict_project("""\
+function use() {
+    let value: number;
+    (async function () { value = await 1; })();
+    return value;
+}
+"""),
+    "object_flow_immediate_generator": strict_project("""\
+function use() {
+    let value: number;
+    (function* () { yield 1; value = 2; })();
+    return value;
+}
+"""),
+    "object_flow_immediate_branch": strict_project("""\
+function use(flag: boolean) {
+    let value: number;
+    (function () { if (flag) value = 1; })();
+    return value;
+}
+"""),
+    "object_flow_immediate_shadow": strict_project("""\
+function use() {
+    let value: number;
+    (function () { let value = 1; })();
+    return value;
+}
+"""),
+    "object_flow_conversion_input": strict_project("""\
+interface Options { id: string; }
+declare function use(x: Options): void;
+use({ id: "", toString: (value: string) => value });
+"""),
+    "object_flow_conversion_declared": strict_project("""\
+interface Options { id: string; toString: (x: string) => string; }
+declare function use(x: Options): void;
+use({ id: "", toString: (value: string) => value });
+"""),
+    "object_flow_conversion_excess": strict_project("""\
+interface Options { id: string; }
+declare function use(x: Options): void;
+use({ id: "", toString: () => "", other: 1 });
+"""),
+    "object_flow_conversion_multiple": strict_project("""\
+interface Options { id: string; }
+declare function use(x: Options): void;
+use({ id: "", toString: (n: number) => n, toLocaleString: (s: string) => s });
+"""),
+    "object_flow_conversion_result": strict_project("""\
+interface Options { id: string; }
+declare function use(x: Options): void;
+use({ id: "", toString: () => 42 });
+"""),
     "unary_callback_parameter_order": strict_project("""\
 declare function read<A, B>(value: A, fn: (item: B) => void): void;
 declare function write<B, A>(value: A, fn: (item: B) => void): void;
