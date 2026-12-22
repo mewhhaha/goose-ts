@@ -9103,7 +9103,7 @@ fn report_no_shared_properties(checker: Checker&, source: const u8[:], path: con
 // A nested array in an array literal is contextually typed as a tuple.
 // In a tuple slot, the same expression can infer an ordinary array.
 fn append_nested_array(checker: Checker&, source: const u8[:], first: i64, tuple: bool, supplied: Diagnostics&,
-                       widened: bool = false) -> bool {
+                       widened: bool = false, contextual: bool = false) -> bool {
     if tuple { supplied.text.push('['); }
     var types = TYPE_UNKNOWN;
     var item = first;
@@ -9123,7 +9123,7 @@ fn append_nested_array(checker: Checker&, source: const u8[:], first: i64, tuple
         }
         item = member.right;
     }
-    if widened && !checker.strict_null_checks { types &= ~TYPE_NULLISH; }
+    if !checker.strict_null_checks && (widened || (contextual && (types & ~TYPE_NULLISH) != 0)) { types &= ~TYPE_NULLISH; }
     if tuple { supplied.text.push(']'); }
     else if first < 0 { supplied.text.append(if checker.strict_null_checks { "never[]" } else { "any[]" }); }
     else if types == TYPE_UNKNOWN { supplied.text.append("any[]"); }

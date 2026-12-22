@@ -11222,6 +11222,101 @@ namespace Data {
     export const rows: Row[] = read(() => before ? [{ phase: Phase.Before }] : [{ phase: Phase.After }]);
 }
 """),
+    "expression_check_set_empty": strict_project("""\
+const values = new Set([1, 2]);
+values.union([]);
+values.isDisjointFrom([]);
+values.intersection([1, 2]);
+"""),
+    "expression_check_set_structural": strict_project("""\
+declare const source: ReadonlySet<string>;
+source.intersection(new Map<number, string>());
+source.isSubsetOf(new Set<number>());
+source.difference([]);
+"""),
+    "expression_check_set_shadowing": strict_project("""\
+const values = new Set([1]);
+function test(values: { union(other: number[]): void }) {
+    values.union([]);
+}
+const custom = { isDisjointFrom(other: number[]) { return !other.length; } };
+custom.isDisjointFrom([]);
+"""),
+    "expression_check_set_fragment": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": (
+                '{"compilerOptions":{"strict":false,"target":"es2015",'
+                '"lib":["es2015","es2025.collection"]},"files":["main.ts"]}'
+            ),
+            "main.ts": "let values = new Set([1]); values.symmetricDifference([]);",
+        },
+    ),
+    "expression_check_async_initializer": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":false,"target":"es2015"},"files":["main.ts"]}',
+            "main.ts": """\
+function test() {
+    const task = (async () => {
+        task;
+        await 1;
+        task;
+        later;
+    })();
+    const later = true;
+}
+""",
+        },
+    ),
+    "expression_check_async_assignment": strict_project("""\
+function test() {
+    const task: Promise<void> = (async () => {
+        task;
+        await 1;
+        task;
+    })();
+}
+"""),
+    "expression_check_generator_initializer": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":false,"target":"es2015"},"files":["main.ts"]}',
+            "main.ts": """\
+const it = (function* () { it; yield 0; })();
+const sync = (() => sync)();
+""",
+        },
+    ),
+    "expression_check_tuple_switch": strict_project("""\
+type First = ["first", string];
+type Second = ["second", number];
+function unwrap(entry: First | Second): number {
+    switch (entry[0]) {
+        case "first": { const s: string = entry[1]; return s.length; }
+        case "second": { const n: number = entry[1]; return n; }
+    }
+}
+"""),
+    "expression_check_tuple_duplicate": strict_project("""\
+type Entry = ["a", string] | ["a", number];
+function read(entry: Entry) {
+    if (entry[0] === "a") { const value: number = entry[1]; }
+}
+"""),
+    "expression_check_nested_switch": strict_project("""\
+type Item = { kind: "a"; x: number } | { kind: "b"; y: number };
+interface Input { "0": { item: Item } }
+function read(data: Input): number {
+    switch (data[0]["item"].kind) {
+        case "a": return data["0"].item.x;
+        case "b": return data[0].item.y;
+    }
+}
+"""),
     "unary_callback_parameter_order": strict_project("""\
 declare function read<A, B>(value: A, fn: (item: B) => void): void;
 declare function write<B, A>(value: A, fn: (item: B) => void): void;

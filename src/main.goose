@@ -1950,6 +1950,7 @@ root struct Checker {
     disposable_library: bool = false,
     atomics_pause: bool = false,
     symbol_weak_keys: bool = false,
+    set_methods: bool = false,
     no_implicit_any: bool = true,
     no_implicit_this: bool = true,
     no_unchecked_indexed_access: bool = false,
@@ -2320,6 +2321,31 @@ fn runs_in_current_flow(checker: Checker&, function_expression: i64) -> bool {
         if !scope.immediately_called { return false; }
     }
     return !deferred;
+}
+
+// An immediately invoked async function or generator can reference its
+// own result binding. The result is not yet definitely assigned, though.
+fn delayed_initializer_read(checker: Checker&, initializer: i64, reference: i64, annotated: bool) -> bool {
+    if initializer < 0 || checker.arrow_scopes.len == 0 { return false; }
+    let expressions = checker.expressions;
+    let call .= expressions[ungroup(expressions, initializer)];
+    if call.kind != ExpressionKind.Call || call.construct || call.optional { return false; }
+    let callee = ungroup(expressions, call.left);
+    let scope .= checker.arrow_scopes[checker.arrow_scopes.len - 1];
+    if !scope.immediately_called || scope.expression != callee { return false; }
+    let function .= expressions[callee];
+    if !function.async_function && !function.generator { return false; }
+    if annotated || (!checker.strict_null_checks && !checker.no_implicit_any) { return true; }
+    // A discarded read cannot make the inferred return or yield type circular.
+    if function.body < 0 { return false; }
+    var child = checker.statements[function.body].child;
+    while child >= 0 {
+        let statement .= checker.statements[child];
+        if statement.kind == StatementKind.Expression && statement.expression >= 0 &&
+           ungroup(expressions, statement.expression) == reference { return true; }
+        child = statement.next;
+    }
+    return false;
 }
 
 fn arrow_parameter(checker: Checker&, source: const u8[:], expressions: const Expression[:],
@@ -8205,6 +8231,48 @@ fn object_flow_discriminant(checker: Checker&, source: const u8[:], declarations
     }
 }
 
+fn required_tuple_slot(checker: Checker&, source: const u8[:], tuple: Span, position: i64) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    if position < 0 || tuple.start >= tuple.end { return empty; }
+    let members = checker.type_members;
+    let head .= members[tuple.start];
+    if head.kind != TypeSyntaxKind.Tuple || head.keyof || head.base_end != tuple.end ||
+       head.end != tuple.end || position >= fixed_tuple_length(members, tuple) { return empty; }
+    let field = indexed_element_annotation(checker, source, tuple.start, tuple.end, position);
+    if field.start >= field.end || members[field.start - 1].optional { return empty; }
+    return field;
+}
+
+// A literal tag in one required tuple position can select the type at
+// another position. Keep the union when the tag selects multiple arms.
+fn filtered_tuple_property(checker: Checker&, source: const u8[:], annotation: Span,
+                           filter: DiscriminantFilter, property: Token) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    if filter.property_presence { return empty; }
+    let tag = tuple_index_position(source, filter.key);
+    let position = tuple_index_position(source, property);
+    if tag < 0 || position < 0 { return empty; }
+    let span = contextual_type_span(checker, source, annotation.start, annotation.end);
+    let members = checker.type_members;
+    if span.start >= span.end || members[span.start].end >= span.end { return empty; }
+    var selected = empty;
+    var at = span.start;
+    while at < span.end {
+        let part .= members[at];
+        if part.intersection || part.end <= at || part.end > span.end { return empty; }
+        let tuple = contextual_type_span(checker, source, at, part.end);
+        let tags = required_tuple_slot(checker, source, tuple, tag);
+        if !discriminant_literals(checker, source, tags) { return empty; }
+        if matches_discriminant(checker, source, tags, filter) {
+            if selected.start < selected.end { return empty; }
+            selected = required_tuple_slot(checker, source, tuple, position);
+            if selected.start >= selected.end { return empty; }
+        }
+        at = part.end;
+    }
+    return selected;
+}
+
 recursive fn flow_property_annotation(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                        expressions: const Expression[:], owner: i64, receiver: i64, property: Token,
                                        start: i64, end: i64) -> i64, i64 {
@@ -8213,6 +8281,8 @@ recursive fn flow_property_annotation(checker: Checker&, source: const u8[:], de
         let discriminant = object_flow_discriminant(checker, source, declarations, expressions, owner, receiver);
         if discriminant >= 0 {
             let filter = checker.flow_discriminants[discriminant];
+            let slot = filtered_tuple_property(checker, source, Span { start: start, end: end }, filter, property);
+            if slot.start < slot.end { return slot.start, slot.end; }
             let first, last = project_filtered_property(checker, source, declarations, Span { start: start, end: end }, filter,
                                                         object_member_name(source, property));
             if first < last { return first, last; }
@@ -9058,7 +9128,8 @@ fn check_tagged_input_property(checker: Checker&, source: const u8[:], path: con
 // that lacks the requested member.
 fn check_filtered_union_property(checker: Checker&, source: const u8[:], path: const u8[:],
                                 declarations: const Declaration[:], span: Span, base: i64, token: Token, alias: Token) {
-    if span.end - span.start < 2 || checker.discriminant_filters[base].property_presence { return; }
+    let filtered = base < checker.discriminant_filters.len;
+    if span.end - span.start < 2 || (filtered && checker.discriminant_filters[base].property_presence) { return; }
     let name = object_member_name(source, token);
     var selected: Token[>..<] = [];
     var missing = Token { kind: TokenKind.End, start: 0, end: 0, line_break: false };
@@ -9081,7 +9152,7 @@ fn check_filtered_union_property(checker: Checker&, source: const u8[:], path: c
         }
     }
     if missing.kind == TokenKind.End || selected.len < 2 { return; }
-    if selected.len == span.end - span.start {
+    if filtered && selected.len == span.end - span.start {
         let filter .= checker.discriminant_filters[base];
         if filter.previous_alternative >= 0 || (filter.literal.kind == TokenKind.String && filter.previous_conjunction < 0) {
             report_missing_union_member(checker, source, path, token, object_member_name(source, alias),
@@ -9155,7 +9226,22 @@ fn check_named_object_property(checker: Checker&, source: const u8[:], path: con
         if checker.flow_discriminants.len > 0 && syntax.end > start && syntax.end < end &&
            !checker.type_members[syntax.end].intersection {
             let index = object_flow_discriminant(checker, source, declarations, expressions, owner, receiver);
-            if index < 0 { return; }
+            if index < 0 {
+                // A tag on a sibling path leaves all named arms of this
+                // inline union in play, even when both paths share a root.
+                let input = ungroup(expressions, receiver);
+                let root = member_path_root(source, expressions, input, true, true);
+                if root < 0 || root == input || object_prototype_property(object_member_name(source, token)) { return; }
+                let slot = saved_flow_slot(checker, source, declarations[owner], expressions, root);
+                if slot < 0 { return; }
+                let fact = flow_at(checker, slot, root);
+                if fact.discriminant < 0 || !union_shape_preserved(checker, fact.value, 24, false) { return; }
+                let sibling .= checker.flow_discriminants[fact.discriminant];
+                if sibling.receiver < 0 || sibling.property_presence || sibling.exclude { return; }
+                check_filtered_union_property(checker, source, path, declarations, annotation,
+                                              checker.discriminant_filters.len, token, syntax.token);
+                return;
+            }
             let filter = checker.flow_discriminants[index];
             if filter.exclude || filter.property_presence || filter.literal.kind == TokenKind.End ||
                nullish_discriminant(checker, source, filter) != TYPE_UNKNOWN ||
@@ -9326,6 +9412,36 @@ fn append_readonly_array_type(checker: Checker&, source: const u8[:], annotation
         display.text.append("readonly ");
     }
     return append_jsx_prop_annotation(checker, source, checker.declarations, inner, false, display);
+}
+
+// Set algebra accepts structural ReadonlySetLike arguments. An array has
+// keys(), but lacks both has() and size. Do not apply this to user methods.
+fn check_set_operand(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                     callee: const Expression&, call: const Expression&) {
+    let name = source[callee.token.start..callee.token.end];
+    if !contains_sorted_name("difference intersection isDisjointFrom isSubsetOf isSupersetOf symmetricDifference union", name) ||
+       call.type_arguments > 0 || call.alternate != 1 || call.right < 0 || call.spread_arguments { return; }
+    let expressions = checker.expressions;
+    let input = expressions[call.right].left;
+    if input < 0 { return; }
+    let array .= expressions[ungroup(expressions, input)];
+    if array.kind != ExpressionKind.Array { return; }
+    let receiver = ungroup(expressions, callee.left);
+    let annotation = declared_collection_receiver(checker, source, expressions, owner, receiver);
+    if annotation.start < annotation.end {
+        if standard_collection_annotation(checker, source, annotation).kind != CollectionKind.Set { return; }
+    } else {
+        let init = if expressions[receiver].kind == ExpressionKind.Call { receiver }
+                   else { prior_variable_initializer(checker, source, expressions, owner, receiver, callee.token.start, false) };
+        if init < 0 || expressions[init].kind != ExpressionKind.Call || !expressions[init].construct ||
+           !standard_static_receiver(checker, source, checker.declarations, expressions, owner, expressions[init].left, "Set") ||
+           lexical_namespace_member(checker, source, "Set", false) >= 0 { return; }
+    }
+    var supplied = Diagnostics {};
+    if array.left < 0 && !checker.strict_null_checks { supplied.text.append("undefined[]"); }
+    else if !append_nested_array(checker, source, array.left, false, supplied, false, true) { return; }
+    missing_library_members(checker, source, path, expression_start(expressions, input), supplied.text,
+                            "ReadonlySetLike<unknown>", "has size");
 }
 
 fn untyped_set_receiver(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
@@ -15887,7 +16003,7 @@ fn narrow_member_reference(checker: Checker&, source: const u8[:], function: con
 
 fn same_discriminant_receiver(source: const u8[:], expressions: const Expression[:], left: i64, right: i64) -> bool {
     if left < 0 || right < 0 { return left == right; }
-    return same_member_path(source, expressions, left, right);
+    return same_member_path(source, expressions, left, right, true);
 }
 
 fn receiver_discriminant(checker: Checker&, source: const u8[:], expressions: const Expression[:],
@@ -15904,7 +16020,7 @@ fn receiver_discriminant(checker: Checker&, source: const u8[:], expressions: co
 fn flow_discriminant_for_expression(checker: Checker&, source: const u8[:], function: const Declaration&,
                                     expressions: const Expression[:], index: i64) -> i64 {
     let receiver = ungroup(expressions, index);
-    let root = member_path_root(source, expressions, receiver, true);
+    let root = member_path_root(source, expressions, receiver, true, true);
     if root < 0 { return -1; }
     let saved = if checker.saved_facts.len > 0 { checker.saved_facts[root] } else { SavedFact {} };
     let slot = if saved.slot >= 0 { saved.slot } else { flow_slot(checker, source, function, expressions, root) };
@@ -15996,7 +16112,7 @@ fn discriminant_member_key(expressions: const Expression[:], index: i64) -> Toke
        expressions[ungroup(expressions, access.right)].kind == ExpressionKind.Template {
         return Token { kind: TokenKind.End, start: 0, end: 0, line_break: false };
     }
-    return member_key(expressions, index);
+    return member_key(expressions, index, true);
 }
 
 fn flow_slot_annotation(checker: Checker&, slot: i64) -> Span {
@@ -16099,7 +16215,10 @@ fn narrow_discriminant(checker: Checker&, source: const u8[:], function: const D
     }
     if key.kind == TokenKind.End || (access.kind == ExpressionKind.Element && !plain_discriminant_literal(source, key)) { return; }
     let receiver = ungroup(expressions, base);
-    let root = member_path_root(source, expressions, receiver, true);
+    // A short-circuiting chain can bypass the indexed receiver. Only
+    // carry a numeric receiver path through unconditional accesses.
+    let indexed = !access.optional && optional_chain_receiver(expressions, receiver) < 0;
+    let root = member_path_root(source, expressions, receiver, true, indexed);
     if root < 0 { return; }
     let slot = discriminant_flow_slot(checker, source, function, expressions, root);
     if slot < 0 || (aliased && !stable_guard_receiver(checker, source, expressions, root, receiver, slot)) { return; }
@@ -29264,6 +29383,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     if invalid_generic_arity { result = TYPE_UNKNOWN; }
     let property_call = parameter_start < 0 && annotation_parameter < 0 && !arrow_signature_known &&
                         !handled_callee && !call.construct && callee.kind == ExpressionKind.Property;
+    if report && property_call && owner >= 0 && checker.set_methods {
+        check_set_operand(checker, source, path, owner, callee, call);
+    }
     let map_method = property_call && spells(source, callee.token, "get");
     let computed_insert = property_call && spells(source, callee.token, "getOrInsertComputed");
     let insert_method = computed_insert || property_call && spells(source, callee.token, "getOrInsert");
@@ -43180,14 +43302,17 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
             let inferred_object = checker.strict_null_checks && binding.type_start == binding.type_end &&
                                   binding.initializer >= 0 && token.start < binding.name.start &&
                                   expressions[ungroup(expressions, binding.initializer)].kind == ExpressionKind.Object;
+            let annotated = binding.type_start < binding.type_end;
+            let delayed = before && token.start > binding.name.start &&
+                          delayed_initializer_read(checker, binding.initializer, index, annotated);
             let unassigned = !asserted && !fact.unreachable && (before || pending) &&
-                             (object_iteration || inferred_object ||
+                             (object_iteration || inferred_object || (delayed && !annotated && checker.strict_null_checks) ||
                               requires_assignment(checker, source, binding.type_start, binding.type_end, assignment_type)) &&
                              !has_query_cycle(checker, source, binding.name, binding.type_start, binding.type_end, owner, local);
-            if before || unassigned {
+            if (before && !delayed) || unassigned {
                 seek_diagnostic(checker, source, token.start);
                 report_early_reference(checker.diagnostics, path, checker.position, source[binding.name.start..binding.name.end],
-                                       before, unassigned, binding.class_binding);
+                                       before && !delayed, unassigned, binding.class_binding);
                 checker.failed = true;
             }
         }
@@ -43377,8 +43502,12 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
         }
         let before_declaration = !declaration.ambient && !declarations[owner].ambient && target >= owner && !deferred &&
             !(declaration.binding_leaf && earlier_binding(expressions, declaration.binding_pattern, declaration.name.start, index));
-        let block_scoped = before_declaration && !declaration.class_declaration && !spells(source, declaration.keyword, "var");
-        let unassigned = unassigned_module_read(checker, source, owner, target, index, before_declaration, deferred, asserted);
+        let annotated = declaration.type_start < declaration.type_end;
+        let delayed = before_declaration && target == owner && !declaration.binding_leaf &&
+                      delayed_initializer_read(checker, declaration.initializer, index, annotated);
+        let block_scoped = before_declaration && !delayed && !declaration.class_declaration && !spells(source, declaration.keyword, "var");
+        let unassigned = (delayed && !annotated && checker.strict_null_checks && !asserted && !spells(source, declaration.keyword, "var")) ||
+                         unassigned_module_read(checker, source, owner, target, index, before_declaration, deferred, asserted);
         if block_scoped || unassigned {
             seek_diagnostic(checker, source, token.start);
             report_early_reference(checker.diagnostics, path, checker.position, source[declaration.name.start..declaration.name.end],
@@ -50887,6 +51016,12 @@ recursive fn switch_covers_property(checker: Checker&, source: const u8[:], anno
                                     nullish: SwitchNullish) -> bool {
     let name = object_member_name(source, path[path.len - 1].key);
     let base = contextual_type_span(checker, source, annotation.start, annotation.end);
+    if base.start < base.end && checker.type_members[base.start].kind == TypeSyntaxKind.Tuple {
+        let position = tuple_index_position(source, path[path.len - 1].key);
+        let slot = required_tuple_slot(checker, source, base, position);
+        return slot.start < slot.end &&
+               switch_covers_type(checker, source, slot, path[..path.len - 1], cases, remaining, nullish);
+    }
     if base.start < base.end && checker.type_members[base.start].kind == TypeSyntaxKind.Generic {
         let projected = projected_property_receiver(checker, source, base.start, base.end, name);
         if projected.start >= projected.end { return false; }
@@ -51113,7 +51248,7 @@ recursive fn switch_covers_expression(checker: Checker&, source: const u8[:], fu
     var target = input;
     while expressions[target].kind == ExpressionKind.Property || expressions[target].kind == ExpressionKind.Element {
         let property .= expressions[target];
-        let key = member_key(expressions, target);
+        let key = member_key(expressions, target, true);
         if key.kind == TokenKind.End || (property.kind == ExpressionKind.Element && !plain_discriminant_literal(source, key)) { return false; }
         path.push(SwitchAccess { key: key, optional: property.optional });
         target = ungroup(expressions, property.left);
@@ -62227,6 +62362,7 @@ root struct Program {
     disposable_library: bool = false,
     atomics_pause: bool = false,
     symbol_weak_keys: bool = true,
+    set_methods: bool = true,
     generator_libraries: i64 = 0,
     supplied_iterators: i64 = 0,
     iterator_suggestion: Span = Span { start: 0, end: 0 },
@@ -63046,6 +63182,7 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
                 program.libraries |= library_option("es2024.sharedmemory");
             }
             if !program.no_lib && provides_symbol_weak_keys(name) { program.symbol_weak_keys = true; }
+            if !program.no_lib && provides_set_methods(name) { program.set_methods = true; }
             continue;
         }
         var resolved: u8[>..] = [];
@@ -80889,6 +81026,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         libraries: program.libraries, disposable_library: program.disposable_library,
         atomics_pause: program.atomics_pause,
         symbol_weak_keys: program.symbol_weak_keys,
+        set_methods: program.set_methods,
         no_implicit_any: program.no_implicit_any,
         no_implicit_this: program.no_implicit_this,
         no_unchecked_indexed_access: program.no_unchecked_indexed_access,
@@ -83887,6 +84025,7 @@ fn configure_check_files(program: Program&, arguments: u8[:][:]) {
             program.disposable_library = year == 9999;
             program.atomics_pause = year == 9999;
             program.symbol_weak_keys = year >= 2023;
+            program.set_methods = year >= 2025;
             program.top_level_await_options = year >= 2022;
             index += 1;
             continue;
@@ -83919,6 +84058,7 @@ fn configure_check_files(program: Program&, arguments: u8[:][:]) {
                 program.disposable_library = false;
                 program.atomics_pause = false;
                 program.symbol_weak_keys = false;
+                program.set_methods = false;
             }
         }
         else if argument == "--noImplicitThis" { options.no_implicit_this = if flag { 1 } else { 0 }; }
@@ -84401,6 +84541,8 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
                                                else { target == 9999 });
     program.symbol_weak_keys = !program.no_lib && (if config.options.has_libraries { config.options.symbol_weak_keys }
                                                   else { target >= 2023 });
+    program.set_methods = !program.no_lib && (if config.options.has_libraries { config.options.set_methods }
+                                              else { target >= 2025 });
     program.libraries = if program.no_lib { 0 }
                         else if config.options.has_libraries { config.options.libraries }
                         else { library_for_target(target) | LIB_DOM | LIB_SCRIPT_HOST };

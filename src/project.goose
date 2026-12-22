@@ -101,6 +101,7 @@ struct ProjectOptions {
     disposable_library: i64 = -1,
     atomics_pause: bool = false,
     symbol_weak_keys: bool = false,
+    set_methods: bool = false,
     no_lib: i64 = -1,
     skip_lib_check: i64 = -1,
     strict: i64 = -1,
@@ -610,6 +611,11 @@ fn provides_symbol_weak_keys(name: const u8[:]) -> bool {
     return ascii_equal_folded(name, "es2023.collection") || year == 9999 || (year >= 2023 && year <= 2026);
 }
 
+fn provides_set_methods(name: const u8[:]) -> bool {
+    let year = config_target_year(name);
+    return ascii_equal_folded(name, "es2025.collection") || year == 9999 || (year >= 2025 && year <= 2026);
+}
+
 fn read_effect_diagnostics(config: ProjectConfig&, plugins: json::Node?) -> i64, EffectOptions {
     var options = EffectOptions {};
     if plugins == null { return -1, options; }
@@ -816,6 +822,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
     var disposable_library = -1;
     var atomics_pause = false;
     var symbol_weak_keys = false;
+    var set_methods = false;
     let library_node = json::member(compiler, "lib");
     if library_node != null {
         match library_node.val {
@@ -834,6 +841,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
                         if lower[..] == "esnext.disposable" || lower[..] == "esnext" { disposable_library = 1; }
                         if lower[..] == "esnext.sharedmemory" || lower[..] == "esnext" { atomics_pause = true; }
                         if provides_symbol_weak_keys(lower) { symbol_weak_keys = true; }
+                        if provides_set_methods(lower) { set_methods = true; }
                     }
                     item .= item.next;
                 }
@@ -890,6 +898,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
             library_globals: library_globals,
             atomics_pause: atomics_pause,
             symbol_weak_keys: symbol_weak_keys,
+            set_methods: set_methods,
             skip_lib_check: read_config_bool(config, json::member(compiler, "skipLibCheck"), path),
             strict: strict,
             strict_null_checks: read_config_bool(config, json::member(compiler, "strictNullChecks"), path),
@@ -978,6 +987,7 @@ fn merge_config(base: ProjectOptions&, override: ProjectOptions) {
         base.library_globals = override.library_globals;
         base.atomics_pause = override.atomics_pause;
         base.symbol_weak_keys = override.symbol_weak_keys;
+        base.set_methods = override.set_methods;
     }
     if override.disposable_library >= 0 { base.disposable_library = override.disposable_library; }
     if override.no_lib >= 0 { base.no_lib = override.no_lib; }
