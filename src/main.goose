@@ -5410,7 +5410,15 @@ recursive fn expression_annotation(checker: Checker&, source: const u8[:], decla
         if start == end && checker.type_members[left].arguments > 0 {
             let key = member_key(expressions, index, true);
             if key.kind != TokenKind.End {
-                let field = instantiated_field(checker, source, Span { start: left, end: right }, object_member_name(source, key));
+                var instance = Span { start: left, end: right };
+                if checker.flow_values.len > 0 {
+                    let refined = predicate_flow_annotation(checker, source, declarations[owner], expressions,
+                                                            ungroup(expressions, receiver), 0, index);
+                    if refined.start < refined.end && spells(source, checker.type_members[refined.start - 1].token, "this") {
+                        instance = refined;
+                    }
+                }
+                let field = instantiated_field(checker, source, instance, object_member_name(source, key));
                 start = field.start;
                 end = field.end;
             }
@@ -17157,6 +17165,37 @@ fn qualified_assertion_target(source: const u8[:], expressions: const Expression
     }
 }
 
+// A zero-argument method can refine I<{}> or I<unknown> to I<RecordType>.
+// With a more specific input, the narrowed type may be an intersection.
+fn generic_receiver_predicate(checker: Checker&, source: const u8[:], receiver: Span, key: Token) -> i64 {
+    let nodes = checker.type_members;
+    if receiver.start + 2 != receiver.end || nodes[receiver.start].kind != TypeSyntaxKind.Generic { return -1; }
+    let input .= nodes[receiver.start + 1];
+    if input.keyof || input.base_end != receiver.end || (input.kind != TypeSyntaxKind.Object &&
+       !(input.kind == TypeSyntaxKind.Name && spells(source, input.token, "unknown"))) { return -1; }
+    let origin = generic_callable_target(checker, source, receiver);
+    if origin < 0 { return -1; }
+    let decl .= checker.declarations[origin];
+    if !decl.interface_type || decl.generic_count != 1 || decl.namespace_owner >= 0 { return -1; }
+    let fields = declaration_type_shape(nodes, decl);
+    if interface_heritage_end(nodes, fields.start, fields.end) != fields.start { return -1; }
+    let member = single_interface_method(checker, source, fields, object_member_name(source, key));
+    if member.start + 4 != member.end || nodes[member.start].kind != TypeSyntaxKind.Function ||
+       nodes[member.start].base_end != member.end { return -1; }
+    let marker = member.start + 1;
+    let predicate .= nodes[marker];
+    if predicate.kind != TypeSyntaxKind.Predicate || predicate.assertion_predicate ||
+       !spells(source, predicate.token, "this") || predicate.end != member.end ||
+       generic_callable_target(checker, source, Span { start: marker + 1, end: member.end }) != origin { return -1; }
+    let argument .= nodes[marker + 2];
+    if argument.kind != TypeSyntaxKind.Name || argument.keyof || argument.base_end != member.end { return -1; }
+    let name = source[argument.token.start..argument.token.end];
+    if type_parameter_in(nodes, source, name, decl.generic_start, decl.generic_end) { return -1; }
+    let record = type_view_target(checker, source, origin, name);
+    if record < 0 || !checker.declarations[record].interface_type || checker.declarations[record].generic_count != 0 { return -1; }
+    return marker;
+}
+
 fn class_call_predicate(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                           call: const Expression&, callee: const Expression&) -> PublishedPredicate {
     if callee.kind != ExpressionKind.Property || callee.optional || call.spread_arguments { return PublishedPredicate {}; }
@@ -17527,6 +17566,16 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
                 }
                 if predicate.parameter >= 0 {
                     narrow_call_predicate(checker, source, function, expressions, expression, predicate, true);
+                    return;
+                }
+            }
+            if truthy && callee.kind == ExpressionKind.Property && !callee.optional && expression.alternate == 0 &&
+               expression.type_arguments == 0 && checker.type_owner >= 0 && checker.arrow_scopes.len == 0 &&
+               expressions[ungroup(expressions, callee.left)].kind == ExpressionKind.Leaf {
+                let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, checker.type_owner, callee.left);
+                let marker = generic_receiver_predicate(checker, source, Span { start: first, end: last }, callee.token);
+                if marker >= 0 {
+                    narrow_reference(checker, source, function, expressions, callee.left, TYPE_ALL, false, marker);
                     return;
                 }
             }
@@ -40281,23 +40330,32 @@ recursive fn append_jsx_object_annotation(checker: Checker&, source: const u8[:]
 }
 
 fn predicate_flow_annotation(checker: Checker&, source: const u8[:], function: const Declaration&,
-                             expressions: const Expression[:], index: i64, minimum_slot: i64 = 0) -> Span {
+                             expressions: const Expression[:], index: i64, minimum_slot: i64 = 0,
+                             member_path: i64 = -1) -> Span {
     let empty = Span { start: 0, end: 0 };
     if expressions[index].kind != ExpressionKind.Leaf { return empty; }
     let slot = saved_flow_slot(checker, source, function, expressions, index);
     if slot < minimum_slot { return empty; }
     var value = flow_at(checker, slot, index).value;
+    var result = empty;
     for step in 24 {
         if value < 0 { break; }
         let flow .= checker.flow_values[value];
         if flow.kind == FlowValueKind.Narrow && flow.right >= 0 {
-            return Span { start: flow.right + 1, end: checker.type_members[flow.right].end };
+            // Different positive receiver guards contribute an intersection.
+            // No single instantiation can represent it.
+            if result.end > 0 && result.start != flow.right + 1 { return empty; }
+            result = Span { start: flow.right + 1, end: checker.type_members[flow.right].end };
+            if member_path < 0 { return result; }
         }
         if flow.kind == FlowValueKind.Narrow && flow.structural { break; }
-        if flow.kind != FlowValueKind.Narrow && flow.kind != FlowValueKind.MemberNarrow { break; }
+        // A write below a guarded field leaves the receiver and field intact.
+        if flow.kind == FlowValueKind.MemberWrite && member_path >= 0 {
+            if member_write_affects_path(source, expressions, flow.right, member_path) { break; }
+        } else if flow.kind != FlowValueKind.Narrow && flow.kind != FlowValueKind.MemberNarrow { break; }
         value = flow.left;
     }
-    return empty;
+    return result;
 }
 
 fn narrowed_mapped_field(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> Span, Span, bool {
@@ -52698,15 +52756,51 @@ recursive fn expression_writes_field(source: const u8[:], expressions: const Exp
     return false;
 }
 
+// Track direct reads only through a straight-line prefix. Stop at control
+// flow and complex expressions that could hide a write or defer a read.
+fn check_pending_field_read(checker: Checker&, source: const u8[:], path: const u8[:], expressions: const Expression[:],
+                            statement: const Statement&, name: const u8[:]) -> bool {
+    var index = statement.expression;
+    if statement.kind == StatementKind.Local {
+        if statement.child + 1 != statement.alternate { return false; }
+        let local .= checker.locals[statement.child];
+        if local.binding_root >= 0 || local.binding_owner != statement.token.start { return false; }
+        index = local.initializer;
+        if index < 0 { return true; }
+    } else if statement.kind == StatementKind.Assignment {
+        if statement.assignment_operator != '=' || statement.child < 0 { return false; }
+        let target .= expressions[ungroup(expressions, statement.child)];
+        if target.kind != ExpressionKind.Leaf && (target.kind != ExpressionKind.Property || target.optional ||
+           expressions[ungroup(expressions, target.left)].kind != ExpressionKind.Leaf) { return false; }
+    } else if statement.kind != StatementKind.Expression { return false; }
+    if index < 0 { return false; }
+    let read .= expressions[ungroup(expressions, index)];
+    if read.kind != ExpressionKind.Property { return read.kind == ExpressionKind.Leaf; }
+    let receiver .= expressions[ungroup(expressions, read.left)];
+    if receiver.kind != ExpressionKind.Leaf || read.optional { return false; }
+    if spells(source, receiver.token, "this") && object_member_name(source, read.token) == name {
+        seek_diagnostic(checker, source, read.token.start);
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append("TS2565: Property '");
+        checker.diagnostics.text.append(name);
+        checker.diagnostics.text.append("' is used before being assigned.\n");
+        checker.failed = true;
+    }
+    return true;
+}
+
 recursive fn constructor_field_flow(source: const u8[:], checker: Checker&,
                                     expressions: const Expression[:], index: i64, name: const u8[:], computed: i64,
-                                    infer: bool = false) -> FieldFlow {
+                                    infer: bool = false, read_path: const u8[:] = "") -> FieldFlow {
     if index < 0 { return FieldFlow.Pending; }
     let statements = checker.statements;
     let statement .= statements[index];
     if statement.kind == StatementKind.Block {
+        var reads = read_path.len > 0;
         var next = statement.child;
         while next >= 0 {
+            // The RHS is evaluated before the assignment initializes the field.
+            if reads { reads = check_pending_field_read(checker, source, read_path, expressions, statements[next], name); }
             let flow = constructor_field_flow(source, checker, expressions, next, name, computed, infer);
             if flow != FieldFlow.Pending { return flow; }
             next = statements[next].next;
@@ -53326,7 +53420,10 @@ fn check_field_initialization(checker: Checker&, source: const u8[:], path: cons
     if field_accepts_undefined(checker, source, annotation) { return; }
     for &member in members {
         if member.body >= 0 && decorated_constructor(source, member) {
-            let flow = constructor_field_flow(source, checker, expressions, member.body, lookup, computed);
+            let types = ambient_primitive_type(source, checker.type_members, annotation.start, annotation.end);
+            let reads = field.computed_key < 0 && field.previous_field < 0 && !field.auto_accessor && types != TYPE_UNKNOWN;
+            let flow = constructor_field_flow(source, checker, expressions, member.body, lookup, computed,
+                                              false, if reads { path } else { "" });
             if flow == FieldFlow.Initialized || flow == FieldFlow.Unsupported { return; }
             break;
         }
@@ -81596,6 +81693,24 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                 checker.values[binding].module_flow_slot = flow_slots as i32;
                                 checker.module_flow_declarations.push(binding);
                                 flow_slots += 1;
+                            }
+                        }
+                    }
+                }
+                if test.kind == ExpressionKind.Call && !test.construct && !test.optional && test.alternate == 0 && test.type_arguments == 0 {
+                    let callee .= expressions[ungroup(expressions, test.left)];
+                    if callee.kind == ExpressionKind.Property && !callee.optional {
+                        let input = ungroup(expressions, callee.left);
+                        let token = expressions[input].token;
+                        if expressions[input].kind == ExpressionKind.Leaf && local_reference(checker, input) < 0 {
+                            let symbol = get(checker.symbols, source[token.start..token.end]);
+                            if symbol != null {
+                                let variable .= declarations[symbol];
+                                let annotation = Span { start: variable.type_start, end: variable.type_end };
+                                if generic_receiver_predicate(checker, source, annotation, callee.token) >= 0 {
+                                    checker.values[symbol].guarded_receiver = true;
+                                    receiver_flow = true;
+                                }
                             }
                         }
                     }

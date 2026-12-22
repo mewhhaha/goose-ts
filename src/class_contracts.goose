@@ -3660,9 +3660,15 @@ fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[
         if declaration.class_index_start >= 0 && target >= 0 && checker.declarations[target].interface_type {
             check_index_contract(checker, source, path, owner, target, Span { start: entry + 1, end: next });
         }
-        if target >= 0 && (checker.declarations[target].interface_type || checker.declarations[target].class_declaration) &&
-           checker.type_members[entry].kind == TypeSyntaxKind.Generic {
-            let arguments = Span { start: entry + 1, end: next };
+        let node .= checker.type_members[entry];
+        let qualified = node.kind == TypeSyntaxKind.Qualified && node.arguments == 1 && node.base_end == next &&
+                        declaration.generic_count > 0 && target >= 0 && checker.declarations[target].interface_type;
+        if qualified || (target >= 0 && node.kind == TypeSyntaxKind.Generic &&
+                         (checker.declarations[target].interface_type || checker.declarations[target].class_declaration)) {
+            // A qualified reference stores its namespace path before the arguments.
+            let arguments = if qualified {
+                type_argument_view(checker, TypeView { syntax: Span { start: entry, end: next }, owner: owner }, 0).syntax
+            } else { Span { start: entry + 1, end: next } };
             let before = checker.diagnostics.text.len;
             check_generic_methods(checker, source, path, owner, target, arguments);
             if before == checker.diagnostics.text.len {

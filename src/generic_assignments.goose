@@ -7140,8 +7140,12 @@ fn check_generic_interface_fields(checker: Checker&, source: const u8[:], path: 
        contains(checker.augmentation_heads, contract) { return false; }
     let class .= checker.all_declarations[instance];
     let parent .= checker.all_declarations[contract];
-    if !class.class_declaration || class.generic_count != 0 || class.initializer >= 0 || !parent.interface_type ||
+    if !class.class_declaration || class.initializer >= 0 || !parent.interface_type ||
        parent.generic_count != 1 || !spells(source, class.name, source[name.start..name.end]) { return false; }
+    if class.generic_count > 0 {
+        let parameters = Span { start: class.generic_start, end: class.generic_end };
+        if !implementation || type_parameter_index(source, checker.type_members, parameters, arguments) < 0 { return false; }
+    }
     let fields = declaration_type_shape(checker.type_members, parent);
     if interface_heritage_end(checker.type_members, fields.start, fields.end) != fields.start { return false; }
     var required = Diagnostics {};
@@ -7149,8 +7153,10 @@ fn check_generic_interface_fields(checker: Checker&, source: const u8[:], path: 
     required.text.push('<');
     if !append_signature_atom(checker, source, arguments, required) { return false; }
     required.text.push('>');
+    var actual = Diagnostics {};
+    append_declared_generic_name(checker, source, class, actual);
     return missing_interface_fields(checker, source, path, name.start, instance, contract, false,
-                                    source[name.start..name.end], required.text, fields, implementation);
+                                    actual.text, required.text, fields, implementation);
 }
 
 enum FieldArrayContext { None, Literal, Mutable, ToReadonly, Readonly }
@@ -7161,6 +7167,7 @@ fn missing_interface_fields(checker: Checker&, source: const u8[:], path: const 
                             instance: i64, contract: i64, to_class: bool, from: const u8[:], to: const u8[:], shape: Span,
                             implementation: bool = false, context: FieldArrayContext = FieldArrayContext.None,
                             literal: i64 = -1, generic: i64 = -1) -> bool {
+    let require_disjoint = implementation && checker.all_declarations[instance].generic_count > 0;
     let members = checker.type_members;
     let first = if contract < 0 { shape.start } else { interface_heritage_end(members, shape.start, shape.end) };
     var parent = -1;
@@ -7206,13 +7213,18 @@ fn missing_interface_fields(checker: Checker&, source: const u8[:], path: const 
         let field .= members[index];
         next = field.end;
         if field.kind != TypeSyntaxKind.ObjectProperty { return false; }
-        if to_class || field.optional { continue; }
+        if to_class || (field.optional && !require_disjoint) { continue; }
         let name = object_member_name(source, field.token);
         if object_prototype_property(name) { continue; }
         let prior, _ = own_property_annotation(checker, source, name, first, index);
-        var found = prior > 0;
+        var found = prior > 0 || field.optional;
         for &key in keys {
-            if !key.static_member && key.name == name { found = true; break; }
+            if key.static_member || key.name != name { continue; }
+            // An incompatible implementation takes precedence over a missing
+            // member. A name match alone cannot verify a generic signature.
+            if require_disjoint { return false; }
+            found = true;
+            break;
         }
         if found { continue; }
         if result.count < result.missing.len {

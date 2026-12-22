@@ -10921,6 +10921,92 @@ namespace api { export const version = 1; }
 api.size = 1;
 api.size;
 """),
+    "property_guard_constructor_order": strict_project("""\
+class Item {
+    value: number;
+    next: number;
+    constructor() {
+        const before = this.value;
+        this.value = this.next;
+        this.next = 1;
+        const after = this.next;
+    }
+}
+"""),
+    "property_guard_constructor_private": strict_project("""\
+class Item {
+    #value: number;
+    other: number;
+    constructor() {
+        this.other = this.#value;
+        this.#value = 1;
+        const after = this.#value;
+    }
+}
+"""),
+    "property_guard_constructor_exceptions": strict_project("""\
+class Item {
+    optional?: number;
+    maybe: number | undefined;
+    ready = 1;
+    asserted!: number;
+    constructor() {
+        const a = this.optional;
+        const b = this.maybe;
+        const c = this.ready;
+        const d = this.asserted;
+    }
+}
+"""),
+    "property_guard_constructor_written": strict_project("""\
+class Item {
+    value: number;
+    constructor(n: number) {
+        this.value = n;
+        const read = this.value;
+    }
+}
+"""),
+    "property_guard_generic_receiver": strict_project("""\
+interface Red { hot: boolean }
+interface Blue { cold: boolean }
+interface Box<T> {
+    item: T;
+    isRed(): this is Box<Red>;
+    isBlue(): this is Box<Blue>;
+}
+declare let box: Box<{}>;
+if (box.isRed()) { box.item.hot = true; box.item.hot = false; }
+else if (box.isBlue()) { box.item.cold = false; }
+"""),
+    "property_guard_generic_scope": strict_project("""\
+interface Info { valid: boolean }
+interface Holder<T> { value: T; hasInfo(): this is Holder<Info> }
+declare let data: Holder<{}>;
+if (data.hasInfo()) { data.value.valid = false; }
+data.value.valid = true;
+"""),
+    "property_guard_qualified_interface": strict_project("""\
+export declare class Job<T> implements Job.Task<T> {}
+export declare namespace Job {
+    export interface Task<U> { run(value: U): U }
+}
+"""),
+    "property_guard_qualified_overloads": strict_project("""\
+export declare class Job<T> implements Job.Task<T> {}
+export declare namespace Job {
+    export interface Task<V> {
+        run(value: V): V;
+        run<U>(value: U): V;
+    }
+}
+"""),
+    "property_guard_qualified_present": strict_project("""\
+export declare class Job<T> implements Job.Task<T> { run(value: T): T }
+export declare namespace Job {
+    export interface Task<V> { run(value: V): V; stop?(): void }
+}
+"""),
     "unary_callback_parameter_order": strict_project("""\
 declare function read<A, B>(value: A, fn: (item: B) => void): void;
 declare function write<B, A>(value: A, fn: (item: B) => void): void;
