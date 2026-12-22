@@ -25544,21 +25544,22 @@ fn matching_call_overload(checker: Checker&, source: const u8[:], expressions: c
 // Tagged calls receive the template's strings before the first substitution.
 // For overloads sharing that parameter, only the substitutions vary.
 fn check_template_overloads(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                            expression: const Expression&, implementation: i64) {
-    if implementation < 0 || expression.type_arguments > 0 || expression.spread_arguments { return; }
+                            expression: const Expression&, implementation: i64, report: bool = true) -> u8 {
+    if implementation < 0 || expression.type_arguments > 0 || expression.spread_arguments { return TYPE_UNKNOWN; }
     let first = checker.values[implementation].first_overload;
-    if first < 0 { return; }
+    if first < 0 { return TYPE_UNKNOWN; }
     let function .= checker.declarations[implementation];
     let last = if function.ambient { implementation + 1 } else { implementation };
-    if last <= first { return; }
+    if last <= first { return TYPE_UNKNOWN; }
     for index in first..last {
         let signature .= checker.declarations[index];
-        if !signature.function_declaration || signature.generic_count > 0 || signature.rest_parameter ||
+        if !signature.function_declaration || signature.rest_parameter ||
+           (signature.generic_count > 0 && expression.kind != ExpressionKind.TaggedTemplate) ||
            signature.parameter_start >= signature.parameter_end ||
-           !spells(source, signature.name, source[function.name.start..function.name.end]) { return; }
+           !spells(source, signature.name, source[function.name.start..function.name.end]) { return TYPE_UNKNOWN; }
         let param .= checker.parameters[signature.parameter_start];
         if param.type_start + 1 != param.type_end ||
-           !template_array_type(checker, source, checker.type_members[param.type_start]) { return; }
+           !template_array_type(checker, source, checker.type_members[param.type_start]) { return TYPE_UNKNOWN; }
     }
     let expressions = checker.expressions;
     var call = expression;
@@ -25576,12 +25577,45 @@ fn check_template_overloads(checker: Checker&, source: const u8[:], path: const 
             if call.alternate < signature.minimum_arguments ||
                call.alternate > signature.parameter_end - signature.parameter_start { continue; }
             candidates += 1;
+            let generics = Span { start: signature.generic_start, end: signature.generic_end };
+            let result = type_parameter_index(source, checker.type_members, generics,
+                Span { start: signature.type_start, end: signature.type_end });
+            var inferred = TYPE_UNKNOWN;
+            var inferred_count = 0;
             chunk = call.right;
             var slot = signature.parameter_start + 1;
             while expressions[chunk].left >= 0 {
                 let input = expressions[chunk].left;
-                let expected = checker.parameter_types[slot];
+                let parameter .= checker.parameters[slot];
+                var context = Span { start: parameter.type_start, end: parameter.type_end };
+                var expected = checker.parameter_types[slot];
                 let actual = check_expression(checker, source, "", checker.declarations, expressions, owner, input, false);
+                if result >= 0 && type_parameter_index(source, checker.type_members, generics, context) == result {
+                    inferred = actual;
+                    inferred_count += 1;
+                }
+                if signature.generic_count > 0 && expected == TYPE_UNKNOWN {
+                    let bound = call_parameter_bound(checker, source, generics, call, context);
+                    if bound.start + 1 == bound.end && checker.type_members[bound.start].kind == TypeSyntaxKind.Name {
+                        context = bound;
+                        expected = primitive_type(source, checker.type_members[bound.start].token);
+                    }
+                }
+                if actual == TYPE_UNKNOWN && (expected == TYPE_NUMBER || expected == TYPE_STRING || expected == TYPE_BOOLEAN) {
+                    let item = ungroup(expressions, input);
+                    let value .= expressions[item];
+                    let offset = expression_start(expressions, input);
+                    if value.kind == ExpressionKind.Object {
+                        let failure = literal_overload_mismatch(checker, source, input, context, offset, 0, "", owner);
+                        if failure.offset >= 0 { mismatch = failure; break; }
+                    } else if value.kind == ExpressionKind.Array && value.left < 0 {
+                        mismatch = OverloadMismatch { offset: offset, expected: expected, array_literal: true };
+                        break;
+                    } else if value.kind == ExpressionKind.Arrow {
+                        let failure = overload_function_input(checker, source, owner, item, expected);
+                        if failure.offset >= 0 { mismatch = failure; break; }
+                    }
+                }
                 if actual != TYPE_UNKNOWN && expected != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
                     mismatch = OverloadMismatch { offset: expression_start(expressions, input), expected: expected, actual: actual };
                     break;
@@ -25589,21 +25623,28 @@ fn check_template_overloads(checker: Checker&, source: const u8[:], path: const 
                 slot += 1;
                 chunk = expressions[chunk].right;
             }
-            if expressions[chunk].left < 0 { return; }
+            if expressions[chunk].left < 0 {
+                // With a single inference site, the selected overload returns
+                // the substitution's type directly.
+                return if inferred_count == 1 { inferred } else { TYPE_UNKNOWN };
+            }
         }
+        if !report { return TYPE_UNKNOWN; }
         if candidates > 1 {
             write_overload_mismatch(checker, source, path, mismatch);
-            return;
+            return TYPE_UNKNOWN;
         }
         if candidates == 1 {
+            if mismatch.actual == TYPE_UNKNOWN { return TYPE_UNKNOWN; }
             seek_diagnostic(checker, source, mismatch.offset);
             report_argument_type(checker.diagnostics, path, checker.position, mismatch.actual, mismatch.expected);
             checker.failed = true;
-            return;
+            return TYPE_UNKNOWN;
         }
     }
     check_overload_arity(checker, source, path, expressions, call, expressions[call.left].token,
                          Span { start: first, end: last }, true);
+    return TYPE_UNKNOWN;
 }
 
 fn check_overload_arity(checker: Checker&, source: const u8[:], path: const u8[:], expressions: const Expression[:],
@@ -44901,12 +44942,11 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             }
             check_type_names(checker, source, path, expression.type_start, expression.type_end);
             check_template_interpolations(checker, source, path, owner, expression);
-            let function = result_function_target(checker, source, expressions, owner, expression.left);
-            check_template_overloads(checker, source, path, owner, expression, function);
         } else {
             check_expression(checker, source, path, declarations, expressions, owner, expression.right, false);
         }
-        return TYPE_UNKNOWN;
+        let function = result_function_target(checker, source, expressions, owner, expression.left);
+        return check_template_overloads(checker, source, path, owner, expression, function, report);
     }
     if expression.kind == ExpressionKind.Template {
         var chunk = expression;

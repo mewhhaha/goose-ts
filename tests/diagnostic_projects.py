@@ -12010,6 +12010,161 @@ export {}; function make() { return { self() { return this; } }; }
     "context_call_property": declaration_check_project("""\
 function make() { return { n: 1, getValue() { return this.n; } }; }
 """),
+    "template_overload_scalar0": es5_library_project("""\
+declare function tag(s: TemplateStringsArray, x: string): string;
+declare function tag(s: TemplateStringsArray, x: number): number;
+tag `${ {} }`;
+"""),
+    "template_overload_scalar1": es5_library_project("""\
+declare function tag(s: TemplateStringsArray, x: string): string;
+declare function tag(s: TemplateStringsArray, x: number): number;
+tag `${ {a:1} }`;
+"""),
+    "template_overload_scalar4": es5_library_project("""\
+declare function tag(s: TemplateStringsArray, x: string): string;
+declare function tag(s: TemplateStringsArray, x: number): number;
+tag `${ true }`;
+"""),
+    "template_overload_scalar5": es5_library_project("""\
+declare function tag(s: TemplateStringsArray, x: string): string;
+declare function tag(s: TemplateStringsArray, x: number): number;
+tag `${ 1 }`;
+"""),
+    "template_overload_scalar7": es5_library_project("""\
+declare function tag(s: TemplateStringsArray, x: string): string;
+declare function tag(s: TemplateStringsArray, x: number): number;
+tag `${ [] }`;
+"""),
+    "template_overload_scalar9": es5_library_project("""\
+declare function tag(s: TemplateStringsArray, x: string): string;
+declare function tag(s: TemplateStringsArray, x: number): number;
+tag `${ () => 3 }`;
+"""),
+    "template_overload_generic0": es5_library_project("""\
+declare function tag(s: TemplateStringsArray, x: string, n: number): number;
+declare function tag<T>(s: TemplateStringsArray, x: number, t: T): T;
+const r: Date = tag `${ 0 }${ undefined }`;
+"""),
+    "template_overload_generic1": es5_library_project("""\
+declare function tag(s: TemplateStringsArray, x: string, n: number): number;
+declare function tag<T>(s: TemplateStringsArray, x: number, t: T): T;
+const r: Date = tag `${ 0 }${ null }`;
+"""),
+    "template_overload_generic2": es5_library_project("""\
+declare function tag(s: TemplateStringsArray, x: string, n: number): number;
+declare function tag<T>(s: TemplateStringsArray, x: number, t: T): T;
+const r: Date = tag `${ 0 }${ "s" }`;
+"""),
+    "template_overload_generic3": es5_library_project("""\
+declare function tag(s: TemplateStringsArray, x: string, n: number): number;
+declare function tag<T>(s: TemplateStringsArray, x: number, t: T): T;
+const r: Date = tag `${ 0 }${ 1 }`;
+"""),
+    "template_overload_generic4": es5_library_project("""\
+declare function tag(s: TemplateStringsArray, x: string, n: number): number;
+declare function tag<T>(s: TemplateStringsArray, x: number, t: T): T;
+const r: Date = tag `${ 0 }${ new Date() }`;
+"""),
+    "template_overload_generic5": es5_library_project("""\
+declare function tag(s: TemplateStringsArray, x: string, n: number): number;
+declare function tag<T>(s: TemplateStringsArray, x: number, t: T): T;
+const r = tag `${ 0 }${ undefined }`; r();
+"""),
+    "template_overload_generic6": es5_library_project("""\
+declare function tag(s: TemplateStringsArray, x: string, n: number): number;
+declare function tag<T>(s: TemplateStringsArray, x: number, t: T): T;
+const r = tag `${ 0 }${ null }`; r();
+"""),
+    "template_overload_generic7": es5_library_project("""\
+declare function tag(s: TemplateStringsArray, x: string, n: number): number;
+declare function tag<T>(s: TemplateStringsArray, x: number, t: T): T;
+const r = tag `${ 0 }${ () => true }`; r();
+"""),
+    "template_overload_generic8": es5_library_project("""\
+declare function tag(s: TemplateStringsArray, x: string, n: number): number;
+declare function tag<T>(s: TemplateStringsArray, x: number, t: T): T;
+const r = tag `${ 0 }${ 3 }`; r();
+"""),
+    "template_overload_arity0": es5_library_project("""\
+declare function tag<T>(s: TemplateStringsArray, x: T): string;
+declare function tag<T,U>(s: TemplateStringsArray, x: string, y: T, z: U): U;
+declare function tag<T,U,V>(s: TemplateStringsArray, x: V, y: U, z: T): number;
+tag ``;
+"""),
+    "template_overload_arity1": es5_library_project("""\
+declare function tag<T>(s: TemplateStringsArray, x: T): string;
+declare function tag<T,U>(s: TemplateStringsArray, x: string, y: T, z: U): U;
+declare function tag<T,U,V>(s: TemplateStringsArray, x: V, y: U, z: T): number;
+tag `${ 1 }`;
+"""),
+    "template_overload_arity2": es5_library_project("""\
+declare function tag<T>(s: TemplateStringsArray, x: T): string;
+declare function tag<T,U>(s: TemplateStringsArray, x: string, y: T, z: U): U;
+declare function tag<T,U,V>(s: TemplateStringsArray, x: V, y: U, z: T): number;
+tag `${ 1 }${ 1 }`;
+"""),
+    "template_overload_arity3": es5_library_project("""\
+declare function tag<T>(s: TemplateStringsArray, x: T): string;
+declare function tag<T,U>(s: TemplateStringsArray, x: string, y: T, z: U): U;
+declare function tag<T,U,V>(s: TemplateStringsArray, x: V, y: U, z: T): number;
+tag `${ 1 }${ 1 }${ 1 }`;
+"""),
+    "template_overload_arity4": es5_library_project("""\
+declare function tag<T>(s: TemplateStringsArray, x: T): string;
+declare function tag<T,U>(s: TemplateStringsArray, x: string, y: T, z: U): U;
+declare function tag<T,U,V>(s: TemplateStringsArray, x: V, y: U, z: T): number;
+tag `${ 1 }${ 1 }${ 1 }${ 1 }`;
+"""),
+    "template_overload_bound0": es5_library_project("""\
+declare function tag<T extends string,U extends number>(s: TemplateStringsArray, x: T, y: U): void;
+declare function tag<T extends number,U extends string>(s: TemplateStringsArray, x: T, y: U): void;
+tag `${ true }${ null }`;
+"""),
+    "template_overload_bound2": es5_library_project("""\
+declare function tag<T extends string,U extends number>(s: TemplateStringsArray, x: T, y: U): void;
+declare function tag<T extends number,U extends string>(s: TemplateStringsArray, x: T, y: U): void;
+tag `${ 0 }${ undefined }`;
+"""),
+    "template_overload_bound5": es5_library_project("""\
+declare function tag<T extends string,U extends number>(s: TemplateStringsArray, x: T, y: U): void;
+declare function tag<T extends number,U extends string>(s: TemplateStringsArray, x: T, y: U): void;
+tag `${ 0 }${ "" }`;
+"""),
+    "template_overload_bound6": es5_library_project("""\
+declare function tag<T extends string,U extends number>(s: TemplateStringsArray, x: T, y: U): void;
+declare function tag<T extends number,U extends string>(s: TemplateStringsArray, x: T, y: U): void;
+tag `${ "" }${ 1 }`;
+"""),
+    "template_overload_core_callback": strict_project("""\
+declare function tag(s: TemplateStringsArray, fn: (x: string) => void): string;
+declare function tag(s: TemplateStringsArray, fn: (x: number) => void): number;
+tag `${ v => v.toFixed() }`;
+"""),
+    "template_overload_callback0": es5_library_project("""\
+declare function tag(s: TemplateStringsArray, fn: (x: string) => void): string;
+declare function tag(s: TemplateStringsArray, fn: (x: number) => void): number;
+tag `${ v => v.toFixed() }`;
+"""),
+    "template_overload_callback1": es5_library_project("""\
+declare function tag(s: TemplateStringsArray, fn: (x: string) => void): string;
+declare function tag(s: TemplateStringsArray, fn: (x: number) => void): number;
+tag `${ v => v.substr(0) }`;
+"""),
+    "template_overload_callback2": es5_library_project("""\
+declare function tag(s: TemplateStringsArray, fn: (x: string) => void): string;
+declare function tag(s: TemplateStringsArray, fn: (x: number) => void): number;
+tag `${ v => v.foo() }`;
+"""),
+    "template_overload_callback3": es5_library_project("""\
+declare function tag(s: TemplateStringsArray, fn: (x: string) => void): string;
+declare function tag(s: TemplateStringsArray, fn: (x: number) => void): number;
+tag `${ (v: number) => v.toFixed() }`;
+"""),
+    "template_overload_callback4": es5_library_project("""\
+declare function tag(s: TemplateStringsArray, fn: (x: string) => void): string;
+declare function tag(s: TemplateStringsArray, fn: (x: number) => void): number;
+tag `${ v => v }`;
+"""),
     "context_operand_in_union": es5_library_project("""\
 function f<T extends string | number>(x: T) { "k" in x; }
 """),

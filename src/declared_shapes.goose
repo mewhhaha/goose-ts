@@ -3811,7 +3811,32 @@ fn declared_template_context(checker: Checker&, source: const u8[:], owner: i64,
                     let start = runtime_parameters(source, checker.parameters, signature);
                     if arity < signature.minimum_arguments || tag.type_arguments > signature.generic_count ||
                        (!signature.rest_parameter && arity > signature.parameter_end - start) { continue; }
-                    if selected >= 0 { return DeclaredTemplateContext {}; }
+                    if selected >= 0 {
+                        // For a single untyped callback, overload resolution
+                        // starts with the first compatible contextual signature.
+                        if arity != 2 || tag.right < 0 { return DeclaredTemplateContext {}; }
+                        let input = checker.expressions[tag.right].left;
+                        if input < 0 { return DeclaredTemplateContext {}; }
+                        let arrow .= checker.expressions[ungroup(checker.expressions, input)];
+                        if arrow.kind != ExpressionKind.Arrow || arrow.right < 0 { return DeclaredTemplateContext {}; }
+                        let formal .= checker.expressions[arrow.right];
+                        if formal.left < formal.alternate || formal.right >= 0 { return DeclaredTemplateContext {}; }
+                        let choices: i64[2] = [selected, index];
+                        for choice in choices {
+                            let candidate .= checker.declarations[choice];
+                            let slot = candidate.parameter_start + 1;
+                            if candidate.generic_count > 0 || candidate.rest_parameter || slot + 1 != candidate.parameter_end {
+                                return DeclaredTemplateContext {};
+                            }
+                            let parameter .= checker.parameters[slot];
+                            let callback = callable_annotation(checker, source, parameter.type_start, parameter.type_end);
+                            if callback.generic_count > 0 || callback.parameters.start >= callback.parameters.end ||
+                               checker.type_members[callback.parameters.start].end != callback.parameters.end {
+                                return DeclaredTemplateContext {};
+                            }
+                        }
+                        continue;
+                    }
                     selected = index;
                 }
                 if selected >= 0 { origin = checker.declaration_base + selected; }

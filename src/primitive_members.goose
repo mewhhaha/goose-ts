@@ -2428,7 +2428,7 @@ fn primitive_members(types: u8) -> const u8[:] {
     return "";
 }
 
-fn primitive_suggestion(name: const u8[:], members: const u8[:]) -> const u8[:] {
+fn primitive_suggestion(name: const u8[:], members: const u8[:], string_libraries: i64 = -1) -> const u8[:] {
     var closest = Span { start: 0, end: 0 };
     var distance = (name.len * 2 / 5 + 1) * 10;
     var index = 0;
@@ -2436,6 +2436,12 @@ fn primitive_suggestion(name: const u8[:], members: const u8[:]) -> const u8[:] 
         let first = index;
         while index < members.len && members[index] != ' ' { index += 1; }
         let member = members[first..index];
+        if string_libraries != -1 {
+            let library, _ = string_member_library(member);
+            let legacy = contains_sorted_name("anchor big blink bold fixed fontcolor fontsize italics link small strike sub sup", member);
+            let required = if legacy { LIB_ES2015_CORE } else { library };
+            if required != 0 && (string_libraries & required) == 0 { index += 1; continue; }
+        }
         let score = property_spelling_distance(name, member, distance);
         if score < distance { distance = score; closest = Span { start: first, end: index }; }
         index += 1;
@@ -2965,7 +2971,8 @@ fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8
         if append_guarded_intersection(checker, source, asserted, intersection, display) {
             seek_diagnostic(checker, source, token.start);
             report_missing_property(checker.diagnostics, path, checker.position, name, display.text,
-                                    primitive_suggestion(name, primitive_members(missing)));
+                                    primitive_suggestion(name, primitive_members(missing),
+                                                         if missing == TYPE_STRING { checker.libraries } else { -1 }));
             checker.failed = true;
             return;
         }
@@ -3015,7 +3022,9 @@ fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8
     let literal = if types == TYPE_NUMBER && checker.arrow_scopes.len > 0 {
         numeric_method_display(checker, source, owner, receiver, display)
     } else { 0 };
-    var suggestion = if missing == types && literal == 0 { primitive_suggestion(name, primitive_members(missing)) } else { "" };
+    var suggestion = if missing == types && literal == 0 {
+        primitive_suggestion(name, primitive_members(missing), if missing == TYPE_STRING { checker.libraries } else { -1 })
+    } else { "" };
     if missing == types && literal == 0 && suggestion.len == 0 {
         // Only methods redeclared by the wrapper participate in suggestions.
         let methods = if missing == TYPE_BOOLEAN { "valueOf" }
