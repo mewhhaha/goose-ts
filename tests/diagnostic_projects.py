@@ -10646,6 +10646,86 @@ interface Values { [index: number]: number }
 class B { read() { return 1; } }
 class D extends B { read() { return 1 as string | number; } }
 """),
+    "presence_union_optional_branch": strict_project("""\
+class A { a?: string }
+class B { b?: string }
+function set(x: A | B) {
+    if ("a" in x) x.a = "a";
+    else x.b = "b";
+}
+"""),
+    "presence_union_unlisted": strict_project("""\
+class A { a() {} }
+class B { b() {} }
+function read(x: A | B) {
+    if ("other" in x) { x.other; x.a(); x.b(); }
+    else { x.a(); x.b(); }
+}
+"""),
+    "presence_union_class_field": strict_project("""\
+class A { a!: number }
+class B { b!: string }
+class Box {
+    value!: A | B;
+    read() {
+        if ("a" in this.value) this.value.b;
+        else this.value.a;
+    }
+}
+function read(box: Box) {
+    if ("a" in box.value) box.value.b;
+    else box.value.a;
+}
+"""),
+    "presence_union_this": strict_project("""\
+class C {
+    value!: number;
+    other?: string;
+    read() {
+        if (!("value" in this)) this.value;
+        if (!("other" in this)) this.other;
+    }
+}
+"""),
+    "presence_union_generic": strict_project("""\
+function read<T>(x: T) {
+    if (x && "key" in x) x.key;
+    if (x && typeof x === "object" && "key" in x) x.key;
+}
+"""),
+    "presence_union_combined": strict_project("""\
+class A { a!: string }
+class B { b!: string }
+function check(x: A | B) {
+    if ("c" in x && "b" in x) x.b;
+    if (!("a" in x) && "b" in x) x.a;
+}
+"""),
+    "presence_union_remaining_instance": strict_project("""\
+class A { a?: string }
+class B { b?: string }
+function read(x: A | B) {
+    if (!("a" in x)) {
+        if (!(x instanceof A)) x.b;
+        if (x instanceof B) x.b;
+    }
+}
+"""),
+    "presence_union_field_update": strict_project("""\
+class A { a!: number }
+class B { b!: string }
+class Box {
+    value!: A | B;
+    read() {
+        if ("a" in this.value) {
+            this.value = new B();
+            this.value.b;
+        }
+        if ("a" in this.value && this.value instanceof B) this.value.b;
+        if ("a" in this.value && "b" in this.value) this.value.b;
+    }
+}
+"""),
     "class_result_union_implementation": strict_project("""\
 class B { read() { return 1; } }
 class D implements B { read(): number | boolean { return 1; } }

@@ -5283,6 +5283,19 @@ recursive fn expression_annotation(checker: Checker&, source: const u8[:], decla
                 start = member.start;
                 end = member.end;
             }
+            if start == end && checker.has_class_binding && checker.flow_discriminants.len > 0 && left + 1 == right {
+                let selected = flow_discriminant_for_expression(checker, source, declarations[owner], expressions, index);
+                if selected >= 0 && checker.flow_discriminants[selected].property_presence {
+                    let origin, _ = class_annotation_origin(checker, source, left, right);
+                    if origin >= 0 && checker.all_declarations[origin].class_declaration &&
+                       checker.all_declarations[origin].generic_count == 0 {
+                        let file, field = instance_field_annotation(checker, origin, object_member_name(source, expression.token));
+                        if file == checker.file_id && direct_object_union(checker, source, field) {
+                            return field.start, field.end, -1;
+                        }
+                    }
+                }
+            }
         } else {
             let key_index = ungroup(expressions, expression.right);
             let key = expressions[key_index];
@@ -7743,6 +7756,7 @@ struct DiscriminantFilter {
     alternative: Token = Token { kind: TokenKind.End, start: 0, end: 0, line_break: false },
     exclude: bool = false,
     property_presence: bool = false,
+    multiple_presence_tests: bool = false,
     receiver: i64 = -1,
     previous_exclusion: i32 = -1,
     previous_alternative: i32 = -1,
@@ -15806,11 +15820,24 @@ fn narrow_property_presence(checker: Checker&, source: const u8[:], function: co
     let receiver = ungroup(expressions, if call { expressions[expression.left].left } else { expression.right });
     let root = member_path_root(source, expressions, receiver, true);
     if root < 0 { return; }
-    let slot = discriminant_flow_slot(checker, source, function, expressions, root);
+    let slot = if !call && function.class_member && spells(source, expressions[root].token, "this") { checker.this_flow_slot }
+               else { discriminant_flow_slot(checker, source, function, expressions, root) };
     if slot < 0 || (aliased && !stable_guard_receiver(checker, source, expressions, root, receiver, slot)) { return; }
     var fact = checker.flow_facts[slot];
     let previous = fact.discriminant;
-    if previous >= 0 && slot != checker.object_constructor_slot { return; }
+    if previous >= 0 && slot != checker.object_constructor_slot {
+        // The first key still filters the union, but a second key can
+        // refine the surviving variants further on this branch.
+        var prior = checker.flow_discriminants[previous];
+        if !prior.property_presence || prior.multiple_presence_tests ||
+           !same_discriminant_receiver(source, expressions, prior.receiver, if receiver == root { -1 } else { receiver }) ||
+           object_member_name(source, key) == object_member_name(source, prior.key) { return; }
+        prior.multiple_presence_tests = true;
+        fact.discriminant = checker.flow_discriminants.len as i32;
+        checker.flow_discriminants.push(prior);
+        write_flow(checker, slot, fact);
+        return;
+    }
     fact.discriminant = checker.flow_discriminants.len as i32;
     checker.flow_discriminants.push(DiscriminantFilter { key: key, exclude: !truthy, property_presence: true,
                                                       receiver: if receiver == root { -1 } else { receiver },
@@ -18086,7 +18113,8 @@ recursive fn save_assignment_flow(checker: Checker&, source: const u8[:], functi
     if (target.kind == ExpressionKind.Property || target.kind == ExpressionKind.Element) && checker.flow_discriminants.len > 0 {
         let root = member_path_root(source, expressions, left, false);
         if root >= 0 {
-            var slot = flow_slot(checker, source, function, expressions, root);
+            var slot = if function.class_member && spells(source, expressions[root].token, "this") { checker.this_flow_slot }
+                       else { flow_slot(checker, source, function, expressions, root) };
             if slot < 0 && checker.has_module_discriminants {
                 slot = module_binding_flow_slot(checker, source, function, expressions, root);
             }
@@ -18096,8 +18124,12 @@ recursive fn save_assignment_flow(checker: Checker&, source: const u8[:], functi
                    checker.flow_discriminants[fact.discriminant].receiver >= 0 ||
                    checker.flow_discriminants[fact.discriminant].previous_guard >= 0 ||
                    checker.flow_discriminants[fact.discriminant].previous_conjunction >= 0) {
-                    fact.discriminant = -1;
-                    write_flow(checker, slot, fact);
+                    let filter .= checker.flow_discriminants[fact.discriminant];
+                    if slot != checker.this_flow_slot || filter.receiver < 0 ||
+                       member_write_affects_path(source, expressions, left, filter.receiver) {
+                        fact.discriminant = -1;
+                        write_flow(checker, slot, fact);
+                    }
                 }
             }
         }
@@ -35478,6 +35510,22 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
            checker.all_declarations[candidate.declaration].name.kind != TokenKind.Identifier) { continue; }
         var member = candidate;
         if member.static_member == static {
+            // A required instance member cannot be absent from this.
+            if this_receiver && !static && member.declaring_class == origin && member.declaration >= 0 &&
+               member.visibility == 0 && !prototype && checker.flow_discriminants.len > 0 {
+                let selected = flow_discriminant_for_expression(checker, source, checker.declarations[owner], expressions, receiver_index);
+                if selected >= 0 {
+                    let filter .= checker.flow_discriminants[selected];
+                    if filter.property_presence && filter.exclude && filter.previous_alternative < 0 &&
+                       object_member_name(source, filter.key) == name &&
+                       !scan_spells(class_source, checker.all_declarations[member.declaration].name.end, "?") {
+                        seek_diagnostic(checker, source, access.token.start);
+                        report_missing_property(checker.diagnostics, path, checker.position, name, "never");
+                        checker.failed = true;
+                        return;
+                    }
+                }
+            }
             if prototype {
                 check_abstract_instance_property(checker, source, path, owner, access.token, member);
                 return;
@@ -48056,10 +48104,38 @@ fn check_in_predicate(checker: Checker&, source: const u8[:], path: const u8[:],
     return true;
 }
 
+// A truthiness test removes null and undefined from an unconstrained
+// parameter, but does not establish that the remaining value is an object.
+fn check_nonnull_in_parameter(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, root: i64) -> bool {
+    if owner < 0 || checker.declarations[owner].generic_count == 0 || checker.saved_facts.len == 0 { return false; }
+    let saved = checker.saved_facts[root];
+    let slot = saved.slot - checker.locals.len;
+    if slot < 0 || slot >= checker.parameters.len || saved.fact.value < 0 || saved.fact.discriminant >= 0 { return false; }
+    let value .= checker.flow_values[saved.fact.value];
+    if value.kind != FlowValueKind.Narrow || value.left >= 0 || value.right >= 0 || value.structural ||
+       value.object_equality || (value.mask != (TYPE_ALL & ~(TYPE_NULLISH | TYPE_VOID)) &&
+       value.mask != (TYPE_ALL & ~TYPE_NULLISH)) { return false; }
+    let input .= checker.parameters[slot];
+    if input.optional || input.type_start + 1 != input.type_end { return false; }
+    let parameter = assignment_type_parameter(checker, source, input.type_start, input.type_end);
+    if parameter < 0 || checker.type_members[parameter].base_end != parameter + 1 { return false; }
+    let name = object_member_name(source, checker.type_members[parameter].token);
+    seek_diagnostic(checker, source, checker.expressions[root].token.start);
+    if checker.strict_null_checks {
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append("TS2638: Type 'NonNullable<");
+        checker.diagnostics.text.append(name);
+        checker.diagnostics.text.append(">' may represent a primitive value, which is not permitted as the right operand of the 'in' operator.\n");
+    } else { report_named_type_mismatch(checker.diagnostics, path, checker.position, name, "object"); }
+    checker.failed = true;
+    return true;
+}
+
 recursive fn check_unknown_in_operand(checker: Checker&, source: const u8[:], path: const u8[:],
                                       declarations: const Declaration[:], expressions: const Expression[:],
                                       owner: i64, index: i64) {
     let operand = ungroup(expressions, index);
+    if expressions[operand].kind == ExpressionKind.Leaf && check_nonnull_in_parameter(checker, source, path, owner, operand) { return; }
     let asserted = expressions[operand].kind == ExpressionKind.NonNullAssertion;
     let root = if asserted { ungroup(expressions, expressions[operand].left) } else { operand };
     let binding = unknown_binding_type(checker, source, declarations, expressions, owner, root);

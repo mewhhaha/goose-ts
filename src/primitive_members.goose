@@ -1895,9 +1895,34 @@ fn check_structural_member(checker: Checker&, source: const u8[:], path: const u
         if !direct_object_union(checker, source, annotation) { return false; }
         filter_index = object_flow_discriminant(checker, source, checker.declarations, checker.expressions, owner, receiver);
         if filter_index < 0 { return false; }
+    } else if checker.flow_discriminants.len > 0 && checker.expressions[ungroup(checker.expressions, receiver)].kind != ExpressionKind.Leaf &&
+              direct_object_union(checker, source, annotation) {
+        let selected = object_flow_discriminant(checker, source, checker.declarations, checker.expressions, owner, receiver);
+        if selected >= 0 && checker.flow_discriminants[selected].property_presence { filter_index = selected; }
     }
     let nodes = checker.type_members;
     var display = Diagnostics {};
+    var intersection = Diagnostics {};
+    if filter_index >= 0 {
+        let test = checker.flow_discriminants[filter_index];
+        // A key absent from all variants narrows the union by intersection.
+        if test.property_presence && !test.multiple_presence_tests && !test.exclude && test.previous_guard < 0 && test.previous_conjunction < 0 &&
+           test.previous_alternative < 0 && test.key.kind == TokenKind.String && alias.len == 0 {
+            let key = object_member_name(source, test.key);
+            if name == key { return false; }
+            var unlisted = true;
+            for index in annotation.start..annotation.end {
+                let presence, _, _ = named_union_property(checker, source, Span { start: index, end: index + 1 }, key);
+                if presence != PropertyPresence.Missing { unlisted = false; break; }
+            }
+            if unlisted {
+                intersection.text.append(" & Record<");
+                if !append_jsx_string_literal(source, test.key, intersection) { return false; }
+                intersection.text.append(", unknown>");
+                display.text.push('(');
+            }
+        }
+    }
     var missing = Span { start: 0, end: 0 };
     var suggestion = "";
     var closest = -1;
@@ -1915,7 +1940,7 @@ fn check_structural_member(checker: Checker&, source: const u8[:], path: const u
         if projected { part.end = annotation.end; }
         if part.intersection || part.keyof || part.end <= at || part.end > annotation.end { return false; }
         let span = Span { start: at, end: part.end };
-        if filter_index >= 0 {
+        if filter_index >= 0 && intersection.text.len == 0 {
             let variant = named_variant_presence(checker, source, owner, span, checker.flow_discriminants[filter_index]);
             if variant == PropertyPresence.Unknown { return false; }
             if variant == PropertyPresence.Missing { at = part.end; continue; }
@@ -1949,9 +1974,39 @@ fn check_structural_member(checker: Checker&, source: const u8[:], path: const u
             if candidates.len == 0 && part.kind == TypeSyntaxKind.Name && part.token.kind == TokenKind.Identifier &&
                (filter_index >= 0 || count > 0 || part.end < annotation.end) {
                 if !named {
-                    let root = ungroup(checker.expressions, receiver);
-                    let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, root);
-                    if slot < 0 || is_module_flow_slot(checker, slot) || !direct_object_union(checker, source, annotation) { return false; }
+                    let target = ungroup(checker.expressions, receiver);
+                    let guarded = filter_index >= 0 && checker.flow_discriminants[filter_index].property_presence;
+                    let root = if guarded { member_path_root(source, checker.expressions, target, true) } else { target };
+                    if root < 0 || !direct_object_union(checker, source, annotation) { return false; }
+                    let slot = if guarded && checker.saved_facts.len > 0 { checker.saved_facts[root].slot }
+                               else { saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, root) };
+                    if slot < 0 || (is_module_flow_slot(checker, slot) && slot != checker.this_flow_slot) { return false; }
+                    if guarded && (root != target || intersection.text.len > 0) {
+                        let fact = flow_at(checker, slot, root);
+                        // The positive in test itself contributes a structural
+                        // narrow. Keep independent predicates and instanceof
+                        // tests out of this declared-union check.
+                        var prior = fact.value;
+                        if root != target {
+                            if checker.flow_discriminants[filter_index].multiple_presence_tests { return false; }
+                            var value = prior;
+                            while value >= 0 {
+                                let step .= checker.flow_values[value];
+                                if step.kind != FlowValueKind.MemberNarrow && step.kind != FlowValueKind.MemberWrite { break; }
+                                if step.kind == FlowValueKind.MemberNarrow && step.structural &&
+                                   same_member_path(source, checker.expressions, target, step.right) { return false; }
+                                value = step.left;
+                            }
+                        }
+                        if prior >= 0 && root == target && !checker.flow_discriminants[filter_index].exclude {
+                            let step .= checker.flow_values[prior];
+                            if step.kind == FlowValueKind.Narrow && step.structural && step.mask == TYPE_ALL &&
+                               step.instance_constructor == -1 && step.interface_guard == -1 && step.right == -1 {
+                                prior = step.left;
+                            }
+                        }
+                        if fact.class_origin >= 0 || fact.array || !union_shape_preserved(checker, prior) { return false; }
+                    }
                     named = true;
                 }
                 let presence, replacement, indexed = named_union_property(checker, source, span, name);
@@ -1994,13 +2049,34 @@ fn check_structural_member(checker: Checker&, source: const u8[:], path: const u
     // A presence test on an optional member can leave several variants.
     // A subsequent instanceof or predicate can still select among them.
     if filter_index >= 0 && count > 1 && present {
-        if checker.flow_discriminants[filter_index].previous_alternative < 0 { return false; }
-        let root = ungroup(checker.expressions, receiver);
-        let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, root);
-        if slot < 0 || !union_shape_preserved(checker, flow_at(checker, slot, root).value) { return false; }
+        let filter = checker.flow_discriminants[filter_index];
+        if filter.property_presence {
+            if filter.multiple_presence_tests { return false; }
+            if filter.receiver < 0 && filter.exclude {
+                let root = ungroup(checker.expressions, receiver);
+                let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, root);
+                if slot < 0 { return false; }
+                let fact = flow_at(checker, slot, root);
+                if fact.class_origin >= 0 || !union_shape_preserved(checker, fact.value) { return false; }
+                if fact.value >= 0 {
+                    let step .= checker.flow_values[fact.value];
+                    if step.instance_constructor != -1 || step.interface_guard != -1 { return false; }
+                }
+            }
+        } else {
+            if filter.previous_alternative < 0 { return false; }
+            let root = ungroup(checker.expressions, receiver);
+            let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, root);
+            if slot < 0 || !union_shape_preserved(checker, flow_at(checker, slot, root).value) { return false; }
+        }
     }
     // A member path may have its own guard independently of the root binding.
-    if present && checker.expressions[ungroup(checker.expressions, receiver)].kind != ExpressionKind.Leaf { return false; }
+    if present && checker.expressions[ungroup(checker.expressions, receiver)].kind != ExpressionKind.Leaf &&
+       (filter_index < 0 || !checker.flow_discriminants[filter_index].property_presence) { return false; }
+    if intersection.text.len > 0 {
+        display.text.push(')');
+        display.text.append(intersection.text);
+    }
     seek_diagnostic(checker, source, token.start);
     report_missing_property(checker.diagnostics, path, checker.position, name,
                             if alias.len > 0 { alias } else { display.text[..] },
@@ -2011,6 +2087,7 @@ fn check_structural_member(checker: Checker&, source: const u8[:], path: const u
         checker.diagnostics.text.append(name);
         checker.diagnostics.text.append("' does not exist on type '");
         checker.diagnostics.text.append(display.text[missing.start..missing.end]);
+        checker.diagnostics.text.append(intersection.text);
         checker.diagnostics.text.append("'.\n");
     }
     checker.failed = true;
