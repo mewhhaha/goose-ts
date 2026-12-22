@@ -10635,6 +10635,51 @@ class Callable {}
 interface Callable { (): void; }
 new Callable()();
 """),
+    "collection_callback_dictionary_nested": strict_project("""\
+const define = <const T,>(routes: {
+    readonly [K in keyof T]: {
+        load: () => T[K];
+        save: (item: { data: T[K] }) => void;
+    };
+}) => {};
+define({
+    alpha: { load: () => "red", save: item => { const name: "red" = item.data; } },
+    beta: { load: () => 1, save: item => { const count: 1 = item.data; } }
+});
+"""),
+    "collection_callback_dictionary_fixed_parameter": strict_project("""\
+const define = <T,>(entries: {
+    [K in keyof T]: { load: () => T[K]; save: (value: string) => void };
+}) => {};
+define({ entry: { load: () => 1, save: value => { const count: number = value; } } });
+"""),
+    "collection_callback_dictionary_literals": strict_project("""\
+const define = <const T,>(routes: {
+    [K in keyof T]: { load: () => T[K]; save: (item: { data: T[K] }) => void };
+}) => {};
+define({
+    alpha: { load: () => "red", save: item => { const name: 1 = item.data; } },
+    beta: { load: () => 1, save: item => { item.missing; } }
+});
+"""),
+    "collection_callback_dictionary_untyped": strict_project("""\
+const identity = <T,>(entries: T) => entries;
+identity({ entry: { load: () => 1, save: value => value } });
+"""),
+    "collection_callback_settled": strict_project("""\
+async function load<T extends readonly unknown[]>(get: () => T) {
+    const rows = await Promise.allSettled(get());
+    return rows.map(row => row.status === "fulfilled" ? row.value : row.reason);
+}
+"""),
+    "collection_callback_settled_member": strict_project("""\
+async function load<T extends readonly unknown[]>(input: T) {
+    const rows = await Promise.allSettled(input);
+    rows.forEach(row => row.absent);
+    rows.map(row => row.value);
+    rows.map(row => row.reason);
+}
+"""),
     "flow_read_assignment_chain": strict_project("""\
 function write(a: { x?: number }, b: { x?: number, y?: number }) {
     a = b = { x: 1, y: 2 };

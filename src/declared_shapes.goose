@@ -12,6 +12,7 @@ struct DeclaredType {
     combined: u8 = TYPE_UNKNOWN,
     array: bool = false,
     mapped_key: i32 = -1,
+    inferred_literal: i32 = -1,
     callback_expression: i64 = -1,
     callback_declaration: i64 = -1,
 }
@@ -623,6 +624,13 @@ recursive fn declared_member(checker: Checker&, input: DeclaredType, name: const
         view = resolve_declared_type(checker, nonnull);
     }
     if view.file < 0 { return DeclaredMember {}; }
+    if view.inferred_literal >= 0 && view.file == checker.file_id && view.syntax.start + 5 == view.syntax.end {
+        let text = declared_type_source(checker, view.file);
+        if object_member_name(text, checker.type_members[view.syntax.start + 1].token) != name { return DeclaredMember {}; }
+        let literal = scan(text, view.inferred_literal);
+        let value = DeclaredType { file: view.file, combined: literal_type(text, literal), inferred_literal: view.inferred_literal };
+        return DeclaredMember { annotation: value, present: true };
+    }
     if view.mapped_key >= 0 && view.file == checker.file_id && view.syntax.start + 3 == view.syntax.end {
         let field = checker.type_members[view.syntax.start + 1].token;
         if object_member_name(declared_type_source(checker, view.file), field) != name { return DeclaredMember {}; }
@@ -2582,8 +2590,9 @@ fn check_mapped_key_field(checker: Checker&, source: const u8[:], path: const u8
                           formal: i64, token: Token, annotation: Span) -> bool {
     if formal < 0 || checker.declared_context_scopes == 0 { return false; }
     let view = declared_callback_type(checker, formal);
-    if view.mapped_key < 0 || view.file != checker.file_id || view.syntax != annotation ||
-       annotation.start + 3 != annotation.end { return false; }
+    if view.file != checker.file_id || view.syntax != annotation ||
+       !((view.mapped_key >= 0 && annotation.start + 3 == annotation.end) ||
+         (view.inferred_literal >= 0 && annotation.start + 5 == annotation.end)) { return false; }
     let field = checker.type_members[annotation.start + 1].token;
     let name = object_member_name(source, token);
     if name == object_member_name(source, field) || object_prototype_property(name) { return true; }
@@ -2591,7 +2600,9 @@ fn check_mapped_key_field(checker: Checker&, source: const u8[:], path: const u8
     display.text.append("{ ");
     append_token(source, field, display.text);
     display.text.append(": ");
-    append_mapped_key(source, view.mapped_key, display);
+    if view.inferred_literal >= 0 {
+        if !assignment_literal_text(source, scan(source, view.inferred_literal), display) { return false; }
+    } else { append_mapped_key(source, view.mapped_key, display); }
     display.text.append("; }");
     missing_binding_member(checker, source, path, token, display.text);
     return true;
@@ -2609,7 +2620,8 @@ fn check_callback_interface_property(checker: Checker&, source: const u8[:], pat
     let present = if input.bindings >= 0 { nonnull_declared_type(checker, input) } else { input };
     let view = resolve_declared_type(checker, present);
     if view.file < 0 || view.syntax.start >= view.syntax.end { return; }
-    if view.mapped_key >= 0 && unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, index) &&
+    if (view.mapped_key >= 0 || view.inferred_literal >= 0) &&
+       unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, index) &&
        check_mapped_key_field(checker, source, path, formal, token, view.syntax) { return; }
     if !view.nominal {
         if view.file != checker.file_id { return; }

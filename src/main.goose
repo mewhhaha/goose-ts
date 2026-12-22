@@ -979,6 +979,7 @@ struct ArrayCallbackContext {
     element: u8 = TYPE_UNKNOWN,
     result_parameter: bool = false,
     format_part: bool = false,
+    settled_result: bool = false,
     typed_array: bool = false,
     mapped_element: u8 = TYPE_UNKNOWN,
     typed_from_result: u8 = TYPE_UNKNOWN,
@@ -1037,6 +1038,8 @@ struct ContextualTypeArguments {
     promise_value: u8 = TYPE_UNKNOWN,
     pipeline_element: Span = Span { start: 0, end: 0 },
     inferred_element: Span = Span { start: 0, end: 0 },
+    mapped_object: Span = Span { start: 0, end: 0 },
+    const_dictionary: bool = false,
     sibling_record: Span = Span { start: 0, end: 0 },
     sibling_parameters: i64 = -1,
     constraint: Span = Span { start: 0, end: 0 },
@@ -4270,7 +4273,7 @@ recursive fn contextual_row_property(checker: Checker&, source: const u8[:], exp
         let context = checker.arrow_scopes[index].array_context;
         let owner = checker.arrow_scopes[index].owner;
         let first = checker.arrow_scopes[index].first_parameter;
-        if (!context.format_part && context.literal_rows < 0 && context.merged_array.object < 0 &&
+        if (!context.format_part && !context.settled_result && context.literal_rows < 0 && context.merged_array.object < 0 &&
             context.mapped_row < 0) || first < 0 { continue; }
         let second = expressions[first].right;
         if !((first == parameter && context.parameters != 4) ||
@@ -4279,6 +4282,7 @@ recursive fn contextual_row_property(checker: Checker&, source: const u8[:], exp
             return mapped_row_field(checker, source, expressions, owner, context.mapped_row, key, nested);
         }
         if nested.len > 0 { continue; }
+        if context.settled_result { return if key == "status" { TYPE_STRING } else { TYPE_UNKNOWN }; }
         if context.format_part { return if key == "value" || key == "type" { TYPE_STRING } else { TYPE_UNKNOWN }; }
         if context.merged_array.object >= 0 {
             let token = member_key(expressions, context.merged_array.access, true);
@@ -25724,6 +25728,57 @@ recursive fn iterator_helper_context(checker: Checker&, source: const u8[:], own
     return ArrayCallbackContext { parameters: 2, element: element };
 }
 
+// Awaiting Promise.allSettled on an array parameter constrained to unknown[]
+// still gives a known element shape, even if the payload cannot be inferred.
+fn generic_settled_array(checker: Checker&, source: const u8[:], owner: i64, receiver: i64) -> bool {
+    if checker.generic_start >= checker.generic_end || (checker.libraries & LIB_PROMISE_SETTLED) == 0 ||
+       (checker.libraries & LIB_PROMISE) == 0 { return false; }
+    let expressions = checker.expressions;
+    var index = ungroup(expressions, receiver);
+    if expressions[index].kind == ExpressionKind.Leaf {
+        let local = local_reference(checker, index);
+        if local < 0 { return false; }
+        let binding .= checker.locals[local];
+        if binding.mutable || binding.initializer < 0 || binding.binding_root >= 0 ||
+           binding.type_start < binding.type_end || binding.initialization_end > expressions[index].token.start { return false; }
+        index = ungroup(expressions, binding.initializer);
+    }
+    let awaited .= expressions[index];
+    if awaited.kind != ExpressionKind.Unary || !spells(source, awaited.token, "await") { return false; }
+    let call .= expressions[ungroup(expressions, awaited.left)];
+    if call.kind != ExpressionKind.Call || call.construct || call.alternate != 1 || call.spread_arguments ||
+       call.type_arguments > 0 { return false; }
+    let method .= expressions[ungroup(expressions, call.left)];
+    if method.kind != ExpressionKind.Property || !spells(source, method.token, "allSettled") ||
+       !standard_static_receiver(checker, source, checker.declarations, expressions, owner, method.left, "Promise") { return false; }
+    let input = ungroup(expressions, expressions[call.right].left);
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input);
+    let parameter = index_type_parameter(checker, source, first, last, true);
+    if parameter < 0 { return false; }
+    let bound = parameter_constraint(checker, parameter);
+    // A nullable union can have an array element type without being iterable.
+    if bound.start >= bound.end || checker.type_members[bound.start].end != bound.end { return false; }
+    let item = array_element_annotation(checker, source, bound.start, bound.end);
+    return annotation_is_unknown(checker, source, item);
+}
+
+fn check_settled_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                        formal: i64, receiver: i64, key: Token) {
+    for &scope in checker.arrow_scopes {
+        let context .= scope.array_context;
+        if !context.settled_result || scope.first_parameter < 0 { continue; }
+        if !((scope.first_parameter == formal && context.parameters != 4) ||
+             (checker.expressions[scope.first_parameter].right == formal &&
+              (context.parameters == 4 || context.compare_elements))) { continue; }
+        let name = object_member_name(source, key);
+        if name == "status" || object_prototype_property(name) ||
+           !unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, receiver) { return; }
+        report_missing_union_member(checker, source, path, key, "PromiseSettledResult<unknown>",
+                                    if name == "value" { "PromiseRejectedResult" } else { "PromiseFulfilledResult<unknown>" });
+        return;
+    }
+}
+
 recursive fn set_array_method_context(checker: Checker&, source: const u8[:], path: const u8[:],
                                       declarations: const Declaration[:], expressions: const Expression[:], owner: i64,
                                       call: const Expression&, callee: const Expression&, argument: const Expression&,
@@ -25736,6 +25791,10 @@ recursive fn set_array_method_context(checker: Checker&, source: const u8[:], pa
            unchanged_nullish_initializer(checker, source, base) { return; }
     }
     var known, element = array_callback_receiver(checker, source, declarations, expressions, owner, callee.left, callee.token.start, true, array_context.merged_array);
+    if !known && generic_settled_array(checker, source, owner, callee.left) {
+        known = true;
+        array_context.settled_result = true;
+    }
     if !known {
         let method = source[callee.token.start..callee.token.end];
         if (checker.libraries & LIB_ITERATOR_HELPERS) != 0 &&
@@ -29846,6 +29905,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                         if wrapper.file >= 0 {
                             input_context = parameter;
                             input_types.declared_object = remember_declared_type(checker, wrapper);
+                        } else if input_context.start == input_context.end && !expressions[arrow_parameter_index].rest {
+                            input_types.mapped_object = arrow_dictionary_object(checker, source, arrow_generic, parameter);
+                            if input_types.mapped_object.start < input_types.mapped_object.end {
+                                input_types.const_dictionary = checker.type_members[arrow_generic.start].const_parameter;
+                            }
                         }
                     } else if kind == ExpressionKind.Array && local_signature && local_generic && !local_overload &&
                               !call.construct && !rest_parameter && input_types.callback_argument >= 0 {
@@ -37283,6 +37347,73 @@ fn enum_indexed_input(checker: Checker&, source: const u8[:], view: DeclaredType
     return selected;
 }
 
+// In { [K in keyof T]: { ... } }, the nested object's fields and callback
+// signatures are known before the arguments provide candidates for T[K].
+fn arrow_dictionary_object(checker: Checker&, source: const u8[:], generic: Span, parameter: Span) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let nodes = checker.type_members;
+    let first = parameter.start;
+    if generic.start + 1 != generic.end || first + 3 >= parameter.end { return empty; }
+    let map .= nodes[first];
+    let domain .= nodes[first + 2];
+    let body .= nodes[first + 3];
+    if map.kind != TypeSyntaxKind.Mapped || map.keyof || map.base_end != parameter.end || map.end != parameter.end ||
+       nodes[first + 1].kind != TypeSyntaxKind.MappedKey || domain.kind != TypeSyntaxKind.Name || !domain.keyof ||
+       domain.end != first + 3 || !scan_spells(source, domain.token.end, "]") ||
+       !spells(source, domain.token, object_member_name(source, nodes[generic.start].token)) ||
+       body.kind != TypeSyntaxKind.Object || body.keyof || body.base_end != parameter.end || body.end != parameter.end {
+        return empty;
+    }
+    return Span { start: first + 3, end: parameter.end };
+}
+
+// A single producer returning T[K] can supply a literal to a sibling's
+// object parameter. Each dictionary entry has its own inference candidate.
+fn dictionary_callback_input(checker: Checker&, source: const u8[:], entry: Span, first: i64,
+                             context: Span, callback: const Expression&) -> DeclaredType {
+    let absent = DeclaredType {};
+    let expressions = checker.expressions;
+    if callback.right < 0 || entry.start < 3 || context.start >= context.end { return absent; }
+    let input .= expressions[callback.right];
+    if input.right >= 0 || input.rest || input.binding >= 0 || input.left != input.alternate { return absent; }
+    let nodes = checker.type_members;
+    let signature = callable_annotation(checker, source, context.start, context.end);
+    let at = signature.parameters.start;
+    if at < 0 || signature.generic_count != 0 || at + 6 != signature.parameters.end ||
+       nodes[at].end != at + 6 || nodes[at].rest || nodes[at].optional ||
+       nodes[at + 1].kind != TypeSyntaxKind.Object || nodes[at + 1].base_end != at + 6 ||
+       nodes[at + 2].kind != TypeSyntaxKind.ObjectProperty || nodes[at + 2].optional ||
+       nodes[at + 2].end != at + 6 { return absent; }
+    let object = object_member_name(source, nodes[entry.start - 1].token);
+    let key = object_member_name(source, nodes[entry.start - 2].token);
+    let value = TypeView { syntax: Span { start: at + 3, end: at + 6 }, owner: -1 };
+    if !mapped_source_property(checker, source, value, object, key) { return absent; }
+    var selected = -1;
+    var next = entry.start + 1;
+    while next < entry.end {
+        let field .= nodes[next];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.end <= next || field.end > entry.end { return absent; }
+        let producer = callable_annotation(checker, source, next + 1, field.end);
+        if producer.generic_count == 0 && producer.parameters.start == producer.parameters.end &&
+           mapped_source_property(checker, source, TypeView { syntax: producer.returns, owner: -1 }, object, key) {
+            if selected >= 0 { return absent; }
+            selected = object_literal_property(source, expressions, first, object_member_name(source, field.token));
+            if selected < 0 { return absent; }
+        }
+        next = field.end;
+    }
+    if selected < 0 { return absent; }
+    let producer .= expressions[ungroup(expressions, selected)];
+    if producer.kind != ExpressionKind.Arrow || producer.async_function || producer.generator ||
+       producer.right >= 0 || producer.type_start != producer.type_end { return absent; }
+    let result = sole_return_expression(checker, producer);
+    if result < 0 { return absent; }
+    let item .= expressions[ungroup(expressions, result)];
+    if item.kind != ExpressionKind.Leaf || !plain_discriminant_literal(source, item.token) { return absent; }
+    return DeclaredType { file: checker.file_id, syntax: Span { start: at + 1, end: at + 6 },
+                          inferred_literal: item.token.start as i32 };
+}
+
 // For a generic arrow accepting P<T>, instantiate the union alias with
 // the upper bound of T until the argument supplies an inference candidate.
 fn arrow_union_argument(checker: Checker&, source: const u8[:], generic: Span, parameter: Span) -> DeclaredType {
@@ -38239,6 +38370,12 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
             } else { Token { kind: TokenKind.End, start: 0, end: 0, line_break: false } };
             let name = if call_key.kind == TokenKind.String { object_member_name(source, call_key) } else { known };
             let named = simple || name.len > 0;
+            if report && simple && expression.kind == ExpressionKind.Object && value.kind == ExpressionKind.Object &&
+               contextual_types.mapped_object.start < contextual_types.mapped_object.end &&
+               contextual_types.callback_argument >= 0 &&
+               expressions[contextual_types.callback_argument].token.start == expression.token.start {
+                property_context = contextual_types.mapped_object;
+            }
             if report && expression.kind == ExpressionKind.Object &&
                (named || computed_type == TYPE_STRING || computed_type == TYPE_NUMBER) {
                 if object_annotation.start < object_annotation.end {
@@ -38471,11 +38608,24 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                 callback_context = proxy_trap_context(checker, source, owner, contextual_types.proxy_target, name, member.left);
                 proxy_wrapper = callback_context.start >= 0 && value.kind == ExpressionKind.Call;
             }
+            let dictionary = if report && contextual_types.const_dictionary && simple && !expression.object_spread &&
+                                value.kind == ExpressionKind.Arrow && context == contextual_types.mapped_object &&
+                                callback_context.start < 0 {
+                dictionary_callback_input(checker, source, context, expression.left, property_context, value)
+            } else { DeclaredType {} };
             let actual = if shorthand {
                 check_leaf_expression(checker, source, path, declarations, expressions, owner, member.left, report, true)
             } else if proxy_wrapper {
                 check_call(checker, source, path, declarations, expressions, owner, value, report, false,
                            EMPTY_PIPELINE_INPUT, property_context, callback_context)
+            } else if dictionary.file >= 0 {
+                let start = checker.imported_context_types.len;
+                push_declared_callback_parameter(checker, dictionary, false, false);
+                var inputs = contextual_types;
+                inputs.declared_callback = true;
+                check_expression(checker, source, path, declarations, expressions, owner, member.left, report,
+                                 property_context, tagged_context, Span { start: start, end: start + 1 }, object_context,
+                                 inputs, true, nested_array)
             } else if handler >= 0 && callback_context.start < 0 && property_context.start == property_context.end {
                 let start = checker.imported_context_types.len;
                 let field = literal_assignment_field(checker, source, handler);
@@ -43416,7 +43566,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         } else { -1 as i32 };
         if array_context.dom_event != DomEventKind.None { checker.dom_event_scopes += 1; }
         let row_context = array_context.literal_rows >= 0 || array_context.mapped_row >= 0 ||
-                          array_context.merged_array.object >= 0 || array_context.format_part;
+                          array_context.merged_array.object >= 0 || array_context.format_part || array_context.settled_result;
         if row_context { checker.contextual_row_scopes += 1; }
         if declared_context { checker.declared_context_scopes += 1; }
         checker.arrow_scopes.push(ArrowScope {
@@ -44693,6 +44843,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 if formal >= 0 && expressions[formal].kind == ExpressionKind.ArrowParameter && expressions[formal].binding < 0 &&
                    expressions[formal].left == expressions[formal].alternate {
                     property = contextual_row_property(checker, source, expressions, formal, object_member_name(source, key));
+                    if report && property == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property {
+                        check_settled_member(checker, source, path, owner, formal, expression.left, key);
+                    }
                     if report && property == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property &&
                        checker.tagged_handler_inputs.count > 0 {
                         for scope in checker.arrow_scopes {

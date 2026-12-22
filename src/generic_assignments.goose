@@ -14256,6 +14256,13 @@ fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:
     }
     let input = ungroup(checker.expressions, value);
     var expression = satisfies_literal(checker, source, checker.expressions[input]);
+    if checker.declared_context_scopes > 0 && (expression.kind == ExpressionKind.Property || expression.kind == ExpressionKind.Element) {
+        let member = declared_contextual_property(checker, source, owner, input, 12);
+        if !member.optional && member.annotation.file == checker.file_id && member.annotation.inferred_literal >= 0 {
+            expression.kind = ExpressionKind.Leaf;
+            expression.token = scan(source, member.annotation.inferred_literal);
+        }
+    }
     if single && head.token.kind == TokenKind.String && expression.kind == ExpressionKind.Template {
         var literal = Diagnostics {};
         var wanted = Diagnostics {};
