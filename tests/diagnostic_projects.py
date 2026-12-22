@@ -1820,6 +1820,42 @@ explicit = 1;
 """,
         },
     ),
+    "weak_intersection_record_keys": strict_project("""\
+interface X { x: string }
+interface Y { y: number }
+interface Weak { z?: boolean }
+interface Shared { y?: number }
+type Both = X & Y;
+const both: Both = {x: "x", y: 1};
+const missing: Weak = both;
+const present: Shared = both;
+"""),
+    "weak_intersection_mapped_brand": strict_project("""\
+interface Style { size: number; color: string }
+type Brand<T> = number & { data: T };
+declare function wrap<T extends { [key: string]: Style }>(values: T): { [K in keyof T]: Brand<T[K]> };
+const values = wrap({entry: {color: "red", size: 2}});
+const style: Style = values.entry;
+const id: number = values.entry;
+"""),
+    "weak_intersection_mapped_string": strict_project("""\
+interface Options { option?: string }
+interface Entry { size: number }
+type Handle<U> = string & { info: U };
+declare function make<V>(input: V): { [P in keyof V]: Handle<V[P]> };
+const handles = make({item: {size: 3}});
+const opts: Options = handles.item;
+const entry: Entry = handles.item;
+"""),
+    "weak_intersection_readonly_marker": strict_project("""\
+interface Entry { size: number }
+interface Options { option?: string }
+type Flag<U> = boolean & { readonly key: U };
+declare function flags<T>(input: T): { [K in keyof T]: Flag<T[K]> };
+const values = flags({first: {size: 1}});
+const entry: Entry = values.first;
+const options: Options = values.first;
+"""),
     "weak_constraint_without_bigint_wrapper": (
         ["-p", "tsconfig.json", "--noEmit"], "dist", {
             "tsconfig.json": '{"compilerOptions":{"strict":true,"lib":["es2019"]},"files":["main.ts"]}',

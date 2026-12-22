@@ -1767,6 +1767,47 @@ fn interface_assignment_fields(checker: Checker&, source: const u8[:], supplied:
     return wanted;
 }
 
+// All constituents contribute names to a common-property check. Avoid
+// drawing conclusions from intersections that can collapse to never.
+fn disjoint_record_intersection(checker: Checker&, source: const u8[:], owner: i64,
+                                span: Span, wanted: AssignmentRecord) -> bool {
+    let index = type_view_declaration(checker, source, TypeView { syntax: span, owner: owner });
+    if index < 0 { return false; }
+    let alias .= checker.declarations[index];
+    if !alias.alias || alias.generic_count != 0 || alias.namespace_owner >= 0 ||
+       alias.type_start + 1 >= alias.type_end || merged_assignment_record(checker, source, wanted) { return false; }
+    let nodes = checker.type_members;
+    var seen: i64[32] = default<i64[32]>();
+    var count = 0;
+    var at = alias.type_start;
+    while at < alias.type_end {
+        let part .= nodes[at];
+        if part.end <= at || part.end > alias.type_end || part.keyof ||
+           (at == alias.type_start && part.end == alias.type_end) ||
+           (at > alias.type_start && !part.intersection) { return false; }
+        var fields = Span { start: at + 1, end: part.end };
+        if part.kind == TypeSyntaxKind.Name && part.end == at + 1 {
+            fields = intersection_interface_fields(checker, source, object_member_name(source, part.token));
+        } else if !plain_object_fields(checker, source, Span { start: at, end: part.end }) { return false; }
+        if fields.start >= fields.end { return false; }
+        var field = fields.start;
+        while field < fields.end {
+            if nodes[field].optional || count == seen.len { return false; }
+            let key = object_member_name(source, nodes[field].token);
+            for prior in seen[..count] {
+                if prior != field && spells(source, nodes[prior].token, key) { return false; }
+            }
+            let first, last = own_property_annotation(checker, source, key, wanted.fields.start, wanted.fields.end);
+            if first < last { return false; }
+            seen[count] = field;
+            count += 1;
+            field = nodes[field].end;
+        }
+        at = part.end;
+    }
+    return count > 0;
+}
+
 // The object keyword guarantees no named fields. An unconstrained type
 // parameter can also be nullish, even when every target field is optional.
 fn check_open_record_source(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -1780,19 +1821,163 @@ fn check_open_record_source(checker: Checker&, source: const u8[:], path: const 
         let apparent = AssignmentRecord { empty_literal: true, object_keyword: true };
         return check_missing_record_fields(checker, source, path, apparent, wanted, offset);
     }
-    if !checker.strict_null_checks || wanted.fields.start >= wanted.fields.end ||
-       wanted.parameters.start < wanted.parameters.end { return false; }
+    if wanted.fields.start >= wanted.fields.end || wanted.parameters.start < wanted.parameters.end { return false; }
     let parameter = assignment_type_parameter(checker, source, span.start, span.end);
-    if parameter < 0 || nodes[parameter].base_end != parameter + 1 { return false; }
+    if parameter >= 0 && (!checker.strict_null_checks || nodes[parameter].base_end != parameter + 1) { return false; }
     var at = wanted.fields.start;
     while at < wanted.fields.end {
         let field .= nodes[at];
         if field.kind != TypeSyntaxKind.ObjectProperty || !field.optional { return false; }
+        if parameter < 0 && field.token.kind != TokenKind.Identifier { return false; }
+        at = field.end;
+    }
+    if parameter < 0 && !disjoint_record_intersection(checker, source, owner, span, wanted) { return false; }
+    var expected = Diagnostics {};
+    if !append_assignment_record(checker, source, wanted, expected) { return false; }
+    if parameter < 0 {
+        report_no_shared_properties(checker, source, path, offset, object_member_name(source, name), expected.text);
+    } else {
+        report_assignment_difference(checker, source, path, offset, object_member_name(source, name), expected.text, false);
+    }
+    return true;
+}
+
+// Recover the argument of a homomorphic result { [K in keyof T]: F<T[K]> }.
+// A rejected input can make inference fall back to the constraint, so only
+// use literal fields after checking the whole argument against that bound.
+fn mapped_record_payload(checker: Checker&, source: const u8[:], owner: i64,
+                         access: const Expression&, payload: Diagnostics&) -> i64 {
+    let expressions = checker.expressions;
+    let receiver = ungroup(expressions, access.left);
+    let init = if expressions[receiver].kind == ExpressionKind.Call { receiver }
+               else { prior_const_initializer(checker, source, expressions, owner, receiver, access.token.start) };
+    if init < 0 { return -1; }
+    let call .= expressions[init];
+    if call.kind != ExpressionKind.Call || call.optional || call.construct || call.type_arguments != 0 ||
+       call.spread_arguments || call.alternate != 1 { return -1; }
+    let index = result_function_target(checker, source, expressions, owner, call.left);
+    if index < 0 || checker.values[index].first_overload >= 0 { return -1; }
+    let function .= checker.declarations[index];
+    let nodes = checker.type_members;
+    let start = function.type_start;
+    let end = function.type_end;
+    if function.generic_count != 1 || function.parameter_start + 1 != function.parameter_end ||
+       start + 7 != end || nodes[start].kind != TypeSyntaxKind.Mapped || nodes[start].base_end != end ||
+       nodes[start + 1].kind != TypeSyntaxKind.MappedKey || nodes[start + 1].optional ||
+       nodes[start + 2].kind != TypeSyntaxKind.Name || !nodes[start + 2].keyof ||
+       nodes[start + 3].kind != TypeSyntaxKind.Generic || nodes[start + 3].arguments != 1 ||
+       nodes[start + 3].base_end != end || nodes[start + 3].keyof { return -1; }
+    let close = scan(source, nodes[start + 2].token.end);
+    let colon = scan(source, close.end);
+    if !spells(source, close, "]") || !spells(source, colon, ":") { return -1; }
+    let generic .= nodes[function.generic_start];
+    let parameter .= checker.parameters[function.parameter_start];
+    let name = object_member_name(source, generic.token);
+    let key = object_member_name(source, nodes[start + 1].token);
+    let arg = TypeView { syntax: Span { start: start + 4, end: end }, owner: index };
+    if generic.const_parameter || name == key || parameter.rest || parameter.optional ||
+       !signature_atom(checker, Span { start: parameter.type_start, end: parameter.type_end }) ||
+       !spells(source, nodes[parameter.type_start].token, name) || !spells(source, nodes[start + 2].token, name) ||
+       !mapped_source_property(checker, source, arg, name, key) { return -1; }
+    let object .= expressions[ungroup(expressions, pipeline_argument(expressions, call, 0))];
+    if object.kind != ExpressionKind.Object || object.object_spread { return -1; }
+    let value = object_literal_property(source, expressions, object.left, object_member_name(source, access.token));
+    if value < 0 || expressions[value].kind != ExpressionKind.Object { return -1; }
+    let bound = Span { start: function.generic_start + 1, end: generic.base_end };
+    if bound.start < bound.end {
+        let element, keys = assignment_index_value(checker, source, bound);
+        if element < 0 || keys != TYPE_STRING { return -1; }
+        if !spells(source, nodes[element].token, "any") {
+            let context = Span { start: element, end: element + 1 };
+            var at = object.left;
+            while at >= 0 {
+                let entry .= expressions[at];
+                if entry.alternate >= 0 || entry.left < 0 || expressions[entry.left].kind != ExpressionKind.Object ||
+                   !matching_fallback_record(checker, source, index, context, expressions[entry.left].left, context) {
+                    return -1;
+                }
+                at = entry.right;
+            }
+        }
+    }
+    if !append_closed_index_object(checker, source, expressions, value, false, payload, 8) { return -1; }
+    return type_view_declaration(checker, source, type_view_slice(arg, start + 3, end));
+}
+
+// A branded primitive supplies the wrapper members and the marker, not the
+// fields of the object stored under that marker.
+fn check_mapped_primitive_record(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                 access: const Expression&, wanted: AssignmentRecord, offset: i64) -> bool {
+    if access.optional || wanted.fields.start >= wanted.fields.end ||
+       wanted.parameters.start < wanted.parameters.end { return false; }
+    var payload = Diagnostics {};
+    let index = mapped_record_payload(checker, source, owner, access, payload);
+    if index < 0 { return false; }
+    let alias .= checker.declarations[index];
+    let nodes = checker.type_members;
+    let base = alias.type_start;
+    if !alias.alias || alias.generic_count != 1 || base + 4 != alias.type_end ||
+       nodes[base].kind != TypeSyntaxKind.Name || nodes[base].keyof || !nodes[base + 1].intersection ||
+       nodes[base + 1].kind != TypeSyntaxKind.Object || nodes[base + 1].base_end != alias.type_end ||
+       nodes[base + 2].kind != TypeSyntaxKind.ObjectProperty || nodes[base + 2].optional ||
+       nodes[base + 2].token.kind != TokenKind.Identifier || nodes[base + 3].kind != TypeSyntaxKind.Name ||
+       nodes[base + 3].keyof || !spells(source, nodes[base + 3].token, object_member_name(source, nodes[alias.generic_start].token)) {
+        return false;
+    }
+    let scalar = primitive_type(source, nodes[base].token);
+    if scalar != TYPE_NUMBER && scalar != TYPE_STRING && scalar != TYPE_BOOLEAN { return false; }
+    let wrapper = boxed_binding_name(checker, scalar);
+    let marker = object_member_name(source, nodes[base + 2].token);
+    if contains(checker.aliases, wrapper) || global_binding(checker, wrapper).has_type ||
+       merged_assignment_record(checker, source, wanted) { return false; }
+    var weak = true;
+    var at = wanted.fields.start;
+    while at < wanted.fields.end {
+        let field .= nodes[at];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.token.kind != TokenKind.Identifier { return false; }
+        let name = object_member_name(source, field.token);
+        if name == marker || object_prototype_property(name) || contains_sorted_name(primitive_members(scalar), name) {
+            return false;
+        }
+        if !field.optional { weak = false; }
         at = field.end;
     }
     var expected = Diagnostics {};
     if !append_assignment_record(checker, source, wanted, expected) { return false; }
-    report_assignment_difference(checker, source, path, offset, object_member_name(source, name), expected.text, false);
+    var supplied = Diagnostics {};
+    append_token(source, alias.name, supplied.text);
+    supplied.text.push('<');
+    supplied.text.append(payload.text);
+    supplied.text.push('>');
+    if weak && scalar != TYPE_BOOLEAN {
+        report_no_shared_properties(checker, source, path, offset, supplied.text, expected.text);
+        return true;
+    }
+    let immutable = nodes[base + 2].readonly_property;
+    var detail = Diagnostics {};
+    if scalar == TYPE_BOOLEAN {
+        // The intersection distributes over false | true. The first failing
+        // constituent appears before its apparent boxed type.
+        detail.text.append("  Type 'false & ");
+        append_literal_record(detail, marker, payload.text, immutable);
+        detail.text.append(if weak { "' has no properties in common with type '" } else { "' is not assignable to type '" });
+        detail.text.append(expected.text);
+        detail.text.append("'.\n");
+    }
+    if !weak {
+        var expanded = Diagnostics {};
+        expanded.text.append(wrapper);
+        expanded.text.append(" & ");
+        append_literal_record(expanded, marker, payload.text, immutable);
+        let record = AssignmentRecord { fields: Span { start: base + 2, end: alias.type_end } };
+        let indent = if scalar == TYPE_BOOLEAN { "  " } else { "" };
+        if !check_missing_record_fields(checker, source, path, record, wanted, offset, Span { start: 0, end: 0 },
+                                        false, false, true, false, RecordContainer {}, -1, detail, expanded.text, indent) {
+            return false;
+        }
+    }
+    report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, false);
+    checker.diagnostics.text.append(detail.text);
     return true;
 }
 
@@ -2917,6 +3102,8 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
     if wanted.fields.start >= wanted.fields.end && wanted.literal < 0 { return false; }
     if !argument && owner >= 0 && expression.kind == ExpressionKind.Leaf && expression.token.kind == TokenKind.Identifier &&
        check_open_record_source(checker, source, path, owner, ungroup(checker.expressions, value), wanted, offset) { return true; }
+    if !argument && owner >= 0 && expression.kind == ExpressionKind.Property &&
+       check_mapped_primitive_record(checker, source, path, owner, expression, wanted, offset) { return true; }
     var supplied = AssignmentRecord {};
     if expression.kind == ExpressionKind.Object {
         supplied = AssignmentRecord { literal: expression.left, empty_literal: expression.left < 0, contextual_literal: true };
@@ -14492,8 +14679,9 @@ fn check_satisfies_literal(checker: Checker&, source: const u8[:], path: const u
     return true;
 }
 
-fn append_literal_record(display: Diagnostics&, key: const u8[:], value: const u8[:]) {
+fn append_literal_record(display: Diagnostics&, key: const u8[:], value: const u8[:], immutable: bool = false) {
     display.text.append("{ ");
+    if immutable { display.text.append("readonly "); }
     display.text.append(key);
     display.text.append(": ");
     display.text.append(value);
