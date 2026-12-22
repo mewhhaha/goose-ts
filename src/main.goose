@@ -983,6 +983,7 @@ enum DecoratorSite { None, Class, Field, Member }
 struct ArrayCallbackContext {
     parameters: i64 = 0,
     decorator: DecoratorContext = DecoratorContext.None,
+    initializer_this: i32 = -1,
     static_callback: StaticCallback = StaticCallback.None,
     group_key: u8 = TYPE_UNKNOWN,
     invalid_group_input: bool = false,
@@ -1059,6 +1060,7 @@ struct ContextualTypeArguments {
     callback_argument: i64 = -1,
     callback_offset: i64 = -1,
     callback_local: i64 = -1,
+    callback_receiver: i64 = -1,
     proxy_target: i64 = -1,
     object_function: i64 = -1,
     object_first_argument: i64 = -1,
@@ -4112,6 +4114,18 @@ fn mapped_object_predicate(checker: Checker&, source: const u8[:], declarations:
 fn predicate_object_union(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                           start: i64, end: i64) -> bool {
     let span = contextual_type_span(checker, source, start, end);
+    if span.start < 0 || span.start >= span.end || checker.type_members[span.start].end >= span.end { return false; }
+    if checker.type_members[span.start].kind == TypeSyntaxKind.Object {
+        // Jump over each object's properties when walking the union.
+        var at = span.start;
+        while at < span.end {
+            let part .= checker.type_members[at];
+            if part.kind != TypeSyntaxKind.Object || part.keyof || part.intersection || part.end <= at ||
+               part.base_end != part.end || part.end > span.end { return false; }
+            at = part.end;
+        }
+        return true;
+    }
     if !direct_object_union(checker, source, span) { return false; }
     // A union only gives an unknown parameter an object shape if every
     // constituent does. An unknown or primitive alternative is significant.
@@ -4931,6 +4945,8 @@ fn explicit_this_annotation(checker: Checker&, source: const u8[:], owner: i64, 
             span = Span { start: receiver.left, end: receiver.alternate };
         } else if frame.this_annotation >= 0 {
             span = Span { start: frame.this_annotation + 1, end: checker.type_members[frame.this_annotation].end };
+        } else if frame.array_context.initializer_this >= 0 {
+            span = initializer_receiver_type(checker, frame.array_context.initializer_this);
         }
     } else if method.function_declaration && method.parameter_start < method.parameter_end {
         let parameter .= checker.parameters[method.parameter_start];
@@ -5034,6 +5050,10 @@ recursive fn expression_annotation(checker: Checker&, source: const u8[:], decla
                 }
                 if frame.this_annotation >= 0 {
                     return frame.this_annotation + 1, checker.type_members[frame.this_annotation].end, -1;
+                }
+                if frame.array_context.initializer_this >= 0 {
+                    let receiver = initializer_receiver_type(checker, frame.array_context.initializer_this);
+                    return receiver.start, receiver.end, -1;
                 }
                 return 0, 0, -1;
             }
@@ -6086,6 +6106,12 @@ fn check_satisfied_member(checker: Checker&, source: const u8[:], path: const u8
     if expressions[object].kind == ExpressionKind.ConstAssertion { object = ungroup(expressions, expressions[object].left); }
     if expressions[object].kind != ExpressionKind.Object ||
        !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, receiver) { return; }
+    check_closed_literal_member(checker, source, path, owner, index, object, token);
+}
+
+fn check_closed_literal_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                               index: i64, object: i64, token: Token) {
+    let expressions = checker.expressions;
     let name = source[token.start..token.end];
     if object_prototype_property(name) { return; }
     var suggestion = source[..0];
@@ -30261,6 +30287,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         contextual_types.declared_callback = ((index == 0 && forwarded_callback.start >= 0) || index == callback.index) &&
                                               contains(checker.declared_callback_parameters, imported_context.start);
         var arity_error = CallbackArityError {};
+        var predicate_context = Span { start: 0, end: 0 };
         let explicit_callback = explicit_function >= 0 && expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Arrow;
         let keyed_callback = index > 0 && imported_context.start >= 0 && contextual_types.overload_context &&
                              (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Element) &&
@@ -30278,7 +30305,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             arity_error = apply_declared_call_context(checker, source, owner, callee_index, call, index, argument.left,
                                                      if explicit_callback { explicit_function } else { imported_origin },
                                                      imported_context, contextual_types,
-                                                     declared_type_slice(method_receiver, context.start, context.end));
+                                                     declared_type_slice(method_receiver, context.start, context.end), predicate_context);
             if keyed_callback && imported_context.start < 0 && arity_error.callable.file < 0 { imported_context = previous; }
         }
         if report && index == 0 && !contextual_types.declared_callback && imported_context.start >= 0 &&
@@ -30327,6 +30354,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
             var input_context = context;
             var input_types = contextual_types;
+            if context.start == context.end && contextual_types.declared_callback && predicate_context.start < predicate_context.end {
+                input_context = predicate_context;
+                input_types.callback_receiver = pipeline_argument(expressions, call, 1);
+            }
             if report && overload < 0 && !call.spread_arguments {
                 input_types.callback_argument = ungroup(expressions, argument.left);
                 input_types.callback_offset = argument.token.start;
@@ -30520,6 +30551,14 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 array_context.parameters = 1;
                 array_context.element = overload_input;
                 input_context = Span { start: 0, end: 0 };
+            }
+            if owner >= 0 && index == 0 && call.alternate == 1 && !call.construct && !call.spread_arguments &&
+               callee.kind == ExpressionKind.Property && spells(source, callee.token, "addInitializer") &&
+               input_context.start == input_context.end && imported_context.start < 0 {
+                let callback .= expressions[ungroup(expressions, argument.left)];
+                if callback.kind == ExpressionKind.Arrow && spells(source, callback.token, "function") {
+                    array_context.initializer_this = decorator_initializer_receiver(checker, source, owner, callee.left);
+                }
             }
             actual = check_expression(checker, source, path, declarations, expressions, owner, argument.left, report,
                                       input_context, array_context, imported_context, imported_object, input_types);
@@ -40636,6 +40675,34 @@ fn predicate_flow_annotation(checker: Checker&, source: const u8[:], function: c
     return result;
 }
 
+// A tag comparison can add a member narrow above the predicate. Use the
+// surviving variant both for the field type and for missing-member errors.
+fn narrowed_predicate_variant(checker: Checker&, source: const u8[:], owner: i64, root: i64, token: Token) -> FilteredProperty {
+    let empty = FilteredProperty {};
+    if owner < 0 || checker.flow_facts.len == 0 || checker.expressions[root].kind != ExpressionKind.Leaf ||
+       object_prototype_property(object_member_name(source, token)) { return empty; }
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, root);
+    if slot < checker.locals.len || slot >= checker.locals.len + checker.parameters.len ||
+       !checker.parameter_unknown[slot - checker.locals.len] { return empty; }
+    let fact = flow_at(checker, slot, root);
+    if fact.value < 0 || fact.discriminant < 0 || fact.array { return empty; }
+    let filter = checker.flow_discriminants[fact.discriminant];
+    if filter.receiver >= 0 || filter.property_presence || filter.literal.kind == TokenKind.End ||
+       filter.previous_conjunction >= 0 || filter.previous_alternative >= 0 { return empty; }
+    let input = predicate_flow_annotation(checker, source, checker.declarations[owner], checker.expressions, root);
+    if input.start >= input.end || !predicate_object_union(checker, source, checker.declarations, input.start, input.end) {
+        return empty;
+    }
+    let span = contextual_type_span(checker, source, input.start, input.end);
+    if checker.type_members[span.start].kind != TypeSyntaxKind.Object { return empty; }
+    let base = checker.discriminant_filters.len;
+    checker.discriminant_filters.push(filter);
+    let selected = filtered_object_property(checker, source, checker.declarations, span, base, object_member_name(source, token), 24);
+    checker.discriminant_filters.pop();
+    if selected.uncertain || !selected.matched || selected.variant.start >= selected.variant.end { return empty; }
+    return selected;
+}
+
 fn narrowed_mapped_field(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> Span, Span, bool {
     let expressions = checker.expressions;
     let root = ungroup(expressions, expressions[index].left);
@@ -42427,6 +42494,28 @@ fn check_jsx_expression(checker: Checker&, source: const u8[:], path: const u8[:
     }
 }
 
+// The standard decorator contexts take the receiver of the initializer
+// callback from the first type argument of the context object.
+fn decorator_initializer_receiver(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> i32 {
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, input);
+    if first < 0 || first >= last { return -1; }
+    let part .= checker.type_members[first];
+    if part.kind != TypeSyntaxKind.Generic || part.base_end != last || part.end != last ||
+       part.keyof || part.arguments < 1 || part.arguments > 2 { return -1; }
+    let name = object_member_name(source, part.token);
+    if name != "ClassMethodDecoratorContext" && name != "ClassGetterDecoratorContext" &&
+       name != "ClassSetterDecoratorContext" && name != "ClassFieldDecoratorContext" &&
+       name != "ClassAccessorDecoratorContext" && name != "ClassDecoratorContext" { return -1; }
+    if !standard_type(checker.libraries, name) || contains(checker.aliases, name) || contains(checker.imports, name) ||
+       declared_type_parameter(checker, source, name) || local_type_alias(checker, name, part.token.start) >= 0 ||
+       local_class_type_scope(checker, name, part.token.start) >= 0 || global_binding(checker, name).has_type { return -1; }
+    return (first + 1) as i32;
+}
+
+fn initializer_receiver_type(checker: Checker&, first: i32) -> Span {
+    return Span { start: first, end: checker.type_members[first].argument_end };
+}
+
 fn check_this_expression(checker: Checker&, source: const u8[:], path: const u8[:], declarations: const Declaration[:],
                          expressions: const Expression[:], owner: i64, token: Token, report: bool) -> u8 {
     let class_context = declarations[owner].class_member || checker.static_local_class >= 0;
@@ -42454,6 +42543,8 @@ fn check_this_expression(checker: Checker&, source: const u8[:], path: const u8[
             annotation = Span { start: frame.this_annotation + 1, end: checker.type_members[frame.this_annotation].end };
         } else if frame.imported_this >= 0 {
             return checker.published_callback_types[frame.imported_this].types;
+        } else if frame.array_context.initializer_this >= 0 {
+            annotation = initializer_receiver_type(checker, frame.array_context.initializer_this);
         } else if frame.object_receiver || expressions[frame.expression].generator_method { return TYPE_UNKNOWN; }
     } else if class_context {
         let field .= declarations[owner];
@@ -44017,6 +44108,21 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
     if expression.kind == ExpressionKind.Property || expression.kind == ExpressionKind.Element {
         let receiver .= expressions[ungroup(expressions, expression.left)];
         if receiver.kind == ExpressionKind.Leaf && expression.kind == ExpressionKind.Property {
+            if checker.arrow_scopes.len > 0 && spells(source, receiver.token, "this") {
+                let scope = this_function_scope(checker, source, expressions, owner);
+                let object = if scope >= 0 { checker.arrow_scopes[scope].contextual_types.callback_receiver } else { -1 };
+                if object >= 0 {
+                    let name = object_member_name(source, expression.token);
+                    let value = object_literal_property(source, expressions, expressions[object].left, name);
+                    if value >= 0 {
+                        let field .= expressions[ungroup(expressions, value)];
+                        if field.kind == ExpressionKind.Leaf { return literal_type(source, field.token); }
+                    } else if report {
+                        check_closed_literal_member(checker, source, path, owner, object, object, expression.token);
+                    }
+                    return TYPE_UNKNOWN;
+                }
+            }
             let local = local_reference(checker, ungroup(expressions, expression.left));
             if local >= 0 && checker.locals[local].namespace_block >= 0 {
                 if report {
@@ -44840,7 +44946,19 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 check_primitive_member(checker, source, path, owner, expression.left, TYPE_NEVER, expression.token);
                 return TYPE_UNKNOWN;
             }
-            let mapped, field, optional = narrowed_mapped_field(checker, source, owner, index);
+            var mapped, field, optional = narrowed_mapped_field(checker, source, owner, index);
+            if mapped.start >= mapped.end && expression.kind == ExpressionKind.Property && checker.flow_discriminants.len > 0 {
+                let root = ungroup(expressions, expression.left);
+                let selected = narrowed_predicate_variant(checker, source, owner, root, token);
+                if selected.matched {
+                    field = selected.annotation;
+                    if field.start < field.end {
+                        optional = checker.type_members[field.start - 1].optional;
+                    } else if report && check_structural_variants(checker, source, path, owner, root, selected.variant, token, "", -1) {
+                        return TYPE_UNKNOWN;
+                    }
+                }
+            }
             if field.start < field.end {
                 let types = resolve_annotation(checker, source, declarations, checker.type_members, field.start, field.end);
                 let read = if optional && types != TYPE_UNKNOWN {

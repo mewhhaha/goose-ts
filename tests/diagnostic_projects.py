@@ -11532,6 +11532,120 @@ function compare(a: Point & Label, b: Line) {
     return false;
 }
 """),
+    "callback_context_initializer": strict_project("""\
+function bind<T>() {
+    return function decorate(context: ClassMethodDecoratorContext<T, (this: T) => void>) {
+        context.addInitializer(function () {
+            (this as any)[context.name] = (this as any)[context.name].bind(this);
+        });
+    };
+}
+"""),
+    "callback_context_field": strict_project("""\
+function bind<T>(context: ClassFieldDecoratorContext<T>) {
+    context.addInitializer(function () { return this; });
+}
+"""),
+    "callback_context_initializer_shape": strict_project("""\
+function bind(context: ClassMethodDecoratorContext<{ id: number }>) {
+    context.addInitializer(function () {
+        this.missing;
+        this.id.toUpperCase();
+    });
+}
+"""),
+    "callback_context_initializer_arrow": strict_project("""\
+function bind<T>(context: ClassMethodDecoratorContext<T>) {
+    context.addInitializer(() => this);
+}
+"""),
+    "callback_context_initializer_scope": strict_project("""\
+function bind<T>(context: ClassMethodDecoratorContext<T>) {
+    context.addInitializer(function () { return function () { return this; }; });
+}
+"""),
+    "callback_context_shadow": strict_project("""\
+export {};
+interface ClassMethodDecoratorContext<T> { addInitializer(cb: () => void): void; }
+function bind<T>(context: ClassMethodDecoratorContext<T>) {
+    context.addInitializer(function () { return this; });
+}
+"""),
+    "callback_context_guard_unknown": strict_project("""\
+type Item = { type: "a"; id: number } | { type: "b"; name: string };
+declare function isItem(x: unknown): x is Item;
+declare const x: unknown;
+isItem(x) && x.type === "a" && x.id;
+"""),
+    "callback_context_guard_record": strict_project("""\
+type Item = { type: "a"; id: number } | { type: "b"; name: string };
+declare function isItem(x: unknown): x is Item;
+declare const x: Record<string, any> | undefined;
+isItem(x) && x.type === "a" && x.id;
+"""),
+    "callback_context_guard_outside": strict_project("""\
+type Item = { type: "a"; id: number } | { type: "b"; name: string };
+declare function isItem(x: unknown): x is Item;
+function read(x: unknown) {
+    if (isItem(x)) { x.type; }
+    x.type;
+}
+"""),
+    "callback_context_guard_false": strict_project("""\
+type Item = { type: "a"; id: number } | { type: "b"; name: string };
+declare function isItem(x: unknown): x is Item;
+function read(x: unknown) {
+    if (!isItem(x)) { x.type; }
+}
+"""),
+    "callback_context_guard_absent": strict_project("""\
+type Item = { type: "a"; id: number } | { type: "b"; name: string };
+declare function isItem(x: unknown): x is Item;
+function read(x: unknown) {
+    if (isItem(x)) { x.id; x.missing; }
+}
+"""),
+    "callback_context_guard_discriminant": strict_project("""\
+type Item = { type: "a"; id: number } | { type: "b"; name: string };
+declare function isItem(x: unknown): x is Item;
+function read(x: unknown) {
+    if (isItem(x) && x.type === "a") { x.id; x.name; }
+}
+"""),
+    "callback_context_overloaded_predicate": strict_project("""\
+type Filter<T, U extends T, C> = (this: C, value: T) => value is U;
+type Mapper<T, C> = (this: C, value: T) => boolean;
+declare class Items<T> {
+    filter<C, U extends T>(cb: Filter<T, U, C>, ctx: C): Items<U>;
+    filter<C>(cb: Mapper<T, C>, ctx: C): Items<T>;
+}
+const xs = new Items<string | null>();
+xs.filter(function (value): value is string { this.active; return !!value; }, { active: true });
+"""),
+    "callback_context_predicate_inputs": strict_project("""\
+type Filter<T, U extends T, C> = (this: C, value: T) => value is U;
+type Mapper<T, C> = (this: C, value: T) => boolean;
+declare class Items<T> {
+    filter<C, U extends T>(cb: Filter<T, U, C>, ctx: C): Items<U>;
+    filter<C>(cb: Mapper<T, C>, ctx: C): Items<T>;
+}
+const xs = new Items<string | null>();
+xs.filter(function (value): value is string {
+    this.missing;
+    value.length;
+    return !!value;
+}, { active: true });
+"""),
+    "callback_context_predicate_order": strict_project("""\
+type Filter<T, U extends T, C> = (this: C, value: T) => value is U;
+type Mapper<T, C> = (this: C, value: T) => boolean;
+declare class Items<T> {
+    filter<C>(cb: Mapper<T, C>, ctx: C): Items<T>;
+    filter<C, U extends T>(cb: Filter<T, U, C>, ctx: C): Items<U>;
+}
+const xs = new Items<string | null>();
+xs.filter(function (value): value is string { return !!value; }, { active: true });
+"""),
     "unary_callback_parameter_order": strict_project("""\
 declare function read<A, B>(value: A, fn: (item: B) => void): void;
 declare function write<B, A>(value: A, fn: (item: B) => void): void;

@@ -1894,6 +1894,9 @@ fn check_guarded_unknown_member(checker: Checker&, source: const u8[:], path: co
     let resolved = contextual_type_span(checker, source, annotation.start, annotation.end);
     let label = if signature_atom(checker, annotation) { object_member_name(source, checker.type_members[annotation.start].token) }
                 else { "" };
+    if checker.type_members[resolved.start].kind == TypeSyntaxKind.Object {
+        return check_structural_variants(checker, source, path, owner, root, resolved, token, label, -1);
+    }
     return check_ambient_union_property(checker, source, path, resolved, token, -1, label);
 }
 
@@ -1943,6 +1946,12 @@ fn check_structural_member(checker: Checker&, source: const u8[:], path: const u
         let selected = object_flow_discriminant(checker, source, checker.declarations, checker.expressions, owner, receiver);
         if selected >= 0 && checker.flow_discriminants[selected].property_presence { filter_index = selected; }
     }
+    return check_structural_variants(checker, source, path, owner, receiver, annotation, token, alias, filter_index);
+}
+
+fn check_structural_variants(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                             receiver: i64, annotation: Span, token: Token, alias: const u8[:], filter_index: i64) -> bool {
+    let name = source[token.start..token.end];
     let nodes = checker.type_members;
     var display = Diagnostics {};
     var intersection = Diagnostics {};

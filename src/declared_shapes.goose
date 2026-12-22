@@ -2956,6 +2956,95 @@ fn callback_method_type(checker: Checker&, receiver: DeclaredType, name: const u
     return DeclaredType {};
 }
 
+// Identical parameter text in two aliases can refer to different types.
+// If a non-predicate overload precedes the guard, require the same bindings
+// before using the guard's inputs in its place.
+fn matching_predicate_inputs(checker: Checker&, source: const u8[:], left: DeclaredType, right: DeclaredType) -> bool {
+    if !equivalent_declared_syntax(checker, left, right) { return false; }
+    for &node in checker.type_members[left.syntax.start..left.syntax.end] {
+        if node.kind != TypeSyntaxKind.Name { continue; }
+        let name = source[node.token.start..node.token.end];
+        let a, first = declared_generic_argument(checker, left, name);
+        let b, second = declared_generic_argument(checker, right, name);
+        if first != second || (first && (a.file < 0 || !equivalent_declared_syntax(checker, a, b))) { return false; }
+    }
+    return true;
+}
+
+// The contextual receiver must be the same method type parameter as the
+// sibling argument, including when a callback alias renames that parameter.
+fn callback_receiver_parameter(checker: Checker&, source: const u8[:], method: i64,
+                               callable: DeclaredType, slot: i64, sibling: Span) -> bool {
+    let nodes = checker.type_members;
+    let declaration .= checker.all_declarations[method];
+    let generics = Span { start: declaration.generic_start, end: declaration.generic_end };
+    let expected = type_parameter_index(source, nodes, generics, sibling);
+    if expected < 0 || nodes[slot].end != slot + 2 { return false; }
+    var receiver = Span { start: slot + 1, end: slot + 2 };
+    if callable.owner != method {
+        let token = nodes[slot + 1].token;
+        let argument, found = declared_generic_argument(checker, callable, source[token.start..token.end]);
+        if !found || argument.file != checker.file_id || argument.owner != method { return false; }
+        receiver = argument.syntax;
+    }
+    return type_parameter_index(source, nodes, generics, receiver) == expected;
+}
+
+// Recover callback context without selecting a return type for the call.
+fn predicate_method_callback(checker: Checker&, source: const u8[:], owner: i64, callee: const Expression&,
+                             call: const Expression&, node: Expression) -> DeclaredType {
+    if owner < 0 || callee.kind != ExpressionKind.Property || callee.optional || call.optional || call.type_arguments != 0 ||
+       node.type_start >= node.type_end || node.right < 0 || !spells(source, node.token, "function") ||
+       spells(source, checker.expressions[node.right].token, "this") { return DeclaredType {}; }
+    let predicate .= checker.type_members[node.type_start];
+    if predicate.kind != TypeSyntaxKind.Predicate || predicate.assertion_predicate { return DeclaredType {}; }
+    let subject = expression_predicate_argument(source, checker.expressions, node, predicate.token);
+    if subject < 0 || call.alternate != 2 { return DeclaredType {}; }
+    let literal = pipeline_argument(checker.expressions, call, 1);
+    if literal < 0 || checker.expressions[literal].kind != ExpressionKind.Object ||
+       checker.expressions[literal].object_spread { return DeclaredType {}; }
+    let receiver = declared_value_type(checker, source, owner, callee.left, 12);
+    let view = resolve_declared_type(checker, receiver);
+    if view.file != checker.file_id || !view.nominal || view.owner < 0 { return DeclaredType {}; }
+    let declaration .= checker.all_declarations[view.owner];
+    if !declaration.class_declaration || !declaration.ambient { return DeclaredType {}; }
+    let name = object_member_name(source, callee.token);
+    var inputs = DeclaredType {};
+    var selected = DeclaredType {};
+    for index in view.owner + 1..view.owner + 1 + declaration.class_member_count {
+        let method .= checker.all_declarations[index];
+        if method.static_member || method.computed_key >= 0 || !method.function_declaration || method.accessor != 0 ||
+           object_member_name(source, method.name) != name { continue; }
+        let parameters = checker.parameters[method.parameter_start..method.parameter_end];
+        let first = if parameters.len > 0 && spells(source, parameters[0].name, "this") { 1 } else { 0 };
+        if call.alternate < max(0, method.minimum_arguments - first) ||
+           (!method.rest_parameter && call.alternate > parameters.len - first) { continue; }
+        if first + 1 >= parameters.len || parameters[first].rest || parameters[first + 1].rest { return DeclaredType {}; }
+        let parameter .= parameters[first];
+        var annotation = declared_type_slice(view, parameter.type_start, parameter.type_end);
+        if annotation.file < 0 { return DeclaredType {}; }
+        annotation.owner = index;
+        annotation.enclosing = view.owner;
+        let callable, signature = declared_callable_type(checker, annotation);
+        if callable.file != checker.file_id || signature.generic_count != 0 || signature.returns.start >= signature.returns.end ||
+           signature.parameters.start >= signature.parameters.end ||
+           !spells(source, checker.type_members[signature.parameters.start].token, "this") { return DeclaredType {}; }
+        let sibling .= parameters[first + 1];
+        if !callback_receiver_parameter(checker, source, index, callable, signature.parameters.start,
+                                        Span { start: sibling.type_start, end: sibling.type_end }) { return DeclaredType {}; }
+        let current = declared_type_slice(callable, signature.parameters.start, signature.parameters.end);
+        if inputs.file >= 0 && selected.file < 0 && !matching_predicate_inputs(checker, source, inputs, current) {
+            return DeclaredType {};
+        }
+        inputs = current;
+        let result .= checker.type_members[signature.returns.start];
+        if result.kind != TypeSyntaxKind.Predicate { continue; }
+        if result.assertion_predicate || result.arguments != subject + 1 || selected.file >= 0 { return DeclaredType {}; }
+        selected = callable;
+    }
+    return selected;
+}
+
 fn contextual_method_argument(checker: Checker&, source: const u8[:], owner: i64, callee: i64, call: const Expression&,
                               position: i64, arrow: bool) -> DeclaredType {
     let expressions = checker.expressions;
@@ -4109,7 +4198,8 @@ fn union_method_callback(checker: Checker&, source: const u8[:], owner: i64, cal
 
 fn apply_declared_call_context(checker: Checker&, source: const u8[:], owner: i64, callee: i64, call: const Expression&,
                                position: i64, argument: i64, origin: i64, callback: Span&,
-                               context: ContextualTypeArguments&, method_input: DeclaredType) -> CallbackArityError {
+                               context: ContextualTypeArguments&, method_input: DeclaredType,
+                               predicate_context: Span&) -> CallbackArityError {
     let node .= checker.expressions[ungroup(checker.expressions, argument)];
     let kind = node.kind;
     if kind != ExpressionKind.Object && kind != ExpressionKind.Arrow { return CallbackArityError {}; }
@@ -4128,6 +4218,10 @@ fn apply_declared_call_context(checker: Checker&, source: const u8[:], owner: i6
     if kind == ExpressionKind.Object {
         context.declared_object = remember_declared_type(checker, annotation);
     } else {
+        if annotation.file < 0 && position == 0 {
+            annotation = predicate_method_callback(checker, source, owner, checker.expressions[callee], call, node);
+            if annotation.file >= 0 { predicate_context = annotation.syntax; }
+        }
         callback = contextual_declared_callback(checker, annotation);
         if callback.start < 0 && position == 0 && call.alternate == 1 && call.type_arguments == 0 &&
            !call.construct && !call.optional && !call.spread_arguments {
