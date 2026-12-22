@@ -42850,6 +42850,13 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             restore_flow(checker, body_start);
             let flow = check_statement(checker, source, path, declarations, expressions, owner, expression.body, false);
             return_types = inferred_arrow_return(flow);
+            // Only a contextually typed function can infer undefined from
+            // falling through or a bare return. Returning a void expression
+            // is still a value return and keeps its type.
+            if return_types == TYPE_VOID && !flow.value_return && !arity && !expression.async_function &&
+               expression.type_start == expression.type_end && callback_returns_undefined(checker, source, callback) {
+                return_types = TYPE_UNDEFINED;
+            }
             if checker.no_implicit_returns {
                 checker.arrow_scopes[checker.arrow_scopes.len - 1].returns_value = flow.returns_value;
                 if !paired && expression.type_start == expression.type_end && flow.falls_through && flow.returns_value {
@@ -81274,6 +81281,21 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
            !(declaration.function_declaration && declaration.body >= 0)) { continue; }
         if declaration.function_declaration {
             let flow = checker.values[index].flow;
+            // With strict null checks off, an unannotated nullish return
+            // widens to any. A bare return instead infers void.
+            if checker.no_implicit_any && !checker.strict_null_checks && declaration.body >= 0 &&
+               declaration.type_start == declaration.type_end && !declaration.generator &&
+               !declaration.anonymous && declaration.accessor == 0 && declaration.name.kind == TokenKind.Identifier &&
+               !is_constructor(source, declaration) {
+                var returned = -1;
+                single_value_return(checker, declaration.body, returned, true);
+                if returned >= 0 && widening_any_depth(checker, source, index, returned, 16) == 0 {
+                    let name = declaration.name;
+                    seek_diagnostic(checker, source, name.start);
+                    report_implicit_any_return(checker.diagnostics, input_path, checker.position, source[name.start..name.end]);
+                    checker.failed = true;
+                }
+            }
             // Empty accessors are diagnosed during parsing. Nonempty bodies
             // need flow analysis so that always-throwing getters are allowed.
             if declaration.accessor == 'g' && declaration.body >= 0 && checker.statements[declaration.body].child >= 0 &&

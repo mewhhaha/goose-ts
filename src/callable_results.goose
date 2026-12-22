@@ -4707,13 +4707,56 @@ fn check_returned_callback_argument(checker: Checker&, source: const u8[:], path
     return true;
 }
 
-fn check_named_callback_count(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                              value: i64, initializer: i64, expected: CallableAnnotation, offset: i64,
-                              argument: bool) -> bool {
+fn callback_returns_undefined(checker: Checker&, source: const u8[:], callback: const CallableAnnotation&) -> bool {
+    return callback.generic_count == 0 && signature_atom(checker, callback.returns) &&
+           primitive_type(source, checker.type_members[callback.returns.start].token) == TYPE_UNDEFINED;
+}
+
+// A separately declared callback already has a return type. Passing it by
+// name does not give its body the receiving signature's contextual type.
+fn check_named_void_callback(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            index: i64, fn_index: i64, expected: CallableAnnotation, offset: i64,
+                            argument: bool) -> bool {
+    let expressions = checker.expressions;
+    let token = expressions[index].token;
+    var value = index;
+    var annotation = Span { start: 0, end: 0 };
+    if fn_index >= 0 {
+        let declaration .= checker.declarations[fn_index];
+        if declaration.generic_count != 0 || declaration.parameter_start != declaration.parameter_end ||
+           lexical_namespace_member(checker, source, source[token.start..token.end], false) >= 0 { return false; }
+        annotation = Span { start: declaration.type_start, end: declaration.type_end };
+    } else {
+        value = prior_const_initializer(checker, source, expressions, owner, index, token.start);
+        if value < 0 { return false; }
+        let arrow .= expressions[value];
+        if arrow.kind != ExpressionKind.Arrow || arrow.right >= 0 || arrow.async_function { return false; }
+        annotation = Span { start: arrow.type_start, end: arrow.type_end };
+    }
+    var supplied = Diagnostics {};
+    var result = FunctionResultDisplay {};
+    if !append_function_value(checker, source, owner, value, supplied, result) { return false; }
+    if annotation.start < annotation.end {
+        if !signature_atom(checker, annotation) ||
+           primitive_type(source, checker.type_members[annotation.start].token) != TYPE_VOID { return false; }
+    } else if result.primitive != TYPE_VOID { return false; }
+    var wanted = Diagnostics {};
+    let _, count = append_simple_signature(checker, source, expected, wanted, false, true);
+    if count != 0 { return false; }
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, argument);
+    append_assignment_detail(checker.diagnostics, "void", "undefined");
+    return true;
+}
+
+fn check_named_callback(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                        value: i64, initializer: i64, expected: CallableAnnotation, offset: i64,
+                        argument: bool) -> bool {
     if expected.generic_count != 0 { return false; }
     let expressions = checker.expressions;
     let index = ungroup(expressions, value);
     let fn_index = result_function_target(checker, source, expressions, owner, index);
+    if expected.parameters.start == expected.parameters.end && callback_returns_undefined(checker, source, expected) &&
+       check_named_void_callback(checker, source, path, owner, index, fn_index, expected, offset, argument) { return true; }
     var minimum = 0;
     var arrow = -1;
     if fn_index >= 0 {
@@ -6642,7 +6685,7 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
                 input = Span { start: first, end: last };
                 if !construct && first == last && expression.kind == ExpressionKind.Leaf &&
                    checker.type_members[target.start].kind == TypeSyntaxKind.Function &&
-                   (check_named_callback_count(checker, source, path, owner, value, initializer, expected, offset, argument) ||
+                   (check_named_callback(checker, source, path, owner, value, initializer, expected, offset, argument) ||
                     (argument && check_returned_callback_argument(checker, source, path, owner, value, expected, offset))) {
                     return true;
                 }

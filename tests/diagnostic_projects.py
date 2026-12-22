@@ -2675,6 +2675,58 @@ function local() {
   for (const value of [1]) { let value = 0; }
 }
 """),
+    "undefined_callback_result_inline": strict_project("""\
+declare function accept(cb: () => undefined): void;
+const direct: () => undefined = () => {};
+accept(() => { return; });
+accept(function () {});
+accept(() => { throw 1; });
+accept((): void => {});
+accept(() => { return accept(direct); });
+"""),
+    "undefined_callback_result_named": strict_project("""\
+declare function accept(cb: () => undefined): void;
+function empty() {}
+function explicit(): void {}
+function ok(): undefined {}
+accept(empty);
+accept(ok);
+const wrong: () => undefined = explicit;
+"""),
+    "undefined_callback_result_stored": strict_project("""\
+declare function accept(cb: () => undefined): void;
+const stored = () => {};
+const annotated: () => undefined = () => {};
+accept(stored);
+accept(annotated);
+function local(stored: () => undefined) { accept(stored); }
+"""),
+    "undefined_callback_result_arity": strict_project("""\
+declare function accept(cb: () => undefined): void;
+accept((n: number) => {});
+const other: () => number = () => {};
+const valid: () => void = () => {};
+"""),
+    "undefined_callback_result_widening": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strictNullChecks":false,"noImplicitAny":true},"files":["main.ts"]}',
+            "main.ts": """\
+declare function accept(cb: () => undefined): void;
+function task() { return undefined; }
+function test() {
+    const task: () => undefined = () => {};
+    accept(task);
+}
+function shadow(undefined: number) { return undefined; }
+function explicit(): undefined { return undefined; }
+function absent() { return; }
+function nullable() { return null; }
+function discarded() { return void 0; }
+""",
+        },
+    ),
     "implicit_return_paths": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
