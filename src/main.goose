@@ -83841,7 +83841,16 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
             for parameter_index in declaration.parameter_start..declaration.parameter_end {
                 let parameter = parameters[parameter_index];
-                if parameter.binding < 0 { check_strict_identifier(checker, source, input_path, index, parameter.name, true); }
+                if parameter.binding < 0 {
+                    check_strict_identifier(checker, source, input_path, index, parameter.name, true);
+                } else if declaration.body >= 0 {
+                    // Bodyless signatures check their bindings in check_signature_elements.
+                    for local in parameter.binding_start..parameter.binding_end {
+                        if checker.locals[local].binding_owner == parameter.name.start {
+                            check_strict_identifier(checker, source, input_path, index, checker.locals[local].name, true);
+                        }
+                    }
+                }
                 if parameter.binding < 0 && parameter.type_start < parameter.type_end {
                     check_query_cycle(checker, source, input_path, parameter.name, parameter.type_start, parameter.type_end, index);
                 }

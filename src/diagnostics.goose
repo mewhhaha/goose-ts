@@ -539,6 +539,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         },
         1013 => { message.text.append("TS1013: A rest parameter or binding pattern may not have a trailing comma.\n"); },
         1014 => { message.text.append("TS1014: A rest parameter must be last in a parameter list.\n"); },
+        2680 => { message.text.append("TS2680: A 'this' parameter must be the first parameter.\n"); },
         1070, 1090 => {
             message.text.append(if issue.code == 1070 { "TS1070: '" } else { "TS1090: '" });
             append_token(source, scan(source, issue.start), message.text);

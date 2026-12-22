@@ -11999,6 +11999,87 @@ export {}; function make() { return { self() { return this; } }; }
     "context_call_property": declaration_check_project("""\
 function make() { return { n: 1, getValue() { return this.n; } }; }
 """),
+    "reserved_name_this_async": strict_project("""\
+function f(async this: number) {}
+"""),
+    "reserved_name_this_rest": strict_project("""\
+function f(...this: number[]) {}
+"""),
+    "reserved_name_this_optional": strict_project("""\
+function f(this?: number, x?: number) {}
+"""),
+    "reserved_name_this_default": strict_project("""\
+class D {} function f(this: D = new D()): number { return 1; }
+"""),
+    "reserved_name_this_call": strict_project("""\
+function f(this: number = make(1)) {}
+"""),
+    "reserved_name_this_value": strict_project("""\
+function f(this: number = 1) {}
+"""),
+    "reserved_name_this_method": strict_project("""\
+class C { f(this: C = c) {} }
+"""),
+    "reserved_name_this_valid": strict_project("""\
+class C { f(this: C, x = new C()) {} }
+"""),
+    "reserved_name_this_decorator": strict_project("""\
+function f(@dec() this: number) {}
+"""),
+    "reserved_name_array_param": strict_project("""\
+function f([while, for, public]) {}
+"""),
+    "reserved_name_array_local": strict_project("""\
+var [debugger, if] = [1, 2];
+"""),
+    "reserved_name_array_later": strict_project("""\
+function f([a, while]) {}
+"""),
+    "reserved_name_import_for_star": strict_project("""\
+import * as for from "p";
+"""),
+    "reserved_name_array_public": strict_project("""\
+function f([public]) {}
+"""),
+    "reserved_name_this_second": strict_project("""\
+function f(x: number, this: string) {}
+"""),
+    "reserved_name_this_duplicate": strict_project("""\
+class D { f(this: D, this: D) {} }
+"""),
+    "reserved_name_array_control": strict_project("""\
+function f([while, value]) {}
+"""),
+    "reserved_name_array_valid": strict_project("""\
+function f([a, b]: number[]) {}
+"""),
+    "reserved_name_object_valid": strict_project("""\
+function f({while: x}: {while: number}) {}
+"""),
+    "reserved_name_import_eq": strict_project("""\
+import while = require("p");
+"""),
+    "reserved_name_import_star": strict_project("""\
+import * as if from "p";
+"""),
+    "reserved_name_import_throw": strict_project("""\
+import * as throw from "p";
+"""),
+    "reserved_name_import_for": strict_project("""\
+import for = require("p");
+"""),
+    "reserved_name_import_valid": strict_project("""\
+import * as name from "p";
+"""),
+    "reserved_name_function_throw": strict_project("""\
+function throw() {}
+"""),
+    "reserved_name_function_if": strict_project("""\
+function if() {}
+"""),
+    "reserved_name_method_valid": strict_project("""\
+class C { throw() {} while() {} }
+"""),
     "merged_name_anonymous": strict_project("""\
 export default function () {}
 export { default } from "./dep";

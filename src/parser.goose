@@ -1764,6 +1764,35 @@ recursive fn parse_binding_default(parser: Parser&, source: const u8[:], binding
     });
 }
 
+fn condition_keyword(source: const u8[:], token: Token) -> bool {
+    return spells(source, token, "if") || spells(source, token, "while") ||
+           spells(source, token, "for") || spells(source, token, "with");
+}
+
+// A statement keyword terminates an array binding list. Follow the
+// statement recovery through comma-separated names up to the stray ']'.
+fn recover_binding_statement(parser: Parser&, source: const u8[:]) {
+    recover_syntax(parser, "TS1181: Array element destructuring pattern expected.");
+    var condition = false;
+    var separator = false;
+    while parser.current.kind == TokenKind.Identifier {
+        let word = advance(parser, source);
+        if condition_keyword(source, word) || spells(source, word, "debugger") {
+            if condition {
+                parser.recovered.push(ParseIssue { start: word.start, message: "TS1109: Expression expected." });
+            }
+            condition = condition_keyword(source, word);
+            separator = spells(source, word, "for");
+            recover_syntax(parser, if condition { "TS1005: '(' expected." } else { "TS1005: ';' expected." });
+        }
+        if !spells(source, parser.current, ",") { break; }
+        advance(parser, source);
+    }
+    if spells(source, parser.current, "]") {
+        recover_syntax(parser, if condition && !separator { "TS1005: ')' expected." } else { "TS1005: ';' expected." });
+    }
+}
+
 recursive fn parse_array_binding(parser: Parser&, source: const u8[:], open: Token,
                                 local: bool, mutable: bool, binding_owner: i64 = -1, property: bool = false) -> i64 {
     var first = -1;
@@ -1777,6 +1806,11 @@ recursive fn parse_array_binding(parser: Parser&, source: const u8[:], open: Tok
         var value = -1;
         if !spells(source, token, ",") {
             if rest { advance(parser, source); }
+            if !rest && (condition_keyword(source, token) || spells(source, token, "debugger")) {
+                recover_binding_statement(parser, source);
+                invalid_element = true;
+                break;
+            }
             if literal_type(source, parser.current) != TYPE_UNKNOWN {
                 recover_syntax(parser, "TS1181: Array element destructuring pattern expected.");
                 if parse_sequence(parser, source) < 0 || !spells(source, parser.current, "]") { return -1; }
@@ -7239,6 +7273,9 @@ fn check_parameter_names(parser: Parser&, source: const u8[:], start: i64, end: 
             }
             record_parameter_name(parser, source, seen, token);
         }
+        if parameter.name.start != parser.parameters[start].name.start && spells(source, parameter.name, "this") {
+            parser.grammar.push(GrammarIssue { start: parameter.name.start, code: 2680 });
+        }
     }
 }
 
@@ -7304,10 +7341,40 @@ recursive fn check_setter_returns(parser: Parser&, first: i64) {
     }
 }
 
+// A 'this' parameter ends after its type. Parse the initializer normally to
+// stay synchronized, but recover its tokens as a new parameter and statement.
+fn recover_this_initializer(parser: Parser&, source: const u8[:], first: Token, value: i64) {
+    if first.kind == TokenKind.Number || first.kind == TokenKind.String {
+        parser.recovered.push(ParseIssue { start: first.start, message: "TS1003: Identifier expected." });
+    }
+    let call .= parser.expressions[value];
+    if call.kind != ExpressionKind.Call { return; }
+    if call.construct { parser.recovered.push(ParseIssue { start: first.start, message: "", grammar_code: 1359 }); }
+    if call.bare_constructor || !spells(source, parser.current, ")") { return; }
+    let callee .= parser.expressions[call.left];
+    if callee.kind != ExpressionKind.Leaf { return; }
+    let open = scan(source, callee.token.end);
+    if !spells(source, open, "(") { return; }
+    parser.recovered.push(ParseIssue { start: open.start, message: "TS1005: ',' expected." });
+    let argument = scan(source, open.end);
+    if spells(source, argument, ")") {
+        parser.recovered.push(ParseIssue { start: argument.start, message: "TS1109: Expression expected." });
+    }
+    recover_syntax(parser, "TS1005: ';' expected.");
+    let colon = scan(source, parser.current.end);
+    if spells(source, colon, ":") {
+        parser.recovered.push(ParseIssue { start: colon.start, message: "TS1128: Declaration or statement expected." });
+        let result = scan(source, colon.end);
+        if result.kind == TokenKind.Identifier && scan_spells(source, result.end, "{") {
+            parser.recovered.push(ParseIssue { start: result.start, message: "TS1434: Unexpected keyword or identifier." });
+        }
+    }
+}
+
 fn recover_reserved_parameter(parser: Parser&, source: const u8[:], name: Token, rest: bool) {
     let word = source[name.start..name.end];
     if (word == "this" && !rest) || !reserved_binding_name(source, name) { return; }
-    if contains_sorted_name("const default export false import in new null true typeof void", word) {
+    if contains_sorted_name("const default export false import in new null this true typeof void", word) {
         parser.recovered.push(ParseIssue { start: name.start, message: "", grammar_code: 1359 });
         if (word == "true" || word == "false" || word == "null") &&
            (spells(source, parser.current, ":") || spells(source, parser.current, ",")) {
@@ -7417,7 +7484,8 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
             if spells(source, name, "override") { override_start = modifier_start; }
             name = advance(parser, source);
         }
-        if (decorators >= 0 || property_modifier) && spells(source, name, "this") {
+        let this_parameter = !rest && spells(source, name, "this");
+        if this_parameter && (decorators >= 0 || name.start != modifier_start) {
             parser.recovered.push(ParseIssue {
                 start: parameter_start, message: "TS1433: Neither decorators nor modifiers may be applied to 'this' parameters.",
             });
@@ -7459,6 +7527,7 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         if declaration.async_function { check_async_binding(parser, source, name, pattern); }
         let binding_end = parser.locals.len;
         let optional = spells(source, parser.current, "?");
+        if this_parameter && optional { recover_syntax(parser, "TS1005: ',' expected."); }
         let question = if optional { parser.current.start } else { -1 };
         if optional { advance(parser, source); }
         let start = parser.type_members.len;
@@ -7476,9 +7545,12 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         }
         var default_value = -1;
         if spells(source, parser.current, "=") {
+            if this_parameter { recover_syntax(parser, "TS1005: ',' expected."); }
             advance(parser, source);
+            let first = parser.current;
             default_value = parse_parameter_initializer(parser, source, declaration.async_function, declaration.generator);
             if default_value < 0 { return false; }
+            if this_parameter { recover_this_initializer(parser, source, first, default_value); }
         }
         if rest { check_rest_parameter(parser, source, declaration_start, question, start, end, default_value, object_method); }
         check_parameter_order(parser, order, name, rest, optional, default_value >= 0);
@@ -8635,6 +8707,46 @@ fn parse_ambient_reexport_from(parser: Parser&, source: const u8[:], keyword: To
     return true;
 }
 
+// Invalid aliases can start a statement. Retain the import structure for
+// synchronization, but report the punctuation expected by that statement.
+fn recover_import_keyword(parser: Parser&, source: const u8[:], name: Token, next: Token, namespace_alias: bool) {
+    let condition = condition_keyword(source, name);
+    if !condition && !spells(source, name, "throw") { return; }
+    if namespace_alias {
+        parser.recovered.push(ParseIssue { start: name.start, message: "", grammar_code: 1359 });
+    } else {
+        parser.recovered.push(ParseIssue { start: name.start, message: "TS1109: Expression expected." });
+    }
+    if !condition {
+        parser.recovered.push(ParseIssue { start: next.start,
+            message: if namespace_alias { "TS1434: Unexpected keyword or identifier." } else { "TS1109: Expression expected." } });
+        return;
+    }
+    parser.recovered.push(ParseIssue { start: next.start, message: "TS1005: '(' expected." });
+    let end = if namespace_alias { scan(source, next.end) } else { parser.current };
+    if !spells(source, name, "for") {
+        parser.recovered.push(ParseIssue { start: end.start, message: "TS1005: ')' expected." });
+    } else {
+        if namespace_alias { parser.recovered.push(ParseIssue { start: end.start, message: "TS1005: ';' expected." }); }
+        let separator = if namespace_alias { scan(source, end.end) } else { end };
+        let semicolon = spells(source, separator, ";");
+        let tail = if semicolon { scan(source, separator.end) } else { separator };
+        let previous = if semicolon { separator.end } else if namespace_alias { end.end } else { parser.previous_end };
+        // At EOF the missing expression is anchored before trailing trivia.
+        // Missing delimiters are diagnosed at the end of the file itself.
+        if tail.kind == TokenKind.End && previous < tail.start {
+            parser.recovered.push(ParseIssue { start: previous, message: "TS1109: Expression expected." });
+            parser.recovered.push(ParseIssue { start: tail.start, message: "TS1005: ')' expected." });
+            if !namespace_alias || !semicolon {
+                parser.recovered.push(ParseIssue { start: tail.start, message: "TS1005: ';' expected." });
+            }
+        } else {
+            parser.recovered.push(ParseIssue { start: tail.start,
+                message: if semicolon { "TS1109: Expression expected." } else { "TS1005: ';' expected." } });
+        }
+    }
+}
+
 fn parse_import_clause(parser: Parser&, source: const u8[:], first: Token, type_only: bool) -> Token, bool, bool {
     var binding = first;
     var has_named = spells(source, binding, "{");
@@ -8657,6 +8769,7 @@ fn parse_import_clause(parser: Parser&, source: const u8[:], first: Token, type_
         advance(parser, source);
         let local = advance(parser, source);
         if local.kind != TokenKind.Identifier { return local, false, false; }
+        recover_import_keyword(parser, source, local, parser.current, true);
         parser.export_specifiers.push(ExportSpecifier {
             start: binding.start, local: binding, public_name: local,
             type_only: type_only, namespace_specifier: true,
@@ -9485,6 +9598,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
             if spells(source, parser.current, "require") && scan_spells(source, parser.current.end, "(") {
                 let specifier, valid = parse_require_specifier(parser, source);
                 if !valid { return declaration, false; }
+                if !missing_equals { recover_import_keyword(parser, source, binding, equals, false); }
                 declaration.name = specifier;
             } else {
                 declaration.import_equals = false;
@@ -9560,6 +9674,18 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         return declaration, valid;
     } else if spells(source, keyword, "function") {
         if !starts_statement { return declaration, false; }
+        if (condition_keyword(source, name) || spells(source, name, "throw")) && spells(source, parser.current, "(") {
+            parser.recovered.push(ParseIssue { start: name.start, message: "", grammar_code: 1359 });
+            let close = scan(source, parser.current.end);
+            if spells(source, close, ")") {
+                if spells(source, name, "throw") {
+                    let body = scan(source, close.end);
+                    parser.recovered.push(ParseIssue { start: body.start, message: "TS1005: '=>' expected." });
+                } else {
+                    parser.recovered.push(ParseIssue { start: close.start, message: "TS1109: Expression expected." });
+                }
+            }
+        }
         let valid = parse_function(parser, source, declaration, false, false, false, generator_star);
         return declaration, valid;
     } else if declaration.alias {
