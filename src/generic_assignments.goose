@@ -6373,7 +6373,8 @@ recursive fn append_argument_array(checker: Checker&, source: const u8[:],
 
 recursive fn check_tuple_argument_literal(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                           index: i64, target: Span, binding: i64, argument: bool,
-                                          display: Diagnostics&, annotated: const u8[:], depth: i64 = 12) -> bool, bool {
+                                          display: Diagnostics&, annotated: const u8[:], depth: i64 = 12,
+                                          spread_type: u8 = TYPE_UNKNOWN) -> bool, bool {
     if depth <= 0 { return false, false; }
     let expressions = checker.expressions;
     let nodes = checker.type_members;
@@ -6419,10 +6420,46 @@ recursive fn check_tuple_argument_literal(checker: Checker&, source: const u8[:]
     display.text.push('[');
     while item >= 0 {
         let entry .= expressions[item];
-        if entry.left < 0 || spells(source, entry.token, "...") { return false, incompatible; }
-        if count > 0 { display.text.append(", "); }
+        if entry.left < 0 { return false, incompatible; }
         let child = ungroup(expressions, entry.left);
         let value .= expressions[child];
+        if spells(source, entry.token, "...") {
+            // An array spread cannot guarantee a fixed tuple's length.
+            // Check the prefix and the spread position for element errors first.
+            if !argument || inferred || incompatible || rest || count == 0 || count > length ||
+               entry.right >= 0 || spread_type == TYPE_UNKNOWN || spread_type == TYPE_NEVER {
+                return false, incompatible;
+            }
+            var prefix = array.left;
+            var at = target.start + 1;
+            while prefix != item {
+                let element .= expressions[ungroup(expressions, expressions[prefix].left)];
+                let types = literal_type(source, element.token);
+                let expected = tuple_literal_field(checker, source, at);
+                if element.kind != ExpressionKind.Leaf || types == TYPE_UNKNOWN || expected.array ||
+                   expected.types == TYPE_UNKNOWN || !assignable(types, expected.types, checker.strict_null_checks) {
+                    return false, false;
+                }
+                at = nodes[at].end;
+                prefix = expressions[prefix].right;
+            }
+            if count < length {
+                let expected = tuple_literal_field(checker, source, at);
+                if expected.array || expected.types == TYPE_UNKNOWN ||
+                   !assignable(spread_type, expected.types, checker.strict_null_checks) { return false, false; }
+            }
+            var detail = Diagnostics {};
+            let given = AssignmentTuple { fixed: count, required: count, unbounded: true, rest: spread_type };
+            let wanted = AssignmentTuple { fixed: length, required: required };
+            if !tuple_assignment_difference(checker, source, given, wanted, detail) { return false, false; }
+            display.text.append(", ...");
+            append_assignment_array(checker, source, display, AssignmentArray { types: spread_type, array: true });
+            display.text.push(']');
+            report_assignment_difference(checker, source, path, array.token.start, display.text[start..], annotated, true);
+            checker.diagnostics.text.append(detail.text);
+            return true, true;
+        }
+        if count > 0 { display.text.append(", "); }
         let nested = if inferred && part >= 0 { expressions[part].left } else { -1 };
         if nested >= 0 && expressions[nested].kind == ExpressionKind.Array {
             let complete, failed = check_tuple_argument_literal(checker, source, path, owner, child, target,
@@ -6549,6 +6586,18 @@ fn check_array_argument_literal(checker: Checker&, source: const u8[:], path: co
     let expressions = checker.expressions;
     let target = Span { start: formal.type_start, end: formal.type_end };
     if target.start < target.end || formal.default_value < 0 {
+        // Resolve an inferred rest element before entering recursive tuple rendering.
+        var spread_type = TYPE_UNKNOWN;
+        var last = expressions[input].left;
+        if target.start < target.end && last >= 0 && checker.type_members[target.start].kind == TypeSyntaxKind.Tuple {
+            while expressions[last].right >= 0 { last = expressions[last].right; }
+            if expressions[last].left >= 0 && spells(source, expressions[last].token, "...") {
+                let child = ungroup(expressions, expressions[last].left);
+                if expressions[child].kind == ExpressionKind.Leaf && expressions[child].token.kind == TokenKind.Identifier {
+                    spread_type = inferred_tuple_source(checker, source, owner, child).rest;
+                }
+            }
+        }
         var wanted = Diagnostics {};
         if target.start < target.end && (checker.type_members[target.start].kind != TypeSyntaxKind.Tuple ||
            checker.type_members[target.start].base_end != target.end || !append_tuple_diagnostic(checker, source, target, wanted)) {
@@ -6556,7 +6605,7 @@ fn check_array_argument_literal(checker: Checker&, source: const u8[:], path: co
         }
         var display = Diagnostics {};
         let _, failed = check_tuple_argument_literal(checker, source, path, owner, input, target, formal.binding,
-                                                      true, display, wanted.text);
+                                                      true, display, wanted.text, 12, spread_type);
         return failed;
     }
     if declaration < 0 { return false; }
@@ -6575,6 +6624,81 @@ fn instance_array_members(checker: Checker&, source: const u8[:], instance: i64)
         else if contains_sorted_name(ARRAY_MEMBERS, member.name) { return false, false; }
     }
     return true, length;
+}
+
+// Compare a plain object binding to a previously inferred object. Check
+// all required keys before attributing a mismatch to a tuple-valued field.
+recursive fn binding_tuple_property(source: const u8[:], expressions: const Expression[:],
+                                    pattern: i64, object: i64, depth: i64) -> bool, i64 {
+    if depth <= 0 || expressions[object].kind != ExpressionKind.Object { return false, -1; }
+    var selected = -1;
+    var at = expressions[pattern].left;
+    while at >= 0 {
+        let field .= expressions[at];
+        if field.left < 0 || field.alternate >= 0 || field.token.kind != TokenKind.Identifier { return false, -1; }
+        let value = object_literal_property(source, expressions, expressions[object].left, object_member_name(source, field.token));
+        if value < 0 { return false, -1; }
+        let target .= expressions[field.left];
+        if target.kind == ExpressionKind.Array {
+            if selected >= 0 || target.left < 0 { return false, -1; }
+            selected = at;
+        } else if target.kind == ExpressionKind.Object {
+            let complete, nested = binding_tuple_property(source, expressions, field.left, ungroup(expressions, value), depth - 1);
+            if !complete || nested >= 0 { return false, -1; }
+        } else if target.kind != ExpressionKind.Leaf { return false, -1; }
+        at = field.right;
+    }
+    return true, selected;
+}
+
+// A fresh literal receives a tuple context from its binding pattern, but a
+// previously inferred array property cannot guarantee the required positions.
+fn check_binding_tuple_property(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                pattern: i64, input: i64, offset: i64) -> bool {
+    let expressions = checker.expressions;
+    let initial = prior_variable_initializer(checker, source, expressions, owner, input, offset, true, false, false, true);
+    if initial < 0 { return false; }
+    let complete, member = binding_tuple_property(source, expressions, pattern, initial, 8);
+    if !complete || member < 0 { return false; }
+    let field .= expressions[member];
+    let key = object_member_name(source, field.token);
+    let value = object_literal_property(source, expressions, expressions[initial].left, key);
+    let array .= expressions[ungroup(expressions, value)];
+    if array.kind != ExpressionKind.Array || array.left < 0 { return false; }
+    var count = 0;
+    var part = expressions[field.left].left;
+    while part >= 0 {
+        let entry .= expressions[part];
+        if entry.left < 0 || spells(source, entry.token, "...") || expressions[entry.left].kind != ExpressionKind.Leaf {
+            return false;
+        }
+        count += 1;
+        part = entry.right;
+    }
+    var supplied = Diagnostics {};
+    var wanted = Diagnostics {};
+    var elements = Diagnostics {};
+    var tuple = Diagnostics {};
+    var order: i64[>..<] = [];
+    if !append_nested_array(checker, source, array.left, false, elements, true) ||
+       !append_binding_tuple(source, expressions, field.left, tuple) ||
+       !append_callback_binding(checker, source, pattern, order, wanted, true, 8) ||
+       !append_closed_index_object(checker, source, expressions, initial, false, supplied, 8, owner, "", false, -1,
+                                   false, -1, true) { return false; }
+    var detail = Diagnostics {};
+    if !tuple_assignment_difference(checker, source, AssignmentTuple { unbounded: true },
+                                    AssignmentTuple { fixed: count, required: count }, detail) { return false; }
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, true);
+    let message .= checker.diagnostics;
+    message.text.append("  Types of property '");
+    message.text.append(key);
+    message.text.append("' are incompatible.\n    Type '");
+    message.text.append(elements.text);
+    message.text.append("' is not assignable to type '");
+    message.text.append(tuple.text);
+    message.text.append("'.\n    ");
+    message.text.append(detail.text);
+    return true;
 }
 
 fn check_instance_argument(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -6608,6 +6732,9 @@ fn check_instance_argument(checker: Checker&, source: const u8[:], path: const u
     if !formal.rest && !inferred && !tuple && !list { return false; }
     let input = ungroup(expressions, argument.left);
     let offset = if spread { argument.token.start } else { expression_start(expressions, argument.left) };
+    if inferred && !spread && !formal.rest && expressions[binding].kind == ExpressionKind.Object &&
+       expressions[input].kind == ExpressionKind.Leaf &&
+       check_binding_tuple_property(checker, source, path, owner, binding, input, offset) { return true; }
     if (tuple || inferred) &&
        check_map_tuple_argument(checker, source, path, owner, expressions[input], spread, target, binding, offset) {
         return true;
@@ -8996,8 +9123,10 @@ fn append_nested_array(checker: Checker&, source: const u8[:], first: i64, tuple
         }
         item = member.right;
     }
+    if widened && !checker.strict_null_checks { types &= ~TYPE_NULLISH; }
     if tuple { supplied.text.push(']'); }
     else if first < 0 { supplied.text.append(if checker.strict_null_checks { "never[]" } else { "any[]" }); }
+    else if types == TYPE_UNKNOWN { supplied.text.append("any[]"); }
     else { append_assignment_array(checker, source, supplied, AssignmentArray { types: types, array: true }); }
     return true;
 }
@@ -10845,6 +10974,116 @@ fn append_tuple_projection(source: const u8[:], nodes: const TypeSyntax[:], firs
     display.text.push('>');
 }
 
+fn enum_record_array_member(checker: Checker&, source: const u8[:], owner: i64, value: i64,
+                            name: const u8[:], origin: i64) -> i64 {
+    let expressions = checker.expressions;
+    let array .= expressions[ungroup(expressions, value)];
+    if array.kind != ExpressionKind.Array || array.left < 0 { return -1; }
+    let item .= expressions[array.left];
+    if item.right >= 0 || item.left < 0 || spells(source, item.token, "...") { return -1; }
+    let object .= expressions[ungroup(expressions, item.left)];
+    if object.kind != ExpressionKind.Object || object.left < 0 { return -1; }
+    let field .= expressions[object.left];
+    if field.right >= 0 || field.left < 0 || field.alternate >= 0 || field.token.kind != TokenKind.Identifier ||
+       !spells(source, field.token, name) { return -1; }
+    let index = ungroup(expressions, field.left);
+    let access .= expressions[index];
+    if access.kind != ExpressionKind.Property || access.optional ||
+       expressions[ungroup(expressions, access.left)].kind != ExpressionKind.Leaf { return -1; }
+    let choice = enum_member_reference(checker, source, expressions, owner, index);
+    if choice.origin != origin || !choice.found || !choice.value.known { return -1; }
+    let definition = get(checker.enum_definitions, origin);
+    if definition == null { return -1; }
+    for earlier in definition.members.start..choice.member {
+        let other = checker.enum_values[earlier].value;
+        if other.known && equal_enum_constants(checker, choice.value, other) { return earlier; }
+    }
+    return choice.member;
+}
+
+fn append_enum_record_array(display: Diagnostics&, key: const u8[:], choice: const u8[:]) {
+    display.text.append("{ ");
+    display.text.append(key);
+    display.text.append(": ");
+    display.text.append(choice);
+    display.text.append("; }[]");
+}
+
+// A contextual enum field preserves the member literal in each branch.
+// When inferring T from a callback returning T[], the first candidate
+// fixes the element type and the other branch must be assignable to it.
+fn check_enum_array_callback(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                             context: Span, call: const Expression&) -> bool {
+    if call.construct || call.optional || call.spread_arguments || call.type_arguments != 0 ||
+       call.alternate != 1 || call.right < 0 || checker.expressions[call.right].left < 0 { return false; }
+    let expressions = checker.expressions;
+    let arrow .= expressions[ungroup(expressions, expressions[call.right].left)];
+    if arrow.kind != ExpressionKind.Arrow || arrow.body >= 0 || arrow.left < 0 || arrow.right >= 0 ||
+       arrow.async_function || arrow.generator || arrow.type_start < arrow.type_end ||
+       arrow.generic_start < arrow.generic_end { return false; }
+    let body .= expressions[ungroup(expressions, arrow.left)];
+    if body.kind != ExpressionKind.Conditional || body.right < 0 || body.alternate < 0 { return false; }
+    let target = result_function_target(checker, source, expressions, owner, call.left);
+    if target < 0 || checker.values[target].first_overload >= 0 { return false; }
+    if checker.declarations[owner].namespace_owner >= 0 {
+        let token = expressions[ungroup(expressions, call.left)].token;
+        let previous = checker.type_owner;
+        checker.type_owner = owner;
+        let local = lexical_namespace_member(checker, source, source[token.start..token.end], false);
+        checker.type_owner = previous;
+        if local >= 0 && local != target { return false; }
+    }
+    let function .= checker.declarations[target];
+    let nodes = checker.type_members;
+    if function.generic_count != 1 || !plain_generic_parameters(checker, function) ||
+       nodes[function.generic_start].const_parameter || function.parameter_start + 1 != function.parameter_end { return false; }
+    let parameter .= checker.parameters[function.parameter_start];
+    if parameter.optional || parameter.rest || parameter.default_value >= 0 || parameter.type_start >= parameter.type_end ||
+       nodes[parameter.type_start].kind != TypeSyntaxKind.Function || spells(source, nodes[parameter.type_start].token, "new") { return false; }
+    let callback = inference_projection(checker, source, nodes, parameter.type_start, parameter.type_end);
+    if callback.kind != InferenceShapeKind.Function { return false; }
+    let generic = Span { start: function.generic_start, end: function.generic_end };
+    for result in [Span { start: callback.start, end: callback.end }, Span { start: function.type_start, end: function.type_end }] {
+        let list = inference_projection(checker, source, nodes, result.start, result.end);
+        if list.kind != InferenceShapeKind.Array ||
+           type_parameter_index(source, nodes, generic, Span { start: list.start, end: list.end }) != 0 { return false; }
+    }
+    let array = inference_projection(checker, source, nodes, context.start, context.end);
+    if array.kind != InferenceShapeKind.Array { return false; }
+    let start, end = object_member_span(checker, source, checker.declarations, array.start, array.end);
+    if start + 2 != end || !single_record_field(checker, AssignmentRecord { fields: Span { start: start, end: end } }) ||
+       nodes[start].optional || nodes[start + 1].kind != TypeSyntaxKind.Name { return false; }
+    let expected = enum_annotation_reference(checker, source, Span { start: start + 1, end: end });
+    if expected.origin < checker.declaration_base || expected.origin >= checker.declaration_base + checker.declarations.len ||
+       expected.found || expected.choices.start < expected.choices.end || checker.all_declarations[expected.origin].namespace_owner >= 0 {
+        return false;
+    }
+    let name = object_member_name(source, nodes[start].token);
+    let left = enum_record_array_member(checker, source, owner, body.right, name, expected.origin);
+    let right = enum_record_array_member(checker, source, owner, body.alternate, name, expected.origin);
+    if left < 0 || right < 0 || left == right { return false; }
+    let definition = get(checker.enum_definitions, expected.origin);
+    if definition == null { return false; }
+    var a = Diagnostics {};
+    var b = Diagnostics {};
+    append_enum_choice(checker, definition, left, a.text);
+    append_enum_choice(checker, definition, right, b.text);
+    var union = Diagnostics {};
+    append_enum_record_array(union, name, a.text);
+    let split = union.text.len;
+    union.text.append(" | ");
+    let second = union.text.len;
+    append_enum_record_array(union, name, b.text);
+    let required = union.text[..split];
+    let supplied = union.text[second..];
+    report_assignment_difference(checker, source, path, expression_start(expressions, arrow.left), union.text, required, false);
+    append_assignment_detail(checker.diagnostics, supplied, required);
+    checker.diagnostics.text.append("  ");
+    append_assignment_detail(checker.diagnostics, supplied[..supplied.len - 2], required[..required.len - 2]);
+    append_assignment_property_detail(checker, name, b.text, a.text, "    ");
+    return true;
+}
+
 fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           context: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                           inferred_element: Span = Span { start: 0, end: 0 }, signature: i64 = -1) -> bool {
@@ -10916,6 +11155,9 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
            check_property_array_records(checker, source, path, owner, context, value, offset) { return true; }
         if literal.kind == ExpressionKind.Call && inferred_element.start == inferred_element.end &&
            check_array_from_records(checker, source, path, owner, context, literal, offset, argument) { return true; }
+        if !argument && owner >= 0 && checker.has_enum_bindings && literal.kind == ExpressionKind.Call &&
+           inferred_element.start == inferred_element.end &&
+           check_enum_array_callback(checker, source, path, owner, context, literal) { return true; }
         if literal.kind == ExpressionKind.Array &&
            check_widened_array_length(checker, source, path, context, literal.left, offset, argument) { return true; }
         if literal.kind == ExpressionKind.Array {

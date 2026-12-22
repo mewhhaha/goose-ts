@@ -11145,6 +11145,83 @@ if (!(typeof input === "string") && peer !== input) {
     let value: string | number | boolean = input;
 }
 """),
+    "array_argument_spread_fixed": strict_project("""\
+declare function send(pair: [string, number]): void;
+const tail = [1, 2];
+send(["a", 1, ...tail]);
+"""),
+    "array_argument_spread_mixed": strict_project("""\
+declare function send(triple: [string, number, boolean]): void;
+const tail = ["a", 1, true];
+send(["b", 2, true, ...tail]);
+"""),
+    "array_argument_spread_rest": strict_project("""\
+declare function send(list: [string, number, ...number[]]): void;
+const rest = [1, 2];
+send(["a", 1, ...rest]);
+"""),
+    "array_argument_spread_short": strict_project("""\
+declare function send(pair: [string, number]): void;
+const tail = [1, 2];
+send(["a", ...tail]);
+"""),
+    "array_argument_spread_element": strict_project("""\
+declare function send(pair: [number[]]): void;
+const tail = [2];
+send([1, ...tail]);
+"""),
+    "array_argument_binding_widened": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":false},"files":["main.ts"]}',
+            "main.ts": """\
+function unpack({ pair: [a, b] }) {}
+const value = { pair: [1, null] };
+unpack(value);
+""",
+        },
+    ),
+    "array_argument_binding_record": strict_project("""\
+function unpack({ pair: [a, b], data: { ready, size } }) {}
+const value = { pair: ["a", 1], data: { ready: true, size: 2 } };
+unpack(value);
+"""),
+    "array_argument_binding_context": strict_project("""\
+function unpack({ pair: [a, b], data: { ready, size } }) {}
+unpack({ pair: ["a", 1], data: { ready: true, size: 2 } });
+"""),
+    "array_argument_enum_callback": strict_project("""\
+enum Phase { Before, After }
+type Row = { phase: Phase };
+declare function read<T>(callback: () => T[]): T[];
+declare let before: boolean;
+let rows: Row[] = read(() => before ? [{ phase: Phase.Before }] : [{ phase: Phase.After }]);
+"""),
+    "array_argument_enum_same": strict_project("""\
+enum Phase { Before, After }
+type Row = { phase: Phase };
+declare function read<T>(callback: () => T[]): T[];
+declare let before: boolean;
+let rows: Row[] = read(() => before ? [{ phase: Phase.After }] : [{ phase: Phase.After }]);
+"""),
+    "array_argument_enum_explicit": strict_project("""\
+enum Phase { Before, After }
+type Row = { phase: Phase };
+declare function read<T>(callback: () => T[]): T[];
+declare let before: boolean;
+let rows: Row[] = read<Row>(() => before ? [{ phase: Phase.Before }] : [{ phase: Phase.After }]);
+"""),
+    "array_argument_enum_shadow": strict_project("""\
+enum Phase { Before, After }
+type Row = { phase: Phase };
+declare function read<T>(callback: () => T[]): T[];
+declare let before: boolean;
+namespace Data {
+    export function read(callback: () => Row[]): Row[] { return callback(); }
+    export const rows: Row[] = read(() => before ? [{ phase: Phase.Before }] : [{ phase: Phase.After }]);
+}
+"""),
     "unary_callback_parameter_order": strict_project("""\
 declare function read<A, B>(value: A, fn: (item: B) => void): void;
 declare function write<B, A>(value: A, fn: (item: B) => void): void;

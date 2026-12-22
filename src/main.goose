@@ -6290,7 +6290,8 @@ recursive fn append_closed_index_object(checker: Checker&, source: const u8[:], 
                                         value: i64, frozen: bool, display: Diagnostics&, depth: i64,
                                         owner: i64 = -1, frozen_member: const u8[:] = "",
                                         methods: bool = false, circular_method: i64 = -1,
-                                        contextual_booleans: bool = false, pending_getter: i64 = -1) -> bool {
+                                        contextual_booleans: bool = false, pending_getter: i64 = -1,
+                                        widened_arrays: bool = false) -> bool {
     if depth == 0 { return false; }
     var index = ungroup(expressions, value);
     var readonly = frozen;
@@ -6356,6 +6357,8 @@ recursive fn append_closed_index_object(checker: Checker&, source: const u8[:], 
             } else if readonly || (contextual_booleans && literal_type(source, actual.token) == TYPE_BOOLEAN) {
                 append_token(source, actual.token, display.text);
             } else { append_type(display, types); }
+        } else if widened_arrays && !readonly && actual.kind == ExpressionKind.Array {
+            if !append_nested_array(checker, source, actual.left, false, display, true) { return false; }
         } else if !append_closed_index_object(checker, source, expressions, child,
                                               readonly || (frozen_member.len > 0 && name == frozen_member),
                                               display, depth - 1, owner, "", false, -1, contextual_booleans) {
