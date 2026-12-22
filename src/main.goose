@@ -960,6 +960,7 @@ struct IterationElement {
 enum StaticCallback { None, JsonParse, JsonStringify, ObjectGroup, MapGroup }
 
 enum DecoratorContext { None, Class, Member, Computed }
+enum DecoratorSite { None, Class, Field, Member }
 
 struct ArrayCallbackContext {
     parameters: i64 = 0,
@@ -1676,6 +1677,7 @@ root struct Checker {
     has_projected_classes: bool = false,
     checking_member_key: bool = false,
     decorator_depth: i64 = -1,
+    decorator_site: DecoratorSite = DecoratorSite.None,
     computed_key_scope: i64 = -1,
     class_key_generics: Span = Span { start: 0, end: 0 },
     class_key_scope: i64 = -1,
@@ -41818,14 +41820,24 @@ fn unassigned_module_read(checker: Checker&, source: const u8[:], owner: i64, ta
     // element type, and keep defaults within the same pattern on their own path.
     if declaration.binding_leaf && (!before_declaration || checker.values[target].types == TYPE_UNKNOWN ||
        declarations[owner].binding_pattern == declaration.binding_pattern) { return false; }
+    // Member decorators capture initialized outer bindings. The class
+    // decorator itself reads them in the enclosing assignment flow.
+    let site = checker.decorator_site;
+    if (site == DecoratorSite.Field || site == DecoratorSite.Member) && declaration.initializer >= 0 { return false; }
+    var inferred_object = false;
+    if site == DecoratorSite.Class && before_declaration && checker.strict_null_checks &&
+       declaration.initializer >= 0 && !declaration.binding_leaf && declaration.type_start == declaration.type_end {
+        let init .= checker.expressions[ungroup(checker.expressions, declaration.initializer)];
+        inferred_object = init.kind == ExpressionKind.Arrow || init.kind == ExpressionKind.Object;
+    }
     return !captured && !asserted && !declaration.ambient && !declarations[owner].ambient &&
            !deferred && !assigned && (!field || checker.is_module) &&
            (before_declaration || (declaration.initializer < 0 && declaration.assignment_assertion < 0)) &&
            !declaration.class_declaration &&
            (checker.is_module || !spells(source, declaration.keyword, "var") ||
             !standard_value(checker.libraries, name)) &&
-           requires_assignment(checker, source, declaration.type_start, declaration.type_end,
-                               checker.values[target].types) &&
+           (inferred_object || requires_assignment(checker, source, declaration.type_start, declaration.type_end,
+                                                   checker.values[target].types)) &&
            !has_query_cycle(checker, source, declaration.name, declaration.type_start, declaration.type_end);
 }
 
@@ -42684,9 +42696,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                     else {
                         let target = member.origin - checker.declaration_base;
                         check_early_class_or_enum(checker, source, path, owner, target, base.token);
+                        let static_field = declarations[owner].class_member && declarations[owner].static_member &&
+                                           !declarations[owner].function_declaration;
                         if member.found && expression.kind == ExpressionKind.Property && target > owner &&
-                           declarations[owner].class_member && declarations[owner].static_member &&
-                           !declarations[owner].function_declaration && checker.arrow_scopes.len == 0 {
+                           (static_field || checker.decorator_site == DecoratorSite.Field) && checker.arrow_scopes.len == 0 {
                             report_early_field(checker, source, path, token, source[token.start..token.end]);
                         }
                     }
@@ -43277,6 +43290,20 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
     } else {
         check_expression(checker, source, path, declarations, expressions, owner, expression.left, report, asserted_context)
     };
+    if report && checker.decorator_site == DecoratorSite.Field && checker.arrow_scopes.len == 0 &&
+       expression.kind == ExpressionKind.Property && owner >= 0 {
+        let binding = module_value_reference(checker, source, expressions, owner, expression.left);
+        if binding > owner {
+            let object .= declarations[binding];
+            if object.type_start == object.type_end && !object.binding_leaf && object.initializer >= 0 {
+                let literal .= expressions[ungroup(expressions, object.initializer)];
+                let name = source[token.start..token.end];
+                if literal.kind == ExpressionKind.Object && object_literal_property(source, expressions, literal.left, name) >= 0 {
+                    report_early_field(checker, source, path, token, name);
+                }
+            }
+        }
+    }
     checker.asserted_context = previous_assertion;
     checker.const_literal = previous_literal;
     checker.discarded_result = discarded;
@@ -51225,12 +51252,16 @@ recursive fn check_decorator_list(checker: Checker&, source: const u8[:], path: 
         }
         let previous = checker.contextual_result;
         let previous_depth = checker.decorator_depth;
+        let previous_site = checker.decorator_site;
+        checker.decorator_site = if signature == 1238 { DecoratorSite.Class }
+                                 else if signature == 1240 { DecoratorSite.Field } else { DecoratorSite.Member };
         if !legacy { checker.decorator_depth = checker.arrow_scopes.len; }
         checker.contextual_result = ungroup(expressions, decorator.left);
         let types = check_expression(checker, source, path, declarations, expressions, owner, decorator.left, true,
                                      Span { start: 0, end: 0 }, context);
         checker.contextual_result = previous;
         checker.decorator_depth = previous_depth;
+        checker.decorator_site = previous_site;
         let class = decorator_class(checker, source, owner, decorator.left);
         if class >= 0 {
             seek_diagnostic(checker, source, expression_start(expressions, decorator.left));

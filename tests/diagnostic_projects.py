@@ -10621,6 +10621,53 @@ class Callable {}
 interface Callable { (): void; }
 new Callable()();
 """),
+    "decorator_early_legacy_reads": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"experimentalDecorators":true},"files":["main.ts"]}',
+            "main.ts": """\
+@decorate(Color.Red)
+class Early {
+    @decorate(Color.Red) value = 0;
+    @decorate(Color.Blue) static count = 0;
+    @decorate(Color.Red) run(@decorate(Color.Blue) x: number) {}
+}
+enum Color { Red, Blue }
+const decorate = (...args: any[]): any => {};
+@decorate(Color.Red)
+class Later { @decorate(Color.Blue) value = 0; }
+""",
+        },
+    ),
+    "decorator_early_typed_factory": strict_project("""\
+export {};
+@factory(Kind.First)
+class Example {
+    @factory(Kind.First) item = 0;
+    @factory(Kind.First) method() {}
+}
+const factory: (...args: any[]) => any = (...args: any[]) => {};
+enum Kind { First }
+"""),
+    "decorator_early_field_paths": strict_project("""\
+function decorate(...args: any[]): any {}
+@decorate(settings.level)
+class Example {
+    @decorate(settings.level) value = 0;
+    @decorate(Kind["First"]) other = 1;
+    @decorate(() => Kind.First) deferred = 2;
+}
+const settings = { level: 1 };
+enum Kind { First }
+"""),
+    "decorator_early_function_expression": strict_project("""\
+@factory()
+class Example {
+    @factory() method() {}
+}
+const factory = function(...args: any[]): any {};
+"""),
     "early_decorator_and_computed_class_reads": strict_project("""\
 declare const dec: any;
 @dec(Immediate) class Immediate {}
