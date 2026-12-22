@@ -126,6 +126,37 @@ fn tested_promise(checker: Checker&, source: const u8[:], annotation: Span) -> i
     return span.start;
 }
 
+fn report_known_condition(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64, truthy: bool) {
+    seek_diagnostic(checker, source, offset);
+    let message = checker.diagnostics;
+    append_diagnostic_position(message, path, checker.position);
+    message.text.append(if truthy { "TS2845: This condition will always return 'true'.\n" }
+                        else { "TS2845: This condition will always return 'false'.\n" });
+    checker.failed = true;
+}
+
+fn check_nan_equality(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                      expression: const Expression&) {
+    if owner < 0 { return; }
+    let expressions = checker.expressions;
+    let operands: i64[2] = [expression.left, expression.right];
+    for operand in operands {
+        let index = ungroup(expressions, operand);
+        let value .= expressions[index];
+        if value.kind != ExpressionKind.Leaf || !spells(source, value.token, "NaN") { continue; }
+        if unshadowed_standard_value(checker, source, checker.declarations[owner], expressions, owner, index, "NaN") &&
+           lexical_namespace_member(checker, source, "NaN", false) < 0 {
+            report_known_condition(checker, source, path, expression_start(expressions, expression.left),
+                                   source[expression.token.start] == '!');
+            // This diagnostic covers the whole comparison, like TS2367.
+            if checker.diagnostics.track_entries {
+                checker.diagnostics.entries[checker.diagnostics.entries.len - 1].extended_span = true;
+            }
+            return;
+        }
+    }
+}
+
 fn test_condition_reference(checker: Checker&, source: const u8[:], path: const u8[:],
                             expressions: const Expression[:], owner: i64, condition: i64) {
     if condition < 0 || owner < 0 { return; }
@@ -137,12 +168,7 @@ fn test_condition_reference(checker: Checker&, source: const u8[:], path: const 
         if value.known {
             let truthy = if value.types == TYPE_STRING { value.text.start < value.text.end }
                          else { value.number != 0.0 && value.number == value.number };
-            seek_diagnostic(checker, source, expression_start(expressions, index));
-            let message = checker.diagnostics;
-            append_diagnostic_position(message, path, checker.position);
-            message.text.append(if truthy { "TS2845: This condition will always return 'true'.\n" }
-                                else { "TS2845: This condition will always return 'false'.\n" });
-            checker.failed = true;
+            report_known_condition(checker, source, path, expression_start(expressions, index), truthy);
             return;
         }
     }

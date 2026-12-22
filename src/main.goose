@@ -45181,7 +45181,10 @@ recursive fn check_binary_right(checker: Checker&, source: const u8[:], path: co
         return TYPE_BOOLEAN;
     }
     if precedence == PRECEDENCE_EQUALITY {
-        if report { check_equality_overlap(checker, source, path, owner, expression, left, right); }
+        if report {
+            check_equality_overlap(checker, source, path, owner, expression, left, right);
+            check_nan_equality(checker, source, path, owner, expression);
+        }
         return TYPE_BOOLEAN;
     }
     if spells(source, token, "+") && (left == TYPE_STRING || right == TYPE_STRING) {

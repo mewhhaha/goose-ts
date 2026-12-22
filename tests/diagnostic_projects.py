@@ -10621,6 +10621,29 @@ class Callable {}
 interface Callable { (): void; }
 new Callable()();
 """),
+    "global_nan_equality_comparisons": strict_project("""\
+declare const x: number;
+if (x === ((NaN))) {}
+if (((NaN)) != x) {}
+if (NaN == NaN) {}
+if (NaN !== NaN) {}
+"""),
+    "global_nan_equality_return": strict_project("""\
+function equal(value: unknown) { return NaN === value; }
+function unequal(value: number) { return value != NaN; }
+function disjoint(value: string) { return value === NaN; }
+"""),
+    "global_nan_equality_shadowed": strict_project("""\
+function compare(x: number, NaN: number) { return x === NaN; }
+const check = (NaN: number) => NaN !== NaN;
+namespace Local { const NaN = 1; if (NaN == NaN) {} }
+"""),
+    "global_nan_equality_wrapped": strict_project("""\
+declare const x: number;
+if (x === (NaN as number)) {}
+if (x != Number.NaN) {}
+if (x > NaN) {}
+"""),
     "nested_signature_return_union": strict_project("""\
 function make(): number | { new <T>(data: T): T } { return undefined; }
 function call(): (<U>(value: U) => U) | string { return null; }
