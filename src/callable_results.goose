@@ -2424,6 +2424,99 @@ fn check_constrained_callback_record(checker: Checker&, source: const u8[:], pat
     return true;
 }
 
+// A contextual rest drawn from an enclosing array parameter can be
+// empty. Required callback positions beyond the fixed prefix therefore
+// cannot be guaranteed, even though their indexed types are known.
+fn check_open_callback_tail(checker: Checker&, source: const u8[:], path: const u8[:], context: Span,
+                            value: i64, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let expressions = checker.expressions;
+    let arrow .= expressions[value];
+    if !checker.strict_function_types || context.start < 0 || context.start >= context.end ||
+       nodes[context.start].kind != TypeSyntaxKind.Function || nodes[context.start].end != context.end ||
+       arrow.body < 0 || arrow.right < 0 || arrow.async_function || arrow.generator ||
+       arrow.type_start != arrow.type_end || arrow.generic_start != arrow.generic_end ||
+       checker.statements[arrow.body].child >= 0 { return false; }
+    let signature = callable_annotation(checker, source, context.start, context.end);
+    let at = signature.parameters.start;
+    if signature.generic_count != 0 || at + 4 != signature.parameters.end || nodes[at].end != at + 2 ||
+       nodes[at].rest || nodes[at].optional || !nodes[at + 2].rest || spells(source, nodes[at].token, "this") ||
+       !signature_atom(checker, signature.returns) || !spells(source, nodes[signature.returns.start].token, "void") ||
+       !signature_atom(checker, Span { start: at + 1, end: at + 2 }) { return false; }
+    let generic = assignment_type_parameter(checker, source, at + 3, at + 4);
+    if generic < 0 { return false; }
+    let bound = parameter_constraint(checker, generic);
+    if bound.start + 2 != bound.end || nodes[bound.start].kind != TypeSyntaxKind.Name ||
+       nodes[bound.start + 1].kind != TypeSyntaxKind.ArraySuffix { return false; }
+    let head .= expressions[arrow.right];
+    if head.right < 0 || head.rest || head.optional || head.binding >= 0 || head.default_value >= 0 ||
+       head.left != head.alternate { return false; }
+    var tail = Diagnostics {};
+    let name = nodes[at + 3].token;
+    var next = head.right;
+    var required = 0;
+    var rest = false;
+    while next >= 0 {
+        let param .= expressions[next];
+        if param.optional || param.binding >= 0 || param.default_value >= 0 ||
+           param.left != param.alternate || param.token.kind != TokenKind.Identifier { return false; }
+        if required > 0 { tail.text.append(", "); }
+        if param.rest { tail.text.append("..."); }
+        append_token(source, param.token, tail.text);
+        tail.text.append(": ");
+        append_token(source, name, tail.text);
+        if param.rest {
+            if next != head.right && param.right < 0 { rest = true; }
+            else { return false; }
+            tail.text.append("[number][]");
+        } else {
+            tail.text.push('[');
+            format(tail.text, required);
+            tail.text.push(']');
+            required += 1;
+        }
+        next = param.right;
+    }
+    if required == 0 { return false; }
+    var supplied = Diagnostics {};
+    var expected = Diagnostics {};
+    supplied.text.push('(');
+    append_token(source, head.token, supplied.text);
+    supplied.text.append(": ");
+    append_token(source, nodes[at + 1].token, supplied.text);
+    supplied.text.append(", ");
+    supplied.text.append(tail.text);
+    supplied.text.append(") => void");
+    expected.text.push('(');
+    append_token(source, nodes[at].token, expected.text);
+    expected.text.append(": ");
+    append_token(source, nodes[at + 1].token, expected.text);
+    expected.text.append(", ...");
+    append_token(source, nodes[at + 2].token, expected.text);
+    expected.text.append(": ");
+    append_token(source, name, expected.text);
+    expected.text.append(") => void");
+    report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, true);
+    let message = checker.diagnostics;
+    append_parameter_conflict(source, expressions[head.right].token, nodes[at + 2].token, message);
+    message.text.append("    Type '");
+    append_token(source, name, message.text);
+    message.text.append("' is not assignable to type '[");
+    message.text.append(tail.text);
+    message.text.append("]'.\n      Type '");
+    append_token(source, nodes[bound.start].token, message.text);
+    message.text.append("[]' is not assignable to type '[");
+    message.text.append(tail.text);
+    message.text.append("]'.\n");
+    if rest { message.text.append("        Source provides no match for required element at position 0 in target.\n"); }
+    else {
+        message.text.append("        Target requires ");
+        format(message.text, required);
+        message.text.append(" element(s) but source may have fewer.\n");
+    }
+    return true;
+}
+
 // When a fixed parameter still needs contextual typing, a trailing rest
 // annotation does not infer a narrower element type for the entire callback.
 // Check it against the first remaining parameter, including a repeated rest.

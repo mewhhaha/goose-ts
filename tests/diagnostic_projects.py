@@ -12,6 +12,17 @@ def strict_project(source):
     )
 
 
+def declaration_check_project(source):
+    return (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"declaration":true},"files":["main.ts"]}',
+            "main.ts": source,
+        },
+    )
+
+
 def override_project(source):
     return (
         ["-p", "tsconfig.json", "--noEmit"],
@@ -11886,6 +11897,107 @@ interface Box<T> { visit(f: (a: T, b: T) => string): void; }
 declare function wrap<T>(items?: T[]): Box<T>;
 var box = wrap([{ n: 2 }, { n: 3, extra: "ok" }]);
 box.visit((x, y) => y.n.charAt(0));
+"""),
+    "context_call_overload_match": strict_project("""\
+interface Item { name: string; flag?: boolean; }
+declare function read(item: Item): string;
+declare function read(item: any): number;
+var result = read({ name: "ok" });
+var result: number;
+"""),
+    "context_call_overload_excess": strict_project("""\
+interface Item { name: string; flag?: boolean; }
+declare function read(item: Item): string;
+declare function read(item: any): number;
+var result = read({ name: "ok", extra: 1 });
+var result: number;
+"""),
+    "context_call_overload_missing": strict_project("""\
+interface Item { name: string; flag?: boolean; }
+declare function read(item: Item): string;
+declare function read(item: any): number;
+var result = read({});
+var result: number;
+"""),
+    "context_call_overload_unrelated": strict_project("""\
+interface Item { name: string; flag?: boolean; }
+declare function read(item: Item): string;
+declare function read(item: any): number;
+var result = read({ count: 1 });
+var result: number;
+"""),
+    "context_call_overload_bad_value": strict_project("""\
+interface Item { name: string; flag?: boolean; }
+declare function read(item: Item): string;
+declare function read(item: any): number;
+var result = read({ name: false });
+var result: number;
+"""),
+    "context_call_empty": strict_project("""\
+declare function read<T>(item: { value?: T }): T;
+var result = read({});
+var result: {};
+"""),
+    "context_call_present": strict_project("""\
+declare function read<T>(item: { value?: T }): T;
+var result = read({ value: 1 });
+var result: {};
+"""),
+    "context_call_string": strict_project("""\
+declare function read<T>(item: { value?: T }): T;
+var result = read({ value: "hi" });
+var result: {};
+"""),
+    "context_call_rest": strict_project("""\
+function outer<T extends any[]>() {
+    function use(cb: (head: number, ...args: T) => void) {}
+    use((x, y, ...tail) => {});
+}
+"""),
+    "context_call_fixed": strict_project("""\
+function outer<T extends any[]>() {
+    function use(cb: (head: number, ...args: T) => void) {}
+    use((x, y) => {});
+}
+"""),
+    "context_call_several": strict_project("""\
+function outer<T extends number[]>() {
+    function use(cb: (head: number, ...args: T) => void) {}
+    use((x, y, z, ...tail) => {});
+}
+"""),
+    "context_call_unknown": strict_project("""\
+function outer<T extends unknown[]>() {
+    function use(cb: (head: number, ...args: T) => void) {}
+    use((x, y, ...tail) => {});
+}
+"""),
+    "context_call_head": strict_project("""\
+function outer<T extends any[]>() {
+    function use(cb: (head: number, ...args: T) => void) {}
+    use((x, ...tail) => {});
+}
+"""),
+    "context_call_tuple": strict_project("""\
+function outer<T extends [number, ...any[]]>() {
+    function use(cb: (head: number, ...args: T) => void) {}
+    use((x, y, ...tail) => {});
+}
+"""),
+    "context_call_method": declaration_check_project("""\
+function make() { return { self() { return this; } }; }
+"""),
+    "context_call_explicit": declaration_check_project("""\
+function make() { return { self(): object { return this; } }; }
+"""),
+    "context_call_getter": declaration_check_project("""\
+function make() { return { get self() { return this; } }; }
+"""),
+    "context_call_private": declaration_check_project("""\
+export {}; function make() { return { self() { return this; } }; }
+"""),
+    "context_call_property": declaration_check_project("""\
+function make() { return { n: 1, getValue() { return this.n; } }; }
 """),
     "branch_choice_sibling": strict_project("""\
 class Base {}

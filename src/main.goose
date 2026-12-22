@@ -22661,6 +22661,44 @@ fn inherited_parameter_type(checker: Checker&, source: const u8[:], binding: Con
     } else { TYPE_UNKNOWN };
 }
 
+// A fresh literal must satisfy a closed interface before that overload
+// can win over a catch-all. Leave open or computed shapes undecided.
+fn rejects_fresh_argument(checker: Checker&, source: const u8[:], owner: i64, target: Span,
+                          value: const Expression&, fallback: const Declaration&) -> bool {
+    if !signature_atom(checker, target) || fallback.generic_count != 0 || fallback.rest_parameter ||
+       fallback.parameter_start + 1 != fallback.parameter_end { return false; }
+    let parameter .= checker.parameters[fallback.parameter_start];
+    if parameter.type_start + 1 != parameter.type_end ||
+       !spells(source, checker.type_members[parameter.type_start].token, "any") { return false; }
+    let record = annotated_record(checker, source, owner, target.start, target.end);
+    if record.interface_index < 0 || record.fields.start >= record.fields.end { return false; }
+    let shape .= checker.declarations[record.interface_index];
+    if !scan_spells(source, shape.name.end, "{") || contains(checker.augmentation_heads, checker.declaration_base + record.interface_index) {
+        return false;
+    }
+    var count = 0;
+    var field = value.left;
+    while field >= 0 {
+        let entry .= checker.expressions[field];
+        if entry.alternate >= 0 || entry.token.kind != TokenKind.Identifier || entry.left < 0 { return false; }
+        count += 1;
+        field = entry.right;
+    }
+    var missing = false;
+    var at = record.fields.start;
+    while at < record.fields.end {
+        let member .= checker.type_members[at];
+        if member.kind != TypeSyntaxKind.ObjectProperty || member.token.kind != TokenKind.Identifier ||
+           member.object_accessor != 0 || member.end != at + 2 ||
+           primitive_type(source, checker.type_members[at + 1].token) == TYPE_UNKNOWN { return false; }
+        let name = object_member_name(source, member.token);
+        if object_literal_property(source, checker.expressions, value.left, name) >= 0 { count -= 1; }
+        else if !member.optional && !object_prototype_property(name) { missing = true; }
+        at = member.end;
+    }
+    return missing || count > 0;
+}
+
 recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                     expressions: const Expression[:], owner: i64, call: const Expression&,
                                     implementation: i64, constructors: Span = Span { start: -1, end: -1 },
@@ -22842,6 +22880,11 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
                 }
                 mismatch = binding_overload_mismatch(checker, source, owner, item, actual, target);
                 if mismatch.offset >= 0 { break; }
+                if !construct && call.alternate == 1 && index + 1 < end && expressions[item].kind == ExpressionKind.Object &&
+                   rejects_fresh_argument(checker, source, index, target, expressions[item], declarations[index + 1]) {
+                    mismatch = OverloadMismatch { offset: expression_start(expressions, input), object_argument: item };
+                    break;
+                }
                 mismatch = literal_overload_mismatch(checker, source, overload_literal_input(checker, source, owner, input),
                     target, expression_start(expressions, input), 0, "", owner);
                 if mismatch.offset >= 0 {
@@ -31025,6 +31068,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         if report && !rejected_argument && call.alternate == 1 && checker.diagnostics.text.len == before_arguments &&
            expressions[argument.left].kind == ExpressionKind.Object {
             rejected_argument = check_limited_identity(checker, source, path, owner, call, expressions[argument.left]);
+        }
+        if report && !rejected_argument && single_input && !local_overload && !rest_parameter && generic_count == 0 &&
+           parameter_count == 1 && checker.diagnostics.text.len == before_arguments &&
+           expressions[argument.left].kind == ExpressionKind.Arrow {
+            rejected_argument = check_open_callback_tail(checker, source, path, context, argument.left, argument.token.start);
         }
         if report && !rejected_argument && single_input && local_generic && local_signature && parameter_count == 1 &&
            !rest_parameter && !local_overload && !invalid_arrow_constraint && checker.diagnostics.text.len == before_arguments {
@@ -80755,12 +80803,54 @@ fn check_global_constructor_variable(checker: Checker&, source: const u8[:], pat
     }
 }
 
+// A single optional inference site contributes no candidate when the
+// literal omits it. With no constraint or default, the result is unknown.
+fn optional_property_result(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&) -> const u8[:] {
+    let expressions = checker.expressions;
+    if call.kind != ExpressionKind.Call || call.construct || call.optional || call.type_arguments != 0 ||
+       call.spread_arguments || call.alternate != 1 || expressions[call.left].kind != ExpressionKind.Leaf { return ""; }
+    let value .= expressions[ungroup(expressions, expressions[call.right].left)];
+    if value.kind != ExpressionKind.Object { return ""; }
+    let index = module_value_reference(checker, source, expressions, owner, call.left);
+    if index < 0 || checker.values[index].first_overload >= 0 { return ""; }
+    let function .= checker.declarations[index];
+    if !function.function_declaration || function.generic_count != 1 || function.generic_start + 1 != function.generic_end ||
+       function.parameter_start + 1 != function.parameter_end { return ""; }
+    let parameter .= checker.parameters[function.parameter_start];
+    let at = parameter.type_start;
+    let nodes = checker.type_members;
+    let generic = Span { start: function.generic_start, end: function.generic_end };
+    if at + 3 != parameter.type_end || nodes[at].kind != TypeSyntaxKind.Object ||
+       nodes[at + 1].kind != TypeSyntaxKind.ObjectProperty || !nodes[at + 1].optional ||
+       type_parameter_index(source, nodes, generic, Span { start: at + 2, end: at + 3 }) != 0 ||
+       type_parameter_index(source, nodes, generic, Span { start: function.type_start, end: function.type_end }) != 0 { return ""; }
+    if value.left < 0 { return "unknown"; }
+    let field .= expressions[value.left];
+    if field.right >= 0 || field.alternate >= 0 || field.left < 0 ||
+       !spells(source, field.token, object_member_name(source, nodes[at + 1].token)) { return ""; }
+    let supplied .= expressions[ungroup(expressions, field.left)];
+    if supplied.kind != ExpressionKind.Leaf { return ""; }
+    let actual = literal_type(source, supplied.token);
+    if actual == TYPE_NUMBER || actual == TYPE_STRING || actual == TYPE_BOOLEAN { return primitive_name(actual); }
+    return "";
+}
+
 fn check_redeclared_variable_type(checker: Checker&, source: const u8[:], path: const u8[:],
                                   index: i64, first: i64, token: Token, name: const u8[:]) {
     let before, label_before = declared_variable_primitive(checker, source, first);
     let after, label_after = declared_variable_primitive(checker, source, index);
     let initial = if checker.declarations[first].binding_leaf { -1 } else { checker.declarations[first].initializer };
     let current = if checker.declarations[index].binding_leaf { -1 } else { checker.declarations[index].initializer };
+    let annotation = redeclared_type_view(checker, index).syntax;
+    if current < 0 && initial >= 0 && checker.declarations[first].type_start == checker.declarations[first].type_end &&
+       annotation.start >= 0 && annotation.start + 1 == annotation.end &&
+       checker.type_members[annotation.start].kind == TypeSyntaxKind.Object {
+        let inferred = optional_property_result(checker, source, first, checker.expressions[ungroup(checker.expressions, initial)]);
+        if inferred.len > 0 {
+            report_redeclared_variable_type(checker, source, path, token, name, TYPE_UNKNOWN, TYPE_UNKNOWN, inferred, "{}");
+            return;
+        }
+    }
     if current >= 0 && checker.declarations[index].type_start == checker.declarations[index].type_end &&
        checker.expressions[ungroup(checker.expressions, current)].kind == ExpressionKind.Call {
         let result, _ = fixed_identity_call(checker, source, path, index,

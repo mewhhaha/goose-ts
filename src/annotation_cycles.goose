@@ -166,8 +166,39 @@ fn cyclic_class_expression(checker: Checker&, source: const u8[:], owner: i64, i
     return false;
 }
 
+// An anonymous returned object has no name to use when a method's
+// inferred result refers back to the receiver during declaration emit.
+fn cyclic_object_result(checker: Checker&, source: const u8[:], function: const Declaration&) -> bool {
+    if !checker.no_implicit_this || function.body < 0 || function.class_member || function.namespace_owner >= 0 ||
+       function.generator || function.async_function || function.type_start != function.type_end ||
+       (checker.is_module && !function.exported) { return false; }
+    let returned = sole_block_return(checker, function.body);
+    if returned < 0 { return false; }
+    let expressions = checker.expressions;
+    let object .= expressions[ungroup(expressions, returned)];
+    if object.kind != ExpressionKind.Object { return false; }
+    var field = object.left;
+    while field >= 0 {
+        let property .= expressions[field];
+        field = property.right;
+        if property.left < 0 { continue; }
+        let value .= expressions[property.left];
+        if value.kind != ExpressionKind.ObjectMethod || value.alternate < 0 { continue; }
+        let method .= checker.local_classes[value.alternate];
+        if method.body < 0 || method.async_function || method.generator || method.type_start != method.type_end ||
+           (method.parameter_start < method.parameter_end &&
+            spells(source, checker.parameters[method.parameter_start].name, "this")) { continue; }
+        let result = sole_block_return(checker, method.body);
+        if result < 0 { continue; }
+        let read .= expressions[ungroup(expressions, result)];
+        if read.kind == ExpressionKind.Leaf && spells(source, read.token, "this") { return true; }
+    }
+    return false;
+}
+
 fn cyclic_declaration_initializer(checker: Checker&, source: const u8[:], owner: i64, parent: i64) -> bool {
     let declaration .= checker.declarations[owner];
+    if declaration.function_declaration { return cyclic_object_result(checker, source, declaration); }
     if declaration.initializer < 0 || declaration.type_start != declaration.type_end ||
        declaration.binding_leaf || declaration.namespace_owner >= 0 ||
        (!declaration.class_member && ((checker.is_module && !declaration.exported) ||
