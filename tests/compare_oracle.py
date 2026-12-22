@@ -6407,6 +6407,22 @@ CASES = {
                       '    }\n'
                       '    return result;\n'
                       '}\n',
+    "switch_class_literal_excess": (
+        'class Item { id: number = 1; identifier?: string }\n'
+        'class Child extends Item { extra = 1 }\n'
+        'const data = { id: 1, extra: 2 };\n'
+        'switch (new Item()) {\n'
+        '  case new Child(): case data: case { ...data }: case { id: 1 }: break;\n'
+        '  case { id: 1, extra: 0, more: 2 }: break;\n'
+        '  case ({ id: 1, identifer: "a" }): break;\n'
+        '}\n'
+    ),
+    "switch_class_literal_annotated": (
+        'class Item { id = 1 }\n'
+        'declare const item: Item, other: any;\n'
+        'switch (item) { case { id: 1, unknown: true }: break; }\n'
+        'switch (other) { case { id: 1, unknown: true }: break; }\n'
+    ),
     "switch_case_value_comma": (
         'declare let x: "foo" | "bar"; switch (x) { case x, "baz": break; }\n'
     ),

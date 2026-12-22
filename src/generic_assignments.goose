@@ -330,6 +330,11 @@ fn literal_class_fields(checker: Checker&, source: const u8[:], context: Span) -
     if !signature_atom(checker, context) { return empty; }
     let head .= checker.type_members[context.start];
     let origin, _ = named_annotation_origin(checker, source, context.start, head);
+    return literal_class_shape(checker, source, origin, true);
+}
+
+fn literal_class_shape(checker: Checker&, source: const u8[:], origin: i64, require_types: bool) -> Span {
+    let empty = Span { start: 0, end: 0 };
     if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len ||
        contains(checker.augmentation_heads, origin) { return empty; }
     let class .= checker.all_declarations[origin];
@@ -340,7 +345,7 @@ fn literal_class_fields(checker: Checker&, source: const u8[:], context: Span) -
     var known = false;
     for &member in checker.all_declarations[fields.start..fields.end] {
         if member.static_member || member.static_block { continue; }
-        if member.computed_key >= 0 || member.function_declaration || member.type_start >= member.type_end ||
+        if member.computed_key >= 0 || member.function_declaration || (require_types && member.type_start >= member.type_end) ||
            member.name.kind != TokenKind.Identifier || source[member.name.start] == '#' { return empty; }
         let visibility, _ = member_modifiers(source, member.statement_start, member.name.start);
         if visibility != 0 { return empty; }
@@ -459,6 +464,19 @@ fn check_descriptor_keys(checker: Checker&, source: const u8[:], path: const u8[
     checker.failed = true;
 }
 
+fn match_literal_class_key(checker: Checker&, source: const u8[:], fields: Span, name: const u8[:]) -> bool, const u8[:], i64 {
+    var closest = source[..0];
+    var limit = (name.len * 2 / 5 + 1) * 10;
+    for &member in checker.all_declarations[fields.start..fields.end] {
+        if member.static_member || member.static_block { continue; }
+        let candidate = object_member_name(source, member.name);
+        if candidate == name { return true, candidate, 0; }
+        let distance = property_spelling_distance(name, candidate, limit);
+        if distance < limit { limit = distance; closest = candidate; }
+    }
+    return false, closest, limit;
+}
+
 fn check_excess_property(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                          context: Span, token: Token, class_fields: Span = Span { start: 0, end: 0 },
                          union: Span = Span { start: 0, end: 0 }, intersection: Span = Span { start: 0, end: 0 }) {
@@ -472,15 +490,8 @@ fn check_excess_property(checker: Checker&, source: const u8[:], path: const u8[
         return;
     }
     let name = object_member_name(source, token);
-    var closest = source[..0];
-    var limit = (name.len * 2 / 5 + 1) * 10;
-    for &member in checker.all_declarations[class_fields.start..class_fields.end] {
-        if member.static_member || member.static_block { continue; }
-        let candidate = object_member_name(source, member.name);
-        if candidate == name { return; }
-        let distance = property_spelling_distance(name, candidate, limit);
-        if distance < limit { limit = distance; closest = candidate; }
-    }
+    var known, closest, limit = match_literal_class_key(checker, source, class_fields, name);
+    if known { return; }
     var indexed = false;
     var at = target.fields.start;
     while at < target.fields.end {

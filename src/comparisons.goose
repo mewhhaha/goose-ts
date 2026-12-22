@@ -1487,6 +1487,43 @@ fn check_discriminant_case(checker: Checker&, source: const u8[:], path: const u
     checker.failed = true;
 }
 
+// A fresh object literal in a case label is checked against the switch
+// expression. Spread properties are not excess keys of the literal itself.
+fn check_class_literal_case(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           input: i64, first: i64) {
+    let expressions = checker.expressions;
+    let value .= expressions[input];
+    var origin = -1;
+    if value.kind == ExpressionKind.Call && value.construct {
+        origin = class_value_origin(checker, source, expressions, owner, value.left);
+    } else if value.kind == ExpressionKind.Leaf && value.token.kind == TokenKind.Identifier {
+        let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, input);
+        if !uses_declared_operand_type(checker, slot, input) { return; }
+        let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input);
+        if start >= end { return; }
+        let declared, _ = class_annotation_origin(checker, source, start, end);
+        origin = declared;
+    }
+    let fields = literal_class_shape(checker, source, origin, false);
+    if fields.start >= fields.end { return; }
+    let target = checker.all_declarations[origin].name;
+    var next = first;
+    while next >= 0 {
+        let member .= expressions[next];
+        next = member.right;
+        if spells(source, member.token, "...") { continue; }
+        if member.alternate >= 0 { return; }
+        let key = member.token;
+        let known, closest, _ = match_literal_class_key(checker, source, fields, object_member_name(source, key));
+        if known { continue; }
+        seek_diagnostic(checker, source, key.start);
+        report_excess_property(checker.diagnostics, path, checker.position, source[key.start..key.end],
+                               source[target.start..target.end], closest);
+        checker.failed = true;
+        return;
+    }
+}
+
 fn check_switch_case(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                      input: i64, label: i64, target: u8, actual: u8) {
     let expressions = checker.expressions;
@@ -1495,10 +1532,14 @@ fn check_switch_case(checker: Checker&, source: const u8[:], path: const u8[:], 
         check_discriminant_case(checker, source, path, owner, value, label);
         return;
     }
+    let branch .= expressions[ungroup(expressions, label)];
+    if branch.kind == ExpressionKind.Object {
+        check_class_literal_case(checker, source, path, owner, ungroup(expressions, input), branch.left);
+        return;
+    }
     if value.kind != ExpressionKind.Leaf && value.kind != ExpressionKind.Template && value.kind != ExpressionKind.Unary { return; }
     let allowed = TYPE_NUMBER | TYPE_BIGINT | TYPE_BOOLEAN | TYPE_STRING;
     if ((target | actual) & ~(allowed | TYPE_NULLISH)) != 0 { return; }
-    let branch .= expressions[ungroup(expressions, label)];
     let left = target & allowed;
     let right = actual & allowed;
     if actual != TYPE_UNKNOWN && right == TYPE_UNKNOWN { return; }
