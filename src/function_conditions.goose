@@ -1,8 +1,9 @@
-// A reference to a required function in a condition is suspect unless the
+// A required function or promise in a condition is suspect unless the
 // true branch actually uses it. Match the binding as well as the property path.
 struct FunctionTest {
     expression: i64,
     parameter: i64,
+    promise: i64 = -1,
     used: bool = false,
 }
 
@@ -28,6 +29,12 @@ fn callable_variable(checker: Checker&, source: const u8[:], declaration: const 
 
 fn required_callable(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                      owner: i64, index: i64, parameter: i64) -> bool {
+    var annotation = Span { start: 0, end: 0 };
+    return required_callable_reference(checker, source, expressions, owner, index, parameter, annotation);
+}
+
+fn required_callable_reference(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                               owner: i64, index: i64, parameter: i64, annotation: Span&) -> bool {
     let value .= expressions[index];
     let name = object_member_name(source, value.token);
     if value.kind == ExpressionKind.Leaf {
@@ -72,6 +79,8 @@ fn required_callable(checker: Checker&, source: const u8[:], expressions: const 
                 }
             }
         }
+        // Only a required binding can also be an always-defined promise.
+        annotation = Span { start: first, end: last };
         let signature = callable_annotation(checker, source, first, last);
         return signature.returns.start < signature.returns.end;
     }
@@ -107,6 +116,16 @@ fn required_callable(checker: Checker&, source: const u8[:], expressions: const 
     return false;
 }
 
+fn tested_promise(checker: Checker&, source: const u8[:], annotation: Span) -> i64 {
+    if annotation.start >= annotation.end || !checker.strict_null_checks { return -1; }
+    let nodes = checker.type_members;
+    let span = contextual_type_span(checker, source, annotation.start, annotation.end);
+    if span.start + 2 != span.end || !promise_annotation(checker, source, checker.declarations, span.start, span.end).known ||
+       !unshadowed_standard_type(checker, source, nodes[span.start].token) ||
+       !signature_atom(checker, Span { start: span.start + 1, end: span.end }) { return -1; }
+    return span.start;
+}
+
 fn test_condition_reference(checker: Checker&, source: const u8[:], path: const u8[:],
                             expressions: const Expression[:], owner: i64, condition: i64) {
     if condition < 0 || owner < 0 { return; }
@@ -127,12 +146,26 @@ fn test_condition_reference(checker: Checker&, source: const u8[:], path: const 
             return;
         }
     }
-    let root = function_reference_root(expressions, index);
-    if root < 0 { return; }
-    let token = expressions[root].token;
-    let parameter = arrow_parameter(checker, source, expressions, owner, source[token.start..token.end]);
-    if required_callable(checker, source, expressions, owner, index, parameter) {
-        checker.function_tests.push(FunctionTest { expression: index, parameter: parameter });
+    var annotation = Span { start: 0, end: 0 };
+    var parameter = -1;
+    if node.kind == ExpressionKind.Call {
+        // Each call returns a separate promise for the condition check.
+        if node.construct || node.optional { return; }
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+        annotation = Span { start: first, end: last };
+    } else {
+        let root = function_reference_root(expressions, index);
+        if root < 0 { return; }
+        let token = expressions[root].token;
+        parameter = arrow_parameter(checker, source, expressions, owner, source[token.start..token.end]);
+        if required_callable_reference(checker, source, expressions, owner, index, parameter, annotation) {
+            checker.function_tests.push(FunctionTest { expression: index, parameter: parameter });
+            return;
+        }
+    }
+    let promise = tested_promise(checker, source, annotation);
+    if promise >= 0 {
+        checker.function_tests.push(FunctionTest { expression: index, parameter: parameter, promise: promise });
     }
 }
 
@@ -165,7 +198,13 @@ fn finish_function_tests(checker: Checker&, source: const u8[:], path: const u8[
         if test.used { continue; }
         seek_diagnostic(checker, source, expression_start(expressions, test.expression));
         append_diagnostic_position(checker.diagnostics, path, checker.position);
-        checker.diagnostics.text.append("TS2774: This condition will always return true since this function is always defined. Did you mean to call it instead?\n");
+        if test.promise >= 0 {
+            checker.diagnostics.text.append("TS2801: This condition will always return true since this 'Promise<");
+            append_signature_atom(checker, source, Span { start: test.promise + 1, end: test.promise + 2 }, checker.diagnostics);
+            checker.diagnostics.text.append(">' is always defined.\n");
+        } else {
+            checker.diagnostics.text.append("TS2774: This condition will always return true since this function is always defined. Did you mean to call it instead?\n");
+        }
         checker.failed = true;
     }
 }

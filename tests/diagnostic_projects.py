@@ -10621,6 +10621,24 @@ class Callable {}
 interface Callable { (): void; }
 new Callable()();
 """),
+    "promise_condition_reference": strict_project("""\
+declare const p: Promise<number>;
+function f() { if (p) {} return p ? 1 : 0; }
+"""),
+    "promise_condition_call": strict_project("""\
+declare function ready(): Promise<boolean>;
+function f() { if (ready()) { ready().then(); } }
+"""),
+    "promise_condition_property": strict_project("""\
+declare const o: { pending: Promise<unknown> };
+async function f() { if (o.pending) {} if (o.pending) { await o.pending; } }
+"""),
+    "promise_condition_optional": strict_project("""\
+class Job { pending?: Promise<number>; run() { if (this.pending) {} } }
+function f(p?: Promise<number>) { if (p) {} }
+function g(p: Promise<string> | null) { if (p) {} }
+function h(p: Promise<boolean>) { if (!!p) {} if (p) { p.then(); } }
+"""),
     "namespace_array_property_derived": strict_project("""\
 namespace N {
     interface Item { id: number }
