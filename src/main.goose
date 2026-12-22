@@ -1065,6 +1065,7 @@ struct ContextualTypeArguments {
     pipeline_receiver: i64 = -1,
     overload_context: bool = false,
     local_overload: bool = false,
+    context_only_argument: bool = false,
     declared_callback: bool = false,
     element_method: bool = false,
     declared_object: i32 = -1,
@@ -29906,6 +29907,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             if report && overload < 0 && !call.spread_arguments {
                 input_types.callback_argument = ungroup(expressions, argument.left);
                 input_types.callback_offset = argument.token.start;
+                input_types.context_only_argument = rejected_argument && local_signature && !local_overload &&
+                                                    !rest_parameter && generic_count == 0 &&
+                                                    checker.diagnostics.text.len > before_arguments;
                 if index == 1 && owner >= 0 && local_signature && !local_overload && !rest_parameter &&
                    !call.construct && !call.optional && call.type_arguments == 0 && call.alternate == 2 &&
                    parameter_count == 2 && parameter_start >= 0 && context.start < context.end &&
@@ -38322,6 +38326,11 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
             }
         }
     }
+    // Call applicability stops at the first incompatible argument. A later
+    // tuple still provides contextual types and each expression is checked.
+    let contextual_tuple = tuple.start < tuple.end && contextual_types.context_only_argument &&
+                           contextual_types.callback_argument >= 0 &&
+                           expressions[contextual_types.callback_argument].token.start == expression.token.start;
     var partial = false;
     var unresolved_union = Span { start: 0, end: 0 };
     var class_fields = Span { start: 0, end: 0 };
@@ -38892,7 +38901,8 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
             let item .= expressions[item_index];
             let nested_literal = expression.kind == ExpressionKind.Array && actual == TYPE_UNKNOWN &&
                                  (item.kind == ExpressionKind.Array || item.kind == ExpressionKind.Object);
-            if report && !asserted_array && !any_elements && !(delegated && expression.kind == ExpressionKind.Array) &&
+            if report && !contextual_tuple && !asserted_array && !any_elements &&
+               !(delegated && expression.kind == ExpressionKind.Array) &&
                (actual != TYPE_UNKNOWN || nested_union_object || unknown_element || nested_literal) && property_context.start < property_context.end {
                 // In T[] the element and the array share a syntax node. Resolve
                 // only the prefix belonging to the current level of the literal.

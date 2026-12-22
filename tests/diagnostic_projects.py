@@ -10794,6 +10794,52 @@ function make(input: number | string) {
 }
 make(1)?.("");
 """),
+    "argument_context_tuple_constructor": strict_project("""\
+declare class Pair { constructor(n: number, pair: [string, boolean]); }
+new Pair(undefined, [undefined, ""]);
+new Pair(1, [undefined, ""]);
+new Pair(1, ["", true]);
+"""),
+    "argument_context_tuple_function": strict_project("""\
+declare function accept(n: number, pair: [string, boolean]): void;
+accept(undefined, [undefined, ""]);
+accept(1, [undefined, ""]);
+accept(1, ["", true]);
+"""),
+    "argument_context_tuple_binding": strict_project("""\
+declare function accept(n: number, pair: [string, boolean]): void;
+accept(false, [missing, ""]);
+accept(false, ["".missing, ""]);
+"""),
+    "argument_context_tuple_callback": strict_project("""\
+declare function accept(n: number, pair: [(n: number) => void, string]): void;
+accept(false, [n => { n.bad(); }, 1]);
+"""),
+    "argument_context_constructed_base": strict_project("""\
+class Base { private base = 1; }
+class Child extends Base { private child = 1; }
+var instance: any;
+var instance = function read() {
+    return new Base();
+    return new Child();
+    return read();
+}();
+"""),
+    "argument_context_constructed_child": strict_project("""\
+class Base { private base = 1; }
+class Child extends Base { private child = 1; }
+var instance: any;
+var instance = function () { return new Child(); }();
+var other: Base;
+var other = function () { return new Child(); return new Base(); }();
+"""),
+    "argument_context_constructed_explicit": strict_project("""\
+class Item { private id = 1; }
+var instance: any;
+var instance = function (): any { return new Item(); }();
+var other: Item;
+var other = function () { return new Item(); }();
+"""),
     "unary_callback_parameter_order": strict_project("""\
 declare function read<A, B>(value: A, fn: (item: B) => void): void;
 declare function write<B, A>(value: A, fn: (item: B) => void): void;

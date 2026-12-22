@@ -356,6 +356,39 @@ fn constructed_array(checker: Checker&, source: const u8[:], owner: i64, first: 
     return items[0].origin, true;
 }
 
+// A direct self-call contributes no new return candidate. Only reduce the
+// remaining constructed instances when a returned class covers the others.
+fn constructed_iife_instance(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&) -> i64 {
+    if call.construct || call.optional || call.type_arguments != 0 || call.alternate != 0 { return -1; }
+    let expressions = checker.expressions;
+    let function .= expressions[ungroup(expressions, call.left)];
+    if function.kind != ExpressionKind.Arrow || function.body < 0 || function.right >= 0 ||
+       function.async_function || function.generator || function.generic_start != function.generic_end ||
+       function.type_start != function.type_end { return -1; }
+    var result = -1;
+    var next = checker.statements[function.body].child;
+    while next >= 0 {
+        let statement .= checker.statements[next];
+        if statement.kind != StatementKind.Return || statement.expression < 0 { return -1; }
+        next = statement.next;
+        let value .= expressions[statement.expression];
+        if value.kind != ExpressionKind.Call || value.optional || value.type_arguments != 0 || value.alternate != 0 { return -1; }
+        let target .= expressions[value.left];
+        if target.kind != ExpressionKind.Leaf || target.token.kind != TokenKind.Identifier { return -1; }
+        if function.alternate >= 0 && spells(source, expressions[function.alternate].token, source[target.token.start..target.token.end]) {
+            if value.construct { return -1; }
+            continue;
+        }
+        if !value.construct { return -1; }
+        let local = module_value_reference(checker, source, expressions, owner, value.left);
+        if local < 0 || !checker.declarations[local].class_declaration || checker.declarations[local].generic_count != 0 { return -1; }
+        let origin = checker.declaration_base + local;
+        if result < 0 || derives_from_class(checker, result, origin) { result = origin; }
+        else if !derives_from_class(checker, origin, result) { return -1; }
+    }
+    return result;
+}
+
 // Classify inferred values separately from their display. In particular,
 // different class names or signature parameter names do not prove a conflict.
 fn describe_variable(checker: Checker&, source: const u8[:], input: VariableIdentity, array: Span, display: Diagnostics&, arguments: Span&)
@@ -533,6 +566,13 @@ fn describe_variable(checker: Checker&, source: const u8[:], input: VariableIden
                 display.text.append("typeof ");
                 append_enum_display(checker, definition, false, display.text, origin);
                 return VariableKind.Constructor, origin;
+            }
+        }
+        if value.kind == ExpressionKind.Call && owner >= 0 && checker.declarations[owner].initializer == input.initializer &&
+           checker.declarations[owner].namespace_owner < 0 {
+            let origin = constructed_iife_instance(checker, source, owner, value);
+            if origin >= 0 && assignment_class_label(checker, source, origin, arguments, display) {
+                return VariableKind.Instance, origin;
             }
         }
         if value.construct || value.kind == ExpressionKind.Leaf {
