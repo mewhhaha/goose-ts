@@ -3470,6 +3470,40 @@ fn callable_annotation(checker: Checker&, source: const u8[:], start: i64, end: 
     };
 }
 
+// When every record overload fails, the last one supplies the diagnostic
+// and the intersection of return types supplies the type for recovery.
+fn failed_record_overloads(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           call: const Expression&, fields: Span, report: bool) -> u8 {
+    let nodes = checker.type_members;
+    if call.construct || call.optional || fields.start >= fields.end || nodes[fields.start].end >= fields.end ||
+       !plain_call_signatures(checker, source, fields) { return TYPE_UNKNOWN; }
+    let input = ungroup(checker.expressions, pipeline_argument(checker.expressions, call, 0));
+    let object .= checker.expressions[input];
+    if object.kind != ExpressionKind.Object || object.object_spread { return TYPE_UNKNOWN; }
+    var at = fields.start;
+    var result = TYPE_UNKNOWN;
+    var mismatch = OverloadMismatch {};
+    while at < fields.end {
+        let signature = callable_annotation(checker, source, at, nodes[at].end);
+        let p = signature.parameters.start;
+        let target = Span { start: p + 1, end: signature.parameters.end };
+        let returns = signature.returns;
+        if signature.generic_count != 0 || p + 1 >= target.end || nodes[p].end != target.end ||
+           nodes[p].rest || nodes[p].optional || !plain_object_fields(checker, source, target) ||
+           returns.start + 1 != returns.end || nodes[returns.start].kind != TypeSyntaxKind.Name ||
+           nodes[returns.start].keyof { return TYPE_UNKNOWN; }
+        let output = primitive_type(source, nodes[returns.start].token);
+        if output != TYPE_STRING && output != TYPE_NUMBER && output != TYPE_BOOLEAN { return TYPE_UNKNOWN; }
+        if result == TYPE_UNKNOWN { result = output; }
+        else if result != output { result = TYPE_NEVER; }
+        mismatch = literal_overload_mismatch(checker, source, input, target, object.token.start, 0, "", owner);
+        if mismatch.offset < 0 || (mismatch.excess_field < 0 && !mismatch.nested) { return TYPE_UNKNOWN; }
+        at = nodes[at].end;
+    }
+    if report { report_overload_mismatch(checker, source, path, mismatch); }
+    return result;
+}
+
 // A primitive overload cannot accept an arrow. Use the remaining signature
 // for contextual typing even when the returned object is missing fields.
 fn object_callback_overload(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -28075,6 +28109,14 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             } else if call.alternate == 1 && !call.spread_arguments && call.type_arguments == 0 &&
                       callee.kind == ExpressionKind.Leaf && !checker.javascript {
                 signature = object_callback_overload(checker, source, path, owner, call, begin, end, report, overload_input);
+                if signature.start >= signature.end && !handled_callee {
+                    let recovered = failed_record_overloads(checker, source, path, owner, call,
+                                                            Span { start: begin, end: end }, report);
+                    if recovered != TYPE_UNKNOWN {
+                        result = recovered;
+                        handled_callee = true;
+                    }
+                }
             }
         }
         if report && checker.strict_null_checks && !call.optional && callee.kind == ExpressionKind.Leaf &&

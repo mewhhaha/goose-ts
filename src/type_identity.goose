@@ -57,6 +57,17 @@ recursive fn distinct_signatures(checker: Checker&, source: const u8[:], left: T
                           type_view_slice(r, b.returns.start, b.returns.end), comparison, depth - 1);
 }
 
+fn plain_call_signatures(checker: Checker&, source: const u8[:], fields: Span) -> bool {
+    var at = fields.start;
+    while at < fields.end {
+        let member .= checker.type_members[at];
+        if member.kind != TypeSyntaxKind.Function || spells(source, member.token, "new") ||
+           member.end <= at || member.end > fields.end { return false; }
+        at = member.end;
+    }
+    return fields.start < fields.end;
+}
+
 recursive fn distinct_interfaces(checker: Checker&, source: const u8[:], left: TypeView, right: TypeView,
                                  comparison: IdentityComparison&, depth: i64) -> bool {
     let a = type_view_declaration(checker, source, left);
@@ -72,6 +83,23 @@ recursive fn distinct_interfaces(checker: Checker&, source: const u8[:], left: T
     if !checker.declarations[a].interface_type || !checker.declarations[b].interface_type { return false; }
     let l = bind_type_view(checker, left, a, comparison.bindings);
     let r = bind_type_view(checker, right, b, comparison.bindings);
+    // Overload priority is part of the type. Only compare complete groups
+    // here, since merging and inheritance can supply additional signatures.
+    if plain_call_signatures(checker, source, l.syntax) && plain_call_signatures(checker, source, r.syntax) &&
+       !multiple_named_interfaces(checker, object_member_name(source, checker.declarations[a].name)) &&
+       !multiple_named_interfaces(checker, object_member_name(source, checker.declarations[b].name)) {
+        var i = l.syntax.start;
+        var j = r.syntax.start;
+        while i < l.syntax.end && j < r.syntax.end {
+            let x = checker.type_members[i].end;
+            let y = checker.type_members[j].end;
+            if distinct_signatures(checker, source, type_view_slice(l, i, x), type_view_slice(r, j, y),
+                                   comparison, depth) { return true; }
+            i = x;
+            j = y;
+        }
+        return i != l.syntax.end || j != r.syntax.end;
+    }
     return distinct_fields(checker, source, l, r, comparison, depth);
 }
 

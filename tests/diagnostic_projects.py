@@ -9500,6 +9500,32 @@ queue.then(function (s) { return 34; });
 queue.then(s => { const wrong: number = s; });
 queue.then(s => s.missing());
 """),
+    "overload_group_order_identity": strict_project("""\
+interface A { (x: {s: string}): string; (x: {n: number}): number; }
+interface B { (p: {s: string}): string; (q: {n: number}): number; }
+interface C { (x: {n: number}): number; (x: {s: string}): string; }
+declare var v: A;
+declare var v: B;
+v({s: "", n: 1}).toLowerCase();
+declare var w: A;
+declare var w: C;
+w({n: 1, s: ""}).bad();
+"""),
+    "overload_group_order_freshness": strict_project("""\
+interface Convert { (x: {s: string}): string; (x: {n: number}): number; }
+declare const convert: Convert;
+const both = {s: "", n: 1};
+convert(both).toLowerCase();
+convert({s: "ok"}).toLowerCase();
+convert({n: 1}).toFixed();
+convert({s: true, n: ""});
+"""),
+    "overload_group_order_common_result": strict_project("""\
+interface Format { (x: {s: string}): string; (x: {n: number}): string; }
+declare const format: Format;
+format({s: "", n: 1}).toLowerCase();
+format({s: "", n: 1}).bad();
+"""),
     "overloaded_interface_callback": strict_project("""\
 interface Chain<T> {
     then<U>(fn?: (value: T) => Chain<U>): Chain<U>;
