@@ -11060,6 +11060,91 @@ new Task<unknown>(done => done());
 new Task<never>(done => done());
 new Task<undefined>(done => done());
 """),
+    "primitive_union_index_enums": strict_project("""\
+enum Status { Ready }
+enum Result { Success }
+interface Values {
+    [key: string]: Status;
+    status: Status;
+    number: number;
+    result: Result;
+}
+"""),
+    "primitive_union_index_interface": strict_project("""\
+interface Entry { value: string }
+interface Values {
+    [key: string]: Entry;
+    text: string;
+    other: string | number;
+    entry: Entry;
+}
+"""),
+    "primitive_union_index_class": strict_project("""\
+class Cell<T> { value!: T }
+interface Values {
+    [key: string]: Cell<number>;
+    text: string | number;
+    ready: Cell<number>;
+}
+"""),
+    "primitive_union_index_generic_signature": strict_project("""\
+interface Values {
+    [key: string]: <T>(x: T) => T;
+    name: string;
+    transform: <U>(x: U) => U;
+}
+"""),
+    "primitive_union_index_type_parameter": strict_project("""\
+interface Values<T, U extends T> {
+    [key: string]: T;
+    value: T;
+    sub: U;
+    text: string;
+}
+"""),
+    "primitive_union_index_queries": strict_project("""\
+class Item {}
+function create() {}
+namespace create { export const id = 1; }
+interface Classes { [key: string]: typeof Item; name: string; }
+interface Functions { [key: string]: typeof create; name: string; }
+"""),
+    "primitive_union_index_present": strict_project("""\
+interface Sized { length: number }
+interface Values {
+    [key: string]: Sized;
+    text: string;
+}
+"""),
+    "primitive_union_guard_negations": strict_project("""\
+let input: string | number | boolean;
+if (!(typeof input !== "string") || !(typeof input !== "number")) {
+    let value: string | number = input;
+}
+"""),
+    "primitive_union_guard_negated_conjunction": strict_project("""\
+let input: string | number | boolean;
+if (!(typeof input === "number") && !(typeof input === "string")) {
+    let flag: boolean = input;
+} else {
+    let value: string | number = input;
+}
+"""),
+    "primitive_union_guard_truthiness": strict_project("""\
+let input: string | boolean;
+if ((typeof input === "boolean" && !input) || typeof input === "string") {
+    let label: string = typeof input === "string" ? input : "none";
+}
+"""),
+    "primitive_union_guard_peer": strict_project("""\
+let input: string | number | boolean;
+declare let peer: number | boolean;
+if (!(typeof input === "string") && peer !== input) {
+    let value: number | boolean = input;
+} else {
+    let value: string | number | boolean = input;
+}
+"""),
     "unary_callback_parameter_order": strict_project("""\
 declare function read<A, B>(value: A, fn: (item: B) => void): void;
 declare function write<B, A>(value: A, fn: (item: B) => void): void;

@@ -2022,13 +2022,79 @@ fn check_index_overloads(checker: Checker&, source: const u8[:], path: const u8[
     return true;
 }
 
+// A primitive property must satisfy the index for every possible type
+// argument. A required key alone can prove failure, even if its type is generic.
+fn append_primitive_index_target(checker: Checker&, source: const u8[:], value: Span, actual: u8,
+                                 target: Span, display: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    let head .= nodes[target.start];
+    if value.start < 0 || value.start >= value.end || head.keyof || head.end != target.end ||
+       head.base_end != target.end || (actual & (TYPE_STRING | TYPE_NUMBER | TYPE_BOOLEAN | TYPE_BIGINT)) == 0 { return false; }
+    for at in value.start..value.end {
+        let item .= nodes[at];
+        if item.kind != TypeSyntaxKind.Name || item.keyof || item.intersection || item.end != at + 1 ||
+           (annotation_member_type(source, item.token) == TYPE_UNKNOWN &&
+            enum_annotation_reference(checker, source, Span { start: at, end: at + 1 }).origin < 0) { return false; }
+    }
+    if head.kind == TypeSyntaxKind.GenericFunction {
+        let signature, construct, _ = assignment_signature(checker, source, target);
+        if construct || signature.returns.start >= signature.returns.end { return false; }
+        let _, count = append_simple_signature(checker, source, signature, display, false, true);
+        return count >= 0;
+    }
+    let name = object_member_name(source, head.token);
+    if head.kind == TypeSyntaxKind.Query {
+        if target.start + 1 != target.end || contains(checker.imports, name) ||
+           lexical_value_in_type(checker, source, head.token, name) || annotation_scope(checker, head.token) >= 0 { return false; }
+        let symbol = get(checker.symbols, name);
+        if symbol == null { return false; }
+        let binding .= checker.declarations[symbol];
+        if !binding.class_declaration {
+            let space = get(checker.namespace_declarations, name);
+            if !binding.function_declaration || space == null || !declared_namespace_has_value(checker, source, space) { return false; }
+        }
+        display.text.append("typeof ");
+        display.text.append(name);
+        return true;
+    }
+    if head.kind != TypeSyntaxKind.Name && head.kind != TypeSyntaxKind.Generic { return false; }
+    if declared_type_parameter(checker, source, name) {
+        if head.kind != TypeSyntaxKind.Name { return false; }
+        display.text.append(name);
+        return true;
+    }
+    if local_type_alias(checker, name, head.token.start) >= 0 { return false; }
+    let local = type_view_target(checker, source, annotation_scope(checker, head.token), name);
+    if local < 0 { return false; }
+    let decl .= checker.declarations[local];
+    if (!decl.interface_type && !decl.class_declaration) || decl.generic_count != head.arguments { return false; }
+    for kind in [TYPE_STRING, TYPE_NUMBER, TYPE_BOOLEAN, TYPE_BIGINT] {
+        if (actual & kind) == 0 { continue; }
+        let wrapper = if kind == TYPE_NUMBER { "Number" } else if kind == TYPE_STRING { "String" }
+                      else if kind == TYPE_BIGINT { "BigInt" } else { "Boolean" };
+        if contains(checker.aliases, wrapper) || global_binding(checker, wrapper).has_type { continue; }
+        let missing = if decl.interface_type { missing_interface_field(checker, source, local, kind) }
+                      else { missing_instance_field(checker, source, checker.declaration_base + local, kind) };
+        if missing { return index_property_display(checker, source, target, TYPE_UNKNOWN, false, display); }
+    }
+    return false;
+}
+
 fn check_structured_index(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
                           name: const u8[:], key: const u8[:], syntax: Span, actual: u8,
                           signature: TypeSyntax, expected: u8, optional: bool, pair: bool = false) {
     let target = Span { start: signature.base_end, end: signature.end };
     if target.start >= target.end { return; }
+    var required = Diagnostics {};
     if actual != TYPE_UNKNOWN && expected != TYPE_UNKNOWN {
-        if assignable(actual, expected, checker.strict_null_checks) { return; }
+        if assignable(actual, expected, checker.strict_null_checks) {
+            // Different enums can have the same primitive representation.
+            if pair || !checker.has_enum_bindings || !signature_atom(checker, syntax) || !signature_atom(checker, target) { return; }
+            let from = enum_annotation_reference(checker, source, syntax).origin;
+            let to = enum_annotation_reference(checker, source, target).origin;
+            var detail = Diagnostics {};
+            if from < 0 || to < 0 || enum_signature_accepts(checker, from, to, false, detail) { return; }
+        }
     } else if actual != TYPE_UNKNOWN {
         if actual == TYPE_NEVER || (!checker.strict_null_checks && (actual & ~TYPE_NULLISH) == 0) { return; }
         if checker.type_members[target.start].kind == TypeSyntaxKind.Object {
@@ -2036,7 +2102,8 @@ fn check_structured_index(checker: Checker&, source: const u8[:], path: const u8
             if fields.start == fields.end && (actual & (TYPE_NULLISH | TYPE_VOID)) == 0 { return; }
             let failed, _ = incompatible_primitive_fields(checker, source, fields, actual);
             if failed == TYPE_UNKNOWN { return; }
-        } else if !index_object_type(checker, source, target, true) { return; }
+        } else if !index_object_type(checker, source, target, true) &&
+                  (pair || !append_primitive_index_target(checker, source, syntax, actual, target, required)) { return; }
     } else if expected != TYPE_UNKNOWN {
         if !index_object_type(checker, source, syntax, false) { return; }
     } else {
@@ -2058,9 +2125,8 @@ fn check_structured_index(checker: Checker&, source: const u8[:], path: const u8
                   !index_object_mismatch(checker, source, Span { start: 0, end: 0 }, target) { return; }
     }
     var supplied = Diagnostics {};
-    var required = Diagnostics {};
     if !index_property_display(checker, source, syntax, actual, optional, supplied) ||
-       !index_property_display(checker, source, target, expected, false, required) { return; }
+       (required.text.len == 0 && !index_property_display(checker, source, target, expected, false, required)) { return; }
     seek_diagnostic(checker, source, offset);
     if pair { report_incompatible_number_index(checker.diagnostics, path, checker.position, supplied.text, required.text); }
     else {

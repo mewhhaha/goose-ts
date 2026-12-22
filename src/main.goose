@@ -16228,6 +16228,15 @@ fn narrow_enum_alternatives(checker: Checker&, source: const u8[:], function: co
     return false;
 }
 
+// Keep the literal when every surviving Boolean alternative has the same
+// truth value. Other primitive alternatives do not widen it to boolean.
+fn narrow_alternative_booleans(checker: Checker&, slot: i64, values: u8) {
+    if values != BOOLEAN_TRUE && values != BOOLEAN_FALSE { return; }
+    var fact = checker.flow_facts[slot];
+    fact.boolean_values &= values;
+    write_flow(checker, slot, fact);
+}
+
 // A true disjunction or false conjunction can select any one of the
 // compared types, but only if every alternative tests the same binding.
 fn narrow_typeof_alternatives(checker: Checker&, source: const u8[:], function: const Declaration&,
@@ -16238,18 +16247,71 @@ fn narrow_typeof_alternatives(checker: Checker&, source: const u8[:], function: 
     checker.binary_chain.push(expression.left);
     var selected = -1;
     var mask = TYPE_UNKNOWN;
+    var booleans: u8 = 0;
     while checker.binary_chain.len > base {
-        let test .= expressions[ungroup(expressions, checker.binary_chain.pop())];
-        if test.kind != ExpressionKind.Binary { break; }
-        if logical_operator(source, test.token) == operator {
+        let branch = ungroup(expressions, checker.binary_chain.pop());
+        var test .= expressions[branch];
+        if test.kind == ExpressionKind.Binary && logical_operator(source, test.token) == operator {
             checker.binary_chain.push(test.right);
             checker.binary_chain.push(test.left);
             continue;
         }
-        if binary_precedence(source, test.token) != PRECEDENCE_EQUALITY ||
-           (source[test.token.start] == '=') != truthy { break; }
-        let left .= expressions[ungroup(expressions, test.left)];
-        let right .= expressions[ungroup(expressions, test.right)];
+        var positive = truthy;
+        var index = branch;
+        while test.kind == ExpressionKind.Unary && spells(source, test.token, "!") {
+            positive = !positive;
+            index = ungroup(expressions, test.left);
+            test .= expressions[index];
+        }
+        // A truthy read of the tested variable also excludes undefined,
+        // but unlike a typeof check it does not assert a primitive type.
+        if selected >= 0 && positive && test.kind == ExpressionKind.Leaf && checker.binary_chain.len == base &&
+           flow_slot(checker, source, function, expressions, index) == selected {
+            narrow_reference(checker, source, function, expressions, index, mask | (TYPE_ALL & ~(TYPE_NULLISH | TYPE_VOID)));
+            narrow_alternative_booleans(checker, selected, booleans | BOOLEAN_TRUE);
+            return true;
+        }
+        if test.kind != ExpressionKind.Binary { break; }
+        // Both sides must hold here. Keep the typeof bound only when the
+        // second test is a side-effect-free read of the same binding.
+        var companion = -1;
+        var companion_truthy = positive;
+        if logical_operator(source, test.token) == (if positive { LogicalOperator.And } else { LogicalOperator.Or }) {
+            companion = ungroup(expressions, test.right);
+            if expressions[companion].kind == ExpressionKind.Unary && spells(source, expressions[companion].token, "!") {
+                companion_truthy = !companion_truthy;
+                companion = ungroup(expressions, expressions[companion].left);
+            }
+            if expressions[companion].kind != ExpressionKind.Leaf { break; }
+            test .= expressions[ungroup(expressions, test.left)];
+        }
+        if test.kind != ExpressionKind.Binary || binary_precedence(source, test.token) != PRECEDENCE_EQUALITY ||
+           (source[test.token.start] == '=') != positive { break; }
+        let lhs = ungroup(expressions, test.left);
+        let rhs = ungroup(expressions, test.right);
+        let left .= expressions[lhs];
+        let right .= expressions[rhs];
+        // Strict equality with a defined peer contributes its primitive
+        // alternatives just as a further typeof test would.
+        if selected >= 0 && companion < 0 && checker.strict_null_checks && test.token.end - test.token.start == 3 &&
+           left.kind == ExpressionKind.Leaf && right.kind == ExpressionKind.Leaf &&
+           left.token.kind == TokenKind.Identifier && right.token.kind == TokenKind.Identifier {
+            let swap = flow_slot(checker, source, function, expressions, lhs) != selected;
+            let target = if swap { rhs } else { lhs };
+            let peer = if swap { lhs } else { rhs };
+            if checker.type_owner < 0 || flow_slot(checker, source, function, expressions, target) != selected ||
+               flow_slot(checker, source, function, expressions, peer) == selected ||
+               !nonundefined_comparison(checker, source, function, expressions, peer, true) { break; }
+            let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, checker.type_owner, peer);
+            let types = ambient_primitive_type(source, checker.type_members, start, end);
+            if types == TYPE_UNKNOWN || (types & (TYPE_VOID | TYPE_UNDEFINED | TYPE_NEVER)) != 0 { break; }
+            mask |= types;
+            if (types & TYPE_BOOLEAN) != 0 { booleans = BOOLEAN_BOTH; }
+            if checker.binary_chain.len > base { continue; }
+            narrow_reference(checker, source, function, expressions, target, mask, false, -1, true);
+            narrow_alternative_booleans(checker, selected, booleans);
+            return true;
+        }
         let operand = if left.kind == ExpressionKind.Unary { left } else { right };
         let literal = if left.kind == ExpressionKind.Unary { right } else { left };
         if operand.kind != ExpressionKind.Unary || !spells(source, operand.token, "typeof") ||
@@ -16258,11 +16320,16 @@ fn narrow_typeof_alternatives(checker: Checker&, source: const u8[:], function: 
         if types == TYPE_UNKNOWN || types == TYPE_NULL { break; }
         let reference = ungroup(expressions, operand.left);
         let slot = flow_slot(checker, source, function, expressions, reference);
-        if slot < 0 || (selected >= 0 && slot != selected) { break; }
+        if slot < 0 || (selected >= 0 && slot != selected) ||
+           (companion >= 0 && flow_slot(checker, source, function, expressions, companion) != slot) { break; }
         selected = slot;
         mask |= types;
+        if (types & TYPE_BOOLEAN) != 0 {
+            booleans |= if companion < 0 { BOOLEAN_BOTH } else if companion_truthy { BOOLEAN_TRUE } else { BOOLEAN_FALSE };
+        }
         if checker.binary_chain.len == base {
             narrow_reference(checker, source, function, expressions, reference, mask, false, -1, true);
+            narrow_alternative_booleans(checker, selected, booleans);
             return true;
         }
     }

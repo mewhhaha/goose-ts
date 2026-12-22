@@ -8678,7 +8678,11 @@ fn primitive_missing_class_field(checker: Checker&, source: const u8[:], base: S
     if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len { return false; }
     let declaration .= checker.all_declarations[origin];
     if !declaration.class_declaration || declaration.generic_count > 0 { return false; }
-    for index in origin + 1..origin + 1 + declaration.class_member_count {
+    return missing_instance_field(checker, source, origin, actual);
+}
+
+fn missing_instance_field(checker: Checker&, source: const u8[:], origin: i64, actual: u8) -> bool {
+    for index in origin + 1..origin + 1 + checker.all_declarations[origin].class_member_count {
         let field .= checker.all_declarations[index];
         if field.static_member || field.static_block || field.computed_key >= 0 ||
            scan_spells(source, field.name.end, "?") { continue; }
