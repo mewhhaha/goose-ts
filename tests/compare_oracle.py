@@ -6193,6 +6193,29 @@ CASES = {
                                     '    const invalid: string = bound;\n'
                                     '    bound = 2;\n'
                                     '}\n',
+    "object_assignment_literal_fields": (
+        'function update() {\n'
+        '  let x: number, y: number;\n'
+        '  ({ x, y } = {}); ({ x: x = 1, y } = {}); ({ x = 1, y = 2 } = {});\n'
+        '  ({} = { x: 1, y: 2 }); ({ x } = { x: 1, y: 2 });\n'
+        '  ({ y } = { x: 1, y: 2 }); ({ x, y } = { x: 1, y: 2 });\n'
+        '}\n'
+    ),
+    "object_assignment_literal_source": (
+        'function update(x: number, y: number, key: string) {\n'
+        '  ({ x = 1, y } = { x: 2 });\n'
+        '  ({ x, x: y } = { x: 1, extra: 2 });\n'
+        '  ({ [key]: x } = { x: 1 });\n'
+        '}\n'
+    ),
+    "object_assignment_literal_defaults": (
+        'function update(label: string) {\n'
+        '  let rest: any;\n'
+        '  ({ name: label = "" } = { name: "ok", unexpected: 2 });\n'
+        '  ({ name: label, ...rest } = { name: "ok", other: 2 });\n'
+        '  const prior = { name: "a", extra: true }; ({ name: label } = prior);\n'
+        '}\n'
+    ),
     "local_array_bindings": 'function collect(): string {\n'
                             '    const [first, , { name: last }, ...rest]: [string, number, { name: string }, number] = '
                             '["goose", 1, { name: "compiler" }, 2];\n'
