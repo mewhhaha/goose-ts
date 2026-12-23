@@ -2309,6 +2309,62 @@ fn lexical_namespace_member(checker: Checker&, source: const u8[:], name: const 
     return -1;
 }
 
+// An enclosing namespace also contains what other scripts export from a namespace of the same name.
+fn merged_namespace_member(checker: Checker&, source: const u8[:], name: const u8[:], meaning: u8) -> bool {
+    if checker.is_module || checker.type_owner < 0 { return false; }
+    let declarations = checker.declarations;
+    var parent = declarations[checker.type_owner].namespace_owner;
+    if parent < 0 { return false; }
+    var path: i64[>..] = [];
+    while parent >= 0 { path.push(parent); parent = declarations[parent].namespace_owner; }
+    let root = declarations[path[path.len - 1]].name;
+    var entry = global_binding(checker, source[root.start..root.end]).namespace_head;
+    while entry >= 0 {
+        let fragment = checker.global_namespaces[entry];
+        entry = fragment.previous;
+        let file .= checker.parsed_files[fragment.file];
+        if fragment.ambient_syntax || fragment.index < 0 || file.declarations.start == checker.declaration_base { continue; }
+        if shared_namespace_member(checker.published_sources[file.source.start..file.source.end],
+                                   checker.all_declarations[file.declarations.start..file.declarations.end],
+                                   fragment.index, source, declarations, path[..path.len - 1], name, meaning) { return true; }
+    }
+    return false;
+}
+
+// `path` lists the namespaces that enclose the reference below `space`, innermost first.
+recursive fn shared_namespace_member(space_source: const u8[:], members: const Declaration[:], space: i64,
+                                     source: const u8[:], declarations: const Declaration[:], path: const i64[:],
+                                     name: const u8[:], meaning: u8) -> bool {
+    let scope .= members[space];
+    var index = space + 1;
+    while index < scope.namespace_end {
+        let member .= members[index];
+        let visible = !member.class_member && !member.executable_statement && !member.export_list &&
+                      (member.exported || (scope.ambient && !scope.namespace_explicit_exports));
+        if visible && spells(space_source, member.name, name) {
+            let kinds = if member.namespace_declaration {
+                if global_namespace_declares_value(members, index) { MEANING_NAMESPACE | MEANING_VALUE } else { MEANING_NAMESPACE }
+            } else if member.enum_declaration { MEANING_VALUE | MEANING_TYPE | MEANING_NAMESPACE }
+            else if member.class_declaration { MEANING_VALUE | MEANING_TYPE }
+            else if member.alias { MEANING_TYPE }
+            else if member.module_import || member.qualified_import { MEANING_VALUE | MEANING_TYPE | MEANING_NAMESPACE }
+            else { MEANING_VALUE };
+            if (kinds & meaning) != 0 { return true; }
+        }
+        if member.namespace_declaration {
+            if visible && path.len > 0 {
+                let next = declarations[path[path.len - 1]].name;
+                if spells(space_source, member.name, source[next.start..next.end]) &&
+                   shared_namespace_member(space_source, members, index, source, declarations, path[..path.len - 1], name, meaning) {
+                    return true;
+                }
+            }
+            index = member.namespace_end;
+        } else { index += 1; }
+    }
+    return false;
+}
+
 // Namespace declarations merge. An earlier type-only declaration does not
 // prevent a later declaration in the same scope from creating a value.
 fn instantiated_namespace(checker: Checker&, source: const u8[:], space: i64) -> bool {
@@ -44626,6 +44682,7 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
         }
         if name == "undefined" { return TYPE_UNDEFINED; }
         if checker.commonjs_javascript && (name == "module" || name == "exports") { return TYPE_UNKNOWN; }
+        if merged_namespace_member(checker, source, name, MEANING_VALUE) { return TYPE_UNKNOWN; }
         let global = global_binding(checker, name);
         if global.has_value {
             if global.umd && report && checker.is_module && !checker.allow_umd_global_access {
@@ -61551,6 +61608,7 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                 check_alias_arguments(checker, source, path, checker.declarations[scoped], syntax, start + index + 1, scoped);
                 continue;
             }
+            if merged_namespace_member(checker, source, name, MEANING_TYPE) { continue; }
         }
         if alias != null {
             let declaration = checker.declarations[alias];
@@ -61677,6 +61735,7 @@ fn check_namespace_root(checker: Checker&, source: const u8[:], path: const u8[:
     let key = if first < end { checker.type_members[first].token } else { root };
     let property = source[key.start..key.end];
     let primitive = contains_sorted_name("any boolean never number string unknown", name);
+    if !explicit_global && merged_namespace_member(checker, source, name, MEANING_NAMESPACE) { return; }
     let known = resolves_type_identifier(checker, source, root);
     seek_diagnostic(checker, source, if explicit_global && first < end { key.start } else { root.start });
     if primitive {
