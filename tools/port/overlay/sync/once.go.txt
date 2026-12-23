@@ -1,0 +1,13 @@
+package sync
+
+type Once struct{ done bool }
+
+func (o *Once) Do(f func()) {
+	if !o.done {
+		o.done = true
+		f()
+	}
+}
+
+// Kept for the files of this package that the translator does not reach.
+func (o *Once) doSlow(f func()) { o.Do(f) }

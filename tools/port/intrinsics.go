@@ -1,0 +1,126 @@
+package main
+
+import (
+	"embed"
+	"go/ast"
+	"go/types"
+	"strings"
+)
+
+//go:embed runtime.goose
+var runtimeText string
+
+// Files that replace standard ones whose bodies need reflection or the runtime.
+//
+//go:embed overlay
+var overlayFiles embed.FS
+
+type intrinsic func(f *function, call *ast.CallExpr, args []string, targs []types.Type) string
+
+// named calls a function of the Goose runtime with the same arguments.
+func named(name string) intrinsic {
+	return func(_ *function, _ *ast.CallExpr, args []string, _ []types.Type) string {
+		return name + "(" + strings.Join(args, ", ") + ")"
+	}
+}
+
+// generic calls the function of the same package that takes the element type of the last pointer or slice among the
+// first two parameters, which the original takes as a value of any type.
+func generic(name string) intrinsic {
+	return func(f *function, x *ast.CallExpr, args []string, _ []types.Type) string {
+		if x == nil {
+			return f.errorf(nil, "%s used as a value", name)
+		}
+		at := 0
+		if name == "portAs" {
+			at = 1
+		}
+		var elem types.Type
+		switch u := types.Unalias(f.typ(x.Args[at])).Underlying().(type) {
+		case *types.Slice:
+			elem = u.Elem()
+		case *types.Pointer:
+			elem = u.Elem()
+		default:
+			return f.errorf(x, "%s of %s", name, u)
+		}
+		args[at] = f.expr(x.Args[at])
+		called := f.static(x.Fun)
+		fn, ok := called.Pkg().Scope().Lookup(name).(*types.Func)
+		if !ok {
+			return f.errorf(x, "no replacement %s", name)
+		}
+		return f.callee(f.t.want(fn, []types.Type{elem}, nil)) + "(" + strings.Join(args, ", ") + ")"
+	}
+}
+
+// intrinsics replaces functions whose Go bodies are assembly, unsafe or slower than the Goose equivalent.
+var intrinsics map[string]intrinsic
+
+func init() {
+	intrinsics = map[string]intrinsic{
+		"math.Sqrt":            named("sqrt"),
+		"math.sqrt":            named("sqrt"),
+		"math.Floor":           named("floor"),
+		"math.Ceil":            named("ceil"),
+		"math.Trunc":           named("trunc"),
+		"math.Float64bits":     named("bits_of_f64"),
+		"math.Float64frombits": named("f64_of_bits"),
+		"math.Float32bits":     named("bits_of_f32"),
+		"math.Float32frombits": named("f32_of_bits"),
+
+		"internal/strconv.float64bits":     named("bits_of_f64"),
+		"internal/strconv.float64frombits": named("f64_of_bits"),
+		"internal/strconv.float32bits":     named("bits_of_f32"),
+		"internal/strconv.float32frombits": named("f32_of_bits"),
+		"math/bits.LeadingZeros64":         named("leading_zeros"),
+		"math/bits.TrailingZeros64":        named("trailing_zeros"),
+		"math/bits.OnesCount64":            named("ones_count"),
+		"math/bits.TrailingZeros32": func(_ *function, _ *ast.CallExpr, a []string, _ []types.Type) string {
+			return "trailing_zeros((" + a[0] + " as u64) | 4294967296)"
+		},
+		"math/bits.OnesCount32": func(_ *function, _ *ast.CallExpr, a []string, _ []types.Type) string {
+			return "ones_count(" + a[0] + " as u64)"
+		},
+		"math/bits.Len64": func(_ *function, _ *ast.CallExpr, a []string, _ []types.Type) string {
+			return "(64 - leading_zeros(" + a[0] + "))"
+		},
+
+		"internal/bytealg.IndexByteString":     named("text_index_byte"),
+		"internal/bytealg.IndexByte":           named("bytes_index_byte"),
+		"internal/bytealg.LastIndexByteString": named("text_last_index_byte"),
+		"internal/bytealg.CountString":         named("text_count_byte"),
+		"internal/bytealg.Compare":             named("compare_bytes"),
+		"internal/bytealg.CompareString":       named("compare_text"),
+		"internal/bytealg.Equal":               named("equal_bytes"),
+		"internal/bytealg.MakeNoZero": func(_ *function, _ *ast.CallExpr, a []string, _ []types.Type) string {
+			return "slice_new(HEAP, " + a[0] + ", " + a[0] + ")"
+		},
+		"strings.Index":                named("text_index"),
+		"strings.IndexByte":            named("text_index_byte"),
+		"strings.HasPrefix":            named("text_has_prefix"),
+		"strings.HasSuffix":            named("text_has_suffix"),
+		"strings.Compare":              named("compare_text"),
+		"internal/stringslite.Index":   named("text_index"),
+		"(*strings.Builder).copyCheck": func(*function, *ast.CallExpr, []string, []types.Type) string { return "do_nothing()" },
+		"strings.Clone":                func(_ *function, _ *ast.CallExpr, a []string, _ []types.Type) string { return a[0] },
+		"internal/stringslite.Clone":   func(_ *function, _ *ast.CallExpr, a []string, _ []types.Type) string { return a[0] },
+		"sort.Slice":                   generic("portSlice"),
+		"sort.SliceStable":             generic("portSliceStable"),
+		"sort.SliceIsSorted":           generic("portSliceIsSorted"),
+		"errors.As":                    generic("portAs"),
+		// Upstream allocates nodes in chunks to help its collector. The arrays do that already.
+		"(*github.com/microsoft/TypeScript/tsc/internal/core.Arena[T]).New": func(f *function, _ *ast.CallExpr, a []string, targs []types.Type) string {
+			return f.t.create(targs[0], f.typed(targs[0], f.t.zero(targs[0])))
+		},
+		"(*github.com/microsoft/TypeScript/tsc/internal/core.Arena[T]).NewSlice": func(f *function, _ *ast.CallExpr, a []string, targs []types.Type) string {
+			return "slice_exact(" + f.t.arena(targs[0]) + ", " + a[1] + ")"
+		},
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/maphash.String": func(_ *function, _ *ast.CallExpr, a []string, _ []types.Type) string {
+			return "hash_value(" + a[1] + ")"
+		},
+		"maps.Clone": func(f *function, _ *ast.CallExpr, a []string, targs []types.Type) string {
+			return "map_clone(" + f.t.entries(types.Unalias(targs[0]).Underlying().(*types.Map)) + ", " + a[0] + ")"
+		},
+	}
+}

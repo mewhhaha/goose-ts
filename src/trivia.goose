@@ -169,6 +169,7 @@ struct SourceReference {
     path: bool = false,
     library: bool = false,
     require_mode: i64 = -1,
+    invalid_mode: i64 = -1,
 }
 
 fn parse_source_reference(text: const u8[:], start: i64) -> SourceReference {
@@ -202,6 +203,7 @@ fn parse_source_reference(text: const u8[:], start: i64) -> SourceReference {
             let mode = text[value_start..at];
             if mode == "require" { result.require_mode = 1; }
             if mode == "import" { result.require_mode = 0; }
+            if result.require_mode < 0 { result.invalid_mode = start + value_start; }
         }
         at += 1;
     }
@@ -212,6 +214,8 @@ struct JsxPragmas {
     package: Span = Span { start: -1, end: -1 },
     classic: bool = false,
     automatic: bool = false,
+    factory: Span = Span { start: -1, end: -1 },
+    fragment: Span = Span { start: -1, end: -1 },
 }
 
 // Only leading block comments supply JSX pragmas. Each line contributes
@@ -222,16 +226,29 @@ fn read_jsx_pragmas(source: const u8[:], start: i64, end: i64, jsx: JsxPragmas&)
         if source[at] != '@' { at += 1; continue; }
         at += 1;
         let name = at;
-        while at < end && source[at] != '@' && source[at] != ' ' && source[at] != 9 &&
-              line_break_width(source, at) == 0 { at += 1; }
+        while at < end && source[at] != ' ' && source[at] != 9 && line_break_width(source, at) == 0 { at += 1; }
+        if at == name { continue; }
         let package = ascii_equal_folded(source[name..at], "jsxImportSource");
         let runtime = ascii_equal_folded(source[name..at], "jsxRuntime");
-        if !package && !runtime || at == end || (source[at] != ' ' && source[at] != 9) { continue; }
+        let factory = ascii_equal_folded(source[name..at], "jsx");
+        let fragment = ascii_equal_folded(source[name..at], "jsxFrag");
+        if (!package && !runtime && !factory && !fragment) || at == end || (source[at] != ' ' && source[at] != 9) {
+            while at < end && line_break_width(source, at) == 0 { at += 1; }
+            continue;
+        }
         while at < end && (source[at] == ' ' || source[at] == 9) { at += 1; }
         let value = at;
         while at < end && source[at] != ' ' && source[at] != 9 && line_break_width(source, at) == 0 { at += 1; }
         if at == value { continue; }
         if package { jsx.package = Span { start: value, end: at }; }
+        else if factory || fragment {
+            // Only the root of a dotted factory name has to be in scope.
+            let root = scan(source[..at], value);
+            if root.kind == TokenKind.Identifier {
+                let span = Span { start: root.start, end: root.end };
+                if factory { jsx.factory = span; } else { jsx.fragment = span; }
+            }
+        }
         else {
             jsx.classic = source[value..at] == "classic";
             jsx.automatic = source[value..at] == "automatic";

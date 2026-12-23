@@ -1,0 +1,102 @@
+// Package host is the program's only access to the outside world. The translator supplies these functions by name, so
+// only the Go build uses the bodies here.
+package host
+
+import (
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+)
+
+// ReadFile returns the bytes of a file, or false if it cannot be read.
+func ReadFile(path string) (string, bool) {
+	data, err := os.ReadFile(path)
+	return string(data), err == nil
+}
+
+// WriteFile creates or replaces a file in a directory that exists.
+func WriteFile(path, data string) bool { return os.WriteFile(path, []byte(data), 0o666) == nil }
+
+// ListDir returns the names in a directory, sorted by their bytes.
+func ListDir(path string) ([]string, bool) {
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return nil, false
+	}
+	names := make([]string, len(entries))
+	for i, entry := range entries {
+		names[i] = entry.Name()
+	}
+	sort.Strings(names)
+	return names, true
+}
+
+// IsDir follows symbolic links.
+func IsDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+// FileExists reports whether path exists and is not a directory. It follows symbolic links.
+func FileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+// Stat returns the bytes that identify the current version of a file or directory (mode, size, times, inode and device),
+// and when it last changed in nanoseconds since the epoch. It follows symbolic links. A Go build does not have it.
+func Stat(path string) (identity string, changed int, ok bool) { return "", 0, false }
+
+// Realpath resolves every symbolic link in an absolute path, or returns false if the path does not exist.
+func Realpath(path string) (string, bool) {
+	resolved, err := filepath.EvalSymlinks(path)
+	return resolved, err == nil
+}
+
+// MakeDir creates a directory and its missing parents.
+func MakeDir(path string) bool { return os.MkdirAll(path, 0o777) == nil }
+
+func DeleteFile(path string) bool { return os.Remove(path) == nil }
+
+func Getwd() string {
+	dir, _ := os.Getwd()
+	return dir
+}
+
+// Args returns the arguments after the program's name.
+func Args() []string { return os.Args[1:] }
+
+func Getenv(name string) (string, bool) { return os.LookupEnv(name) }
+
+// IsTerminal reports whether standard output is a terminal.
+func IsTerminal() bool {
+	info, err := os.Stdout.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+func WriteStdout(s string) { _, _ = io.WriteString(os.Stdout, s) }
+
+func WriteStderr(s string) { _, _ = io.WriteString(os.Stderr, s) }
+
+func Exit(code int) { os.Exit(code) }
+
+func NowNanos() int64 { return time.Now().UnixNano() }
+
+// Snapshot writes an executable that starts with this program's current memory and calls the main package's Resume
+// function. It reports whether the file was written. A Go build cannot do this.
+func Snapshot(path string) bool { return false }
+
+// Fork makes a copy of this process. It returns 0 in the copy and a handle for it in the original, or a negative number
+// when that is not possible, as always in a Go build. Handle 0 is the way back to the original.
+func Fork() int { return -1 }
+
+// Send passes data to the process on the other side of a handle.
+func Send(handle int, data string) bool { return false }
+
+// Receive returns what one call of Send on the other side passed, or false if that process has ended.
+func Receive(handle int) (string, bool) { return "", false }
+
+// Wait waits for a copy to end and returns its exit code.
+func Wait(handle int) int { return -1 }

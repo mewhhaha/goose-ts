@@ -92,8 +92,15 @@ fn typescript_source(path: const u8[:]) -> bool {
            has_suffix(path, ".mts") || has_suffix(path, ".cts");
 }
 
+// Declarations for other file types put the described ending before ".ts", as in "page.d.html.ts".
 fn declaration_source(path: const u8[:]) -> bool {
-    return has_suffix(path, ".d.ts") || has_suffix(path, ".d.mts") || has_suffix(path, ".d.cts");
+    if has_suffix(path, ".d.ts") || has_suffix(path, ".d.mts") || has_suffix(path, ".d.cts") { return true; }
+    if !has_suffix(path, ".ts") { return false; }
+    let leaf = path[directory_end(path)..path.len - 3];
+    for index in 0..leaf.len - 2 {
+        if leaf[index..index + 3] == ".d." { return true; }
+    }
+    return false;
 }
 
 fn javascript_source(path: const u8[:]) -> bool {

@@ -82,6 +82,8 @@ struct Declaration {
     class_declaration: bool = false,
     local_class: bool = false,
     class_member: bool = false,
+    // A JavaScript class member declared by an assignment to 'this'.
+    assigned_field: bool = false,
     previous_field: i32 = -1,
     decorators: i64 = -1,
     auto_accessor: bool = false,
@@ -450,10 +452,28 @@ struct ParseIssue {
     jsx_unclosed: bool = false,
     escape: i64 = -1,
     reserved_end: i64 = -1,
+    // The syntax named by a "can only be used in TypeScript files" error.
+    typescript_syntax: const u8[:] = "",
+}
+
+// An error inside a JSDoc comment. The checker reports it with the file's
+// other semantic errors. The named source text goes between message and suffix.
+struct JsdocIssue {
+    start: i64,
+    message: const u8[:],
+    name: Span = Span { start: 0, end: 0 },
+    suffix: const u8[:] = "",
+    // The missing leading parameter of a qualified name.
+    parent: Span = Span { start: 0, end: 0 },
 }
 
 root struct Parser {
     typescript: bool = false,
+    // JavaScript files reject type syntax outside their JSDoc comments.
+    javascript: bool = false,
+    jsdoc_comment: bool = false,
+    javascript_issues: ParseIssue[>..] = [],
+    jsdoc_issues: JsdocIssue[>..] = [],
     recovered: ParseIssue[>..] = [],
     module_await_issues: ParseIssue[>..] = [],
     grammar: GrammarIssue[>..] = [],
@@ -473,6 +493,8 @@ root struct Parser {
     namespace_body: bool = false,
     file_statement: bool = false,
     with_body: bool = false,
+    // Set for the next expression when a following ':' ends the true branch of a conditional.
+    colon_ends_expression: bool = false,
     array_literal: bool = false,
     ambient_namespace: bool = false,
     consumed_line_breaks: i64 = 0,
@@ -549,6 +571,54 @@ fn recover_syntax(parser: Parser&, message: const u8[:]) {
     // Keep the first parse error there, as TypeScript does.
     if parser.recovered.len > 0 && parser.recovered[parser.recovered.len - 1].start == parser.current.start { return; }
     parser.recovered.push(ParseIssue { start: parser.current.start, message: message });
+}
+
+fn typescript_only(parser: Parser&, start: i64, message: const u8[:], syntax: const u8[:] = "") {
+    if parser.javascript {
+        parser.javascript_issues.push(ParseIssue { start: start, message: message, typescript_syntax: syntax });
+    }
+}
+
+fn typescript_only_annotation(parser: Parser&) {
+    typescript_only(parser, parser.current.start, "TS8010: Type annotations can only be used in TypeScript files.");
+}
+
+fn typescript_only_parameters(parser: Parser&, source: const u8[:]) {
+    typescript_only(parser, scan(source, parser.current.end).start,
+                    "TS8004: Type parameter declarations can only be used in TypeScript files.");
+}
+
+fn typescript_only_question(parser: Parser&, start: i64) {
+    typescript_only(parser, start, "TS8009: The '", "?");
+}
+
+// Check the modifiers before a class, function, variable or class member.
+fn typescript_only_modifiers(parser: Parser&, source: const u8[:], start: i64, end: i64) {
+    if !parser.javascript { return; }
+    let modifiers: const u8[:][8] = ["public", "private", "protected", "readonly", "declare", "abstract", "override", "const"];
+    var token = scan(source, start);
+    while token.start < end && token.kind != TokenKind.End {
+        for modifier in modifiers {
+            if spells(source, token, modifier) { typescript_only(parser, token.start, "TS8009: The '", modifier); }
+        }
+        token = scan(source, token.end);
+    }
+}
+
+// A TypeScript declaration is an error at its name, wherever it appears.
+fn typescript_only_declaration(parser: Parser&, name: Token, kind: const u8[:]) {
+    if kind == "type" {
+        typescript_only(parser, name.start, "TS8008: Type aliases can only be used in TypeScript files.");
+    } else { typescript_only(parser, name.start, "TS8006: '", kind); }
+}
+
+fn insert_javascript_issues(parser: Parser&) {
+    for issue in parser.javascript_issues {
+        var insertion = parser.recovered.len;
+        while insertion > 0 && parser.recovered[insertion - 1].start > issue.start { insertion -= 1; }
+        parser.recovered.push(issue);
+        insert_last_parse_issue(parser, insertion);
+    }
 }
 
 fn syntax_error(parser: Parser&, start: i64, message: const u8[:]) -> i64 {
@@ -1141,6 +1211,47 @@ fn arrow_parameters_follow(source: const u8[:], first: Token) -> bool {
     return typed;
 }
 
+// In 'a ? (b) : c => d' the colon separates the branches. It starts a return type
+// only if the whole arrow function is followed by another colon.
+fn arrow_type_is_branch(source: const u8[:], first: Token) -> bool {
+    if spells(source, first, ")") || spells(source, first, "...") { return false; }
+    if first.kind == TokenKind.Identifier {
+        let next = scan(source, first.end);
+        if spells(source, next, ":") { return false; }
+        if spells(source, next, "?") {
+            let after = scan(source, next.end);
+            if spells(source, after, ":") || spells(source, after, ",") || spells(source, after, "=") || spells(source, after, ")") { return false; }
+        }
+    }
+    let separator = token_after_parentheses(source, first);
+    if !spells(source, separator, ":") { return false; }
+    var probe = Parser { current: scan(source, separator.end), list_keyword: separator };
+    if !parse_return_type(probe, source) || !spells(source, probe.current, "=>") { return true; }
+    var token = scan(source, probe.current.end);
+    var depth = 0;
+    var branches = 0;
+    var operand = false;
+    while token.kind != TokenKind.End && token.kind != TokenKind.Invalid {
+        let opening = spells(source, token, "(") || spells(source, token, "[") || spells(source, token, "{");
+        let closing = spells(source, token, ")") || spells(source, token, "]") || spells(source, token, "}");
+        if depth == 0 {
+            if closing || spells(source, token, ",") || spells(source, token, ";") { return true; }
+            if token.line_break && operand && (token.kind != TokenKind.Punctuation || spells(source, token, "{")) &&
+               !spells(source, token, "in") && !spells(source, token, "instanceof") { return true; }
+            if spells(source, token, "?") { branches += 1; }
+            else if spells(source, token, ":") {
+                if branches == 0 { return false; }
+                branches -= 1;
+            }
+        }
+        if opening { depth += 1; }
+        if closing { depth -= 1; }
+        operand = closing || token.kind != TokenKind.Punctuation;
+        token = scan(source, token.end);
+    }
+    return true;
+}
+
 fn generic_arrow_follows(source: const u8[:], opening: Token, jsx: bool) -> bool {
     let name = scan(source, opening.end);
     if name.kind != TokenKind.Identifier { return false; }
@@ -1170,6 +1281,8 @@ fn type_arguments_followed_by_expression_end(source: const u8[:], token: Token) 
 
 fn parse_call_type_arguments(parser: Parser&, source: const u8[:], allow_instantiation: bool = false,
                              bare_constructor: bool = false, await_assertion: bool = false) -> i64 {
+    // In JavaScript an angle bracket after an expression is always an operator.
+    if parser.javascript { return 0; }
     let opening = parser.current;
     let line_breaks = parser.consumed_line_breaks;
     let start = parser.type_members.len;
@@ -1244,9 +1357,62 @@ fn jsx_name_end(source: const u8[:], start: i64) -> i64 {
             let width = unicode_identifier_width(source, at, at > start);
             if width == 0 { break; }
             at += width;
+        } else if byte == 92 {
+            // Escapes are reported by the parser, but still name the element.
+            let width = identifier_escape_width(source, at, at > start);
+            if width == 0 { break; }
+            at += width;
+        } else if byte <= ' ' && at > start {
+            // Whitespace can surround the separators of a name.
+            var next = at;
+            while next < source.len && source[next] <= ' ' { next += 1; }
+            let separator = byte_at(source, next) == ':' || (byte_at(source, next) == '.' && byte_at(source, next + 1) != '.');
+            if !separator && source[at - 1] != ':' && source[at - 1] != '.' { break; }
+            if !separator && !identifier_start(byte_at(source, next)) { break; }
+            at = next;
         } else { break; }
     }
     return at;
+}
+
+// Compares names without the whitespace around separators, and with escapes read.
+fn same_jsx_name(a: const u8[:], b: const u8[:]) -> bool {
+    var left = 0;
+    var right = 0;
+    loop {
+        let first, first_end = jsx_name_unit(a, left);
+        let second, second_end = jsx_name_unit(b, right);
+        if first != second { return false; }
+        if first < 0 { return true; }
+        left = first_end;
+        right = second_end;
+    }
+}
+
+fn jsx_name_unit(name: const u8[:], start: i64) -> i64, i64 {
+    var at = start;
+    while at < name.len && name[at] <= ' ' { at += 1; }
+    if at >= name.len { return -1, at; }
+    if name[at] != 92 { return name[at] as i64, at + 1; }
+    let braced = byte_at(name, at + 2) == '{';
+    let value, end = escape_digits(name, at + (if braced { 3 } else { 2 }), if braced { 0 } else { 4 });
+    return value, end;
+}
+
+// Each part of a name is reported at its start if it holds an escape.
+fn check_jsx_name_escapes(parser: Parser&, source: const u8[:], start: i64, end: i64) {
+    var part = start;
+    var escaped = false;
+    for at in start..end {
+        let byte = source[at];
+        if byte == 92 { escaped = true; }
+        let separator = byte == '.' || byte == ':';
+        if escaped && (separator || at + 1 == end) {
+            parser.recovered.push(ParseIssue { start: part, message: "TS17021: Unicode escape sequence cannot appear here." });
+            escaped = false;
+        }
+        if separator { part = at + 1; while part < end && source[part] <= ' ' { part += 1; } }
+    }
 }
 
 fn jsx_attribute_start(source: const u8[:], first: i64, brace: i64) -> i64 {
@@ -1355,9 +1521,7 @@ fn jsx_intrinsic_name(name: const u8[:]) -> bool {
 }
 
 fn jsx_name_start(source: const u8[:], offset: i64) -> i64 {
-    var at = offset;
-    while at < source.len && source[at] <= ' ' { at += 1; }
-    return at;
+    return skip_trivia(source, offset).end;
 }
 
 // Consume a private identifier in a tag path for recovery. The diagnostic
@@ -1429,6 +1593,7 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
     let name_start = jsx_name_start(source, opening.end);
     let name_end = jsx_tag_name_end(parser, source, name_start);
     let fragment = name_end == name_start;
+    check_jsx_name_escapes(parser, source, name_start, name_end);
     if fragment && byte_at(source, name_end) != '>' { return -1; }
     let prefix = jsx_name_prefix(parser, source, name_start, name_end, false);
     let tag = source[name_start..prefix];
@@ -1441,7 +1606,7 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
     } else if !fragment && source[name_end - 1] == ':' {
         let suffix = scan(source, name_end);
         if suffix.kind == TokenKind.Identifier { jsx_namespace_suffix(parser, source, suffix.end); }
-    }
+    } else if !fragment { jsx_namespace_suffix(parser, source, name_end); }
     let first_issue = parser.recovered.len;
     var at = name_end;
     var start = opening.start;
@@ -1491,8 +1656,9 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
             if at >= source.len { return -1; }
             at += 1;
         } else if in_tag && at > attribute_start && source[at - 1] <= ' ' && (identifier_start(byte) ||
-                  byte == ':' || (byte >= 128 && unicode_identifier_width(source, at, false) > 0)) {
+                  byte == ':' || (byte == 92 && jsx_name_end(source, at) > at) || (byte >= 128 && unicode_identifier_width(source, at, false) > 0)) {
             let end = jsx_name_end(source, at);
+            check_jsx_name_escapes(parser, source, at, end);
             if byte == ':' { jsx_namespace_suffix(parser, source, end); }
             else { jsx_name_prefix(parser, source, at, end, false); }
             // Only check earlier attributes of this opening tag. Nested
@@ -1560,6 +1726,12 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
                 let ellipsis = advance(parser, source);
                 if in_tag { prefix_end = ellipsis.end; }
             }
+            if !in_tag && !spread && spells(source, parser.current, "<") && byte_at(source, parser.current.end) == '/' {
+                // A closing tag cannot start the expression. It still closes the element.
+                recover_syntax(parser, "TS1109: Expression expected.");
+                at = parser.current.start;
+                continue;
+            }
             if !spells(source, parser.current, "}") {
                 var value = parse_expression(parser, source, 1);
                 if value < 0 { return -1; }
@@ -1601,9 +1773,10 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
                 let close_issues = parser.recovered.len;
                 let close_end = jsx_tag_name_end(parser, source, close_start);
                 let private_path = parser.recovered.len > close_issues;
+                check_jsx_name_escapes(parser, source, close_start, close_end);
                 let close_prefix = jsx_name_prefix(parser, source, close_start, close_end, true);
                 let closing = source[close_start..close_prefix];
-                if closing != tag && nested && closing.len > 0 && closing == parent {
+                if !same_jsx_name(closing, tag) && nested && closing.len > 0 && same_jsx_name(closing, parent) {
                     while parser.recovered.len > close_issues { parser.recovered.pop(); }
                     break;
                 }
@@ -1632,7 +1805,7 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
                 if closing.len == 0 && !fragment && close.kind == TokenKind.End {
                     parser.recovered.push(ParseIssue { start: at + 2, message: "TS1003: Identifier expected." });
                 }
-                if closing != tag && !fragment && (closing.len > 0 || close.kind == TokenKind.End || close_start > at + 2) {
+                if !same_jsx_name(closing, tag) && !fragment && (closing.len > 0 || close.kind == TokenKind.End || close_start > at + 2) {
                     parser.recovered.push(ParseIssue { start: at + 2, message: "TS17002: Expected corresponding JSX closing tag for '", jsx_name: tag });
                     if private_path { insert_last_parse_issue(parser, close_issues); }
                 }
@@ -1642,7 +1815,7 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
                 if close.kind == TokenKind.End {
                     if !fragment { parser.recovered.push(ParseIssue { start: close.start, message: "TS1005: '>' expected." }); }
                 } else if !spells(source, close, ">") { return -1; }
-                if component && closing == tag {
+                if component && same_jsx_name(closing, tag) {
                     let root = scan(source, close_start);
                     let name = add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: root });
                     add_jsx_part(parser, first, last, start, close_start, name);
@@ -1688,6 +1861,17 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
     if !nested {
         scan_next(parser, source, at);
         if conflict_marker(source, at) { recover_conflict(parser, source); }
+        else if spells(source, parser.current, "<") && (jsx_name_end(source, jsx_name_start(source, parser.current.end)) >
+                jsx_name_start(source, parser.current.end) || byte_at(source, jsx_name_start(source, parser.current.end)) == '>') {
+            // An adjacent element is parsed with this one, but only one value can result.
+            let next = advance(parser, source);
+            if parse_jsx(parser, source, next, false) < 0 { return -1; }
+            let last_issue = parser.recovered.len - 1;
+            if last_issue < first_issue || parser.recovered[first_issue].message != "TS2657: JSX expressions must have one parent element." {
+                parser.recovered.push(ParseIssue { start: opening.start, message: "TS2657: JSX expressions must have one parent element." });
+                insert_last_parse_issue(parser, first_issue);
+            } else { parser.recovered[first_issue].start = opening.start; }
+        }
     }
     parser.has_jsx = true;
     return add_expression(parser, Expression {
@@ -2098,6 +2282,8 @@ recursive fn parse_literal_spread(parser: Parser&, source: const u8[:]) -> i64 {
 recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64, allow_in: bool = true,
                               terminator: ExpressionEnd = ExpressionEnd.Statement, heritage: bool = false) -> i64 {
     let start_position = parser.current.start;
+    let colon_ends = parser.colon_ends_expression;
+    parser.colon_ends_expression = false;
     let decorators = if spells(source, parser.current, "@") { parse_decorators(parser, source) } else { -1 };
     if decorators == -2 { return -1; }
     if decorators >= 0 && !spells(source, parser.current, "class") {
@@ -2177,6 +2363,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
     if generic_arrow {
         if first.line_break { parser.consumed_line_breaks -= 1; }
         parser.current = first;
+        typescript_only_parameters(parser, source);
         if parse_type_parameters(parser, source) < 0 { return -1; }
         advance(parser, source);
     }
@@ -2186,7 +2373,8 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
     var constructor_end = constructor_start;
     let function_expression = spells(source, first, "function");
     let parenthesized_arrow = generic_arrow || (minimum == 1 && spells(source, first, "(") &&
-                              arrow_parameters_follow(source, parser.current));
+                              arrow_parameters_follow(source, parser.current) &&
+                              !(colon_ends && arrow_type_is_branch(source, parser.current)));
     let bare_arrow = minimum == 1 && first.kind == TokenKind.Identifier &&
                      spells(source, parser.current, "=>") &&
                      !(parser.in_parameter_initializer && parser.await_allowed && spells(source, first, "await")) &&
@@ -2240,6 +2428,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 });
             }
             if spells(source, parser.current, "<") {
+                typescript_only_parameters(parser, source);
                 if parse_type_parameters(parser, source) < 0 { return -1; }
                 generic_end = parser.type_members.len;
             }
@@ -2288,11 +2477,15 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             if async_function && !bare_arrow { check_async_binding(parser, source, name, binding); }
             let optional = !bare_arrow && spells(source, parser.current, "?");
             let question = if optional { parser.current.start } else { -1 };
-            if optional { advance(parser, source); }
+            if optional {
+                typescript_only_question(parser, question);
+                advance(parser, source);
+            }
             if optional && leading_await { recover_syntax(parser, "TS1109: Expression expected."); }
             let start = parser.type_members.len;
             if !bare_arrow && spells(source, parser.current, ":") {
                 advance(parser, source);
+                typescript_only_annotation(parser);
                 if !parse_type_members(parser, source) { return -1; }
             }
             let end = parser.type_members.len;
@@ -2375,6 +2568,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         let start = parser.type_members.len;
         if (parenthesized_arrow || function_expression) && spells(source, parser.current, ":") {
             advance(parser, source);
+            typescript_only_annotation(parser);
             if !parse_return_type(parser, source) { return -1; }
         }
         let end = parser.type_members.len;
@@ -2413,6 +2607,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                          !finish_statement(parser, source)) { return -1; }
         let empty_body = !function_expression && (spells(source, parser.current, "}") || spells(source, parser.current, ";"));
         if empty_body && !missing_arrow { recover_syntax(parser, "TS1109: Expression expected."); }
+        parser.colon_ends_expression = colon_ends && !signature && !block_body && !empty_body && !missing_arrow;
         let body = if signature { -1 } else if block_body { parse_function_body(parser, source, false, missing_brace) }
                    else if empty_body || missing_arrow { add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: first }) }
                    else { parse_expression(parser, source, 1, allow_in) };
@@ -2921,6 +3116,11 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             parser.has_import_expression = true;
             if !spells(source, parser.current, "(") && !spells(source, parser.current, ".") && !spells(source, parser.current, "<") {
                 parser.recovered.push(ParseIssue { start: first.start, message: "TS1109: Expression expected." });
+                if terminator == ExpressionEnd.Variable || terminator == ExpressionEnd.Statement {
+                    // The keyword starts the next declaration.
+                    parser.current = first;
+                    return add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: first });
+                }
             }
         }
         left = add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: first });
@@ -3006,6 +3206,8 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         }
         if !parser.current.line_break && spells(source, parser.current, "!") {
             let assertion = advance(parser, source);
+            typescript_only(parser, expression_start(parser.expressions, left),
+                            "TS8013: Non-null assertions can only be used in TypeScript files.");
             left = add_expression(parser, Expression {
                 kind: ExpressionKind.NonNullAssertion, token: assertion, left: left,
             });
@@ -3069,14 +3271,21 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             }
             let name = advance(parser, source);
             if name.kind != TokenKind.Identifier { return missing_identifier(parser, name, separator_end); }
+            // A deferred import call is an import call that spells its phase.
+            // The checker reads the phase back from the text after import.
+            if !optional && spells(source, name, "defer") && parser.expressions[left].kind == ExpressionKind.Leaf &&
+               spells(source, parser.expressions[left].token, "import") &&
+               (spells(source, parser.current, "(") || spells(source, parser.current, "<")) { continue; }
             // A plain dot can continue an optional receiver chain. Grouping
             // ends that chain, even if the inner expression uses '?.'.
             if source[name.start] == '#' && (optional || optional_assignment_target(parser.expressions, left)) {
                 parser.recovered.push(ParseIssue { start: name.start,
                     message: "TS18030: An optional chain cannot contain private identifiers." });
             }
-            if !optional && spells(source, name, "meta") && parser.expressions[left].kind == ExpressionKind.Leaf &&
-               spells(source, parser.expressions[left].token, "import") { parser.has_import_meta = true; }
+            if !optional && parser.expressions[left].kind == ExpressionKind.Leaf &&
+               spells(source, parser.expressions[left].token, "import") {
+                if spells(source, name, "meta") { parser.has_import_meta = true; }
+            }
             left = add_expression(parser, Expression {
                 kind: ExpressionKind.Property, token: name, left: left, optional: optional,
             });
@@ -3174,6 +3383,9 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             let assertion = advance(parser, source);
             let satisfies = spells(source, assertion, "satisfies");
             let is_const = !satisfies && spells(source, parser.current, "const");
+            typescript_only(parser, parser.current.start, if satisfies {
+                "TS8037: Type satisfaction expressions can only be used in TypeScript files."
+            } else { "TS8016: Type assertion expressions can only be used in TypeScript files." });
             let start = parser.type_members.len;
             if is_const { advance(parser, source); }
             else if !parse_type_members(parser, source) { return -1; }
@@ -3204,6 +3416,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             if assignment_operator(source, candidate) != 0 {
                 parser.current = candidate;
                 let operator = advance(parser, source);
+                parser.colon_ends_expression = colon_ends;
                 let right = parse_expression(parser, source, 1, allow_in, terminator);
                 if right < 0 { return -1; }
                 parser.has_flow = true;
@@ -3223,6 +3436,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 advance(parser, source);
                 return parse_expression(parser, source, 1, allow_in);
             }
+            parser.colon_ends_expression = true;
             let consequent = parse_expression(parser, source, 1);
             if consequent < 0 { return -1; }
             if !spells(source, parser.current, ":") {
@@ -3236,6 +3450,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 recover_syntax(parser, "TS1109: Expression expected.");
                 return left;
             }
+            parser.colon_ends_expression = colon_ends;
             let alternate = parse_expression(parser, source, 1, allow_in);
             if alternate < 0 { return -1; }
             return add_expression(parser, Expression {
@@ -3694,8 +3909,8 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
                 if !parse_type_members(parser, source) { return false; }
             }
             let mode = if spells(source, parser.current, ",") { parse_import_type_options(parser, source) } else { 0 };
-            if mode < 0 || !spells(source, parser.current, ")") { return false; }
-            advance(parser, source);
+            if mode < 0 { return false; }
+            expect_token(parser, source, ")", "TS1005: ')' expected.");
             if valid {
                 parser.type_members[index].kind = if query { TypeSyntaxKind.ImportTypeQuery } else { TypeSyntaxKind.ImportType };
                 parser.type_members.push(TypeSyntax { kind: TypeSyntaxKind.ImportSpecifier, token: specifier, arguments: mode });
@@ -3705,6 +3920,10 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
             }
             if spells(source, parser.current, "<") &&
                parse_generic_type_arguments(parser, source, index) < 0 { return false; }
+            if !valid {
+                // The type is an error type whatever follows the invalid argument.
+                while parser.type_members.len > index + 1 { parser.type_members.pop(); }
+            }
         } else if spells(source, member, "typeof") {
             let name = parser.current;
             if !recover_query_target(parser, source, context) { return false; }
@@ -3969,6 +4188,7 @@ fn type_list_close(parser: Parser&, source: const u8[:]) -> bool {
 
 recursive fn parse_generic_type_arguments(parser: Parser&, source: const u8[:], index: i64) -> i64 {
     let opening = advance(parser, source);
+    if index < 0 { typescript_only(parser, parser.current.start, "TS8011: Type arguments can only be used in TypeScript files."); }
     if type_list_close(parser, source) {
         parser.grammar.push(GrammarIssue { start: opening.start, code: 1099 });
         if index >= 0 && parser.type_members[index].kind == TypeSyntaxKind.Generic {
@@ -5053,6 +5273,93 @@ fn parse_ambient_type(parser: Parser&, source: const u8[:]) -> bool {
     return true;
 }
 
+// A literal initializer is the type of an ambient constant.
+fn parse_ambient_initializer(parser: Parser&, source: const u8[:], index: i64, binding: LocalDeclaration&, constant: bool) {
+    let start = expression_start(parser.expressions, binding.initializer);
+    let inferred = binding.type_start == binding.type_end;
+    let value = parser.expressions[binding.initializer];
+    let literal = ambient_literal(source, parser.expressions, binding.initializer) && value.kind != ExpressionKind.Template;
+    if !inferred || !constant || (!literal && value.kind != ExpressionKind.Property && value.kind != ExpressionKind.Element &&
+                                  value.kind != ExpressionKind.Template) {
+        parser.grammar.push(GrammarIssue { start: start, code: if constant && inferred { 1254 } else { 1039 } });
+    }
+    if !inferred { return; }
+    while parser.type_members.len > index + 1 { parser.type_members.pop(); }
+    if literal {
+        let next = parser.current;
+        let previous_end = parser.previous_end;
+        scan_next(parser, source, start);
+        if !parse_type_members(parser, source) { while parser.type_members.len > index + 1 { parser.type_members.pop(); } }
+        parser.current = next;
+        parser.previous_end = previous_end;
+    }
+    if parser.type_members.len == index + 1 {
+        parser.type_members.push(TypeSyntax {
+            kind: TypeSyntaxKind.ImplicitAny, token: value.token, base_end: index + 2, end: index + 2,
+        });
+    }
+    binding.type_start = index + 1;
+    binding.type_end = parser.type_members.len;
+    binding.bare_variable = false;
+}
+
+// Names bound by an ambient pattern keep no type of their own.
+fn parse_ambient_pattern(parser: Parser&, source: const u8[:], opening: Token, mutable: bool, exported: bool) -> bool {
+    let pattern = if spells(source, opening, "{") { parse_object_binding(parser, source, opening, true, false) }
+                  else { parse_array_binding(parser, source, opening, true, false) };
+    if pattern < 0 { return false; }
+    let types = parser.type_members.len;
+    if spells(source, parser.current, ":") {
+        advance(parser, source);
+        if !parse_type_members(parser, source) { return false; }
+    }
+    if spells(source, parser.current, "=") {
+        advance(parser, source);
+        parser.grammar.push(GrammarIssue { start: parser.current.start, code: 1039 });
+        if parse_expression(parser, source, 1) < 0 { return false; }
+    }
+    while parser.type_members.len > types { parser.type_members.pop(); }
+    let first = parser.binding_declarations.len;
+    collect_binding_declarations(parser, Declaration {
+        keyword: opening, name: opening, type_start: 0, type_end: 0, alias: false,
+        exported: false, export_list: false, module_import: false,
+        starts_statement: true, ends_statement: true, initializer: -1,
+    }, pattern);
+    for at in first..parser.binding_declarations.len {
+        let name = parser.binding_declarations[at].name;
+        let index = parser.type_members.len;
+        parser.type_members.push(TypeSyntax {
+            kind: TypeSyntaxKind.AmbientVariable, token: name, base_end: index + 1, end: index + 2,
+            arguments: if mutable { 1 } else { 0 }, ambient_exported: exported,
+        });
+        parser.type_members.push(TypeSyntax { kind: TypeSyntaxKind.ImplicitAny, token: name, base_end: index + 2, end: index + 2 });
+    }
+    while parser.binding_declarations.len > first { parser.binding_declarations.pop(); }
+    return true;
+}
+
+// Only a name or a dotted name can be exported in an ambient context.
+fn ambient_entity_follows(source: const u8[:], first: Token) -> bool {
+    var token = first;
+    loop {
+        if token.kind != TokenKind.Identifier || (token.start == first.start && (literal_type(source, token) != TYPE_UNKNOWN ||
+            unary_operator(source, token) || spells(source, token, "function") || spells(source, token, "class") ||
+            spells(source, token, "new") || spells(source, token, "async"))) { return false; }
+        token = scan(source, token.end);
+        if !spells(source, token, ".") {
+            return token.kind == TokenKind.End || token.line_break || spells(source, token, ";") || spells(source, token, "}");
+        }
+        token = scan(source, token.end);
+    }
+}
+
+fn parse_ambient_export_expression(parser: Parser&, source: const u8[:]) -> bool {
+    let start = parser.current.start;
+    if parse_expression(parser, source, 1) < 0 { return false; }
+    parser.grammar.push(GrammarIssue { start: start, code: 2714 });
+    return finish_statement(parser, source);
+}
+
 fn parse_ambient_variable(parser: Parser&, source: const u8[:], keep_binding: bool, export_start: i64) -> bool {
     let resource = resource_declaration_kind(source, parser.current);
     let start = parser.current.start;
@@ -5068,14 +5375,22 @@ fn parse_ambient_variable(parser: Parser&, source: const u8[:], keep_binding: bo
     let keyword = advance(parser, source);
     loop {
         let name = advance(parser, source);
+        if spells(source, name, "{") || spells(source, name, "[") {
+            if !parse_ambient_pattern(parser, source, name, spells(source, keyword, "var"), export_start >= 0) { return false; }
+            if !spells(source, parser.current, ",") { break; }
+            advance(parser, source);
+            continue;
+        }
         let index = parser.type_members.len;
         parser.type_members.push(TypeSyntax {
             kind: TypeSyntaxKind.AmbientVariable, token: name, base_end: index + 1,
             arguments: if spells(source, keyword, "var") { 1 } else { 0 }, ambient_exported: export_start >= 0,
         });
-        let binding, valid = parse_variable_binding(parser, source, keyword, name, true, false, resource, start);
+        var binding, valid = parse_variable_binding(parser, source, keyword, name, true, false, resource, start);
         if !valid { return false; }
-        if binding.initializer >= 0 && resource == ResourceKind.None { return false; }
+        if binding.initializer >= 0 && resource == ResourceKind.None {
+            parse_ambient_initializer(parser, source, index, binding, spells(source, keyword, "const"));
+        }
         if binding.bare_variable && resource != ResourceKind.None {
             parser.grammar.push(GrammarIssue { start: name.start, code: 7005 });
         }
@@ -5115,10 +5430,12 @@ fn parse_ambient_function(parser: Parser&, source: const u8[:], default_name: i6
     return true;
 }
 
-fn parse_ambient_class(parser: Parser&, source: const u8[:]) -> bool {
+fn parse_ambient_class(parser: Parser&, source: const u8[:], default_name: i64 = -1) -> bool {
     let abstract_start = if spells(source, parser.current, "abstract") { advance(parser, source).start } else { -1 };
     let keyword = advance(parser, source);
-    let name = advance(parser, source);
+    let anonymous = default_name >= 0 && (spells(source, parser.current, "{") || spells(source, parser.current, "<") ||
+                                          heritage_clause(source, parser.current));
+    let name = if anonymous { scan(source, default_name) } else { advance(parser, source) };
     if !spells(source, keyword, "class") || name.kind != TokenKind.Identifier { return false; }
     let index = parser.type_members.len;
     parser.type_members.push(TypeSyntax { kind: TypeSyntaxKind.AmbientClass, token: name });
@@ -5394,6 +5711,7 @@ fn parse_variable_binding(parser: Parser&, source: const u8[:],
     }
     if spells(source, parser.current, ":") {
         advance(parser, source);
+        typescript_only_annotation(parser);
         let unique_error = if spells(source, keyword, "const") { 0 } else { 1332 };
         if !parse_declared_type(parser, source, name, unique_error, TypeContext.Variable) { return binding, false; }
         binding.type_end = parser.type_members.len;
@@ -5507,7 +5825,7 @@ fn recover_unmatched_delimiter(parser: Parser&, source: const u8[:]) {
 // even without an intervening line break.
 fn recovered_statement_start(parser: Parser&, source: const u8[:]) -> bool {
     return parser.recovered.len > 0 && parser.recovered[parser.recovered.len - 1].start == parser.current.start &&
-           (statement_keyword(source, parser.current) ||
+           (statement_keyword(source, parser.current) || spells(source, parser.current, "import") ||
             (spells(source, parser.current, "{") && scan_spells(source, parser.current.end, "}")));
 }
 
@@ -5910,6 +6228,7 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
            (generic || spells(source, next, "=") || spells(source, next, ";")) {
             advance(parser, source);
             advance(parser, source);
+            typescript_only_declaration(parser, name, "type");
             check_type_declaration_name(parser, source, name, 2457);
             let generic_start = parser.type_members.len;
             if generic && parse_type_parameters(parser, source, false, false) < 0 { return -1; }
@@ -5936,6 +6255,7 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         if name.kind == TokenKind.Identifier && !name.line_break {
             advance(parser, source);
             advance(parser, source);
+            typescript_only_declaration(parser, name, "interface");
             check_type_declaration_name(parser, source, name, 2427);
             let generic_start = parser.type_members.len;
             if spells(source, parser.current, "<") && parse_type_parameters(parser, source, false, false) < 0 { return -1; }
@@ -5955,6 +6275,7 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         let constant = spells(source, token, "const");
         let keyword = if constant { advance(parser, source); advance(parser, source) }
                       else { advance(parser, source) };
+        typescript_only_declaration(parser, parser.current, "enum");
         if parser.class_static_block && spells(source, parser.current, "await") {
             recover_syntax(parser, "TS1003: Identifier expected.");
         }
@@ -6095,6 +6416,7 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
                 let start = parser.type_members.len;
                 if spells(source, parser.current, ":") {
                     advance(parser, source);
+                    typescript_only_annotation(parser);
                     if !parse_type_members(parser, source) { return -1; }
                 }
                 let type_end = parser.type_members.len;
@@ -6921,9 +7243,12 @@ recursive fn parse_for(parser: Parser&, source: const u8[:]) -> i64 {
         if parser.statements[initializer].kind == StatementKind.Local && spells(source, parser.current, ")") &&
            scan_spells(source, parser.current.end, "{") { return recover_for_declaration(parser, source, token); }
     }
-    let kind = variable_iteration_kind(source, parser.current);
+    var kind = variable_iteration_kind(source, parser.current);
     if initializer >= 0 && kind != StatementKind.For {
-        if kind == StatementKind.ForIn && iteration_await != IterationAwait.None { return -1; }
+        if kind == StatementKind.ForIn && iteration_await != IterationAwait.None {
+            recover_syntax(parser, "TS1005: 'of' expected.");
+            kind = StatementKind.ForOf;
+        }
         return parse_iteration_loop(parser, source, token, kind, iteration_await, initializer);
     }
     if iteration_await != IterationAwait.None { return -1; }
@@ -7157,6 +7482,7 @@ recursive fn parse_type_parameters(parser: Parser&, source: const u8[:], opening
 fn parse_declaration_type_parameters(parser: Parser&, source: const u8[:], declaration: Declaration&) -> bool {
     if !spells(source, parser.current, "<") { return true; }
     let opening = parser.current;
+    if !declaration.alias { typescript_only_parameters(parser, source); }
     declaration.generic_start = parser.type_members.len;
     declaration.generic_count = parse_type_parameters(parser, source, false, !declaration.alias);
     if declaration.generic_count < 0 { return false; }
@@ -7499,6 +7825,9 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
             if spells(source, name, "override") { override_start = modifier_start; }
             name = advance(parser, source);
         }
+        if property_modifier {
+            typescript_only(parser, declaration_start, "TS8012: Parameter modifiers can only be used in TypeScript files.");
+        }
         let this_parameter = !rest && spells(source, name, "this");
         if this_parameter && (decorators >= 0 || name.start != modifier_start) {
             parser.recovered.push(ParseIssue {
@@ -7544,10 +7873,14 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         let optional = spells(source, parser.current, "?");
         if this_parameter && optional { recover_syntax(parser, "TS1005: ',' expected."); }
         let question = if optional { parser.current.start } else { -1 };
-        if optional { advance(parser, source); }
+        if optional {
+            typescript_only_question(parser, question);
+            advance(parser, source);
+        }
         let start = parser.type_members.len;
         if spells(source, parser.current, ":") {
             advance(parser, source);
+            typescript_only_annotation(parser);
             if !parse_type_members(parser, source, true, TypeContext.Parameter) { return false; }
         }
         let end = parser.type_members.len;
@@ -7634,8 +7967,10 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         check_accessor_parameters(parser, source, declaration, spells(source, parser.current, ":"),
                                   order.failed || invalid_modifier);
     }
+    var return_annotation = -1;
     if spells(source, parser.current, ":") {
         advance(parser, source);
+        return_annotation = parser.current.start;
         if constructor && !generic_constructor { parser.grammar.push(GrammarIssue { start: parser.current.start, code: 1093 }); }
         let literal = literal_type(source, parser.current) != TYPE_UNKNOWN;
         if declaration.accessor == 'g' {
@@ -7746,6 +8081,9 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
                 parser.grammar.push(GrammarIssue { start: start, code: 2463 });
             }
         }
+    }
+    if return_annotation >= 0 {
+        typescript_only(parser, return_annotation, "TS8010: Type annotations can only be used in TypeScript files.");
     }
     declaration.body = parse_function_body(parser, source, declaration.class_member && !object_method);
     check_strict_parameters(parser, source, declaration.body, declaration.parameter_start, declaration.parameter_end);
@@ -7996,9 +8334,82 @@ recursive fn parse_member_initializer(parser: Parser&, source: const u8[:], enum
     return initializer;
 }
 
+// JavaScript classes declare members by assigning to properties of 'this' in
+// their methods. Nested functions and classes have their own 'this'.
+fn collect_assigned_members(parser: Parser&, source: const u8[:], declaration: Declaration&, first_member: i64,
+                            first_expression: i64, first_statement: i64, first_class: i64) {
+    var nested: Span[>..] = [];
+    let last_member = parser.class_members.len;
+    for index in first_expression..parser.expressions.len {
+        let function .= parser.expressions[index];
+        if function.kind != ExpressionKind.Arrow || function.body < 0 { continue; }
+        var keyword = function.token;
+        if spells(source, keyword, "async") { keyword = scan(source, keyword.end); }
+        if !function.generator_method && !spells(source, keyword, "function") { continue; }
+        var own = false;
+        for member in first_member..last_member { own = own || parser.class_members[member].body == function.body; }
+        if own { continue; }
+        let body .= parser.statements[function.body];
+        nested.push(Span { start: body.token.start, end: body.scope_end });
+    }
+    for index in first_class..parser.local_classes.len {
+        let class .= parser.local_classes[index];
+        if class.class_declaration { nested.push(Span { start: class.class_body_start, end: class.class_body_end }); }
+    }
+    for index in first_statement..parser.statements.len {
+        let statement .= parser.statements[index];
+        if statement.kind == StatementKind.Assignment && statement.assignment_operator == '=' {
+            add_assigned_member(parser, source, declaration, first_member, last_member, nested[..], statement.child);
+        }
+    }
+    for index in first_expression..parser.expressions.len {
+        let assignment .= parser.expressions[index];
+        if assignment.kind == ExpressionKind.Assignment && spells(source, assignment.token, "=") {
+            add_assigned_member(parser, source, declaration, first_member, last_member, nested[..], assignment.left);
+        }
+    }
+}
+
+fn add_assigned_member(parser: Parser&, source: const u8[:], declaration: Declaration&, first_member: i64, last_member: i64,
+                       nested: const Span[:], target: i64) {
+    if target < 0 { return; }
+    let property .= parser.expressions[target];
+    if property.kind != ExpressionKind.Property || property.left < 0 || source[property.token.start] == '#' { return; }
+    let receiver .= parser.expressions[property.left];
+    if receiver.kind != ExpressionKind.Leaf || !spells(source, receiver.token, "this") { return; }
+    let at = receiver.token.start;
+    for span in nested { if span.start <= at && at < span.end { return; } }
+    var owner = -1;
+    for index in first_member..last_member {
+        let member .= parser.class_members[index];
+        if member.body < 0 { continue; }
+        let body .= parser.statements[member.body];
+        if body.token.start <= at && at < body.scope_end { owner = index; break; }
+    }
+    if owner < 0 { return; }
+    let static_member = parser.class_members[owner].static_member;
+    for index in first_member..parser.class_members.len {
+        let member .= parser.class_members[index];
+        if member.static_member == static_member && !member.static_block && member.computed_key < 0 &&
+           object_member_name(source, member.name) == source[property.token.start..property.token.end] { return; }
+    }
+    parser.class_members.push(Declaration {
+        keyword: declaration.keyword, name: property.token, type_start: parser.type_members.len,
+        type_end: parser.type_members.len, alias: false, exported: false, export_list: false, module_import: false,
+        statement_start: at, starts_statement: true, ends_statement: true, initializer: -1,
+        class_member: true, assigned_field: true, static_member: static_member,
+        generic_start: declaration.generic_start, generic_end: declaration.generic_end,
+    });
+    declaration.class_member_count += 1;
+}
+
 recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Declaration&,
                          ambient_syntax: bool = false) -> bool {
     declaration.class_declaration = true;
+    let first_expression = parser.expressions.len;
+    let first_statement = parser.statements.len;
+    let first_class = parser.local_classes.len;
+    let first_member = parser.class_members.len;
     recover_qualified_declaration_name(parser, source);
     if declaration.decorators >= 0 {
         declaration.local_start = parser.locals.len;
@@ -8012,6 +8423,9 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
     while heritage_clause(source, parser.current) {
         let clause = advance(parser, source);
         let contract = spells(source, clause, "implements");
+        if contract {
+            typescript_only(parser, clause.start, "TS8005: 'implements' clauses can only be used in TypeScript files.");
+        }
         let repeated = if contract { declaration.implements_start >= 0 } else { extended };
         if repeated {
             if !invalid { parser.grammar.push(GrammarIssue { start: clause.start, code: if contract { 1175 } else { 1172 } }); }
@@ -8305,6 +8719,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                     readonly_property: readonly_member, static_index: static_member, override_index: override_member,
                     index_signature_start: statement_start, argument_end: declaration.class_index_start,
                 });
+                typescript_only(parser, statement_start, "TS8017: Signature declarations can only be used in TypeScript files.");
                 if !parse_index_parameters(parser, source, index, statement_start) { return false; }
                 if !static_member && parser.type_members[index].arguments > 0 {
                     let keys = broad_index_keys(source, parser.type_members, index + 1, parser.type_members.len);
@@ -8367,6 +8782,8 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
             let optional = !parser.current.line_break && spells(source, parser.current, "?");
             if ambient_syntax { parser.type_members[marker].optional = optional; }
             let optional_start = if optional { advance(parser, source).start } else { -1 };
+            if optional { typescript_only_question(parser, optional_start); }
+            typescript_only_modifiers(parser, source, statement_start, name.start);
             if spells(source, parser.current, "(") || spells(source, parser.current, "<") {
                 let constructor = constructor_name || (name.kind == TokenKind.String &&
                                   object_member_name(source, name) == "constructor");
@@ -8396,6 +8813,9 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                 // Keep the original declaration context for signature checks.
                 member.ambient_signature = member.ambient;
                 if !parse_function(parser, source, member, optional, false, invalid_modifier, overload_star) { return false; }
+                if member.body < 0 {
+                    typescript_only(parser, statement_start, "TS8017: Signature declarations can only be used in TypeScript files.");
+                }
             } else {
                 if auto_accessor && optional_start >= 0 && parser.grammar.len == modifier_issues {
                     parser.grammar.push(GrammarIssue { start: optional_start, code: 1276 });
@@ -8416,6 +8836,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                 }
                 if spells(source, parser.current, ":") {
                     advance(parser, source);
+                    typescript_only_annotation(parser);
                     let unique_error = if static_member && readonly_member { 0 } else { 1331 };
                     if !parse_declared_type(parser, source, name, unique_error, TypeContext.Field) { return false; }
                     member.type_end = parser.type_members.len;
@@ -8496,6 +8917,9 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
         parser.class_members.push(member);
         declaration.class_member_count += 1;
     }
+    if parser.javascript && !ambient_syntax {
+        collect_assigned_members(parser, source, declaration, first_member, first_expression, first_statement, first_class);
+    }
     check_class_names(parser, source, declaration, false);
     check_class_names(parser, source, declaration, true);
     declaration.class_body_end = parser.current.start;
@@ -8505,69 +8929,145 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
 
 fn parse_import_type_options(parser: Parser&, source: const u8[:]) -> i64 {
     advance(parser, source);
-    if spells(source, parser.current, ")") { return 0; }
     if parser.current.kind == TokenKind.End {
         return syntax_error(parser, parser.current.start, "TS1005: '{' expected.");
     }
-    if !spells(source, parser.current, "{") { return -1; }
-    advance(parser, source);
-    let attributes = advance(parser, source);
-    if object_member_name(source, attributes) != "with" || !spells(source, parser.current, ":") { return -1; }
-    advance(parser, source);
-    if parser.current.kind == TokenKind.End {
-        return syntax_error(parser, parser.current.start, "TS1005: '{' expected.");
+    expect_token(parser, source, "{", "TS1005: '{' expected.");
+    if spells(source, parser.current, "assert") { report_import_assertion(parser); }
+    if spells(source, parser.current, "assert") || spells(source, parser.current, "with") { advance(parser, source); }
+    else { recover_syntax(parser, "TS1005: 'with' expected."); }
+    expect_token(parser, source, ":", "TS1005: ':' expected.");
+    let open = parser.current;
+    if expect_token(parser, source, "{", "TS1005: '{' expected.") {
+        loop {
+            let key = parse_attribute_key(parser, source);
+            if key == AttributeKey.End { break; }
+            if key == AttributeKey.Skipped { continue; }
+            // A type has no expression arena, so only literal values are kept.
+            if advance(parser, source).kind != TokenKind.String { return -1; }
+            if !attribute_list_continues(parser, source) { break; }
+        }
+        expect_token(parser, source, "}", "TS1005: '}' expected.");
     }
-    if !spells(source, parser.current, "{") { return -1; }
-    advance(parser, source);
-    let key = advance(parser, source);
-    if object_member_name(source, key) != "resolution-mode" || !spells(source, parser.current, ":") { return -1; }
-    advance(parser, source);
-    let value = advance(parser, source);
-    if value.kind != TokenKind.String { return -1; }
-    let mode = object_member_name(source, value);
-    if mode != "require" && mode != "import" { return -1; }
     if spells(source, parser.current, ",") { advance(parser, source); }
-    if !spells(source, parser.current, "}") { return -1; }
+    expect_token(parser, source, "}", "TS1005: '}' expected.");
+    let key = scan(source, open.end);
+    if key.kind == TokenKind.String && object_member_name(source, key) == "resolution-mode" {
+        let mode = scan(source, scan(source, key.end).end);
+        if mode.kind == TokenKind.String && object_member_name(source, mode) == "require" { return 1; }
+        if mode.kind == TokenKind.String && object_member_name(source, mode) == "import" { return 2; }
+    }
+    return 0;
+}
+
+// Whether a token can begin an expression, counting binary operators, whose
+// missing left operand TypeScript diagnoses separately.
+fn starts_expression(source: const u8[:], token: const Token&) -> bool {
+    if token.kind == TokenKind.End { return false; }
+    if spells(source, token, "import") {
+        let next = scan(source, token.end);
+        return spells(source, next, "(") || spells(source, next, ".") || spells(source, next, "<");
+    }
+    if token.kind == TokenKind.Identifier {
+        return !reserved_binding_name(source, token) || spells(source, token, "class") || spells(source, token, "delete") ||
+               spells(source, token, "false") || spells(source, token, "function") || spells(source, token, "in") || spells(source, token, "instanceof") || spells(source, token, "new") ||
+               spells(source, token, "null") || spells(source, token, "super") || spells(source, token, "this") ||
+               spells(source, token, "true") || spells(source, token, "typeof") || spells(source, token, "void");
+    }
+    if token.kind != TokenKind.Punctuation { return true; }
+    return binary_precedence(source, token) > 0 || spells(source, token, "(") || spells(source, token, "[") ||
+           spells(source, token, "{") || spells(source, token, "<") || spells(source, token, "`") ||
+           spells(source, token, "!") || spells(source, token, "~") || spells(source, token, "++") ||
+           spells(source, token, "--") || spells(source, token, "@") || spells(source, token, "/");
+}
+
+fn starts_statement_token(source: const u8[:], token: const Token&) -> bool {
+    return starts_expression(source, token) || spells(source, token, ";") ||
+           (token.kind == TokenKind.Identifier && !spells(source, token, "case") && !spells(source, token, "default") &&
+            !spells(source, token, "else") && !spells(source, token, "extends"));
+}
+
+// Parse one value, leaving a token that cannot begin it for the enclosing
+// production once the missing expression is diagnosed.
+recursive fn parse_required_expression(parser: Parser&, source: const u8[:]) -> i64 {
+    if parser.current.kind == TokenKind.Punctuation && binary_precedence(source, parser.current) > 0 &&
+       !unary_operator(source, parser.current) && !spells(source, parser.current, "<") && !spells(source, parser.current, "/") {
+        recover_syntax(parser, "TS1109: Expression expected.");
+        advance(parser, source);
+    }
+    if !starts_expression(source, parser.current) {
+        recover_syntax(parser, "TS1109: Expression expected.");
+        return add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: parser.current });
+    }
+    return parse_expression(parser, source, 1);
+}
+
+fn expect_token(parser: Parser&, source: const u8[:], spelling: const u8[:], message: const u8[:]) -> bool {
+    if spells(source, parser.current, spelling) {
+        advance(parser, source);
+        return true;
+    }
+    recover_syntax(parser, message);
+    return false;
+}
+
+enum AttributeKey { Value, Skipped, End }
+
+// Read the name and colon before an import attribute's value.
+fn parse_attribute_key(parser: Parser&, source: const u8[:]) -> AttributeKey {
+    if spells(source, parser.current, "}") || parser.current.kind == TokenKind.End { return AttributeKey.End; }
+    if parser.current.kind == TokenKind.Identifier || parser.current.kind == TokenKind.String {
+        advance(parser, source);
+        expect_token(parser, source, ":", "TS1005: ':' expected.");
+        return AttributeKey.Value;
+    }
+    recover_syntax(parser, "TS1478: Identifier or string literal expected.");
+    if starts_statement_token(source, parser.current) { return AttributeKey.End; }
     advance(parser, source);
-    if spells(source, parser.current, ",") { advance(parser, source); }
-    if !spells(source, parser.current, "}") { return -1; }
-    advance(parser, source);
-    if spells(source, parser.current, ",") { advance(parser, source); }
-    return if mode == "require" { 1 } else { 0 };
+    return AttributeKey.Skipped;
+}
+
+fn attribute_list_continues(parser: Parser&, source: const u8[:]) -> bool {
+    if spells(source, parser.current, ",") {
+        advance(parser, source);
+        return true;
+    }
+    if spells(source, parser.current, "}") { return false; }
+    recover_syntax(parser, "TS1005: ',' expected.");
+    return parser.current.kind == TokenKind.Identifier || parser.current.kind == TokenKind.String;
 }
 
 fn parse_import_attributes(parser: Parser&, source: const u8[:]) -> bool {
+    if spells(source, parser.current, "assert") { report_import_assertion(parser); }
     advance(parser, source);
-    if !spells(source, parser.current, "{") {
-        syntax_error(parser, parser.current.start, "TS1005: '{' expected.");
-        return false;
-    }
-    advance(parser, source);
-    while !spells(source, parser.current, "}") {
-        if parser.current.kind == TokenKind.End {
-            syntax_error(parser, parser.current.start, "TS1005: '}' expected.");
-            return false;
+    if !expect_token(parser, source, "{", "TS1005: '{' expected.") { return true; }
+    loop {
+        let key = parse_attribute_key(parser, source);
+        if key == AttributeKey.End { break; }
+        if key == AttributeKey.Skipped { continue; }
+        let value = parser.current;
+        let expression = parse_required_expression(parser, source);
+        if expression < 0 { return false; }
+        if parser.expressions[expression].kind != ExpressionKind.Leaf || value.kind != TokenKind.String {
+            parser.grammar.push(GrammarIssue { start: value.start, code: 2858 });
         }
-        let key = advance(parser, source);
-        if key.kind != TokenKind.Identifier && key.kind != TokenKind.String { return false; }
-        if !spells(source, parser.current, ":") { return false; }
-        advance(parser, source);
-        if advance(parser, source).kind != TokenKind.String { return false; }
-        if !spells(source, parser.current, ",") { break; }
-        advance(parser, source);
+        if !attribute_list_continues(parser, source) { break; }
     }
-    if !spells(source, parser.current, "}") { return false; }
-    advance(parser, source);
+    expect_token(parser, source, "}", "TS1005: '}' expected.");
     return true;
+}
+
+fn report_import_assertion(parser: Parser&) {
+    recover_syntax(parser, "TS2880: Import assertions have been replaced by import attributes. Use 'with' instead of 'assert'.");
 }
 
 fn parse_require_specifier(parser: Parser&, source: const u8[:]) -> Token, bool {
     let require = advance(parser, source);
     if !spells(source, require, "require") || !spells(source, parser.current, "(") { return require, false; }
     advance(parser, source);
-    let specifier = advance(parser, source);
-    if specifier.kind != TokenKind.String || !spells(source, parser.current, ")") { return specifier, false; }
-    advance(parser, source);
+    let specifier, valid = parse_module_specifier(parser, source);
+    if !valid { return specifier, false; }
+    expect_token(parser, source, ")", "TS1005: ')' expected.");
     return specifier, true;
 }
 
@@ -8613,7 +9113,7 @@ fn parse_ambient_import_equals(parser: Parser&, source: const u8[:], binding: To
         });
     }
     let module, valid = parse_require_specifier(parser, source);
-    if !valid || !finish_statement(parser, source) { return false; }
+    if !valid || module.kind != TokenKind.String || !finish_statement(parser, source) { return false; }
     let index = parser.type_members.len;
     parser.type_members.push(TypeSyntax {
         kind: TypeSyntaxKind.AmbientImportEquals, token: binding, base_end: index + 2, end: index + 2,
@@ -8649,42 +9149,97 @@ fn reserved_binding_name(source: const u8[:], token: const Token&) -> bool {
            spells(source, token, "void") || spells(source, token, "while") || spells(source, token, "with");
 }
 
-fn parse_specifiers(parser: Parser&, source: const u8[:], type_only: bool, importing: bool = false) -> bool, bool {
+// Read a specifier name. A keyword is one token, but only an export can use it.
+fn parse_module_export_name(parser: Parser&, source: const u8[:], importing: bool) -> Token, bool {
+    if parser.current.kind != TokenKind.Identifier && parser.current.kind != TokenKind.String {
+        recover_syntax(parser, "TS1003: Identifier expected.");
+        return Token { kind: TokenKind.Identifier, start: parser.current.start, end: parser.current.start, line_break: false }, true;
+    }
+    let valid = !importing || parser.current.kind == TokenKind.String || !reserved_binding_name(source, parser.current);
+    return advance(parser, source), valid;
+}
+
+fn module_export_name_follows(token: const Token&) -> bool {
+    return token.kind == TokenKind.Identifier || token.kind == TokenKind.String;
+}
+
+fn parse_specifiers(parser: Parser&, source: const u8[:], type_only: bool, importing: bool = false) -> bool {
     var trailing_comma = false;
-    while !spells(source, parser.current, "}") {
-        var local = advance(parser, source);
-        let start = local.start;
-        var specifier_type_only = type_only;
-        if !type_only && spells(source, local, "type") &&
-           ((parser.current.kind == TokenKind.Identifier && !spells(source, parser.current, "as")) ||
-            parser.current.kind == TokenKind.String) {
-            specifier_type_only = true;
-            local = advance(parser, source);
-        }
-        if local.kind != TokenKind.Identifier && local.kind != TokenKind.String { return false, false; }
-        var public_name = local;
-        if spells(source, parser.current, "as") {
+    while !spells(source, parser.current, "}") && parser.current.kind != TokenKind.End {
+        let from = spells(source, parser.current, "from") && scan(source, parser.current.end).kind == TokenKind.String;
+        if from || !module_export_name_follows(parser.current) {
+            recover_syntax(parser, if from { "TS1005: '}' expected." } else { "TS1003: Identifier expected." });
+            if from || starts_statement_token(source, parser.current) { break; }
             advance(parser, source);
-            public_name = advance(parser, source);
-            if public_name.kind != TokenKind.Identifier && (importing || public_name.kind != TokenKind.String) {
-                return false, false;
-            }
-        } else if importing && local.kind == TokenKind.String {
-            return false, false;
+            continue;
         }
-        if importing && reserved_binding_name(source, public_name) {
+        trailing_comma = false;
+        let start = parser.current.start;
+        var specifier_type_only = type_only;
+        var local, valid = parse_module_export_name(parser, source, importing);
+        var public_name = local;
+        var renamed = false;
+        if spells(source, local, "type") && local.kind == TokenKind.Identifier {
+            // The word can be a modifier, the imported name or its alias:
+            // { type as }, { type as as } and { type as as x } all differ.
+            if spells(source, parser.current, "as") {
+                let first = advance(parser, source);
+                if spells(source, parser.current, "as") {
+                    let second = advance(parser, source);
+                    renamed = true;
+                    if module_export_name_follows(parser.current) {
+                        specifier_type_only = true;
+                        local = first;
+                        let name, named = parse_module_export_name(parser, source, importing);
+                        public_name = name;
+                        valid = named;
+                    } else { public_name = second; }
+                } else if module_export_name_follows(parser.current) {
+                    renamed = true;
+                    let name, named = parse_module_export_name(parser, source, importing);
+                    public_name = name;
+                    valid = named;
+                } else {
+                    specifier_type_only = true;
+                    local = first;
+                    public_name = first;
+                }
+            } else if module_export_name_follows(parser.current) {
+                specifier_type_only = true;
+                let name, named = parse_module_export_name(parser, source, importing);
+                local = name;
+                public_name = name;
+                valid = named;
+            }
+        }
+        if !renamed && spells(source, parser.current, "as") {
+            advance(parser, source);
+            let name, named = parse_module_export_name(parser, source, importing);
+            public_name = name;
+            valid = named;
+        }
+        if !valid || (importing && public_name.kind == TokenKind.String) {
             parser.recovered.push(ParseIssue { start: public_name.start, message: "TS1003: Identifier expected." });
+        }
+        if specifier_type_only && scan(source, start).start != local.start {
+            if !type_only {
+                typescript_only(parser, start, "TS8006: '", if importing { "import...type" } else { "export...type" });
+            } else { parser.grammar.push(GrammarIssue { start: start, code: if importing { 2206 } else { 2207 } }); }
         }
         parser.export_specifiers.push(ExportSpecifier {
             start: start, local: local, public_name: public_name, type_only: specifier_type_only,
         });
-        if !spells(source, parser.current, ",") { break; }
-        advance(parser, source);
-        trailing_comma = spells(source, parser.current, "}");
+        if spells(source, parser.current, ",") {
+            advance(parser, source);
+            trailing_comma = true;
+            continue;
+        }
+        if spells(source, parser.current, "}") || parser.current.kind == TokenKind.End { break; }
+        recover_syntax(parser, "TS1005: ',' expected.");
+        if parser.current.start == start { advance(parser, source); }
     }
-    if !spells(source, parser.current, "}") { return false, false; }
-    advance(parser, source);
-    return true, trailing_comma;
+    expect_token(parser, source, "}", "TS1005: '}' expected.");
+    return trailing_comma;
 }
 
 fn ambient_export_list_follows(token: Token, source: const u8[:]) -> bool {
@@ -8696,8 +9251,7 @@ fn parse_ambient_export_list(parser: Parser&, source: const u8[:], keyword: Toke
     if type_only { advance(parser, source); }
     advance(parser, source);
     let start = parser.export_specifiers.len;
-    let valid, _ = parse_specifiers(parser, source, type_only);
-    if !valid { return false; }
+    parse_specifiers(parser, source, type_only);
     if !nested && spells(source, parser.current, "from") {
         return parse_ambient_reexport_from(parser, source, keyword, start);
     }
@@ -8762,44 +9316,68 @@ fn recover_import_keyword(parser: Parser&, source: const u8[:], name: Token, nex
     }
 }
 
-fn parse_import_clause(parser: Parser&, source: const u8[:], first: Token, type_only: bool) -> Token, bool, bool {
+// True when the word after import is the defer modifier and not a binding.
+fn defers_import(source: const u8[:], word: Token) -> bool {
+    if !spells(source, word, "defer") { return false; }
+    let next = scan(source, word.end);
+    if spells(source, next, "from") { return scan(source, next.end).kind != TokenKind.String; }
+    return !spells(source, next, ",") && !spells(source, next, "=");
+}
+
+// The first token of the clause has been consumed, or is empty when the
+// clause lacks its default binding.
+fn parse_import_clause(parser: Parser&, source: const u8[:], first: Token, type_only: bool,
+                       clause_start: i64 = 0) -> Token, bool, bool {
     var binding = first;
     var has_named = spells(source, binding, "{");
+    var named = true;
+    var default_import = false;
     if !has_named && !spells(source, binding, "*") {
         if binding.kind != TokenKind.Identifier { return binding, false, false; }
+        default_import = true;
         parser.export_specifiers.push(ExportSpecifier {
             start: binding.start, local: binding, public_name: binding,
             type_only: type_only, default_import: true,
         });
-        if spells(source, parser.current, ",") {
-            if type_only { return binding, false, false; }
+        named = spells(source, parser.current, ",");
+        if named {
             advance(parser, source);
-            binding = advance(parser, source);
+            binding = parser.current;
             has_named = spells(source, binding, "{");
-            if !has_named && !spells(source, binding, "*") { return binding, false, false; }
+            if has_named || spells(source, binding, "*") { advance(parser, source); }
+            else {
+                recover_syntax(parser, "TS1005: '{' expected.");
+                named = false;
+            }
         }
     }
-    if spells(source, binding, "*") {
-        if !spells(source, parser.current, "as") { return binding, false, false; }
-        advance(parser, source);
-        let local = advance(parser, source);
-        if local.kind != TokenKind.Identifier { return local, false, false; }
-        recover_import_keyword(parser, source, local, parser.current, true);
-        parser.export_specifiers.push(ExportSpecifier {
-            start: binding.start, local: binding, public_name: local,
-            type_only: type_only, namespace_specifier: true,
-        });
+    if type_only && default_import && named && !parser.jsdoc_comment {
+        parser.grammar.push(GrammarIssue { start: clause_start, code: 1363 });
     }
-    var comma = false;
-    if has_named {
-        let valid, trailing_comma = parse_specifiers(parser, source, type_only, true);
-        if !valid { return binding, false, false; }
-        comma = trailing_comma;
+    if named && spells(source, binding, "*") {
+        expect_token(parser, source, "as", "TS1005: 'as' expected.");
+        if parser.current.kind == TokenKind.Identifier {
+            let local = advance(parser, source);
+            recover_import_keyword(parser, source, local, parser.current, true);
+            parser.export_specifiers.push(ExportSpecifier {
+                start: binding.start, local: binding, public_name: local,
+                type_only: type_only, namespace_specifier: true,
+            });
+        } else { recover_syntax(parser, "TS1003: Identifier expected."); }
     }
-    if !spells(source, parser.current, "from") { return binding, false, false; }
-    advance(parser, source);
-    let module = advance(parser, source);
-    return module, module.kind == TokenKind.String, comma;
+    let comma = named && has_named && parse_specifiers(parser, source, type_only, true);
+    expect_token(parser, source, "from", "TS1005: 'from' expected.");
+    let module, valid = parse_module_specifier(parser, source);
+    return module, valid, comma;
+}
+
+// TypeScript accepts any expression here and rejects it while checking.
+fn parse_module_specifier(parser: Parser&, source: const u8[:]) -> Token, bool {
+    if parser.current.kind == TokenKind.String { return advance(parser, source), true; }
+    let start = parser.current;
+    if parse_required_expression(parser, source) < 0 { return start, false; }
+    parser.grammar.push(GrammarIssue { start: start.start, code: 1141 });
+    return start, true;
 }
 
 fn parse_ambient_module_import(parser: Parser&, source: const u8[:], keyword: Token, type_only: bool) -> bool {
@@ -8807,10 +9385,12 @@ fn parse_ambient_module_import(parser: Parser&, source: const u8[:], keyword: To
     let first = advance(parser, source);
     var module = first;
     if first.kind != TokenKind.String {
-        let specifier, valid, _ = parse_import_clause(parser, source, first, type_only);
-        if !valid { return false; }
+        let specifier, valid, _ = parse_import_clause(parser, source, first, type_only, first.start);
+        if !valid || specifier.kind != TokenKind.String { return false; }
         module = specifier;
     }
+    if (spells(source, parser.current, "with") || spells(source, parser.current, "assert")) &&
+       !parse_import_attributes(parser, source) { return false; }
     if !finish_statement(parser, source) { return false; }
     let at = parser.type_members.len;
     parser.type_members.push(TypeSyntax {
@@ -8840,6 +9420,7 @@ fn parse_ambient_import(parser: Parser&, source: const u8[:], exported: bool, ne
 
 fn parse_ambient_export_assignment(parser: Parser&, source: const u8[:], keyword: Token) -> bool {
     let equals = advance(parser, source);
+    if !ambient_entity_follows(source, parser.current) { return parse_ambient_export_expression(parser, source); }
     return parse_ambient_qualified_reference(parser, source, TypeSyntax {
         kind: TypeSyntaxKind.AmbientExportAssignment, token: equals, argument_end: keyword.start,
     });
@@ -9048,6 +9629,29 @@ fn invalid_accessor_declaration_follows(source: const u8[:], offset: i64) -> boo
            spells(source, next, "export");
 }
 
+fn check_typescript_declaration(parser: Parser&, source: const u8[:], declaration: const Declaration&, name: Token) {
+    let keyword = declaration.keyword;
+    if spells(source, keyword, "interface") {
+        typescript_only_declaration(parser, name, "interface");
+    } else if spells(source, keyword, "enum") {
+        typescript_only_declaration(parser, name, "enum");
+    } else if declaration.export_list {
+        if spells(source, keyword, "type") {
+            typescript_only(parser, declaration.statement_start, "TS8006: '", "export type");
+        }
+    } else if declaration.alias {
+        typescript_only_declaration(parser, name, "type");
+    } else if declaration.exported && spells(source, keyword, "=") {
+        typescript_only(parser, declaration.statement_start, "TS8003: 'export =' can only be used in TypeScript files.");
+    } else if spells(source, keyword, "class") || spells(source, keyword, "function") || spells(source, keyword, "var") ||
+              spells(source, keyword, "let") || spells(source, keyword, "const") || spells(source, keyword, "default") {
+        typescript_only_modifiers(parser, source, declaration.statement_start, keyword.start);
+        if spells(source, keyword, "default") && spells(source, name, "abstract") && spells(source, parser.current, "class") {
+            typescript_only(parser, name.start, "TS8009: The '", "abstract");
+        }
+    }
+}
+
 fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Declaration, bool {
     let statement_start = if leading >= 0 { parser.expressions[leading].token.start } else { parser.current.start };
     let starts_statement = !parser.continuing_list;
@@ -9110,11 +9714,9 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
                            !spells(source, next, "instanceof") && !spells(source, next, "in") &&
                            !spells(source, next, "as") && !spells(source, next, "satisfies");
     }
-    // Some declaration bundles preserve a string directive from the original source.
-    let ambient_string = parser.declaration_file && first.kind == TokenKind.String;
     let decorated_using = decorators >= 0 && spells(source, first, "using");
     let decorated_pattern = decorated_using && scan_spells(source, first.end, "[");
-    if starts_statement && decorators != -2 && (ambient_string || !parser.declaration_file) &&
+    if starts_statement && decorators != -2 &&
        !spells(source, first, "export") && !spells(source, first, "default") && !import_declaration &&
        !declare_modifier && !spells(source, first, "function") && !starts_async &&
        !type_alias && !interface_declaration && !spells(source, first, "class") && !abstract_declaration && !quoted_module &&
@@ -9313,6 +9915,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         return declaration, false;
     }
     declaration.statement_start = statement_start;
+    if parser.javascript && starts_statement { check_typescript_declaration(parser, source, declaration, name); }
     declaration.const_enum = const_enum;
     declaration.abstract_start = abstract_start;
     declaration.ambient = parser.list_ambient;
@@ -9328,32 +9931,40 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
             if spells(source, parser.current, "as") {
                 advance(parser, source);
                 let public_name = advance(parser, source);
-                if public_name.kind != TokenKind.Identifier && public_name.kind != TokenKind.String { return declaration, false; }
+                if public_name.kind != TokenKind.Identifier && public_name.kind != TokenKind.String {
+                    missing_identifier(parser, public_name, public_name.start);
+                    return declaration, false;
+                }
                 declaration.star_export = false;
                 parser.export_specifiers.push(ExportSpecifier {
                     start: star.start, local: star, public_name: public_name,
                     type_only: spells(source, keyword, "type"), namespace_specifier: true,
                 });
             }
-            if !spells(source, parser.current, "from") { return declaration, false; }
+            if !spells(source, parser.current, "from") {
+                recover_syntax(parser, "TS1005: 'from' expected.");
+                if parser.current.kind == TokenKind.String { advance(parser, source); }
+            }
         } else {
             if spells(source, keyword, "{") {
                 // The declaration header consumed the first token after the brace.
                 parser.current = name;
             }
-            let valid, trailing_comma = parse_specifiers(parser, source, spells(source, keyword, "type"));
-            if !valid { return declaration, false; }
-            declaration.export_trailing_comma = trailing_comma;
+            declaration.export_trailing_comma = parse_specifiers(parser, source, spells(source, keyword, "type"));
+            if parser.current.kind == TokenKind.String && !parser.current.line_break {
+                recover_syntax(parser, "TS1005: 'from' expected.");
+                advance(parser, source);
+            }
         }
         declaration.export_end = parser.export_specifiers.len;
         if spells(source, parser.current, "from") {
             advance(parser, source);
             declaration.reexport = true;
             declaration.type_only_reference = spells(source, keyword, "type");
-            declaration.name = advance(parser, source);
-            if declaration.name.kind != TokenKind.String {
-                if declaration.name.kind != TokenKind.Identifier && declaration.name.kind != TokenKind.Number { return declaration, false; }
-                parser.grammar.push(GrammarIssue { start: declaration.name.start, code: 1141 });
+            let module, valid = parse_module_specifier(parser, source);
+            if !valid { return declaration, false; }
+            declaration.name = module;
+            if module.kind != TokenKind.String {
                 declaration.invalid_module_name = true;
                 declaration.reexport = false;
                 declaration.star_export = false;
@@ -9400,6 +10011,15 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
                         let modifier = advance(parser, source);
                         parser.grammar.push(GrammarIssue { start: modifier.start, code: 1038 });
                     }
+                    if spells(source, parser.current, "as") && scan_spells(source, parser.current.end, "namespace") {
+                        parser.grammar.push(GrammarIssue { start: keyword.start, code: 1316 });
+                        advance(parser, source);
+                        advance(parser, source);
+                        if advance(parser, source).kind != TokenKind.Identifier || !finish_statement(parser, source) {
+                            return declaration, false;
+                        }
+                        continue;
+                    }
                     if spells(source, parser.current, "import") {
                         if !parse_ambient_import(parser, source, true, false, keyword.start) { return declaration, false; }
                         continue;
@@ -9427,12 +10047,36 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
                             let parsed = if spells(source, parser.current, "function") {
                                 parse_ambient_function(parser, source, default_keyword.start)
                             } else if spells(source, parser.current, "interface") { parse_ambient_type(parser, source) }
-                            else { parse_ambient_class(parser, source) };
+                            else { parse_ambient_class(parser, source, default_keyword.start) };
                             if !parsed { return declaration, false; }
                             let start = parser.export_specifiers.len;
                             parser.export_specifiers.push(ExportSpecifier {
                                 start: default_keyword.start, local: parser.type_members[member].token,
                                 public_name: default_keyword, type_only: false,
+                            });
+                            parser.type_members.push(TypeSyntax {
+                                kind: TypeSyntaxKind.AmbientExportList, token: keyword, base_end: start,
+                                end: parser.type_members.len + 1, argument_end: start + 1,
+                            });
+                            continue;
+                        }
+                        let entity = ambient_entity_follows(source, parser.current);
+                        if !entity || scan_spells(source, parser.current.end, ".") {
+                            if !entity {
+                                if !parse_ambient_export_expression(parser, source) { return declaration, false; }
+                                let index = parser.type_members.len;
+                                parser.type_members.push(TypeSyntax {
+                                    kind: TypeSyntaxKind.AmbientVariable, token: default_keyword, base_end: index + 1, end: index + 2,
+                                });
+                                parser.type_members.push(TypeSyntax {
+                                    kind: TypeSyntaxKind.ImplicitAny, token: default_keyword, base_end: index + 2, end: index + 2,
+                                });
+                            } else if !parse_ambient_qualified_reference(parser, source, TypeSyntax {
+                                kind: TypeSyntaxKind.AmbientQualifiedImport, token: default_keyword, argument_end: keyword.start,
+                            }) { return declaration, false; }
+                            let start = parser.export_specifiers.len;
+                            parser.export_specifiers.push(ExportSpecifier {
+                                start: default_keyword.start, local: default_keyword, public_name: default_keyword, type_only: false,
                             });
                             parser.type_members.push(TypeSyntax {
                                 kind: TypeSyntaxKind.AmbientExportList, token: keyword, base_end: start,
@@ -9563,6 +10207,9 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
                 declaration.anonymous = true;
             }
             let valid = parse_function(parser, source, declaration, false, false, false, default_generator_star);
+            if declaration.body < 0 {
+                typescript_only(parser, statement_start, "TS8017: Signature declarations can only be used in TypeScript files.");
+            }
             return declaration, valid;
         }
         parser.current = name;
@@ -9585,23 +10232,42 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         declaration.name = advance(parser, source);
         if declaration.name.kind != TokenKind.Identifier { return declaration, false; }
     } else if declaration.module_import {
+        if parser.current.kind == TokenKind.String && defers_import(source, name) {
+            name = advance(parser, source);
+            declaration.name = name;
+        }
         let after_binding = parser.current;
-        let type_modifier = spells(source, name, "type") && after_binding.kind == TokenKind.Identifier &&
-                            !spells(source, after_binding, "from");
+        var type_modifier = spells(source, name, "type") && after_binding.kind == TokenKind.Identifier;
+        if type_modifier && spells(source, after_binding, "from") {
+            // The word from can name the import, as in 'import type from from'.
+            let next = scan(source, after_binding.end);
+            type_modifier = spells(source, next, "from") || spells(source, next, "=");
+        }
+        let deferred = defers_import(source, name);
         let binding = if type_modifier { after_binding } else { name };
         let equals = if type_modifier { scan(source, binding.end) } else { after_binding };
-        let missing_equals = binding.kind == TokenKind.Identifier && !spells(source, equals, "from") &&
-                             (equals.kind == TokenKind.Identifier || equals.kind == TokenKind.String ||
-                              spells(source, equals, ";"));
-        if binding.kind == TokenKind.Identifier && (spells(source, equals, "=") || missing_equals) {
+        let type_clause = spells(source, name, "type") && !type_modifier &&
+                          (spells(source, after_binding, "{") || spells(source, after_binding, "*"));
+        let binds = binding.kind == TokenKind.Identifier && !deferred && !type_clause;
+        let missing_equals = binds && !spells(source, equals, "from") && !spells(source, equals, ",") &&
+                             !spells(source, equals, "=") &&
+                             (!reserved_binding_name(source, binding) || equals.kind != TokenKind.Punctuation);
+        if binds && (spells(source, equals, "=") || missing_equals) {
             if type_modifier { advance(parser, source); }
             if missing_equals {
-                if equals.kind != TokenKind.Identifier {
-                    syntax_error(parser, equals.start, "TS1005: '=' expected.");
-                    return declaration, false;
-                }
                 recover_syntax(parser, "TS1005: '=' expected.");
+                if equals.kind != TokenKind.Identifier {
+                    // Without a qualified name, the remaining tokens start a new statement.
+                    declaration.qualified_import = true;
+                    declaration.name = binding;
+                    if equals.kind == TokenKind.Punctuation && binary_precedence(source, equals) > 0 {
+                        if parse_required_expression(parser, source) < 0 { return declaration, false; }
+                    }
+                    if !finish_statement(parser, source) { recover_syntax(parser, "TS1005: ';' expected."); }
+                    return declaration, true;
+                }
             } else { advance(parser, source); }
+            typescript_only(parser, statement_start, "TS8002: 'import ... =' can only be used in TypeScript files.");
             declaration.import_equals = true;
             declaration.named_import = true;
             declaration.type_only_reference = type_modifier;
@@ -9614,7 +10280,13 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
                 let specifier, valid = parse_require_specifier(parser, source);
                 if !valid { return declaration, false; }
                 if !missing_equals { recover_import_keyword(parser, source, binding, equals, false); }
-                declaration.name = specifier;
+                if specifier.kind != TokenKind.String {
+                    declaration.module_import = false;
+                    declaration.import_equals = false;
+                    declaration.named_import = false;
+                    declaration.invalid_module_name = true;
+                    declaration.name = binding;
+                } else { declaration.name = specifier; }
             } else {
                 declaration.import_equals = false;
                 declaration.qualified_import = true;
@@ -9633,20 +10305,38 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
                 if !parse_qualified_reference(parser, source) { return declaration, false; }
                 declaration.type_end = parser.type_members.len;
             }
-        } else if declaration.exported && !declaration.ambient {
-            return declaration, false;
+        } else if name.kind != TokenKind.String && !spells(source, name, "*") && !spells(source, name, "{") &&
+                  (name.kind != TokenKind.Identifier || reserved_binding_name(source, name)) {
+            // No import clause follows, so only a module specifier can.
+            parser.current = name;
+            if name.line_break { parser.consumed_line_breaks -= 1; }
+            let module, valid = parse_module_specifier(parser, source);
+            if !valid { return declaration, false; }
+            declaration.module_import = false;
+            declaration.invalid_module_name = true;
         } else if name.kind != TokenKind.String {
-            let type_only = spells(source, name, "type") && !spells(source, parser.current, "from") &&
-                            !spells(source, parser.current, ",");
-            let binding = if type_only { advance(parser, source) } else { name };
+            let type_only = type_modifier || type_clause;
+            let binding = if type_only || deferred { advance(parser, source) } else { name };
             declaration.named_import = true;
+            if type_only { typescript_only(parser, statement_start, "TS8006: '", "import type"); }
             declaration.type_only_reference = type_only;
             declaration.export_start = parser.export_specifiers.len;
-            let module, valid, trailing_comma = parse_import_clause(parser, source, binding, type_only);
+            let module, valid, trailing_comma = parse_import_clause(parser, source, binding, type_only, name.start);
             if !valid { return declaration, false; }
             declaration.export_trailing_comma = trailing_comma;
             declaration.export_end = parser.export_specifiers.len;
             declaration.name = module;
+            if module.kind != TokenKind.String {
+                declaration.module_import = false;
+                declaration.named_import = false;
+                declaration.invalid_module_name = true;
+            }
+        }
+        if declaration.exported && !declaration.qualified_import && !declaration.import_equals {
+            // Only an import assignment can be exported. The names stay local.
+            parser.grammar.push(GrammarIssue { start: statement_start, code: 1191 });
+            declaration.exported = false;
+            parser.list_exported = false;
         }
     } else if (declaration.resource != ResourceKind.None || spells(source, keyword, "const") ||
                spells(source, keyword, "let") || spells(source, keyword, "var")) &&
@@ -9658,6 +10348,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         declaration.binding_pattern = pattern;
         if spells(source, parser.current, ":") {
             advance(parser, source);
+            typescript_only_annotation(parser);
             if !parse_declared_type(parser, source, name, 1333) { return declaration, false; }
             declaration.type_end = parser.type_members.len;
         }
@@ -9702,6 +10393,9 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
             }
         }
         let valid = parse_function(parser, source, declaration, false, false, false, generator_star);
+        if declaration.body < 0 {
+            typescript_only(parser, statement_start, "TS8017: Signature declarations can only be used in TypeScript files.");
+        }
         return declaration, valid;
     } else if declaration.alias {
         check_type_declaration_name(parser, source, name, 2457);
@@ -9752,8 +10446,10 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
             return declaration, true;
         }
     }
-    if (declaration.module_import || declaration.reexport) &&
-       (spells(source, parser.current, "with") || spells(source, parser.current, "assert")) {
+    if (declaration.module_import || declaration.reexport || declaration.invalid_module_name) &&
+       !declaration.import_equals && !declaration.qualified_import &&
+       (spells(source, parser.current, "with") ||
+        (spells(source, parser.current, "assert") && !parser.current.line_break)) {
         declaration.import_attributes = parser.current.start;
         if !parse_import_attributes(parser, source) { return declaration, false; }
     }
@@ -9763,7 +10459,9 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
     } else if parser.current.kind != TokenKind.End && !parser.current.line_break &&
               !recovered_statement_start(parser, source) &&
               !((parser.global_augmentation || parser.namespace_body || parser.recovered.len > 0) && spells(source, parser.current, "}")) {
-        if !declaration.qualified_import && !declaration.alias { return declaration, false; }
+        if !declaration.module_import && !declaration.invalid_module_name && !declaration.export_list && !declaration.alias {
+            return declaration, false;
+        }
         recover_syntax(parser, "TS1005: ';' expected.");
     }
     if !declaration.alias && !declaration.module_import && !declaration.reexport {

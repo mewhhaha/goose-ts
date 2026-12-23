@@ -17,6 +17,8 @@ root struct Diagnostics {
     text: u8[>..] = [],
     entries: DiagnosticEntry[>..] = [],
     track_entries: bool = false,
+    // With `types: ["*"]`, installing a type package is enough to use it.
+    wildcard_types: bool = false,
 }
 
 struct DiagnosticPosition {
@@ -323,12 +325,22 @@ fn append_diagnostic_position(message: Diagnostics&, path: const u8[:], position
     if message.track_entries { message.entries[message.entries.len - 1].code_start = message.text.len; }
 }
 
+fn append_types_field(message: Diagnostics&, packages: const u8[:]) {
+    if !message.wildcard_types {
+        message.text.append(" and then add ");
+        message.text.append(packages);
+        message.text.append(" to the types field in your tsconfig");
+    }
+    message.text.append(".\n");
+}
+
 fn report_missing_node_types(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                              name: const u8[:]) {
     append_diagnostic_position(message, path, position);
-    message.text.append("TS2591: Cannot find name '");
+    message.text.append(if message.wildcard_types { "TS2580: Cannot find name '" } else { "TS2591: Cannot find name '" });
     message.text.append(name);
-    message.text.append("'. Do you need to install type definitions for node? Try `npm i --save-dev @types/node` and then add 'node' to the types field in your tsconfig.\n");
+    message.text.append("'. Do you need to install type definitions for node? Try `npm i --save-dev @types/node`");
+    append_types_field(message, "'node'");
 }
 
 fn spelling_lower(byte: u8) -> u8 {
@@ -467,6 +479,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         2670 => { message.text.append("TS2670: Augmentations for the global scope should have 'declare' modifier unless they appear in already ambient context.\n"); },
         1079 => { message.text.append("TS1079: A 'declare' modifier cannot be used with an import declaration.\n"); },
         1120 => { message.text.append("TS1120: An export assignment cannot have modifiers.\n"); },
+        1191 => { message.text.append("TS1191: An import declaration cannot have modifiers.\n"); },
         1193 => { message.text.append("TS1193: An export declaration cannot have modifiers.\n"); },
         1063 => { message.text.append("TS1063: An export assignment cannot be used in a namespace.\n"); },
         1194 => { message.text.append("TS1194: Export declarations are not permitted in a namespace.\n"); },
@@ -652,6 +665,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
             message.text.append(" declarations are not allowed in ambient contexts.\n");
         },
         1254 => { message.text.append("TS1254: A 'const' initializer in an ambient context must be a string or numeric literal or literal enum reference.\n"); },
+        1316 => { message.text.append("TS1316: Global module exports may only appear at top level.\n"); },
         1184 => { message.text.append("TS1184: Modifiers cannot appear here.\n"); },
         1231 => { message.text.append("TS1231: An export assignment must be at the top level of a file or module declaration.\n"); },
         1232 => { message.text.append("TS1232: An import declaration can only be used at the top level of a namespace or module.\n"); },
@@ -767,6 +781,16 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
             message.text.append("TS2804: Duplicate identifier '");
             append_token(source, scan(source, issue.start), message.text);
             message.text.append("'. Static and instance elements cannot share the same private name.\n");
+        },
+        1363 => { message.text.append("TS1363: A type-only import can specify a default import or named bindings, but not both.\n"); },
+        2206 => { message.text.append("TS2206: The 'type' modifier cannot be used on a named import when 'import type' is used on its import statement.\n"); },
+        2207 => { message.text.append("TS2207: The 'type' modifier cannot be used on a named export when 'export type' is used on its export statement.\n"); },
+        2714 => { message.text.append("TS2714: The expression of an export assignment must be an identifier or qualified name in an ambient context.\n"); },
+        2858 => { message.text.append("TS2858: Import attribute values must be string literal expressions.\n"); },
+        18061 => {
+            message.text.append("TS18061: '");
+            append_token(source, scan(source, issue.start), message.text);
+            message.text.append("' is not a valid meta-property for keyword 'import'. Did you mean 'meta', 'defer', or 'source'?\n");
         },
         1319 => { message.text.append("TS1319: A default export can only be used in an ECMAScript-style module.\n"); },
         2378 => { message.text.append("TS2378: A 'get' accessor must return a value.\n"); },
@@ -1014,16 +1038,25 @@ fn report_unknown_name(message: Diagnostics&, path: const u8[:], position: Diagn
         return;
     }
     if name == "$" {
-        message.text.append("TS2592: Cannot find name '$'. Do you need to install type definitions for jQuery? ");
-        message.text.append("Try `npm i --save-dev @types/jquery` and then add 'jquery' to the types field in your tsconfig.\n");
+        message.text.append(if message.wildcard_types { "TS2581" } else { "TS2592" });
+        message.text.append(": Cannot find name '$'. Do you need to install type definitions for jQuery? ");
+        message.text.append("Try `npm i --save-dev @types/jquery`");
+        append_types_field(message, "'jquery'");
+        return;
+    }
+    if name == "Bun" {
+        message.text.append(if message.wildcard_types { "TS2867" } else { "TS2868" });
+        message.text.append(": Cannot find name 'Bun'. Do you need to install type definitions for Bun? ");
+        message.text.append("Try `npm i --save-dev @types/bun`");
+        append_types_field(message, "'bun'");
         return;
     }
     if name == "describe" || name == "it" || name == "suite" || name == "test" || name == "beforeEach" {
-        message.text.append("TS2593: Cannot find name '");
+        message.text.append(if message.wildcard_types { "TS2582: Cannot find name '" } else { "TS2593: Cannot find name '" });
         message.text.append(name);
         message.text.append("'. Do you need to install type definitions for a test runner? ");
-        message.text.append("Try `npm i --save-dev @types/jest` or `npm i --save-dev @types/mocha` ");
-        message.text.append("and then add 'jest' or 'mocha' to the types field in your tsconfig.\n");
+        message.text.append("Try `npm i --save-dev @types/jest` or `npm i --save-dev @types/mocha`");
+        append_types_field(message, "'jest' or 'mocha'");
         return;
     }
     if shorthand {
@@ -1955,6 +1988,13 @@ fn report_enum_error(message: Diagnostics&, path: const u8[:], position: Diagnos
     }
 }
 
+fn report_value_augmentation(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, name: const u8[:]) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS2649: Cannot augment module '");
+    message.text.append(name);
+    message.text.append("' with value exports because it resolves to a non-module entity.\n");
+}
+
 fn report_circular_module_alias(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                                 name: const u8[:]) {
     append_diagnostic_position(message, path, position);
@@ -1981,6 +2021,7 @@ fn report_name_error(message: Diagnostics&, path: const u8[:], position: Diagnos
                             else { "' must have identical type parameters.\n" });
         return;
     }
+    else if code == 2433 { message.text.append(": A namespace declaration cannot be in a different file from a class or function with which it is merged.\n"); return; }
     else if code == 2434 { message.text.append(": A namespace declaration cannot be located prior to a class or function with which it is merged.\n"); return; }
     else if code == 2437 {
         message.text.append(": Module '");
@@ -2073,14 +2114,6 @@ fn report_missing_jsx_runtime(message: Diagnostics&, path: const u8[:], position
     message.text.append("' to exist, but none could be found. Make sure you have types for the appropriate package installed.\n");
 }
 
-fn report_json_module_option(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                             module: const u8[:]) {
-    append_diagnostic_position(message, path, position);
-    message.text.append("TS2732: Cannot find module '");
-    message.text.append(module);
-    message.text.append("'. Consider using '--resolveJsonModule' to import module with '.json' extension.\n");
-}
-
 fn report_missing_module(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                          specifier: const u8[:]) {
     if node_builtin_module(specifier) {
@@ -2109,6 +2142,73 @@ fn report_missing_export(message: Diagnostics&, path: const u8[:], position: Dia
         message.text.append("\"' instead?");
     }
     message.text.push('\n');
+}
+
+fn report_no_default_export(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                            module: const u8[:], name: const u8[:], named: bool) {
+    append_diagnostic_position(message, path, position);
+    message.text.append(if named { "TS2613: Module '" } else { "TS1192: Module '" });
+    message.text.append(module);
+    message.text.append("' has no default export.");
+    if named {
+        message.text.append(" Did you mean to use 'import { ");
+        message.text.append(name);
+        message.text.append(" } from ");
+        message.text.append(module);
+        message.text.append("' instead?");
+    }
+    message.text.push('\n');
+}
+
+fn report_module_spelling(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                          module: const u8[:], name: const u8[:], suggestion: const u8[:]) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS2724: '\"");
+    message.text.append(module);
+    message.text.append("\"' has no exported member named '");
+    message.text.append(name);
+    message.text.append("'. Did you mean '");
+    message.text.append(suggestion);
+    message.text.append("'?\n");
+}
+
+fn report_local_module_member(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                              module: const u8[:], name: const u8[:], renamed: const u8[:]) {
+    append_diagnostic_position(message, path, position);
+    message.text.append(if renamed.len > 0 { "TS2460: Module '\"" } else { "TS2459: Module '\"" });
+    message.text.append(module);
+    message.text.append("\"' declares '");
+    message.text.append(name);
+    message.text.append("' locally, but it is ");
+    if renamed.len > 0 {
+        message.text.append("exported as '");
+        message.text.append(renamed);
+        message.text.append("'.\n");
+    } else { message.text.append("not exported.\n"); }
+}
+
+fn report_assigned_member(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                          name: const u8[:], module: const u8[:], commonjs: bool, javascript: bool) {
+    append_diagnostic_position(message, path, position);
+    message.text.append(if !commonjs { "TS2595: '" } else if javascript { "TS2597: '" } else { "TS2616: '" });
+    message.text.append(name);
+    message.text.append("' can only be imported by using ");
+    if !commonjs { message.text.append("a default import.\n"); }
+    else if javascript { message.text.append("a 'require' call or by using a default import.\n"); }
+    else {
+        message.text.append("'import ");
+        message.text.append(name);
+        message.text.append(" = require(\"");
+        message.text.append(module);
+        message.text.append("\")' or a default import.\n");
+    }
+}
+
+fn report_named_json_import(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, module_kind: const u8[:]) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS1544: Named imports from a JSON file into an ECMAScript module are not allowed when 'module' is set to '");
+    message.text.append(module_kind);
+    message.text.append("'.\n");
 }
 
 fn report_type_as_value(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
@@ -2154,11 +2254,6 @@ fn report_value_as_type(message: Diagnostics&, path: const u8[:], position: Diag
     message.text.append("' refers to a value, but is being used as a type here. Did you mean 'typeof ");
     message.text.append(name);
     message.text.append("'?\n");
-}
-
-fn report_import_extension(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition) {
-    append_diagnostic_position(message, path, position);
-    message.text.append("TS5097: An import path can only end with a '.ts' extension when 'allowImportingTsExtensions' is enabled.\n");
 }
 
 fn report_star_conflict(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,

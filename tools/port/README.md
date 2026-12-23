@@ -1,0 +1,61 @@
+# Go to Goose translator
+
+`port` loads a Go command with `go/packages`, copies every reachable function once per set of type arguments, and writes
+Goose source. It was written for the tree that `upstream/derive.py` derives from the TypeScript compiler, but
+`testdata/` holds ordinary Go programs.
+
+`build.sh` derives the tree, translates it, compiles it and writes the finished program:
+
+```sh
+sh build.sh /path/to/typescript/tsc /tmp/build
+/tmp/build/ts-goose -p tsconfig.json
+```
+
+It needs `goosew` and `wtime-aot` on `PATH`, or named by `GOOSEW` and `WTIME_AOT`.
+
+`-check` makes the program stop when it reads through a nil pointer. Without it such a read returns a zero value. An
+unsupported construct is listed with its position, and the command fails.
+
+`python3 check.py` runs the test programs in Go and in Goose and compares what they print. `--parser TREE FILE...`
+compares the syntax trees that the TypeScript parser builds.
+
+## Memory
+
+Every type has a global array, and a pointer is a `u32` position in it. Position 0 is nil and holds the zero value.
+Nothing is freed.
+
+| Go | Goose |
+| --- | --- |
+| `*T` | position in `T_` |
+| `[]T` | `Slice { p, n, c }`: first position in `T_`, length, capacity |
+| `string` | `Str { p, n }` in the byte array `HEAP`, which `[]byte` shares |
+| interface | `Iface { tag, id }`: dynamic type, and a small value or a position |
+| `func` | `Func { tag, env }`: which function, and its captured variables in `Env_<name>_` |
+| `map[K]V` | position in `Map_heads`; entries keep insertion order in `Map_K_V` |
+
+- Calls through interfaces and function values go through a generated `match` in `go_dispatch.goose`.
+- A variable or field whose address is taken gets an element of its own, and the owner holds the position. The set of
+  these grows until a whole pass finds no new one.
+- Structs that are cast to and from the struct at their start (`Node`, `Type`) form a family and share its position. See
+  `family.go`.
+- Ranges over functions, `defer`, labels and forward `goto` become closures, flags and loops. A panic ends the program
+  without running deferred calls.
+- Goose runs with one thread. Goroutines, channels, `select`, reflection and `recover` are not supported.
+- `intrinsics.go` replaces standard functions that are assembly or slower than the runtime's. `overlay/` replaces
+  standard files that need reflection.
+
+Each array reserves 64 MB of addresses by default, and `wtime-aot` programs can reserve 256 GB. Raise
+`--wasm-stack-reserve` for programs with more data in one array, as far as the number of arrays allows.
+
+## Speed of a run
+
+- **Prepared library.** The last build step runs the program with `--write-image`. It parses and binds every library
+  file, checks the usual library sets, and writes an executable that starts from that memory (`wt_snapshot` in
+  wtime-aot). A project whose own files declare no global that the library has, and no global augmentation, does not
+  check the library again. `overlay/internal/compiler/prepared.go` has the conditions.
+- **Processes.** With `--allow-fork` the program forks after parsing, and each process owns some of upstream's checkers.
+  The number of checkers and the files of each are upstream's. Processes exchange diagnostics wherever upstream waits
+  for all checkers, and the first one prints. Small programs stay in one process. See `workers.go` there.
+- **Repeated checks.** `tsc ... -- --check-cache DIR ARGUMENTS`, with `--check-cache` first, repeats the output of an
+  earlier run if every file, failed lookup, directory listing and symbolic link that it looked at is the same. Runs that
+  write files are never repeated. `check_cache.py BINARY` tests this.
