@@ -493,6 +493,8 @@ root struct Parser {
     namespace_body: bool = false,
     file_statement: bool = false,
     with_body: bool = false,
+    // Set for the next expression when a following ':' ends the true branch of a conditional.
+    colon_ends_expression: bool = false,
     array_literal: bool = false,
     ambient_namespace: bool = false,
     consumed_line_breaks: i64 = 0,
@@ -1207,6 +1209,47 @@ fn arrow_parameters_follow(source: const u8[:], first: Token) -> bool {
                spells(source, next, "?") || spells(source, next, "=");
     }
     return typed;
+}
+
+// In 'a ? (b) : c => d' the colon separates the branches. It starts a return type
+// only if the whole arrow function is followed by another colon.
+fn arrow_type_is_branch(source: const u8[:], first: Token) -> bool {
+    if spells(source, first, ")") || spells(source, first, "...") { return false; }
+    if first.kind == TokenKind.Identifier {
+        let next = scan(source, first.end);
+        if spells(source, next, ":") { return false; }
+        if spells(source, next, "?") {
+            let after = scan(source, next.end);
+            if spells(source, after, ":") || spells(source, after, ",") || spells(source, after, "=") || spells(source, after, ")") { return false; }
+        }
+    }
+    let separator = token_after_parentheses(source, first);
+    if !spells(source, separator, ":") { return false; }
+    var probe = Parser { current: scan(source, separator.end), list_keyword: separator };
+    if !parse_return_type(probe, source) || !spells(source, probe.current, "=>") { return true; }
+    var token = scan(source, probe.current.end);
+    var depth = 0;
+    var branches = 0;
+    var operand = false;
+    while token.kind != TokenKind.End && token.kind != TokenKind.Invalid {
+        let opening = spells(source, token, "(") || spells(source, token, "[") || spells(source, token, "{");
+        let closing = spells(source, token, ")") || spells(source, token, "]") || spells(source, token, "}");
+        if depth == 0 {
+            if closing || spells(source, token, ",") || spells(source, token, ";") { return true; }
+            if token.line_break && operand && (token.kind != TokenKind.Punctuation || spells(source, token, "{")) &&
+               !spells(source, token, "in") && !spells(source, token, "instanceof") { return true; }
+            if spells(source, token, "?") { branches += 1; }
+            else if spells(source, token, ":") {
+                if branches == 0 { return false; }
+                branches -= 1;
+            }
+        }
+        if opening { depth += 1; }
+        if closing { depth -= 1; }
+        operand = closing || token.kind != TokenKind.Punctuation;
+        token = scan(source, token.end);
+    }
+    return true;
 }
 
 fn generic_arrow_follows(source: const u8[:], opening: Token, jsx: bool) -> bool {
@@ -2168,6 +2211,8 @@ recursive fn parse_literal_spread(parser: Parser&, source: const u8[:]) -> i64 {
 recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64, allow_in: bool = true,
                               terminator: ExpressionEnd = ExpressionEnd.Statement, heritage: bool = false) -> i64 {
     let start_position = parser.current.start;
+    let colon_ends = parser.colon_ends_expression;
+    parser.colon_ends_expression = false;
     let decorators = if spells(source, parser.current, "@") { parse_decorators(parser, source) } else { -1 };
     if decorators == -2 { return -1; }
     if decorators >= 0 && !spells(source, parser.current, "class") {
@@ -2257,7 +2302,8 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
     var constructor_end = constructor_start;
     let function_expression = spells(source, first, "function");
     let parenthesized_arrow = generic_arrow || (minimum == 1 && spells(source, first, "(") &&
-                              arrow_parameters_follow(source, parser.current));
+                              arrow_parameters_follow(source, parser.current) &&
+                              !(colon_ends && arrow_type_is_branch(source, parser.current)));
     let bare_arrow = minimum == 1 && first.kind == TokenKind.Identifier &&
                      spells(source, parser.current, "=>") &&
                      !(parser.in_parameter_initializer && parser.await_allowed && spells(source, first, "await")) &&
@@ -2490,6 +2536,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                          !finish_statement(parser, source)) { return -1; }
         let empty_body = !function_expression && (spells(source, parser.current, "}") || spells(source, parser.current, ";"));
         if empty_body && !missing_arrow { recover_syntax(parser, "TS1109: Expression expected."); }
+        parser.colon_ends_expression = colon_ends && !signature && !block_body && !empty_body && !missing_arrow;
         let body = if signature { -1 } else if block_body { parse_function_body(parser, source, false, missing_brace) }
                    else if empty_body || missing_arrow { add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: first }) }
                    else { parse_expression(parser, source, 1, allow_in) };
@@ -3302,6 +3349,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             if assignment_operator(source, candidate) != 0 {
                 parser.current = candidate;
                 let operator = advance(parser, source);
+                parser.colon_ends_expression = colon_ends;
                 let right = parse_expression(parser, source, 1, allow_in, terminator);
                 if right < 0 { return -1; }
                 parser.has_flow = true;
@@ -3321,6 +3369,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 advance(parser, source);
                 return parse_expression(parser, source, 1, allow_in);
             }
+            parser.colon_ends_expression = true;
             let consequent = parse_expression(parser, source, 1);
             if consequent < 0 { return -1; }
             if !spells(source, parser.current, ":") {
@@ -3334,6 +3383,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 recover_syntax(parser, "TS1109: Expression expected.");
                 return left;
             }
+            parser.colon_ends_expression = colon_ends;
             let alternate = parse_expression(parser, source, 1, allow_in);
             if alternate < 0 { return -1; }
             return add_expression(parser, Expression {
