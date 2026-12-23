@@ -12010,6 +12010,208 @@ export {}; function make() { return { self() { return this; } }; }
     "context_call_property": declaration_check_project("""\
 function make() { return { n: 1, getValue() { return this.n; } }; }
 """),
+    "indexed_member_access0": strict_project("""\
+declare class Box { get x():boolean|number;set x(v:boolean|string); get y():bigint|number;set y(v:boolean|null); }
+declare const box:Box;
+declare const k:'x'|'y';
+box[k]=42;
+"""),
+    "indexed_member_access1": strict_project("""\
+declare class Box { get x():boolean|number;set x(v:boolean|string); get y():bigint|number;set y(v:boolean|null); }
+declare const box:Box;
+declare const k:'x'|'y';
+box[k]=true;
+"""),
+    "indexed_member_access2": strict_project("""\
+declare class Box { get x():boolean|number;set x(v:boolean|string); get y():bigint|number;set y(v:boolean|null); }
+declare const box:Box;
+declare const k:'x'|'y';
+box[k]="";
+"""),
+    "indexed_member_access3": strict_project("""\
+declare class Box { get x():boolean|number;set x(v:boolean|string); get y():bigint|number;set y(v:boolean|null); }
+declare const box:Box;
+declare const k:'x'|'y';
+box[k]=null;
+"""),
+    "indexed_member_access4": strict_project("""\
+declare class Box { get x():boolean|number;set x(v:boolean|string); get y():bigint|number;set y(v:boolean|null); }
+declare const box:Box;
+declare const k:'x'|'y';
+box.x="";
+"""),
+    "indexed_member_access5": strict_project("""\
+declare class Box { get x():boolean|number;set x(v:boolean|string); get y():bigint|number;set y(v:boolean|null); }
+declare const box:Box;
+declare const k:'x'|'y';
+box.y=null;
+"""),
+    "indexed_member_access6": strict_project("""\
+declare class Box { get x():boolean|number;set x(v:boolean|string); get y():bigint|number;set y(v:boolean|null); }
+declare const box:Box;
+declare const k:'x'|'y';
+const n=box[k];
+"""),
+    "indexed_member_access9": strict_project("""\
+declare class Box { get x():boolean|number;set x(v:boolean|string); get y():bigint|number;set y(v:boolean|null); }
+declare const box:Box;
+declare const k:'x'|'y';
+box["y"]=42;
+"""),
+    "indexed_member_setter0": strict_project("""\
+interface Style {color:string}
+interface Elem { get style():Style; set style(css:string); }
+declare const el:Elem;
+el['style']=el.style;
+"""),
+    "indexed_member_setter1": strict_project("""\
+interface Style {color:string}
+interface Elem { get style():Style; set style(css:string); }
+declare const el:Elem;
+el.style=el.style;
+"""),
+    "indexed_member_setter2": strict_project("""\
+interface Style {color:string}
+interface Elem { get style():Style; set style(css:string); }
+declare const el:Elem;
+el['style']='yes';
+"""),
+    "indexed_member_setter3": strict_project("""\
+interface Style {color:string}
+interface Elem { get style():Style; set style(css:string); }
+declare const el:Elem;
+el['style']=el['style'];
+"""),
+    "indexed_member_setter4": strict_project("""\
+interface Style {color:string}
+interface Elem { get style():Style; set style(css:string); }
+declare const el:Elem;
+el['style']=42;
+"""),
+    "indexed_member_setter_filter": strict_project("""\
+export {};
+interface Elem { get filter():NodeFilter; set filter(input:string); }
+declare const el:Elem;
+el['filter']=el['filter'];
+"""),
+    "indexed_member_union0": strict_project("""\
+type Mixed={foo:number,bar:true}|{[s:string]:string}|{foo:boolean};
+declare let mixed:Mixed;
+mixed.bar;
+"""),
+    "indexed_member_union1": strict_project("""\
+type Mixed={foo:number,bar:true}|{[s:string]:string}|{foo:boolean};
+declare let mixed:Mixed;
+mixed.foo;
+"""),
+    "indexed_member_union2": strict_project("""\
+type Mixed={foo:number,bar:true}|{[s:string]:string}|{foo:boolean};
+declare let mixed:Mixed;
+mixed.foo='hi';
+"""),
+    "indexed_member_union3": strict_project("""\
+type Mixed={foo:number,bar:true}|{[s:string]:string}|{foo:boolean};
+declare let mixed:Mixed;
+mixed['foo']=2;
+"""),
+    "indexed_member_union4": strict_project("""\
+type Mixed={foo:number,bar:true}|{[s:string]:string}|{foo:boolean};
+declare let mixed:Mixed;
+mixed['bar'];
+"""),
+    "indexed_member_union5": strict_project("""\
+type Mixed={foo:number,bar:true}|{[s:string]:string}|{foo:boolean};
+declare let mixed:Mixed;
+mixed['bar']=true;
+"""),
+    "indexed_member_ro0": strict_project("""\
+type Mixed={p:number}|{readonly [k:string]:string};
+declare let x:Mixed;
+x.p=1;
+"""),
+    "indexed_member_ro1": strict_project("""\
+type Mixed={p:number}|{readonly [k:string]:string};
+declare let x:Mixed;
+x['p']='';
+"""),
+    "indexed_member_ro2": strict_project("""\
+type Mixed={p:number}|{readonly [k:string]:string};
+declare let x:Mixed;
+x.p;
+"""),
+    "indexed_member_ro3": strict_project("""\
+type Mixed={p:number}|{readonly [k:string]:string};
+declare let x:Mixed;
+x.p='bad';
+"""),
+    "indexed_member_index0": strict_project("""\
+const sym=Symbol();
+type Both={s:number,'0':number,[sym]:boolean}|{[n:number]:number,[s:string]:string|number};
+declare var both:Both;
+both['s']='ok';
+"""),
+    "indexed_member_index1": strict_project("""\
+const sym=Symbol();
+type Both={s:number,'0':number,[sym]:boolean}|{[n:number]:number,[s:string]:string|number};
+declare var both:Both;
+both[0]=1;
+"""),
+    "indexed_member_index2": strict_project("""\
+const sym=Symbol();
+type Both={s:number,'0':number,[sym]:boolean}|{[n:number]:number,[s:string]:string|number};
+declare var both:Both;
+both[1]=0;
+"""),
+    "indexed_member_index3": strict_project("""\
+const sym=Symbol();
+type Both={s:number,'0':number,[sym]:boolean}|{[n:number]:number,[s:string]:string|number};
+declare var both:Both;
+both[0]='not ok';
+"""),
+    "indexed_member_index4": strict_project("""\
+const sym=Symbol();
+type Both={s:number,'0':number,[sym]:boolean}|{[n:number]:number,[s:string]:string|number};
+declare var both:Both;
+both[sym]='not ok';
+"""),
+    "indexed_member_index5": strict_project("""\
+const sym=Symbol();
+type Both={s:number,'0':number,[sym]:boolean}|{[n:number]:number,[s:string]:string|number};
+declare var both:Both;
+both['0']='bad';
+"""),
+    "indexed_member_index6": strict_project("""\
+const sym=Symbol();
+type Both={s:number,'0':number,[sym]:boolean}|{[n:number]:number,[s:string]:string|number};
+declare var both:Both;
+both[1];
+"""),
+    "indexed_member_index7": strict_project("""\
+const sym=Symbol();
+type Both={s:number,'0':number,[sym]:boolean}|{[n:number]:number,[s:string]:string|number};
+declare var both:Both;
+both[sym];
+"""),
+    "indexed_member_numeric0": strict_project("""\
+type Pair={0:string}|{[k:number]:number};
+declare let x:Pair;
+x[0]=1;
+"""),
+    "indexed_member_numeric1": strict_project("""\
+type Pair={0:string}|{[k:number]:number};
+declare let x:Pair;
+x['0']='ok';
+"""),
+    "indexed_member_numeric2": strict_project("""\
+type Pair={0:string}|{[k:number]:number};
+declare let x:Pair;
+x[0]=false;
+"""),
+    "indexed_member_numeric3": strict_project("""\
+type Pair={0:string}|{[k:number]:number};
+declare let x:Pair;
+x[1]=1;
+"""),
     "optional_record_present_null": strict_project("""\
 declare let target: { a?: number; b: string };
 declare let value: { a: null; b: string };

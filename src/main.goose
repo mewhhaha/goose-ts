@@ -6842,6 +6842,7 @@ fn check_object_index_signature(checker: Checker&, source: const u8[:], path: co
     let loop_key = if types == TYPE_STRING { local_reference(checker, ungroup(expressions, element.right)) } else { -1 };
     let property_iteration = loop_key >= 0 && checker.locals[loop_key].property_iteration;
     if !checker.no_implicit_any && types != TYPE_UNKNOWN { return; }
+    if check_union_index_key(checker, source, path, owner, access) { return; }
     let base = ungroup(expressions, element.left);
     // A fresh object literal is indexed by its known keys. A wide string or
     // number reads the union of its values, with no missing property to name.
@@ -9390,6 +9391,17 @@ fn check_named_object_property(checker: Checker&, source: const u8[:], path: con
     let resolved .= checker.type_members[span.start];
     if resolved.end < span.end || resolved.kind == TypeSyntaxKind.Generic ||
        (resolved.kind == TypeSyntaxKind.Name && contains(checker.imports, source[resolved.token.start..resolved.token.end])) {
+        if resolved.end < span.end && resolved.kind == TypeSyntaxKind.Object && syntax.kind == TypeSyntaxKind.Name {
+            let root = ungroup(expressions, receiver);
+            let field = indexed_union_member(checker, source, owner, root, span, token);
+            if field.missing.start < field.missing.end {
+                var display = Diagnostics {};
+                if append_intersection_property_type(checker, source, declarations, field.missing, display) {
+                    report_missing_union_member(checker, source, path, token, object_member_name(source, syntax.token), display.text);
+                    return;
+                }
+            }
+        }
         if resolved.end < span.end && checker.flow_discriminants.len > 0 {
             let discriminant = object_flow_discriminant(checker, source, declarations, expressions, owner, receiver);
             if discriminant >= 0 {
@@ -48398,6 +48410,33 @@ fn inferred_getter_only(checker: Checker&, source: const u8[:], owner: i64, rece
     return getter >= 0;
 }
 
+// Reading through a union of keys combines the getter results. A write
+// must instead be accepted by every possible setter.
+fn indexed_setter_target(checker: Checker&, source: const u8[:], owner: i64, access: const Expression&) -> u8 {
+    if owner < 0 || !checker.strict_null_checks { return TYPE_UNKNOWN; }
+    let expressions = checker.expressions;
+    let key = ungroup(expressions, access.right);
+    if expressions[key].kind != ExpressionKind.Leaf || expressions[key].token.kind != TokenKind.Identifier { return TYPE_UNKNOWN; }
+    let binding = module_value_reference(checker, source, expressions, owner, key);
+    if binding < 0 || !checker.declarations[binding].ambient ||
+       !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, key) { return TYPE_UNKNOWN; }
+    let index .= checker.declarations[binding];
+    if index.type_start + 1 >= index.type_end { return TYPE_UNKNOWN; }
+    var common = TYPE_ALL;
+    for at in index.type_start..index.type_end {
+        let part .= checker.type_members[at];
+        if part.kind != TypeSyntaxKind.Name || part.token.kind != TokenKind.String ||
+           part.intersection || part.keyof || part.end != at + 1 { return TYPE_UNKNOWN; }
+        var readonly = false;
+        var accessor = false;
+        let types = class_member_type(checker, source, expressions, owner, access.left, TYPE_STRING,
+                                      object_member_name(source, part.token), readonly, true, accessor);
+        if !accessor || readonly || types == TYPE_UNKNOWN { return TYPE_UNKNOWN; }
+        common = common & types;
+    }
+    return if common == 0 { TYPE_NEVER } else { common };
+}
+
 fn assignment_target(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                      expressions: const Expression[:], owner: i64, target: i64,
                      accessor_target: bool&, exact_optional: bool&, readonly_name: Span&, early_write: bool&) -> u8, i64 {
@@ -48406,6 +48445,10 @@ fn assignment_target(checker: Checker&, source: const u8[:], declarations: const
         if checker.has_class_binding {
             let types, known = computed_class_write(checker, source, owner, expression, accessor_target, exact_optional, readonly_name);
             if known { return types, if readonly_name.start < readonly_name.end { 2540 } else { 0 }; }
+            if expression.kind == ExpressionKind.Element {
+                let common = indexed_setter_target(checker, source, owner, expression);
+                if common != TYPE_UNKNOWN { accessor_target = true; return common, 0; }
+            }
         }
         let key = if expression.kind == ExpressionKind.Property { expression.token }
                   else { expressions[ungroup(expressions, expression.right)].token };
@@ -48470,6 +48513,13 @@ fn assignment_target(checker: Checker&, source: const u8[:], declarations: const
             let receiver = contextual_type_span(checker, source, start, end);
             if readonly_union_property(checker, source, owner, expression.left, receiver, property_name) {
                 return TYPE_UNKNOWN, 2540;
+            }
+            if receiver.start < receiver.end && checker.type_members[receiver.start].end < receiver.end {
+                let field = indexed_union_member(checker, source, owner, ungroup(expressions, expression.left), receiver, key);
+                if field.missing.start == field.missing.end {
+                    if field.readonly { return TYPE_UNKNOWN, 2540; }
+                    if field.types != TYPE_UNKNOWN { return field.types, 0; }
+                }
             }
             let operand = partial_operand(checker, source, receiver);
             let partial = operand.start < operand.end;
@@ -50772,6 +50822,31 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                     reads_target && !logical && code == 0 && left != TYPE_UNKNOWN { left } else { expected };
     let assigned = if logical { right } else { actual };
     var annotation_error = false;
+    if accessor_target && operator == '=' && !projected && !for_in && code == 0 &&
+       statement.expression >= 0 && assigned == TYPE_UNKNOWN &&
+       (target == TYPE_STRING || target == TYPE_NUMBER || target == TYPE_BOOLEAN) {
+        let input = ungroup(expressions, statement.expression);
+        let right_node .= expressions[input];
+        if right_node.kind == ExpressionKind.Property || right_node.kind == ExpressionKind.Element {
+            // A getter can return a structural type even when the setter
+            // expects a primitive. Its scalar mask alone loses that distinction.
+            let first, last, _ = expression_annotation(checker, source, declarations, expressions, owner, input);
+            let span = Span { start: first, end: last };
+            if first >= 0 && signature_atom(checker, span) {
+                let dom = dom_assignment_name(checker, source, span);
+                if (dom.len > 0 || structural_target(checker, source, span)) &&
+                   narrowed_member_mask(checker, source, expressions, owner, input, TYPE_ALL, true) != target {
+                    let actual_name = if dom.len > 0 { dom } else { object_member_name(source, checker.type_members[first].token) };
+                    var display = Diagnostics {};
+                    append_type(display, target);
+                    report_assignment_difference(checker, source, path, expression_start(expressions, statement.child),
+                                                 actual_name, display.text, false);
+                    append_nonprimitive_detail(checker, dom, display.text);
+                    annotation_error = true;
+                }
+            }
+        }
+    }
     if index_class >= 0 && operator == '=' && !projected && !for_in && statement.expression >= 0 {
         let signature .= checker.type_members[index_signature];
         let span = Span { start: signature.base_end, end: signature.end };

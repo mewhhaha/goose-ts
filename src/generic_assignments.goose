@@ -14092,13 +14092,17 @@ fn check_nonprimitive_source(checker: Checker&, source: const u8[:], path: const
     }
     else if !append_assignment_literal(source, checker.type_members[target.start].token, expected) { return false; }
     report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, argument);
-    append_wrapper_mismatch(checker.diagnostics, standard, expected.text, "  ");
+    append_nonprimitive_detail(checker, standard, expected.text);
+    return true;
+}
+
+fn append_nonprimitive_detail(checker: Checker&, standard: const u8[:], expected: const u8[:]) {
+    append_wrapper_mismatch(checker.diagnostics, standard, expected, "  ");
     if standard == "NodeFilter" {
         checker.diagnostics.text.append("  Type '(node: Node) => number' is not assignable to type '");
-        checker.diagnostics.text.append(expected.text);
+        checker.diagnostics.text.append(expected);
         checker.diagnostics.text.append("'.\n");
     }
-    return true;
 }
 
 fn undefined_query_target(checker: Checker&, source: const u8[:], first: i64) -> bool {

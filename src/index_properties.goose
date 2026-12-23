@@ -1,5 +1,102 @@
 import hash_table;
 
+struct IndexedUnionMember {
+    missing: Span = Span { start: 0, end: 0 },
+    readonly: bool = false,
+    types: u8 = TYPE_UNKNOWN,
+}
+
+// Explicit members take precedence over index signatures in each branch.
+// A numeric key uses a number index before falling back to a string index.
+fn indexed_union_member(checker: Checker&, source: const u8[:], owner: i64, root: i64, span: Span,
+                        key: Token, symbol: bool = false) -> IndexedUnionMember {
+    let empty = IndexedUnionMember {};
+    let nodes = checker.type_members;
+    if span.start >= span.end || nodes[span.start].end >= span.end ||
+       nodes[span.start].kind != TypeSyntaxKind.Object ||
+       !ambient_union_receiver(checker, source, owner, root) ||
+       !unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, root) { return empty; }
+    let name = object_member_name(source, key);
+    if !symbol && object_prototype_property(name) { return empty; }
+    let numeric = !symbol && numeric_index_property(source, key);
+    var result = IndexedUnionMember {};
+    var indexed = false;
+    var known = true;
+    var at = span.start;
+    while at < span.end {
+        let part .= nodes[at];
+        if part.kind != TypeSyntaxKind.Object || part.end <= at || part.end > span.end || part.base_end != part.end ||
+           part.intersection || part.keyof { return empty; }
+        var field = at + 1;
+        var found = -1;
+        var number = -1;
+        var string_index = -1;
+        while field < part.end {
+            let item .= nodes[field];
+            if item.end <= field || item.end > part.end { return empty; }
+            if item.kind == TypeSyntaxKind.IndexSignature {
+                if item.arguments != 1 || item.invalid_index_parameter || item.base_end != field + 2 { return empty; }
+                let domain = broad_index_keys(source, nodes, field + 1, item.base_end);
+                if domain == TYPE_NUMBER { number = field; }
+                else if domain == TYPE_STRING { string_index = field; }
+                else { return empty; }
+                indexed = true;
+            } else if item.kind == TypeSyntaxKind.ObjectProperty {
+                if !symbol && object_member_name(source, item.token) == name { found = field; }
+            } else if item.kind == TypeSyntaxKind.ComputedProperty {
+                if symbol && spells(source, item.token, name) { found = field; }
+                else if resolved_property_literal(checker, source, item).kind != TokenKind.End { return empty; }
+            } else { return empty; }
+            field = item.end;
+        }
+        if found < 0 && !symbol { found = if numeric && number >= 0 { number } else { string_index }; }
+        if found < 0 {
+            if result.missing.start == result.missing.end { result.missing = Span { start: at, end: part.end }; }
+        } else {
+            let entry .= nodes[found];
+            if entry.readonly_property { result.readonly = true; }
+            let start = if entry.kind == TypeSyntaxKind.IndexSignature { entry.base_end } else { found + 1 };
+            let field_type = assignment_field_type(checker, source, Span { start: start, end: entry.end });
+            if entry.optional || entry.object_accessor != 0 || field_type.array || field_type.types == TYPE_UNKNOWN { known = false; }
+            result.types |= field_type.types;
+        }
+        at = part.end;
+    }
+    if !indexed { return empty; }
+    if !known { result.types = TYPE_UNKNOWN; }
+    return result;
+}
+
+fn check_union_index_key(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, access: i64) -> bool {
+    let expressions = checker.expressions;
+    let element .= expressions[access];
+    let root = ungroup(expressions, element.left);
+    let index = ungroup(expressions, element.right);
+    if !checker.no_implicit_any || owner < 0 || expressions[root].kind != ExpressionKind.Leaf ||
+       expressions[index].kind != ExpressionKind.Leaf { return false; }
+    let key = expressions[index].token;
+    let symbol = key.kind == TokenKind.Identifier;
+    if !symbol && key.kind != TokenKind.Number && key.kind != TokenKind.String { return false; }
+    let annotation = literal_reference_annotation(checker, source, owner, root);
+    if !signature_atom(checker, annotation) { return false; }
+    let span = contextual_type_span(checker, source, annotation.start, annotation.end);
+    if span.start >= span.end || checker.type_members[span.start].end >= span.end ||
+       (symbol && symbol_source(checker, source, owner, index) != SymbolSource.Unique) { return false; }
+    let member = indexed_union_member(checker, source, owner, root, span, key, symbol);
+    if member.missing.start >= member.missing.end { return false; }
+    let alias = object_member_name(source, checker.type_members[annotation.start].token);
+    let name = object_member_name(source, key);
+    var label = Diagnostics {};
+    if symbol { label.text.push('['); }
+    label.text.append(name);
+    if symbol { label.text.push(']'); }
+    seek_diagnostic(checker, source, expression_start(expressions, access));
+    report_missing_object_index(checker.diagnostics, path, checker.position, alias,
+                                if symbol { "unique symbol" } else { name }, label.text, key.kind == TokenKind.String, "");
+    checker.failed = true;
+    return true;
+}
+
 // A numeric index shared with string is read-only. A narrowed class or
 // interface can still be writable, but an unassigned read uses the full
 // declared union even on the non-string side of a typeof guard.
