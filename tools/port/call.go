@@ -45,6 +45,18 @@ func calledName(fun ast.Expr) *ast.Ident {
 }
 
 func (f *function) call(x *ast.CallExpr) string {
+	outer := f.spread
+	f.spread = ""
+	text := f.plainCall(x)
+	if f.spread != "" {
+		// A block, so that this runs when and as often as the call.
+		text = "({ " + f.spread + text + " })"
+	}
+	f.spread = outer
+	return text
+}
+
+func (f *function) plainCall(x *ast.CallExpr) string {
 	fun := ast.Unparen(x.Fun)
 	tv := f.info.Types[fun]
 	if tv.IsType() {
@@ -197,7 +209,7 @@ func (f *function) arguments(x *ast.CallExpr, sig *types.Signature) []string {
 					args = append(args, r.as(f, params.At(i).Type()))
 				}
 			}
-			f.line("let %s = %s;", strings.Join(names, ", "), f.expr(x.Args[0]))
+			f.spread = fmt.Sprintf("let %s = %s; ", strings.Join(names, ", "), f.expr(x.Args[0]))
 			if len(rest) > 0 {
 				elem := params.At(params.Len() - 1).Type().Underlying().(*types.Slice).Elem()
 				args = append(args, "slice_of("+f.t.arena(elem)+", ["+strings.Join(rest, ", ")+"])")

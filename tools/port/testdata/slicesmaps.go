@@ -29,7 +29,29 @@ type node struct {
 
 func change(xs []int) { xs[0] = 99 }
 
+// shrink deletes most entries of a map while it ranges over them, and then adds others.
+func shrink(size int) string {
+	m := map[int]int{}
+	for i := range size {
+		m[i] = i
+	}
+	seen := 0
+	for k := range m {
+		if k >= size {
+			continue
+		}
+		seen++
+		delete(m, k)
+		if seen > size/2 {
+			m[size+seen] = 0
+			m[size+seen+1] = 0
+		}
+	}
+	return strconv.Itoa(seen)
+}
+
 func main() {
+	out(shrink(8) + " " + shrink(100))
 	a := []int{1, 2, 3, 4, 5}
 	b := a[1:3]
 	out(show(b) + strconv.Itoa(cap(b)))

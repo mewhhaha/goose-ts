@@ -944,11 +944,10 @@ func (f *function) rangeStatement(s *ast.RangeStmt, label string) {
 	case *types.Map:
 		x, m, at := f.temp("m"), f.t.entries(u), f.temp("e")
 		f.line("let %s = %s;", x, f.expr(s.X))
-		f.line("var %s: u32 = 0;", i)
-		body(fmt.Sprintf("while %s < Map_heads[%s].used {", i, x), func() {
-			f.line("let %s = Map_heads[%s].p + %s;", at, x, i)
-			f.line("%s += 1;", i)
-			f.line("if %s[%s].hash == 0 { continue; }", m, at)
+		f.line("var %s = map_range(%s);", i, x)
+		body("loop {", func() {
+			f.line("let %s = map_next(%s, %s, %s);", at, m, x, i)
+			f.line("if %s == 0 { break; }", at)
 			// Both values are read before the body can change the map.
 			f.bind(s, s.Key, u.Key(), f.load(place{typ: u.Key(), read: m + "[" + at + "].k", addressable: true}))
 			if !blank(s.Value) {
@@ -1368,7 +1367,12 @@ func (f *function) deferStatement(s *ast.DeferStmt) {
 		return
 	}
 	sig := signatureOf(f.typ(fun))
-	for i, v := range f.arguments(s.Call, sig) {
+	values := f.arguments(s.Call, sig)
+	if f.spread != "" {
+		f.line("%s", f.spread)
+		f.spread = ""
+	}
+	for i, v := range values {
 		n := f.temp("d")
 		typ := f.t.goose(sig.Params().At(i).Type())
 		f.line("let %s: %s = %s;", n, typ, v)

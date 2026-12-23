@@ -30,7 +30,7 @@ struct Func { tag: u32 = 0, env: u32 = 0 }
 
 // The hash is 0 in a deleted entry and never in a live one.
 struct Entry<K, V> { k: K, v: V, hash: u32 = 0 }
-struct MapHead { count: i64 = 0, used: u32 = 0, room: u32 = 0, p: u32 = 0, index: u32 = 0, mask: u32 = 0 }
+struct MapHead { count: i64 = 0, used: u32 = 0, room: u32 = 0, p: u32 = 0, index: u32 = 0, mask: u32 = 0, packed: u32 = 0 }
 var Map_heads: MapHead[>..] = [MapHead {}];
 var Map_index: u32[>..] = [0];
 
@@ -572,8 +572,9 @@ fn map_grow<K, V>(entries: Entry<K, V>[>..]&, m: u32) {
     } else {
         head.p = entries.len as! u32;
         head.used = 0;
+        if old.count * 2 < old.used { head.packed += 1; }
         for i in 0..old.used {
-            // Keep the positions of deleted entries unless most are gone, so a range over the map can go on.
+            // Keep the positions of deleted entries unless most are gone. See map_next.
             if entries[old.p + i].hash != 0 || old.count * 2 >= old.used {
                 entries.push(entries[old.p + i]);
                 head.used += 1;
@@ -625,7 +626,28 @@ fn map_delete<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K) {
     Map_heads[m].count -= 1;
 }
 
-fn map_clear<K, V>(entries: Entry<K, V>[>..]&, m: u32) { Map_heads[m] = MapHead {}; }
+// A range over a map. When the map moved its entries together, the range goes on through the entries from before that,
+// which stay in memory, and looks up which of them the map still has.
+struct MapRange { i: u32 = 0, p: u32 = 0, used: u32 = 0, packed: u32 = 0 }
+
+fn map_range(m: u32) -> MapRange { return MapRange { p: Map_heads[m].p, used: Map_heads[m].used, packed: Map_heads[m].packed }; }
+
+// Returns the position of the next entry, or 0 at the end.
+fn map_next<K, V>(entries: Entry<K, V>[>..]&, m: u32, r: MapRange&) -> u32 {
+    let head = Map_heads[m];
+    if head.packed == r.packed { r.p = head.p; r.used = head.used; }
+    while r.i < r.used {
+        let at = r.p + r.i;
+        r.i += 1;
+        if entries[at].hash == 0 { continue; }
+        if head.packed == r.packed { return at; }
+        let now = map_find(entries, m, entries[at].k);
+        if now != 0 { return now; }
+    }
+    return 0;
+}
+
+fn map_clear<K, V>(entries: Entry<K, V>[>..]&, m: u32) { Map_heads[m] = MapHead { packed: Map_heads[m].packed }; }
 
 fn map_clone<K, V>(entries: Entry<K, V>[>..]&, m: u32) -> u32 {
     if m == 0 { return 0; }

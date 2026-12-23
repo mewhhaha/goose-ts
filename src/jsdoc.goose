@@ -248,6 +248,17 @@ fn leading_jsdoc(source: const u8[:], position: i64, comments: JsdocComment[>..<
             var start = at - 4;
             while start > 0 && !(source[start] == '/' && source[start + 1] == '*') { start -= 1; }
             if source[start] != '/' || source[start + 1] != '*' { break; }
+            // The text of a comment can contain '/*', as in 'dist/*'. A '/**' that opens a line further back, with no
+            // comment end in between, is where the comment starts.
+            var outer = start - 1;
+            while outer >= 0 && !(source[outer] == '*' && source[outer + 1] == '/') {
+                if source[outer] == '/' && source[outer + 1] == '*' && source[outer + 2] == '*' {
+                    var first = outer;
+                    while first > 0 && (source[first - 1] == 32 || source[first - 1] == 9) { first -= 1; }
+                    if first == 0 || source[first - 1] == 10 || source[first - 1] == 13 { start = outer; break; }
+                }
+                outer -= 1;
+            }
             if at - start > 5 && source[start + 2] == '*' {
                 comments.push(JsdocComment { start: start, end: at });
             }

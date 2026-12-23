@@ -83,7 +83,7 @@ func run(args []string, output *strings.Builder) int {
 		}
 	}
 	if option := unsupported(args, command.CompilerOptions()); option != "" {
-		host.WriteStderr("ts-goose does not support " + option + "\n")
+		note("ts-goose does not support " + option)
 		return 1
 	}
 	if len(command.Errors) > 0 {
@@ -128,7 +128,7 @@ func run(args []string, output *strings.Builder) int {
 				return 1
 			}
 		} else if !ok {
-			host.WriteStderr("ts-goose found no tsconfig.json here or in a parent directory, and no files were named\n")
+			note("ts-goose found no tsconfig.json here or in a parent directory, and no files were named")
 			return 1
 		} else {
 			name = found
@@ -143,6 +143,13 @@ func run(args []string, output *strings.Builder) int {
 			return 2
 		}
 		config = parsed
+		if option := unsupported(nil, config.CompilerOptions()); option != "" {
+			note("ts-goose does not support " + strings.TrimPrefix(option, "--") + ", which " + name.AsString() + " asks for")
+			return 1
+		}
+	}
+	if options := config.CompilerOptions(); (options.Incremental.IsTrue() || options.Composite.IsTrue()) && !options.NoEmit.IsTrue() && !compiler.IsWorker() {
+		note("ts-goose does not write .tsbuildinfo files")
 	}
 	compilerHost := compiler.NewCachedFSCompilerHost(fs, bundled.LibPath(), cache, func(*diagnostics.Message, ...any) {})
 	program, err := compiler.NewProgram(ctx, compiler.ProgramOptions{Config: config, Host: compilerHost})
@@ -183,8 +190,14 @@ func run(args []string, output *strings.Builder) int {
 	return 2
 }
 
-// unsupported returns the first thing asked for on the command line that this program leaves out, so that it is not
-// mistaken for done.
+// note says something that upstream does not. The cache holds only standard output, so it must not repeat this run.
+func note(text string) {
+	host.WriteStderr(text + "\n")
+	checkcache.Forget()
+}
+
+// unsupported returns the first thing that was asked for and that this program leaves out, so that it is not mistaken
+// for done.
 func unsupported(args []string, options *core.CompilerOptions) string {
 	if len(args) > 0 && (args[0] == "-b" || args[0] == "--b" || args[0] == "-build" || args[0] == "--build") {
 		return "--build"

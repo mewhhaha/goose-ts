@@ -111,6 +111,12 @@ def main():
         write("tsconfig.json", '{"compilerOptions": {"noEmit": true}, "include": ["src"]}')
         step("cache in the project", hit=False)
         step("cache in the project", hit=True)
+
+        # The cache holds only standard output, so a refusal on standard error is said every time.
+        for _ in range(2):
+            out = subprocess.run([BINARY, "--allow-files", "/", "--", "--check-cache", str(cache), "--build"], cwd=project,
+                                 capture_output=True, text=True, timeout=60)
+            assert out.returncode == 1 and "does not support --build" in out.stderr, out
     print("Every repeated result matched a full check")
 
 

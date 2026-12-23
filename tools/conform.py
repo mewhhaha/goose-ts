@@ -67,7 +67,15 @@ def prepare(args):
     cases = STORE / "cases"
     cases.mkdir(parents=True, exist_ok=True)
     index = STORE / "index.jsonl"
-    known = {row["id"]: row for row in load(index)} if index.is_file() else {}
+    # Expected results belong to one TypeScript version and one state of the corpus.
+    source = sha256(subprocess.run([args.typescript, "--version"], capture_output=True, check=True).stdout)
+    for family in ("compiler", "conformance"):
+        for path in sorted((corpus / family).rglob("*")):
+            if path.is_file():
+                source.update(f"{path.relative_to(corpus)}\0".encode() + sha256(path.read_bytes()).digest())
+    stamp = STORE / "source.txt"
+    current = stamp.is_file() and stamp.read_text() == source.hexdigest()
+    known = {row["id"]: row for row in load(index)} if current and index.is_file() else {}
     wanted = []
     for suite, multi_file in SUITES.items():
         for family in ("compiler", "conformance"):
@@ -99,6 +107,7 @@ def prepare(args):
 
     with ThreadPoolExecutor(args.jobs) as pool:
         save(index, pool.map(observe, wanted))
+    stamp.write_text(source.hexdigest())
     print(len(wanted), "configurations in", STORE)
     return 0
 

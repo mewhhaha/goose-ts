@@ -263,11 +263,16 @@ func Realpath(path string) (string, bool) {
 	return resolved, answer != ""
 }
 
-// WriteFile passes a file on. A run that writes files is not repeated from the cache, because they may be gone by then.
-func WriteFile(path, data string) bool {
+// Forget keeps this run's result out of the cache.
+func Forget() {
 	if active != nil {
 		active.unsafe = true
 	}
+}
+
+// WriteFile passes a file on. A run that writes files is not repeated from the cache, because they may be gone by then.
+func WriteFile(path, data string) bool {
+	Forget()
 	return host.WriteFile(path, data)
 }
 

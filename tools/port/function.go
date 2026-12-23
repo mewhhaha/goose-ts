@@ -23,6 +23,7 @@ type function struct {
 	body       strings.Builder
 	depth      int
 	temps      int
+	spread     string     // "let a, b = g(); " for a call f(g()), until that call is complete
 	recv       *types.Var // receiver translated as a path into an enclosing struct
 	recvFn     *types.Func
 	path       *receiverPath

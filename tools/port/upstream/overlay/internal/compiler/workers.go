@@ -4,6 +4,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/checkcache"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"
+	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 )
 
 // Upstream runs its checkers on threads. A translated program has one thread, so it forks instead when the checkers
@@ -161,6 +162,10 @@ func (p *Program) shareEmitResults(w *workers, emitters []*emitter) {
 			e.Int(i)
 			e.Bool(result.EmitSkipped)
 			e.Diagnostics(result.Diagnostics, p.fileIndex)
+			e.Int(len(result.EmittedFiles))
+			for _, file := range result.EmittedFiles {
+				e.Text(file.AsString())
+			}
 		}
 	}
 	for rank, part := range w.exchange(e.String()) {
@@ -171,6 +176,9 @@ func (p *Program) shareEmitResults(w *workers, emitters []*emitter) {
 			result := &emitters[d.Int()].emitResult
 			result.EmitSkipped = d.Bool()
 			result.Diagnostics = d.Diagnostics(p.files)
+			for range d.Int() {
+				result.EmittedFiles = append(result.EmittedFiles, tspath.RootedFilePathFromAbsolute(d.Text()))
+			}
 		}
 	}
 }

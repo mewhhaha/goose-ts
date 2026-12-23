@@ -105,7 +105,29 @@ func named(x int) (a, b int) {
 
 func sidefx(xs *[]int, v int) int { *xs = append(*xs, v); return v }
 
+var countdown = 3
+
+func next() (int, bool) {
+	countdown--
+	return countdown, countdown >= 0
+}
+
+func going(i int, ok bool) bool { return ok && i < 10 }
+
+func report(i int, ok bool) { out(n(i) + strconv.FormatBool(ok)) }
+
 func main() {
+	// f(g()) with several results runs g as often as f.
+	for going(next()) {
+		out("going " + n(countdown))
+	}
+	if countdown > 100 && going(next()) || countdown == 7 {
+		out("wrong")
+	} else if countdown == -1 && !going(next()) {
+		out(n(countdown))
+	}
+	report(next())
+	defer report(next())
 	for i := range 6 {
 		out(classify(i))
 	}
