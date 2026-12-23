@@ -10801,6 +10801,121 @@ fn check_module_union_source(checker: Checker&, source: const u8[:], path: const
     return true;
 }
 
+// A mutable array's sort method returns the receiver. An unannotated
+// variable initialized with that result retains the same element contract.
+fn array_record_element(checker: Checker&, source: const u8[:], owner: i64, index: i64,
+                        follow_sort: bool = false) -> AssignmentRecord {
+    let expressions = checker.expressions;
+    let value .= expressions[index];
+    if value.kind != ExpressionKind.Leaf || value.token.kind != TokenKind.Identifier { return AssignmentRecord {}; }
+    var start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+    if start == end && follow_sort {
+        let init = prior_variable_initializer(checker, source, expressions, owner, index, value.token.start, false);
+        if init < 0 { return AssignmentRecord {}; }
+        let call .= expressions[init];
+        if call.kind != ExpressionKind.Call || call.construct || call.optional || call.type_arguments != 0 ||
+           call.alternate > 1 || call.spread_arguments { return AssignmentRecord {}; }
+        let method .= expressions[ungroup(expressions, call.left)];
+        if method.kind != ExpressionKind.Property || method.optional || !spells(source, method.token, "sort") {
+            return AssignmentRecord {};
+        }
+        start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, method.left);
+    }
+    if start >= end { return AssignmentRecord {}; }
+    let array = inference_projection(checker, source, checker.type_members, start, end);
+    if array.kind != InferenceShapeKind.Array { return AssignmentRecord {}; }
+    return simple_interface_record(checker, source, owner, Span { start: array.start, end: array.end });
+}
+
+fn distinct_array_records(checker: Checker&, source: const u8[:], supplied: AssignmentRecord, wanted: AssignmentRecord) -> bool {
+    let empty = Span { start: 0, end: 0 };
+    return supplied.site >= 0 && wanted.site >= 0 && supplied.interface_index != wanted.interface_index &&
+           independent_interface_fields(checker, source, supplied.fields, empty) &&
+           independent_interface_fields(checker, source, wanted.fields, empty) &&
+           !merged_assignment_record(checker, source, wanted);
+}
+
+fn check_array_record_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            target: i64, value: i64) -> bool {
+    let expressions = checker.expressions;
+    let left .= expressions[target];
+    let index = ungroup(expressions, value);
+    let right .= expressions[index];
+    let item = left.kind == ExpressionKind.Element;
+    if left.kind != right.kind || (!item && left.kind != ExpressionKind.Leaf) || augmented_array(checker) ||
+       checker.javascript || (item && (left.optional || right.optional || checker.no_unchecked_indexed_access)) { return false; }
+    let wanted = array_record_element(checker, source, owner, if item { left.left } else { target });
+    if wanted.site < 0 { return false; }
+    let supplied = array_record_element(checker, source, owner, if item { right.left } else { index }, true);
+    if !distinct_array_records(checker, source, supplied, wanted) { return false; }
+    if item {
+        for side in 2 {
+            let key = if side == 0 { left.right } else { right.right };
+            if key < 0 { return false; }
+            let access .= expressions[ungroup(expressions, key)];
+            if access.kind != ExpressionKind.Leaf { return false; }
+            if access.token.kind == TokenKind.String && numeric_index_property(source, access.token) { continue; }
+            if check_expression(checker, source, "", checker.declarations, expressions, owner, key, false) != TYPE_NUMBER {
+                return false;
+            }
+        }
+    }
+    var container = RecordContainer {};
+    if !item { container.array = InferenceShapeKind.Array; }
+    return check_missing_record_fields(checker, source, path, supplied, wanted, expression_start(expressions, target),
+                                       Span { start: 0, end: 0 }, false, false, true, false, container);
+}
+
+fn check_sort_comparator(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                         callee: const Expression&, call: const Expression&) {
+    if checker.javascript || augmented_array(checker) || call.optional { return; }
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, expressions[call.right].left);
+    let argument .= expressions[index];
+    if argument.kind != ExpressionKind.Leaf || argument.token.kind != TokenKind.Identifier ||
+       local_reference(checker, index) >= 0 { return; }
+    let name = object_member_name(source, argument.token);
+    if find_parameter(checker, source, checker.declarations[owner], name) >= 0 ||
+       arrow_parameter(checker, source, expressions, owner, name) >= 0 { return; }
+    let binding = flow_value_binding(checker, source, checker.declarations[owner], name);
+    if binding < 0 { return; }
+    let fnc .= checker.declarations[binding];
+    if !fnc.function_declaration || fnc.generic_count != 0 || fnc.overload_signature || fnc.async_function ||
+       fnc.generator || fnc.rest_parameter || fnc.minimum_arguments != 2 || fnc.parameter_end != fnc.parameter_start + 2 ||
+       (binding > 0 && checker.declarations[binding - 1].overload_signature &&
+        spells(source, checker.declarations[binding - 1].name, name)) { return; }
+    let a .= checker.parameters[fnc.parameter_start];
+    let b .= checker.parameters[fnc.parameter_start + 1];
+    if a.binding >= 0 || b.binding >= 0 || a.type_start + 1 != a.type_end || b.type_start + 1 != b.type_end ||
+       spells(source, a.name, "this") || !spells(source, checker.type_members[b.type_start].token,
+                                       object_member_name(source, checker.type_members[a.type_start].token)) { return; }
+    let supplied = array_record_element(checker, source, owner, callee.left);
+    let wanted = simple_interface_record(checker, source, binding, Span { start: a.type_start, end: a.type_end });
+    if !distinct_array_records(checker, source, supplied, wanted) { return; }
+    let empty = Span { start: 0, end: 0 };
+    // Without strictFunctionTypes a comparator can also satisfy the
+    // reverse relation. Require a missing field in both directions.
+    if !checker.strict_function_types && !check_missing_record_fields(checker, source, path, wanted, supplied,
+                                                                     argument.token.start, empty, true, false, false) { return; }
+    var detail = Diagnostics {};
+    if !check_missing_record_fields(checker, source, path, supplied, wanted, argument.token.start, empty, true,
+                                    false, true, false, RecordContainer {}, -1, detail) { return; }
+    var given = Diagnostics {};
+    if !append_local_function_signature(checker, source, fnc, false, given) { return; }
+    let element = object_member_name(source, checker.type_members[supplied.site].token);
+    var required = Diagnostics {};
+    required.text.append("(a: ");
+    required.text.append(element);
+    required.text.append(", b: ");
+    required.text.append(element);
+    required.text.append(") => number");
+    report_assignment_difference(checker, source, path, argument.token.start, given.text, required.text, true);
+    checker.diagnostics.text.append("  Types of parameters '");
+    append_token(source, a.name, checker.diagnostics.text);
+    checker.diagnostics.text.append("' and 'a' are incompatible.\n");
+    checker.diagnostics.text.append(detail.text);
+}
+
 fn simple_interface_record(checker: Checker&, source: const u8[:], owner: i64, span: Span) -> AssignmentRecord {
     if span.start + 1 != span.end { return AssignmentRecord {}; }
     let node .= checker.type_members[span.start];

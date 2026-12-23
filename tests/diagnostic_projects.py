@@ -59,6 +59,62 @@ def regexp_project(source):
     )
 
 
+def array_callback_projects():
+    def project(source, strict=True):
+        flag = "true" if strict else "false"
+        config = '{"compilerOptions":{"target":"es2015","strict":' + flag + ',"lib":["es2015"]},"files":["main.ts"]}'
+        return ["-p", "tsconfig.json", "--noEmit"], "dist", {"tsconfig.json": config, "main.ts": source + "\n"}
+
+    prefix = "type Acc={ [k:string]:boolean };"
+    for i, receiver in enumerate(("Object.keys(arg)", "values")):
+        for j, key in enumerate(("keyof S", "string", "number", "never", "any", "unknown", "string|number", "keyof any")):
+            yield f"keys{i}_{j}", project(
+                "type Base={k:number};" + prefix + "function test<S>(arg:object,values:string[]){return " +
+                receiver + ".reduce<Acc>((obj:Acc,key:" + key + ")=>{return obj;},{});}"
+            )
+
+    for i, key in enumerate(("keyof S", "string")):
+        calls = [
+            "reduce<Acc>((o:Acc,k:TYPE)=>o,{})",
+            "reduceRight<Acc>((o:Acc,k:TYPE)=>o,{})",
+            "reduce<Acc>((o,k:TYPE)=>o,{})",
+        ]
+        if key == "string":
+            calls.extend(["reduce((o:Acc,k:TYPE)=>o,{} as Acc)", "map((k:TYPE)=>k)"])
+        for j, call in enumerate(calls):
+            yield f"call{i}_{j}", project(
+                prefix + "function read<S>(a:object){return Object.keys(a)." + call.replace("TYPE", key) + ";}"
+            )
+
+    for i, bound in enumerate(("{[k:string]:number}", "Record<string,number>", "never")):
+        yield f"bound{i}", project(
+            prefix + "function read<S extends " + bound +
+            ">(a:object){return Object.keys(a).reduce<Acc>((o:Acc,k:keyof S)=>o,{});}"
+        )
+
+    for i, fields in enumerate(("b:number", "a:number", "a:number;b:number", "a?:number", "a:number;b?:string", "b:number;c:string")):
+        for j, operation in enumerate((
+            "x.sort(less);", "let z=x.sort(compare);y=z;", "let z=x.sort(compare);y[0]=z[0];", "y=x;y[0]=x[0];",
+        )):
+            yield f"sort{i}_{j}", project(
+                "interface X {a:number} interface Y{" + fields +
+                "}function less(left:Y,right:Y){return 0;}function compare(a:X,b:X){return 0;}"
+                "function test(){let x:X[]=[], y:Y[]=[];" + operation + "}"
+            )
+
+    for i, key in enumerate(('"length"', '"0"', "n", "0")):
+        yield f"access{i}", project(
+            'interface X{a:number}interface Y{b:number}function test(x:X[],y:Y[],n:number,key:"length"){y[' +
+            key + "]=x[" + key + "];}"
+        )
+
+    for i, fields in enumerate(("a:number;b:number", "b:number", "a:number")):
+        yield f"loose{i}", project(
+            "interface X{a:number}interface Y{" + fields +
+            "}function less(left:Y,right:Y){return 0;}function test(x:X[]){x.sort(less);}", False
+        )
+
+
 def enum_and_index_projects():
     def project(source, options='"strict":true'):
         config = '{"compilerOptions":{"target":"es2015",' + options + '},"files":["main.ts"]}'
@@ -12795,6 +12851,7 @@ function make() { return { n: 1, getValue() { return this.n; } }; }
         )
     },
     **{f"enum_index_{name}": case for name, case in enum_and_index_projects()},
+    **{f"array_input_{name}": case for name, case in array_callback_projects()},
     "record_input_ctor0": strict_project("""\
 class Bar { x!:string; }
 declare function consume(arg:{v:Bar}):void;

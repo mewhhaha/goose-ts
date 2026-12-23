@@ -22136,6 +22136,81 @@ fn check_iterator_concat(checker: Checker&, source: const u8[:], path: const u8[
     append_concat_mismatch(checker.diagnostics, actual.text, wanted.text, union, bottom);
 }
 
+// In reduce<U> the accumulator is U, but the second parameter still
+// has to accept every array element. Object.keys supplies strings,
+// even when the callback wants the keys of a type parameter.
+fn check_reduction_parameter(checker: Checker&, source: const u8[:], path: const u8[:],
+                             call: const Expression&, callback: const Expression&, element: u8) {
+    if !checker.strict_function_types || checker.javascript || augmented_array(checker) ||
+       (element != TYPE_STRING && element != TYPE_NUMBER) || call.type_start + 1 != call.type_end ||
+       callback.kind != ExpressionKind.Arrow || callback.right < 0 || callback.async_function { return; }
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    let result .= nodes[call.type_start];
+    if result.kind != TypeSyntaxKind.Name || result.keyof { return; }
+    let accumulator = object_member_name(source, result.token);
+    let first .= expressions[callback.right];
+    if first.right < 0 || first.binding >= 0 || first.default_value >= 0 || first.rest ||
+       (first.left < first.alternate && (first.left + 1 != first.alternate ||
+        !spells(source, nodes[first.left].token, accumulator))) { return; }
+    let second .= expressions[first.right];
+    if second.right >= 0 || second.left < 0 || second.left + 1 != second.alternate || second.binding >= 0 ||
+       second.default_value >= 0 || second.rest || second.optional { return; }
+    let input .= nodes[second.left];
+    if input.kind != TypeSyntaxKind.Name { return; }
+    let name = object_member_name(source, input.token);
+    if input.keyof {
+        let parameter = index_parameter_binding(checker, source, name, input.token.start);
+        if parameter < 0 { return; }
+        // A constraint can admit every string key. Only an unbounded
+        // parameter or a map over its own keys leaves the domain open.
+        let bound = parameter_constraint(checker, parameter);
+        let at = bound.start;
+        if at < bound.end && (at + 3 >= bound.end || nodes[at].kind != TypeSyntaxKind.Mapped ||
+           nodes[at].base_end != bound.end || nodes[at + 1].kind != TypeSyntaxKind.MappedKey ||
+           nodes[at + 2].kind != TypeSyntaxKind.Name || !nodes[at + 2].keyof || nodes[at + 2].end != at + 3 ||
+           !spells(source, nodes[at + 2].token, name) || !scan_spells(source, nodes[at + 2].token.end, "]")) { return; }
+    } else {
+        let expected = primitive_type(source, input.token);
+        if expected == TYPE_UNKNOWN || assignable(element, expected, checker.strict_null_checks) { return; }
+    }
+    let returned = forwarded_arrow_result(checker, expressions, callback);
+    if returned < 0 { return; }
+    let body .= expressions[ungroup(expressions, returned)];
+    if body.kind != ExpressionKind.Leaf || !spells(source, body.token, object_member_name(source, first.token)) { return; }
+    var supplied = Diagnostics {};
+    supplied.text.push('(');
+    append_token(source, first.token, supplied.text);
+    supplied.text.append(": ");
+    supplied.text.append(accumulator);
+    supplied.text.append(", ");
+    append_token(source, second.token, supplied.text);
+    supplied.text.append(": ");
+    let start = supplied.text.len;
+    if input.keyof { supplied.text.append("keyof "); }
+    supplied.text.append(name);
+    let end = supplied.text.len;
+    supplied.text.append(") => ");
+    supplied.text.append(accumulator);
+    var required = Diagnostics {};
+    required.text.append("(previousValue: ");
+    required.text.append(accumulator);
+    required.text.append(", currentValue: ");
+    required.text.append(primitive_name(element));
+    required.text.append(", currentIndex: number, array: ");
+    required.text.append(primitive_name(element));
+    required.text.append("[]) => ");
+    required.text.append(accumulator);
+    report_assignment_difference(checker, source, path, callback.token.start, supplied.text, required.text, true);
+    checker.diagnostics.text.append("  Types of parameters '");
+    append_token(source, second.token, checker.diagnostics.text);
+    checker.diagnostics.text.append("' and 'currentValue' are incompatible.\n    Type '");
+    checker.diagnostics.text.append(primitive_name(element));
+    checker.diagnostics.text.append("' is not assignable to type '");
+    checker.diagnostics.text.append(supplied.text[start..end]);
+    checker.diagnostics.text.append("'.\n");
+}
+
 // A destructuring initializer supplies a tuple context to reduce's
 // accumulator. Concatenation produces an array of unbounded length.
 fn check_concat_reduction(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -29662,6 +29737,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         if call.alternate >= 2 && checker.has_class_binding {
             check_indexed_method_value(checker, source, path, owner, callee, call);
         }
+        if call.alternate == 1 && spells(source, callee.token, "sort") {
+            check_sort_comparator(checker, source, path, owner, callee, call);
+        }
         if call.alternate == 2 {
             check_array_identity_callback(checker, source, path, owner, callee, call);
             if spells(source, callee.token, "reduce") || spells(source, callee.token, "reduceRight") {
@@ -31181,6 +31259,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
         }
         if untyped_candidate { checker.untyped_call_arguments.pop(); }
+        if report && reduction && call.type_arguments == 1 && array_context.parameters == 4 &&
+           !call.construct && !call.spread_arguments && !handled_callee {
+            let arrow .= expressions[ungroup(expressions, argument.left)];
+            check_reduction_parameter(checker, source, path, call, arrow, array_context.element);
+        }
         // The reduction returns the accumulator. With a distinct inferred
         // seed, require the callback result to support that overload.
         if reduction && array_context.parameters == 4 && result == TYPE_UNKNOWN &&
@@ -51199,6 +51282,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                     for_in: bool = false, iteration_input: i64 = -1, projected_literal: i64 = -1, fallback: i64 = -1) -> u8 {
     let operator = statement.assignment_operator;
     let update = statement.expression < 0 && !projected;
+    let prior_diagnostics = checker.diagnostics.text.len;
     let target_index = assignment_operand(expressions, statement.child);
     let target_expression .= expressions[target_index];
     if !projected && !update && operator == '=' && assignment_pattern(target_expression.kind) &&
@@ -51628,6 +51712,10 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
     if !annotation_error && operator == '=' && !projected && !for_in && code == 0 &&
        target_expression.kind == ExpressionKind.Leaf && checker.arrow_scopes.len > 0 {
         annotation_error = conditional_input_write(checker, source, path, owner, target_index, statement.expression, target, assigned);
+    }
+    if report && !annotation_error && operator == '=' && !projected && !for_in && code == 0 &&
+       statement.expression >= 0 && checker.diagnostics.text.len == prior_diagnostics {
+        annotation_error = check_array_record_write(checker, source, path, owner, target_index, statement.expression);
     }
     let mismatch = !annotation_error && !(update && target == TYPE_NEVER) && target != TYPE_UNKNOWN && assigned != TYPE_UNKNOWN &&
                    !assignable(assigned, target, checker.strict_null_checks);
