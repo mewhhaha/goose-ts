@@ -64451,6 +64451,8 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
                     loop {
                         let index = declarations.len - first;
                         let dotted = name.start != end_name.start;
+                        typescript_only_declaration(parser, name, if spells(source, keyword, "module") { "module" }
+                                                                 else if global { "global" } else { "namespace" });
                         if spells(source, keyword, "module") && name.start < name.end {
                             parser.grammar.push(GrammarIssue { start: name.start, code: 1540 });
                         }
@@ -64904,7 +64906,7 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
     }
     let check_diagnostics = !skip_library && check_pragma != 0 && (!javascript || check_pragma == 1 || program.check_js);
     var parser = Parser {
-        typescript: program.typescript, current: first, list_keyword: first, declaration_file: is_declaration,
+        typescript: program.typescript, javascript: javascript, current: first, list_keyword: first, declaration_file: is_declaration,
         top_level_await: true,
         jsx_allowed: has_suffix(path, ".tsx") || has_suffix(path, ".jsx") || has_suffix(path, ".js"),
     };
@@ -64925,16 +64927,18 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
         let dialect: u8 = (if parser.declaration_file { 1 } else { 0 }) |
                           (if parser.jsx_allowed { 2 } else { 0 }) |
                           (if is_module { 4 } else { 0 }) |
-                          (if jsx_implies_module { 8 } else { 0 });
+                          (if jsx_implies_module { 8 } else { 0 }) |
+                          (if javascript { 16 } else { 0 });
         if !read_parse_cache(image_path, cache_identity, source, dialect, parser, program.declarations, syntax) {
             parse_source_syntax(parser, source, path, program.declarations, syntax, jsx_implies_module);
-            if parser.error_start < 0 && parser.recovered.len == 0 && parser.grammar.len == 0 {
+            if parser.error_start < 0 && parser.recovered.len == 0 && parser.grammar.len == 0 &&
+               parser.javascript_issues.len == 0 {
                 write_parse_cache(image_path, cache_identity, source, dialect, parser,
                                   program.declarations[declaration_start..], syntax);
             }
         }
     }
-    if parser.grammar.len > 0 && parser.error_start < 0 && parser.recovered.len == 0 {
+    if parser.grammar.len > 0 && parser.error_start < 0 && parser.recovered.len == 0 && parser.javascript_issues.len == 0 {
         let last = parser.current;
         var at = 0;
         while at < parser.grammar.len {
@@ -64953,6 +64957,7 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
         }
         parser.current = last;
     }
+    insert_javascript_issues(parser);
     if parser.error_start >= 0 {
         // The scanner may already have reported a conflict marker past a missing operand.
         var insertion = parser.recovered.len;
@@ -64978,6 +64983,10 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
                     message.text.append(issue.keyword_suffix);
                 }
                 message.text.append("'?");
+            } else if issue.typescript_syntax.len > 0 {
+                message.text.append(issue.typescript_syntax);
+                message.text.append(if issue.message == "TS8006: '" { "' declarations can only be used in TypeScript files." }
+                                    else { "' modifier can only be used in TypeScript files." });
             } else if issue.jsx_name.len > 0 {
                 message.text.append(issue.jsx_name);
                 message.text.append(if issue.jsx_unclosed { "' has no corresponding closing tag." } else { "'." });

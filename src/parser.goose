@@ -450,10 +450,15 @@ struct ParseIssue {
     jsx_unclosed: bool = false,
     escape: i64 = -1,
     reserved_end: i64 = -1,
+    // The syntax named by a "can only be used in TypeScript files" error.
+    typescript_syntax: const u8[:] = "",
 }
 
 root struct Parser {
     typescript: bool = false,
+    // JavaScript files reject type syntax outside their JSDoc comments.
+    javascript: bool = false,
+    javascript_issues: ParseIssue[>..] = [],
     recovered: ParseIssue[>..] = [],
     module_await_issues: ParseIssue[>..] = [],
     grammar: GrammarIssue[>..] = [],
@@ -549,6 +554,54 @@ fn recover_syntax(parser: Parser&, message: const u8[:]) {
     // Keep the first parse error there, as TypeScript does.
     if parser.recovered.len > 0 && parser.recovered[parser.recovered.len - 1].start == parser.current.start { return; }
     parser.recovered.push(ParseIssue { start: parser.current.start, message: message });
+}
+
+fn typescript_only(parser: Parser&, start: i64, message: const u8[:], syntax: const u8[:] = "") {
+    if parser.javascript {
+        parser.javascript_issues.push(ParseIssue { start: start, message: message, typescript_syntax: syntax });
+    }
+}
+
+fn typescript_only_annotation(parser: Parser&) {
+    typescript_only(parser, parser.current.start, "TS8010: Type annotations can only be used in TypeScript files.");
+}
+
+fn typescript_only_parameters(parser: Parser&, source: const u8[:]) {
+    typescript_only(parser, scan(source, parser.current.end).start,
+                    "TS8004: Type parameter declarations can only be used in TypeScript files.");
+}
+
+fn typescript_only_question(parser: Parser&, start: i64) {
+    typescript_only(parser, start, "TS8009: The '", "?");
+}
+
+// Check the modifiers before a class, function, variable or class member.
+fn typescript_only_modifiers(parser: Parser&, source: const u8[:], start: i64, end: i64) {
+    if !parser.javascript { return; }
+    let modifiers: const u8[:][8] = ["public", "private", "protected", "readonly", "declare", "abstract", "override", "const"];
+    var token = scan(source, start);
+    while token.start < end && token.kind != TokenKind.End {
+        for modifier in modifiers {
+            if spells(source, token, modifier) { typescript_only(parser, token.start, "TS8009: The '", modifier); }
+        }
+        token = scan(source, token.end);
+    }
+}
+
+// A TypeScript declaration is an error at its name, wherever it appears.
+fn typescript_only_declaration(parser: Parser&, name: Token, kind: const u8[:]) {
+    if kind == "type" {
+        typescript_only(parser, name.start, "TS8008: Type aliases can only be used in TypeScript files.");
+    } else { typescript_only(parser, name.start, "TS8006: '", kind); }
+}
+
+fn insert_javascript_issues(parser: Parser&) {
+    for issue in parser.javascript_issues {
+        var insertion = parser.recovered.len;
+        while insertion > 0 && parser.recovered[insertion - 1].start > issue.start { insertion -= 1; }
+        parser.recovered.push(issue);
+        insert_last_parse_issue(parser, insertion);
+    }
 }
 
 fn syntax_error(parser: Parser&, start: i64, message: const u8[:]) -> i64 {
@@ -1170,6 +1223,8 @@ fn type_arguments_followed_by_expression_end(source: const u8[:], token: Token) 
 
 fn parse_call_type_arguments(parser: Parser&, source: const u8[:], allow_instantiation: bool = false,
                              bare_constructor: bool = false, await_assertion: bool = false) -> i64 {
+    // In JavaScript an angle bracket after an expression is always an operator.
+    if parser.javascript { return 0; }
     let opening = parser.current;
     let line_breaks = parser.consumed_line_breaks;
     let start = parser.type_members.len;
@@ -2177,6 +2232,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
     if generic_arrow {
         if first.line_break { parser.consumed_line_breaks -= 1; }
         parser.current = first;
+        typescript_only_parameters(parser, source);
         if parse_type_parameters(parser, source) < 0 { return -1; }
         advance(parser, source);
     }
@@ -2240,6 +2296,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 });
             }
             if spells(source, parser.current, "<") {
+                typescript_only_parameters(parser, source);
                 if parse_type_parameters(parser, source) < 0 { return -1; }
                 generic_end = parser.type_members.len;
             }
@@ -2288,11 +2345,15 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             if async_function && !bare_arrow { check_async_binding(parser, source, name, binding); }
             let optional = !bare_arrow && spells(source, parser.current, "?");
             let question = if optional { parser.current.start } else { -1 };
-            if optional { advance(parser, source); }
+            if optional {
+                typescript_only_question(parser, question);
+                advance(parser, source);
+            }
             if optional && leading_await { recover_syntax(parser, "TS1109: Expression expected."); }
             let start = parser.type_members.len;
             if !bare_arrow && spells(source, parser.current, ":") {
                 advance(parser, source);
+                typescript_only_annotation(parser);
                 if !parse_type_members(parser, source) { return -1; }
             }
             let end = parser.type_members.len;
@@ -2375,6 +2436,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         let start = parser.type_members.len;
         if (parenthesized_arrow || function_expression) && spells(source, parser.current, ":") {
             advance(parser, source);
+            typescript_only_annotation(parser);
             if !parse_return_type(parser, source) { return -1; }
         }
         let end = parser.type_members.len;
@@ -3006,6 +3068,8 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         }
         if !parser.current.line_break && spells(source, parser.current, "!") {
             let assertion = advance(parser, source);
+            typescript_only(parser, expression_start(parser.expressions, left),
+                            "TS8013: Non-null assertions can only be used in TypeScript files.");
             left = add_expression(parser, Expression {
                 kind: ExpressionKind.NonNullAssertion, token: assertion, left: left,
             });
@@ -3174,6 +3238,9 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             let assertion = advance(parser, source);
             let satisfies = spells(source, assertion, "satisfies");
             let is_const = !satisfies && spells(source, parser.current, "const");
+            typescript_only(parser, parser.current.start, if satisfies {
+                "TS8037: Type satisfaction expressions can only be used in TypeScript files."
+            } else { "TS8016: Type assertion expressions can only be used in TypeScript files." });
             let start = parser.type_members.len;
             if is_const { advance(parser, source); }
             else if !parse_type_members(parser, source) { return -1; }
@@ -3969,6 +4036,7 @@ fn type_list_close(parser: Parser&, source: const u8[:]) -> bool {
 
 recursive fn parse_generic_type_arguments(parser: Parser&, source: const u8[:], index: i64) -> i64 {
     let opening = advance(parser, source);
+    if index < 0 { typescript_only(parser, parser.current.start, "TS8011: Type arguments can only be used in TypeScript files."); }
     if type_list_close(parser, source) {
         parser.grammar.push(GrammarIssue { start: opening.start, code: 1099 });
         if index >= 0 && parser.type_members[index].kind == TypeSyntaxKind.Generic {
@@ -5394,6 +5462,7 @@ fn parse_variable_binding(parser: Parser&, source: const u8[:],
     }
     if spells(source, parser.current, ":") {
         advance(parser, source);
+        typescript_only_annotation(parser);
         let unique_error = if spells(source, keyword, "const") { 0 } else { 1332 };
         if !parse_declared_type(parser, source, name, unique_error, TypeContext.Variable) { return binding, false; }
         binding.type_end = parser.type_members.len;
@@ -5910,6 +5979,7 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
            (generic || spells(source, next, "=") || spells(source, next, ";")) {
             advance(parser, source);
             advance(parser, source);
+            typescript_only_declaration(parser, name, "type");
             check_type_declaration_name(parser, source, name, 2457);
             let generic_start = parser.type_members.len;
             if generic && parse_type_parameters(parser, source, false, false) < 0 { return -1; }
@@ -5936,6 +6006,7 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         if name.kind == TokenKind.Identifier && !name.line_break {
             advance(parser, source);
             advance(parser, source);
+            typescript_only_declaration(parser, name, "interface");
             check_type_declaration_name(parser, source, name, 2427);
             let generic_start = parser.type_members.len;
             if spells(source, parser.current, "<") && parse_type_parameters(parser, source, false, false) < 0 { return -1; }
@@ -5955,6 +6026,7 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         let constant = spells(source, token, "const");
         let keyword = if constant { advance(parser, source); advance(parser, source) }
                       else { advance(parser, source) };
+        typescript_only_declaration(parser, parser.current, "enum");
         if parser.class_static_block && spells(source, parser.current, "await") {
             recover_syntax(parser, "TS1003: Identifier expected.");
         }
@@ -6095,6 +6167,7 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
                 let start = parser.type_members.len;
                 if spells(source, parser.current, ":") {
                     advance(parser, source);
+                    typescript_only_annotation(parser);
                     if !parse_type_members(parser, source) { return -1; }
                 }
                 let type_end = parser.type_members.len;
@@ -7157,6 +7230,7 @@ recursive fn parse_type_parameters(parser: Parser&, source: const u8[:], opening
 fn parse_declaration_type_parameters(parser: Parser&, source: const u8[:], declaration: Declaration&) -> bool {
     if !spells(source, parser.current, "<") { return true; }
     let opening = parser.current;
+    if !declaration.alias { typescript_only_parameters(parser, source); }
     declaration.generic_start = parser.type_members.len;
     declaration.generic_count = parse_type_parameters(parser, source, false, !declaration.alias);
     if declaration.generic_count < 0 { return false; }
@@ -7499,6 +7573,9 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
             if spells(source, name, "override") { override_start = modifier_start; }
             name = advance(parser, source);
         }
+        if property_modifier {
+            typescript_only(parser, declaration_start, "TS8012: Parameter modifiers can only be used in TypeScript files.");
+        }
         let this_parameter = !rest && spells(source, name, "this");
         if this_parameter && (decorators >= 0 || name.start != modifier_start) {
             parser.recovered.push(ParseIssue {
@@ -7544,10 +7621,14 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         let optional = spells(source, parser.current, "?");
         if this_parameter && optional { recover_syntax(parser, "TS1005: ',' expected."); }
         let question = if optional { parser.current.start } else { -1 };
-        if optional { advance(parser, source); }
+        if optional {
+            typescript_only_question(parser, question);
+            advance(parser, source);
+        }
         let start = parser.type_members.len;
         if spells(source, parser.current, ":") {
             advance(parser, source);
+            typescript_only_annotation(parser);
             if !parse_type_members(parser, source, true, TypeContext.Parameter) { return false; }
         }
         let end = parser.type_members.len;
@@ -7634,8 +7715,10 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         check_accessor_parameters(parser, source, declaration, spells(source, parser.current, ":"),
                                   order.failed || invalid_modifier);
     }
+    var return_annotation = -1;
     if spells(source, parser.current, ":") {
         advance(parser, source);
+        return_annotation = parser.current.start;
         if constructor && !generic_constructor { parser.grammar.push(GrammarIssue { start: parser.current.start, code: 1093 }); }
         let literal = literal_type(source, parser.current) != TYPE_UNKNOWN;
         if declaration.accessor == 'g' {
@@ -7746,6 +7829,9 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
                 parser.grammar.push(GrammarIssue { start: start, code: 2463 });
             }
         }
+    }
+    if return_annotation >= 0 {
+        typescript_only(parser, return_annotation, "TS8010: Type annotations can only be used in TypeScript files.");
     }
     declaration.body = parse_function_body(parser, source, declaration.class_member && !object_method);
     check_strict_parameters(parser, source, declaration.body, declaration.parameter_start, declaration.parameter_end);
@@ -8012,6 +8098,9 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
     while heritage_clause(source, parser.current) {
         let clause = advance(parser, source);
         let contract = spells(source, clause, "implements");
+        if contract {
+            typescript_only(parser, clause.start, "TS8005: 'implements' clauses can only be used in TypeScript files.");
+        }
         let repeated = if contract { declaration.implements_start >= 0 } else { extended };
         if repeated {
             if !invalid { parser.grammar.push(GrammarIssue { start: clause.start, code: if contract { 1175 } else { 1172 } }); }
@@ -8305,6 +8394,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                     readonly_property: readonly_member, static_index: static_member, override_index: override_member,
                     index_signature_start: statement_start, argument_end: declaration.class_index_start,
                 });
+                typescript_only(parser, statement_start, "TS8017: Signature declarations can only be used in TypeScript files.");
                 if !parse_index_parameters(parser, source, index, statement_start) { return false; }
                 if !static_member && parser.type_members[index].arguments > 0 {
                     let keys = broad_index_keys(source, parser.type_members, index + 1, parser.type_members.len);
@@ -8367,6 +8457,8 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
             let optional = !parser.current.line_break && spells(source, parser.current, "?");
             if ambient_syntax { parser.type_members[marker].optional = optional; }
             let optional_start = if optional { advance(parser, source).start } else { -1 };
+            if optional { typescript_only_question(parser, optional_start); }
+            typescript_only_modifiers(parser, source, statement_start, name.start);
             if spells(source, parser.current, "(") || spells(source, parser.current, "<") {
                 let constructor = constructor_name || (name.kind == TokenKind.String &&
                                   object_member_name(source, name) == "constructor");
@@ -8396,6 +8488,9 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                 // Keep the original declaration context for signature checks.
                 member.ambient_signature = member.ambient;
                 if !parse_function(parser, source, member, optional, false, invalid_modifier, overload_star) { return false; }
+                if member.body < 0 {
+                    typescript_only(parser, statement_start, "TS8017: Signature declarations can only be used in TypeScript files.");
+                }
             } else {
                 if auto_accessor && optional_start >= 0 && parser.grammar.len == modifier_issues {
                     parser.grammar.push(GrammarIssue { start: optional_start, code: 1276 });
@@ -8416,6 +8511,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                 }
                 if spells(source, parser.current, ":") {
                     advance(parser, source);
+                    typescript_only_annotation(parser);
                     let unique_error = if static_member && readonly_member { 0 } else { 1331 };
                     if !parse_declared_type(parser, source, name, unique_error, TypeContext.Field) { return false; }
                     member.type_end = parser.type_members.len;
@@ -8660,6 +8756,9 @@ fn parse_specifiers(parser: Parser&, source: const u8[:], type_only: bool, impor
             parser.current.kind == TokenKind.String) {
             specifier_type_only = true;
             local = advance(parser, source);
+        }
+        if specifier_type_only && !type_only {
+            typescript_only(parser, start, "TS8006: '", if importing { "import...type" } else { "export...type" });
         }
         if local.kind != TokenKind.Identifier && local.kind != TokenKind.String { return false, false; }
         var public_name = local;
@@ -9048,6 +9147,29 @@ fn invalid_accessor_declaration_follows(source: const u8[:], offset: i64) -> boo
            spells(source, next, "export");
 }
 
+fn check_typescript_declaration(parser: Parser&, source: const u8[:], declaration: const Declaration&, name: Token) {
+    let keyword = declaration.keyword;
+    if spells(source, keyword, "interface") {
+        typescript_only_declaration(parser, name, "interface");
+    } else if spells(source, keyword, "enum") {
+        typescript_only_declaration(parser, name, "enum");
+    } else if declaration.export_list {
+        if spells(source, keyword, "type") {
+            typescript_only(parser, declaration.statement_start, "TS8006: '", "export type");
+        }
+    } else if declaration.alias {
+        typescript_only_declaration(parser, name, "type");
+    } else if declaration.exported && spells(source, keyword, "=") {
+        typescript_only(parser, declaration.statement_start, "TS8003: 'export =' can only be used in TypeScript files.");
+    } else if spells(source, keyword, "class") || spells(source, keyword, "function") || spells(source, keyword, "var") ||
+              spells(source, keyword, "let") || spells(source, keyword, "const") || spells(source, keyword, "default") {
+        typescript_only_modifiers(parser, source, declaration.statement_start, keyword.start);
+        if spells(source, keyword, "default") && spells(source, name, "abstract") && spells(source, parser.current, "class") {
+            typescript_only(parser, name.start, "TS8009: The '", "abstract");
+        }
+    }
+}
+
 fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Declaration, bool {
     let statement_start = if leading >= 0 { parser.expressions[leading].token.start } else { parser.current.start };
     let starts_statement = !parser.continuing_list;
@@ -9313,6 +9435,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         return declaration, false;
     }
     declaration.statement_start = statement_start;
+    if parser.javascript && starts_statement { check_typescript_declaration(parser, source, declaration, name); }
     declaration.const_enum = const_enum;
     declaration.abstract_start = abstract_start;
     declaration.ambient = parser.list_ambient;
@@ -9563,6 +9686,9 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
                 declaration.anonymous = true;
             }
             let valid = parse_function(parser, source, declaration, false, false, false, default_generator_star);
+            if declaration.body < 0 {
+                typescript_only(parser, statement_start, "TS8017: Signature declarations can only be used in TypeScript files.");
+            }
             return declaration, valid;
         }
         parser.current = name;
@@ -9602,6 +9728,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
                 }
                 recover_syntax(parser, "TS1005: '=' expected.");
             } else { advance(parser, source); }
+            typescript_only(parser, statement_start, "TS8002: 'import ... =' can only be used in TypeScript files.");
             declaration.import_equals = true;
             declaration.named_import = true;
             declaration.type_only_reference = type_modifier;
@@ -9640,6 +9767,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
                             !spells(source, parser.current, ",");
             let binding = if type_only { advance(parser, source) } else { name };
             declaration.named_import = true;
+            if type_only { typescript_only(parser, statement_start, "TS8006: '", "import type"); }
             declaration.type_only_reference = type_only;
             declaration.export_start = parser.export_specifiers.len;
             let module, valid, trailing_comma = parse_import_clause(parser, source, binding, type_only);
@@ -9658,6 +9786,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         declaration.binding_pattern = pattern;
         if spells(source, parser.current, ":") {
             advance(parser, source);
+            typescript_only_annotation(parser);
             if !parse_declared_type(parser, source, name, 1333) { return declaration, false; }
             declaration.type_end = parser.type_members.len;
         }
@@ -9702,6 +9831,9 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
             }
         }
         let valid = parse_function(parser, source, declaration, false, false, false, generator_star);
+        if declaration.body < 0 {
+            typescript_only(parser, statement_start, "TS8017: Signature declarations can only be used in TypeScript files.");
+        }
         return declaration, valid;
     } else if declaration.alias {
         check_type_declaration_name(parser, source, name, 2457);
