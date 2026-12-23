@@ -1977,6 +1977,9 @@ root struct Checker {
     read_bindings: HashTable<i64, bool>&,
     binding_literals: HashTable<i64, Token>&,
     commonjs_source: bool = false,
+    module_kind: i64 = MODULE_ESNEXT,
+    // How Node loads this file. See ParsedFile.
+    module_format: u8 = 0,
     class_members: ClassPropertyName[>..<] = [],
     class_member_lists: HashTable<i64, ClassMemberList>&,
     class_member_collections: i64 = -1,
@@ -43926,6 +43929,20 @@ fn check_strict_identifier(checker: Checker&, source: const u8[:], path: const u
     checker.failed = true;
 }
 
+// Only ES module output can keep 'import.meta'.
+fn check_import_meta(checker: Checker&, source: const u8[:], path: const u8[:], start: i64) {
+    let node = checker.module_kind >= MODULE_NODE16 && checker.module_kind <= MODULE_NODENEXT;
+    if if node { checker.module_format == 2 } else { checker.module_kind >= MODULE_ES2020 } { return; }
+    seek_diagnostic(checker, source, start);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append(if node {
+        "TS1470: The 'import.meta' meta-property is not allowed in files which will build into CommonJS output.\n"
+    } else {
+        "TS1343: The 'import.meta' meta-property is only allowed when the '--module' option is 'es2020', 'es2022', 'esnext', 'system', 'node16', 'node18', 'node20', or 'nodenext'.\n"
+    });
+    checker.failed = true;
+}
+
 fn grammar_error_at(checker: Checker&, source: const u8[:], path: const u8[:], start: i64, code: i64) {
     seek_diagnostic(checker, source, start);
     report_grammar_issue(checker.diagnostics, path, checker.position, source, GrammarIssue { start, code });
@@ -45262,6 +45279,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                     GrammarIssue { start: token.start, code: 17012, first_name: receiver.token.start });
                 checker.failed = true;
             }
+            if report { check_import_meta(checker, source, path, receiver.token.start); }
             return TYPE_UNKNOWN;
         }
         if report && receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "Symbol") &&
@@ -45286,6 +45304,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             }
         }
         if import_meta_expression(source, expressions, expression.left) {
+            if report {
+                let meta .= expressions[ungroup(expressions, expression.left)];
+                check_import_meta(checker, source, path, expressions[meta.left].token.start);
+            }
             let dom = (checker.libraries & LIB_DOM) != 0;
             if dom && spells(source, token, "url") { return TYPE_STRING; }
             if dom && spells(source, token, "resolve") { return TYPE_UNKNOWN; }
@@ -55371,7 +55393,9 @@ fn check_commonjs_class_name(checker: Checker&, source: const u8[:], path: const
        !spells(source, declaration.name, "Object") { return; }
     seek_diagnostic(checker, source, declaration.name.start);
     append_diagnostic_position(checker.diagnostics, path, checker.position);
-    checker.diagnostics.text.append("TS2725: Class name cannot be 'Object' when targeting ES5 and above with module CommonJS.\n");
+    checker.diagnostics.text.append("TS2725: Class name cannot be 'Object' when targeting ES5 and above with module ");
+    checker.diagnostics.text.append(module_kind_name(checker.module_kind));
+    checker.diagnostics.text.append(".\n");
     checker.failed = true;
 }
 
@@ -63977,6 +64001,7 @@ root struct Program {
     module_message_text: u8[>..] = [],
     module_format: u8 = 0,
     node_module: i64 = 0,
+    module_kind: i64 = MODULE_ESNEXT,
     reference_issues: ReferenceIssue[>..] = [],
     sources: u8[>..] = [],
     declarations: Declaration[>..] = [],
@@ -64693,6 +64718,14 @@ fn parse_ambient_jsx_namespace(parser: Parser&, source: const u8[:], syntax: Fil
     return true;
 }
 
+fn finish_await_statement(parser: Parser&) {
+    if parser.ambiguous_await {
+        parser.reparsed_awaits.push(Span { start: parser.await_statement, end: parser.expressions.len });
+    }
+    parser.ambiguous_await = false;
+    parser.await_statement = parser.expressions.len;
+}
+
 fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
                        declarations: Declaration[>..]&, syntax: FileSyntax&, jsx_implies_module: bool) {
     parser.track_directives = has_ts_directive_marker(source);
@@ -64704,6 +64737,7 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
     var namespace_index = -1;
     var ambient_statements = HashTable<i64, bool> {};
     while parser.current.kind != TokenKind.End || parser.continuing_list || parser.global_augmentation || namespace_index >= 0 {
+        if !parser.continuing_list { finish_await_statement(parser); }
         if parser.current.kind == TokenKind.End && (namespace_index >= 0 || parser.global_augmentation) {
             recover_syntax(parser, "TS1005: '}' expected.");
             break;
@@ -65002,7 +65036,12 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
     }
     syntax.is_module = syntax.is_module || parser.has_import_meta || (jsx_implies_module && parser.has_jsx);
     // The first import or export can follow an ambiguous use of await.
+    finish_await_statement(parser);
     if syntax.is_module {
+        // The reference parses these statements again as asynchronous code.
+        for span in parser.reparsed_awaits {
+            for &expression in parser.expressions[span.start..span.end] { expression.top_level_await = false; }
+        }
         for issue in parser.module_await_issues {
             var insertion = parser.recovered.len;
             while insertion > 0 && parser.recovered[insertion - 1].start > issue.start { insertion -= 1; }
@@ -80749,19 +80788,13 @@ fn circular_imported_initializer(program: Program&, file: i64, index: i64) -> bo
 }
 
 // A JSON module has no named exports when Node loads it as an ES module import.
-fn json_named_import(program: Program&, importer: i64, dependency: i64) -> bool {
+fn json_module_import(program: Program&, importer: i64, dependency: i64) -> bool {
     if dependency < 0 || program.module_assignment != ModuleAssignmentMode.Node || !emits_module_imports(program, importer) {
         return false;
     }
     let file = program.files[dependency];
     let path = program.paths[file.start..file.end];
     return has_suffix(path, ".json") || has_suffix(path, ".d.json.ts");
-}
-
-fn module_kind_name(node_module: i64) -> const u8[:] {
-    if node_module == 16 { return "Node16"; }
-    if node_module == 18 { return "Node18"; }
-    return if node_module == 20 { "Node20" } else { "NodeNext" };
 }
 
 enum MemberVisibility { Missing, Local, Exported }
@@ -80889,6 +80922,72 @@ fn report_missing_member(program: Program&, checker: Checker&, source: const u8[
     report_missing_export(checker.diagnostics, path, checker.position, module, source[token.start..token.end], has_default);
 }
 
+struct ImportAttribute { key: Token, value: Token }
+
+fn import_attribute_list(source: const u8[:], start: i64, attributes: ImportAttribute[>..]&) {
+    var key = scan(source, scan(source, scan(source, start).end).end);
+    while key.kind != TokenKind.End && !spells(source, key, "}") {
+        let value = scan(source, scan(source, key.end).end);
+        attributes.push(ImportAttribute { key, value });
+        key = scan(source, value.end);
+        if spells(source, key, ",") { key = scan(source, key.end); }
+    }
+}
+
+fn report_import_attribute(checker: Checker&, source: const u8[:], path: const u8[:], start: i64, message: const u8[:]) {
+    seek_diagnostic(checker, source, start);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append(message);
+    checker.diagnostics.text.push('\n');
+    checker.failed = true;
+}
+
+fn check_static_import_attributes(program: Program&, checker: Checker&, source: const u8[:], path: const u8[:],
+                                  file_id: i64, declaration: const Declaration&, keyword: Token) {
+    var attributes: ImportAttribute[>..] = [];
+    import_attribute_list(source, declaration.import_attributes, attributes);
+    var override = false;
+    if attributes.len == 1 && object_member_name(source, attributes[0].key) == "resolution-mode" {
+        let mode = object_member_name(source, attributes[0].value);
+        override = mode == "import" || mode == "require";
+        if !override && declaration.type_only_reference {
+            report_import_attribute(checker, source, path, attributes[0].value.start,
+                "TS1453: `resolution-mode` should be either `require` or `import`.");
+        }
+    }
+    if declaration.type_only_reference { return; }
+    if program.module_kind < MODULE_ESNEXT || program.module_kind == MODULE_NODE16 {
+        report_import_attribute(checker, source, path, keyword.start,
+            "TS2823: Import attributes are only supported when the '--module' option is set to 'esnext', 'node18', 'node20', 'nodenext', or 'preserve'.");
+    } else if !emits_module_imports(program, file_id) {
+        report_import_attribute(checker, source, path, keyword.start,
+            "TS2856: Import attributes are not allowed on statements that compile to CommonJS 'require' calls.");
+    } else if override {
+        report_import_attribute(checker, source, path, keyword.start,
+            "TS1454: `resolution-mode` can only be set for type-only imports.");
+    }
+}
+
+// Node 18 and later load a JSON module from an ES module only with a 'type' attribute.
+fn check_json_attribute(program: Program&, checker: Checker&, source: const u8[:], path: const u8[:],
+                        file_id: i64, declaration: const Declaration&) {
+    if program.module_kind < MODULE_NODE18 || declaration.reexport || declaration.import_equals || !declaration.named_import ||
+       declaration.type_only_reference || !json_module_import(program, file_id, declaration.dependency) { return; }
+    if declaration.import_attributes >= 0 {
+        var attributes: ImportAttribute[>..] = [];
+        import_attribute_list(source, declaration.import_attributes, attributes);
+        for entry in attributes {
+            if object_member_name(source, entry.key) == "type" && object_member_name(source, entry.value) == "json" { return; }
+        }
+    }
+    seek_diagnostic(checker, source, declaration.name.start);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append("TS1543: Importing a JSON file into an ECMAScript module requires a 'type: \"json\"' import attribute when 'module' is set to '");
+    checker.diagnostics.text.append(module_kind_name(program.module_kind));
+    checker.diagnostics.text.append("'.\n");
+    checker.failed = true;
+}
+
 fn check_file_reference(program: Program&, checker: Checker&, source: const u8[:], path: const u8[:],
                 file_id: i64, index: i64, declaration: Declaration, specifiers: const ExportSpecifier[:]) {
     let token = declaration.name;
@@ -80899,14 +80998,15 @@ fn check_file_reference(program: Program&, checker: Checker&, source: const u8[:
         report_unresolved_module(checker, source, path, token, !declaration.named_import && !declaration.reexport);
         return;
     }
+    check_json_attribute(program, checker, source, path, file_id, declaration);
     for position in specifiers.len {
         let specifier .= specifiers[position];
         if specifier.namespace_specifier || declaration.import_equals { continue; }
         let remote = specifier.local;
         let name = if specifier.default_import { "default" } else { module_export_name(checker, source, remote) };
-        if name != "default" && json_named_import(program, file_id, declaration.dependency) {
+        if name != "default" && json_module_import(program, file_id, declaration.dependency) {
             seek_diagnostic(checker, source, remote.start);
-            report_named_json_import(checker.diagnostics, path, checker.position, module_kind_name(program.node_module));
+            report_named_json_import(checker.diagnostics, path, checker.position, module_kind_name(program.module_kind));
             checker.failed = true;
             continue;
         }
@@ -83456,8 +83556,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         define_class_fields: program.define_class_fields,
         native_class_fields: program.define_class_fields && (program.target_year < 0 || program.target_year >= 2022),
         target_year: if program.target_year < 0 { 2025 } else { program.target_year },
-        commonjs_class_names: assignment_mode == ModuleAssignmentMode.CommonJS && !declaration_source(input_path) &&
-                              !has_suffix(input_path, ".mts") && !has_suffix(input_path, ".mjs"),
+        commonjs_class_names: !declaration_source(input_path) && !emits_module_imports(program, file_id),
         strict_property_initialization: program.strict_property_initialization,
         unknown_catch: program.unknown_catch,
         strict_null_checks: program.strict_null_checks,
@@ -83562,7 +83661,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         no_implicit_returns: program.no_implicit_returns,
         track_reads: track_reads, read_bindings: read_bindings,
         binding_literals: binding_literals,
-        commonjs_source: has_suffix(input_path, ".cts"),
+        commonjs_source: program.module_assignment == ModuleAssignmentMode.Node && parsed.module_format == 1,
+        module_kind: program.module_kind, module_format: parsed.module_format,
         class_member_lists: class_member_lists,
         class_heritage: program.class_heritage, published_predicates: program.published_predicates,
         predicate_shapes: program.predicate_shapes[..],
@@ -85329,6 +85429,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     report_legacy_import_assertion(checker.diagnostics, input_path, checker.position);
                     checker.failed = true;
                 }
+                check_static_import_attributes(program, checker, source, input_path, file_id, declaration, keyword);
             }
             continue;
         }
@@ -87115,6 +87216,9 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
     program.experimental_decorators = config.options.experimental_decorators == 1;
     let module = config.options.module_await;
     program.import_options = config.options.import_options;
+    program.module_kind = if config.options.module_kind >= 0 { config.options.module_kind }
+                          else if config.options.target_year > 2025 { MODULE_ESNEXT } else if target >= 2022 { MODULE_ES2022 }
+                          else if target >= 2020 { MODULE_ES2020 } else if target >= 2015 { MODULE_ES2015 } else { MODULE_COMMONJS };
     program.module_assignment = config.options.module_assignment;
     program.top_level_await_options = target >= 2017 && (module == 1 || (module < 0 && target >= 2022));
     // Node modules treat every implementation file as a module by default.

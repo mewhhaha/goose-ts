@@ -456,6 +456,10 @@ root struct Parser {
     typescript: bool = false,
     recovered: ParseIssue[>..] = [],
     module_await_issues: ParseIssue[>..] = [],
+    // Expression ranges of module statements where 'await' could also be a name.
+    reparsed_awaits: Span[>..] = [],
+    await_statement: i64 = 0,
+    ambiguous_await: bool = false,
     grammar: GrammarIssue[>..] = [],
     error_start: i64 = -1,
     error_message: const u8[:] = "",
@@ -2895,6 +2899,8 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             recover_syntax(parser, "TS1109: Expression expected.");
             return add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: first });
         }
+        if !parser.await_allowed && parser.top_level_await && spells(source, first, "await") &&
+           !unambiguous_await_operand(source, parser.current, true) { parser.ambiguous_await = true; }
         let operand = parse_expression(parser, source, PRECEDENCE_UNARY);
         if operand < 0 { return -1; }
         left = add_expression(parser, Expression {

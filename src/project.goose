@@ -9,6 +9,34 @@ enum ModuleAssignmentMode { Unspecified, ESM, Preserve, CommonJS, Node }
 
 let NODE_NEXT = 99;
 
+// Module kinds in the reference's order.
+let MODULE_COMMONJS = 1;
+let MODULE_ES2015 = 5;
+let MODULE_ES2020 = 6;
+let MODULE_ES2022 = 7;
+let MODULE_ESNEXT = 99;
+let MODULE_NODE16 = 100;
+let MODULE_NODE18 = 101;
+let MODULE_NODE20 = 102;
+let MODULE_NODENEXT = 199;
+let MODULE_PRESERVE = 200;
+
+fn module_kind(name: const u8[:]) -> i64 {
+    return if name == "commonjs" { MODULE_COMMONJS } else if name == "es6" || name == "es2015" { MODULE_ES2015 }
+           else if name == "es2020" { MODULE_ES2020 } else if name == "es2022" { MODULE_ES2022 }
+           else if name == "esnext" { MODULE_ESNEXT } else if name == "node16" { MODULE_NODE16 }
+           else if name == "node18" { MODULE_NODE18 } else if name == "node20" { MODULE_NODE20 }
+           else if name == "nodenext" { MODULE_NODENEXT } else if name == "preserve" { MODULE_PRESERVE } else { -1 };
+}
+
+fn module_kind_name(kind: i64) -> const u8[:] {
+    return if kind == MODULE_COMMONJS { "CommonJS" } else if kind == MODULE_ES2015 { "ES2015" }
+           else if kind == MODULE_ES2020 { "ES2020" } else if kind == MODULE_ES2022 { "ES2022" }
+           else if kind == MODULE_ESNEXT { "ESNext" } else if kind == MODULE_NODE16 { "Node16" }
+           else if kind == MODULE_NODE18 { "Node18" } else if kind == MODULE_NODE20 { "Node20" }
+           else if kind == MODULE_NODENEXT { "NodeNext" } else { "Preserve" };
+}
+
 enum ModuleDetectionMode { Unspecified, Auto, Force, Legacy }
 
 enum EffectSeverity { Off, Warning, Error, Suggestion, Message }
@@ -76,6 +104,7 @@ struct ProjectOptions {
     node_resolution: i64 = 0,
     // Node's module version. NodeNext follows every numbered release.
     node_module: i64 = 0,
+    module_kind: i64 = -1,
     package_exports: i64 = -1,
     package_imports: i64 = -1,
     allow_arbitrary: i64 = -1,
@@ -747,6 +776,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
     var import_options = false;
     var module_assignment = ModuleAssignmentMode.Unspecified;
     var node_module = 0;
+    var emitted_module = -1;
     let module_node = json::member(compiler, "module");
     let module, valid_module = json::as_string(module_node);
     var removed_module: const u8[:] = "";
@@ -764,6 +794,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
                             else if lower == "node16" || lower == "node18" || lower == "node20" || lower == "nodenext" {
                                 ModuleAssignmentMode.Node
                             } else { ModuleAssignmentMode.ESM };
+        emitted_module = module_kind(lower);
         node_module = if lower == "node16" { 16 } else if lower == "node18" { 18 } else if lower == "node20" { 20 }
                       else if lower == "nodenext" { NODE_NEXT } else { 0 };
     }
@@ -893,6 +924,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
             preserve_symlinks: read_config_bool(config, json::member(compiler, "preserveSymlinks"), path),
             bundler_resolution: bundler_resolution,
             node_resolution: node_resolution, node_module: node_module,
+            module_kind: emitted_module,
             package_exports: read_config_bool(config, json::member(compiler, "resolvePackageJsonExports"), path),
             package_imports: read_config_bool(config, json::member(compiler, "resolvePackageJsonImports"), path),
             allow_arbitrary: read_config_bool(config, json::member(compiler, "allowArbitraryExtensions"), path),
@@ -1002,6 +1034,7 @@ fn merge_config(base: ProjectOptions&, override: ProjectOptions) {
         base.import_options = override.import_options;
         base.module_assignment = override.module_assignment;
         base.node_module = override.node_module;
+        base.module_kind = override.module_kind;
         base.removed_module = override.removed_module;
     }
     if override.preserve_const_enums >= 0 { base.preserve_const_enums = override.preserve_const_enums; }
