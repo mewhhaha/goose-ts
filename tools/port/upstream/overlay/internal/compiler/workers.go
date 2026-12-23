@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
+	"github.com/microsoft/TypeScript/tsc/internal/checkcache"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"
 )
 
@@ -27,11 +28,27 @@ var workerRank int
 // IsWorker reports whether this process was forked by another one, which prints for both.
 func IsWorker() bool { return workerRank != 0 }
 
+// WorkerFoundInput is the exit code of a worker whose inputs the first process does not know.
+const WorkerFoundInput = 3
+
+var children []int
+
+// WaitWorkers ends all other processes of this program and reports whether each of them ended normally.
+func WaitWorkers() bool {
+	ok := true
+	for _, child := range children {
+		ok = host.Wait(child) == 0 && ok
+	}
+	children = nil
+	return ok
+}
+
 func startWorkers(count int, weight int) *workers {
 	w := &workers{count: 1}
 	if count < 2 || weight < minForkWeight {
 		return w
 	}
+	checkcache.Forked()
 	for rank := 1; rank < min(count, maxWorkers); rank++ {
 		handle := host.Fork()
 		if handle == 0 {
@@ -49,6 +66,7 @@ func startWorkers(count int, weight int) *workers {
 		w.children = append(w.children, handle)
 		w.count++
 	}
+	children = w.children
 	for _, child := range w.children {
 		e := &ast.Encoder{}
 		e.Int(w.count)

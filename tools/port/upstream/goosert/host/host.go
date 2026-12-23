@@ -45,6 +45,10 @@ func FileExists(path string) bool {
 	return err == nil && !info.IsDir()
 }
 
+// Stat returns the bytes that identify the current version of a file or directory (mode, size, times, inode and device),
+// and when it last changed in nanoseconds since the epoch. It follows symbolic links. A Go build does not have it.
+func Stat(path string) (identity string, changed int, ok bool) { return "", 0, false }
+
 // Realpath resolves every symbolic link in an absolute path, or returns false if the path does not exist.
 func Realpath(path string) (string, bool) {
 	resolved, err := filepath.EvalSymlinks(path)
