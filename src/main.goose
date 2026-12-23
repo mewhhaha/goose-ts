@@ -80252,6 +80252,60 @@ fn check_qualified_import_conflict(checker: Checker&, source: const u8[:], path:
     }
 }
 
+let MEANING_VALUE: u8 = 1;
+let MEANING_TYPE: u8 = 2;
+let MEANING_NAMESPACE: u8 = 4;
+
+fn declaration_meaning(checker: Checker&, source: const u8[:], index: i64) -> u8 {
+    let local .= checker.declarations[index];
+    if local.namespace_declaration {
+        return if instantiated_namespace(checker, source, index) { MEANING_NAMESPACE | MEANING_VALUE } else { MEANING_NAMESPACE };
+    }
+    if local.enum_declaration { return MEANING_VALUE | MEANING_TYPE | MEANING_NAMESPACE; }
+    if local.class_declaration { return MEANING_VALUE | MEANING_TYPE; }
+    return if local.alias { MEANING_TYPE } else { MEANING_VALUE };
+}
+
+// An import can share its name only with declarations that have none of the imported meanings.
+fn check_import_conflict(program: Program&, checker: Checker&, source: const u8[:], path: const u8[:],
+                         declaration: const Declaration&, specifier: const ExportSpecifier&, binding: const ImportBinding&) {
+    let name = source[specifier.public_name.start..specifier.public_name.end];
+    if binding.unresolved || (!contains(checker.symbols, name) && !contains(checker.aliases, name) &&
+       !contains(checker.namespace_declarations, name)) { return; }
+    var local: u8 = 0;
+    for &other, index in checker.declarations {
+        if other.namespace_owner >= 0 || other.module_import || other.qualified_import || other.class_member ||
+           other.executable_statement || other.export_list || other.export_assignment || other.namespace_global_export ||
+           other.ambient_module || other.anonymous || other.global_augmentation ||
+           (other.binding_pattern >= 0 && !other.binding_leaf) || !spells(source, other.name, name) { continue; }
+        local |= declaration_meaning(checker, source, index);
+    }
+    let member = binding.member;
+    var target: u8 = 0;
+    if member.has_value || member.type_only_value { target |= MEANING_VALUE; }
+    if member.has_type { target |= MEANING_TYPE; }
+    let origin = member.value_origin;
+    if member.namespace_file != -1 || member.namespace_exports.start >= 0 ||
+       (origin >= 0 && origin < program.declarations.len && program.declarations[origin].enum_declaration) { target |= MEANING_NAMESPACE; }
+    let start = if declaration.import_equals { declaration.statement_start }
+                else if specifier.namespace_specifier { specifier.public_name.start }
+                else if specifier.default_import && declaration.type_only_reference {
+                    scan(source, scan(source, declaration.statement_start).end).start
+                } else { specifier.start };
+    if (local & target) != 0 {
+        seek_diagnostic(checker, source, start);
+        report_name_error(checker.diagnostics, path, checker.position, name, 2440);
+        checker.failed = true;
+    } else if program.isolated_modules && !specifier.type_only && !declaration.type_only_reference && (local & MEANING_VALUE) != 0 {
+        seek_diagnostic(checker, source, start);
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append("TS2865: Import '");
+        checker.diagnostics.text.append(name);
+        checker.diagnostics.text.append("' conflicts with local value, so must be declared with a type-only import when 'isolatedModules' is enabled.\n");
+        checker.failed = true;
+    }
+}
+
 // Internal import aliases resolve a namespace path before checking whether
 // its root can actually be named as a value in this lexical scope.
 fn check_qualified_import_shadow(checker: Checker&, source: const u8[:], path: const u8[:],
@@ -85410,6 +85464,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     }
                     let binding = get(checker.imports, name);
                     if binding != null && binding.duplicate { export_error(checker, source, input_path, local.start, name, 2300); }
+                    if binding != null && !declaration.reexport {
+                        check_import_conflict(program, checker, source, input_path, declaration, specifier, binding);
+                    }
                 }
             }
             if declaration.import_equals && assignment_esm && !declaration.type_only_reference && !declaration.ambient {
