@@ -129,6 +129,7 @@ struct ProjectOptions {
     downlevel_iteration: bool = false,
     module_await: i64 = -1,
     import_options: bool = false,
+    deferred_imports: bool = false,
     module_assignment: ModuleAssignmentMode = ModuleAssignmentMode.Unspecified,
     preserve_const_enums: i64 = -1,
     isolated_modules: i64 = -1,
@@ -775,6 +776,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
     if target_error != 0 { advance_position(target_position, raw, option_offset(text, target_node)); }
     var module_await = -1;
     var import_options = false;
+    var deferred_imports = false;
     var module_assignment = ModuleAssignmentMode.Unspecified;
     var node_module = 0;
     var emitted_module = -1;
@@ -789,6 +791,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
         if lower == "system" { removed_module = "module=System"; }
         import_options = lower == "esnext" || lower == "node16" || lower == "node18" ||
                          lower == "node20" || lower == "nodenext" || lower == "preserve";
+        deferred_imports = lower == "esnext" || lower == "preserve";
         module_await = if lower == "es2022" || lower == "system" || import_options { 1 } else { 0 };
         module_assignment = if lower == "preserve" { ModuleAssignmentMode.Preserve }
                             else if lower == "commonjs" { ModuleAssignmentMode.CommonJS }
@@ -944,7 +947,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
             define_class_fields: read_config_bool(config, json::member(compiler, "useDefineForClassFields"), path),
             removed_target: removed_target, removed_module: removed_module,
             removed_resolution: removed_resolution, downlevel_iteration: iteration != null,
-            module_await: module_await, import_options: import_options, module_assignment: module_assignment,
+            module_await: module_await, import_options: import_options, deferred_imports: deferred_imports, module_assignment: module_assignment,
             preserve_const_enums: read_config_bool(config, preserve_enums, path),
             isolated_modules: read_config_bool(config, isolated, path),
             verbatim_module_syntax: read_config_bool(config, verbatim, path),
@@ -1035,6 +1038,7 @@ fn merge_config(base: ProjectOptions&, override: ProjectOptions) {
     if override.module_await >= 0 { base.module_await = override.module_await; }
     if override.module_assignment != ModuleAssignmentMode.Unspecified {
         base.import_options = override.import_options;
+        base.deferred_imports = override.deferred_imports;
         base.module_assignment = override.module_assignment;
         base.node_module = override.node_module;
         base.module_kind = override.module_kind;

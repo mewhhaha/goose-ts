@@ -668,6 +668,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
             message.text.append(" declarations are not allowed in ambient contexts.\n");
         },
         1254 => { message.text.append("TS1254: A 'const' initializer in an ambient context must be a string or numeric literal or literal enum reference.\n"); },
+        1316 => { message.text.append("TS1316: Global module exports may only appear at top level.\n"); },
         1184 => { message.text.append("TS1184: Modifiers cannot appear here.\n"); },
         1231 => { message.text.append("TS1231: An export assignment must be at the top level of a file or module declaration.\n"); },
         1232 => { message.text.append("TS1232: An import declaration can only be used at the top level of a namespace or module.\n"); },
@@ -783,6 +784,16 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
             message.text.append("TS2804: Duplicate identifier '");
             append_token(source, scan(source, issue.start), message.text);
             message.text.append("'. Static and instance elements cannot share the same private name.\n");
+        },
+        1363 => { message.text.append("TS1363: A type-only import can specify a default import or named bindings, but not both.\n"); },
+        2206 => { message.text.append("TS2206: The 'type' modifier cannot be used on a named import when 'import type' is used on its import statement.\n"); },
+        2207 => { message.text.append("TS2207: The 'type' modifier cannot be used on a named export when 'export type' is used on its export statement.\n"); },
+        2714 => { message.text.append("TS2714: The expression of an export assignment must be an identifier or qualified name in an ambient context.\n"); },
+        2858 => { message.text.append("TS2858: Import attribute values must be string literal expressions.\n"); },
+        18061 => {
+            message.text.append("TS18061: '");
+            append_token(source, scan(source, issue.start), message.text);
+            message.text.append("' is not a valid meta-property for keyword 'import'. Did you mean 'meta', 'defer', or 'source'?\n");
         },
         1319 => { message.text.append("TS1319: A default export can only be used in an ECMAScript-style module.\n"); },
         2378 => { message.text.append("TS2378: A 'get' accessor must return a value.\n"); },

@@ -1835,6 +1835,8 @@ fn check_override_kind(checker: Checker&, source: const u8[:], path: const u8[:]
             if previous.function_declaration && previous.accessor == 0 { return; }
             previous_accessor = previous.accessor != 0 || previous.auto_accessor;
         }
+        // An assignment to an inherited property does not redeclare it.
+        if index >= 0 && checker.declarations[index].assigned_field { return; }
         let derived .= checker.declarations[owner];
         let heritage .= checker.expressions[derived.initializer];
         if previous_accessor == accessor {

@@ -4,6 +4,8 @@ import os;
 import diagnostics;
 import annotation_cycles;
 import regexp;
+import jsdoc;
+import commonjs;
 import dynamic_imports;
 import comparisons;
 import index_keys;
@@ -29492,7 +29494,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                             if report { result = checker.values[target].types; }
                             else { result = infer_value(checker, source, declarations, expressions, target); }
                         }
-                        if call.construct && !checker.javascript && paired < 0 {
+                        if call.construct && paired < 0 {
                             construct_arrow = true;
                             nonvoid_construction = async_function || generator || (result != TYPE_VOID &&
                                 (declared_return || result != TYPE_UNKNOWN || (function.body >= 0 && sole_block_return(checker, function.body) >= 0)));
@@ -29760,7 +29762,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     generic_count = signature.generic_count;
                 }
             }
-            if first == last && !checker.javascript {
+            if first == last {
                 let target = if initializer >= 0 { ungroup(expressions, initializer) } else { callee_index };
                 let arrow .= expressions[target];
                 if arrow.kind == ExpressionKind.Arrow {
@@ -45221,6 +45223,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
     }
     if expression.kind == ExpressionKind.Property || expression.kind == ExpressionKind.Element {
         let receiver .= expressions[ungroup(expressions, expression.left)];
+        if report && checker.commonjs_javascript { check_commonjs_member(checker, source, path, index); }
         if receiver.kind == ExpressionKind.Leaf && expression.kind == ExpressionKind.Property {
             if checker.arrow_scopes.len > 0 && spells(source, receiver.token, "this") {
                 let scope = this_function_scope(checker, source, expressions, owner);
@@ -45347,7 +45350,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             if report && !spells(source, token, "meta") {
                 seek_diagnostic(checker, source, token.start);
                 report_grammar_issue(checker.diagnostics, path, checker.position, source,
-                    GrammarIssue { start: token.start, code: 17012, first_name: receiver.token.start });
+                    GrammarIssue { start: token.start, code: if scan_spells(source, token.end, "(") { 18061 } else { 17012 }, first_name: receiver.token.start });
                 checker.failed = true;
             }
             if report { check_import_meta(checker, source, path, receiver.token.start); }
@@ -45904,7 +45907,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         TYPE_UNKNOWN
     } else if expression.kind == ExpressionKind.NonNullAssertion && expressions[expression.left].kind == ExpressionKind.Leaf {
         check_leaf_expression(checker, source, path, declarations, expressions, owner, expression.left, report, false, true)
-    } else if report && expression.kind == ExpressionKind.TypeAssertion &&
+    } else if report && expression.kind == ExpressionKind.TypeAssertion && !expression.optional &&
               expressions[ungroup(expressions, expression.left)].kind == ExpressionKind.Object &&
               check_record_assertion(checker, source, path, owner, expressions[ungroup(expressions, expression.left)], asserted_context,
                                      if spells(source, token, "as") { expression_start(expressions, expression.left) } else { token.start }) {
@@ -45960,6 +45963,19 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                                           expression.type_start, expression.type_end);
         if report {
             check_type_names(checker, source, path, expression.type_start, expression.type_end);
+            if expression.optional {
+                // A JSDoc type on an object member annotates it instead of converting its value.
+                if expressions[ungroup(expressions, expression.left)].kind == ExpressionKind.Object {
+                    check_record_assignment(checker, source, path, owner, -1, expression.left, token.start,
+                                            expression.type_start, expression.type_end);
+                } else if expected != TYPE_UNKNOWN && left != TYPE_UNKNOWN &&
+                          !assignable(left, expected, checker.strict_null_checks) {
+                    seek_diagnostic(checker, source, token.start);
+                    report_type_mismatch(checker.diagnostics, path, checker.position, left, expected);
+                    checker.failed = true;
+                }
+                return expected;
+            }
             if invalid_local_type_arity(checker, source, expression.type_start, expression.type_end) { return TYPE_UNKNOWN; }
             let offset = if spells(source, token, "as") { expression_start(expressions, expression.left) } else { token.start };
             let operand .= expressions[ungroup(expressions, expression.left)];
@@ -51654,6 +51670,8 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         enum_reverse_update(checker, source, expressions, owner, target_index)
     } else { -1 };
     if reverse_update >= 0 { code = 2542; }
+    if code == 2304 && checker.commonjs_javascript && target_expression.kind == ExpressionKind.Leaf &&
+       (spells(source, target_expression.token, "exports") || spells(source, target_expression.token, "module")) { code = 0; }
     if code == 2304 && !projected && !update && operator == '=' &&
        unshadowed_standard_value(checker, source, declarations[owner], expressions, owner, target_index, "Array") &&
        check_array_constructor_assignment(checker, source, path, owner, target_expression.token.start, statement.expression) {
@@ -55365,7 +55383,7 @@ fn check_field_initialization(checker: Checker&, source: const u8[:], path: cons
         checker.failed = true;
         return;
     }
-    if !checker.strict_property_initialization || field.static_member || field.ambient ||
+    if !checker.strict_property_initialization || field.static_member || field.ambient || field.assigned_field ||
        field.abstract_start >= 0 || field.assignment_assertion >= 0 ||
        (origin.type_start < origin.type_end && checker.type_members[origin.type_start].invalid_unique) { return; }
     let suffix = scan(source, origin.name.end);
@@ -60996,20 +61014,22 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
         let syntax .= members[index];
         let direct = start + index == merged_member;
         if direct { merged_member = syntax.end; }
-        if syntax.jsdoc_prefix >= 0 {
+        // These operators are part of the type syntax in JSDoc comments.
+        if syntax.jsdoc_prefix >= 0 && !checker.javascript {
             var prefix = syntax.jsdoc_prefix as i64;
             while prefix < syntax.token.start && (source[prefix] == '?' || source[prefix] == '!') {
                 invalid_jsdoc_modifier(checker, source, path, start + index, syntax.end, source[prefix], prefix);
                 prefix = scan(source, prefix + 1).start;
             }
         }
-        for count in syntax.jsdoc_bangs {
+        for count in (if checker.javascript { 0 } else { syntax.jsdoc_bangs }) {
             invalid_jsdoc_modifier(checker, source, path, start + index, syntax.base_end, '!');
         }
-        if syntax.jsdoc_suffix != 0 {
+        if syntax.jsdoc_suffix != 0 && !checker.javascript {
             invalid_jsdoc_modifier(checker, source, path, start + index, syntax.end, syntax.jsdoc_suffix);
         }
         if syntax.kind == TypeSyntaxKind.Name && spells(source, syntax.token, "*") {
+            if checker.javascript { continue; }
             seek_diagnostic(checker, source, syntax.token.start);
             append_diagnostic_position(checker.diagnostics, path, checker.position);
             checker.diagnostics.text.append("TS8020: JSDoc types can only be used inside documentation comments.\n");
@@ -61633,7 +61653,8 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
         if standard_type(checker.libraries, name) {
             let minimum, maximum, parameters = standard_type_arity(name);
             let count = if syntax.kind == TypeSyntaxKind.Generic { syntax.arguments } else { 0 };
-            if maximum >= 0 && (count < minimum || count > maximum) {
+            // Without noImplicitAny a JavaScript reference may omit its arguments.
+            if maximum >= 0 && (count < minimum || count > maximum) && !(checker.javascript && !checker.no_implicit_any) {
                 var label: u8[>..] = [];
                 label.append(name);
                 label.append(parameters);
@@ -61998,7 +62019,8 @@ fn check_type_arguments(checker: Checker&, source: const u8[:], path: const u8[:
     let count = if usage.kind == TypeSyntaxKind.Generic { usage.arguments } else { 0 };
     let required, maximum = type_argument_limits(checker, start, end, merged_required);
     var index = start;
-    if count < required || count > maximum {
+    let permissive = checker.javascript && !checker.no_implicit_any && named_parameters;
+    if (count < required || count > maximum) && !permissive {
         let token = usage.token;
         var label: u8[>..] = [];
         label.append(type_name_text(checker, source, token));
@@ -62883,7 +62905,8 @@ recursive fn emit_class_header(source: const u8[:], declaration: Declaration, me
 
 recursive fn emit_class_member(source: const u8[:], declaration: Declaration, body: BodySyntax,
                                indent: i64, output: u8[>..]&) {
-    if declaration.ambient || (declaration.abstract_start >= 0 && !declaration.function_declaration) { return; }
+    if declaration.ambient || declaration.assigned_field ||
+       (declaration.abstract_start >= 0 && !declaration.function_declaration) { return; }
     for level in indent { output.append("    "); }
     if declaration.decorators >= 0 && !declaration.static_block && !decorated_constructor(source, declaration) {
         emit_standard_decorators(source, body, declaration.decorators, indent, output);
@@ -63892,7 +63915,11 @@ struct FileReport {
 
 enum JsxIntrinsics { Unresolved, Missing, Present }
 
+// An error in a JSDoc comment, with its text in the program's message buffer.
+struct JsdocReport { start: i64, message: Span }
+
 struct ParsedFile {
+    jsdoc_issues: Span = Span { start: 0, end: 0 },
     grammar: Span = Span { start: 0, end: 0 },
     nested_method_calls: Span = Span { start: 0, end: 0 },
     arrow_method_calls: Span = Span { start: 0, end: 0 },
@@ -64265,6 +64292,7 @@ root struct Program {
     jsx_runtime: u8[>..] = [],
     default_jsx_runtime_end: i64 = 0,
     top_level_await_options: bool = true,
+    deferred_imports: bool = false,
     import_options: bool = false,
     libraries: i64 = LIB_ES2022 | LIB_DOM | LIB_SCRIPT_HOST,
     library_globals: i64 = 0,
@@ -64298,6 +64326,8 @@ root struct Program {
     check_js: bool = false,
     has_javascript_input: bool = false,
     grammar: GrammarIssue[>..] = [],
+    jsdoc_issues: JsdocReport[>..] = [],
+    jsdoc_messages: u8[>..] = [],
     syntax_errors: u8[>..] = [],
     option_errors: u8[>..] = [],
     failed: bool = false,
@@ -64966,6 +64996,12 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
             continue;
         }
         if !parser.continuing_list && recover_statement_closer(parser, source) { continue; }
+        if !parser.continuing_list && parser.recovered.len > 0 && parser.current.kind == TokenKind.Punctuation &&
+           !starts_statement_token(source, parser.current) && !spells(source, parser.current, "}") {
+            recover_syntax(parser, "TS1128: Declaration or statement expected.");
+            advance(parser, source);
+            continue;
+        }
         if !parser.continuing_list &&
             (parser.declaration_file || parser.global_augmentation || spells(source, parser.current, "declare") ||
             spells(source, parser.current, "export")) &&
@@ -64984,6 +65020,12 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
             if spells(source, parser.current, "export") || spells(source, parser.current, "declare") {
                 let modifier = parser.current;
                 let next = scan(source, modifier.end);
+                if spells(source, modifier, "export") && spells(source, next, "defer") {
+                    // A deferred export is not a declaration. Parse the rest as an expression.
+                    recover_syntax(parser, "TS1128: Declaration or statement expected.");
+                    advance(parser, source);
+                    continue;
+                }
                 if spells(source, modifier, "export") && next.kind == TokenKind.Identifier &&
                    !next.escaped && scan_spells(source, next.end, "class") &&
                    !class_modifier(source, next) && !spells(source, next, "default") &&
@@ -65093,6 +65135,8 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
                     loop {
                         let index = declarations.len - first;
                         let dotted = name.start != end_name.start;
+                        typescript_only_declaration(parser, name, if spells(source, keyword, "module") { "module" }
+                                                                 else if global { "global" } else { "namespace" });
                         if spells(source, keyword, "module") && name.start < name.end {
                             parser.grammar.push(GrammarIssue { start: name.start, code: 1540 });
                         }
@@ -65496,6 +65540,7 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
     }
     decode_source_bom(source);
     if has_suffix(path, ".json") {
+        check_json_module(source, path, program.syntax_errors);
         append_unparsed_file(program, source);
         return;
     }
@@ -65550,7 +65595,7 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
     }
     let check_diagnostics = !skip_library && check_pragma != 0 && (!javascript || check_pragma == 1 || program.check_js);
     var parser = Parser {
-        typescript: program.typescript, current: first, list_keyword: first, declaration_file: is_declaration,
+        typescript: program.typescript, javascript: javascript, current: first, list_keyword: first, declaration_file: is_declaration,
         top_level_await: true,
         jsx_allowed: has_suffix(path, ".tsx") || has_suffix(path, ".jsx") || has_suffix(path, ".js"),
     };
@@ -65577,16 +65622,21 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
         let dialect: u8 = (if parser.declaration_file { 1 } else { 0 }) |
                           (if parser.jsx_allowed { 2 } else { 0 }) |
                           (if is_module { 4 } else { 0 }) |
-                          (if jsx_implies_module { 8 } else { 0 });
+                          (if jsx_implies_module { 8 } else { 0 }) |
+                          (if javascript { 16 } else { 0 });
         if !read_parse_cache(image_path, cache_identity, source, dialect, parser, program.declarations, syntax) {
             parse_source_syntax(parser, source, path, program.declarations, syntax, jsx_implies_module);
-            if parser.error_start < 0 && parser.recovered.len == 0 && parser.grammar.len == 0 {
+            if parser.error_start < 0 && parser.recovered.len == 0 && parser.grammar.len == 0 &&
+               parser.javascript_issues.len == 0 {
                 write_parse_cache(image_path, cache_identity, source, dialect, parser,
                                   program.declarations[declaration_start..], syntax);
             }
         }
     }
-    if parser.grammar.len > 0 && parser.error_start < 0 && parser.recovered.len == 0 {
+    if javascript && parser.error_start < 0 && parser.recovered.len == 0 && parser.javascript_issues.len == 0 {
+        attach_jsdoc(parser, source, program.declarations, declaration_start, program.no_implicit_any);
+    }
+    if parser.grammar.len > 0 && parser.error_start < 0 && parser.recovered.len == 0 && parser.javascript_issues.len == 0 {
         let last = parser.current;
         var at = 0;
         while at < parser.grammar.len {
@@ -65605,6 +65655,7 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
         }
         parser.current = last;
     }
+    insert_javascript_issues(parser);
     if parser.error_start >= 0 {
         // The scanner may already have reported a conflict marker past a missing operand.
         var insertion = parser.recovered.len;
@@ -65615,7 +65666,13 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
     if parser.recovered.len > 0 {
         var position = DiagnosticPosition { offset: 0, line: 1, column: 1 };
         var message = Diagnostics {};
+        var previous = -1;
         for issue in parser.recovered {
+            // Only the first of several parse errors at one token is kept. Errors at
+            // the end of the file can come from different scanner positions.
+            let javascript_issue = starts_with(issue.message, "TS80");
+            if !javascript_issue && issue.start == previous && issue.start < source.len { continue; }
+            if !javascript_issue { previous = issue.start; }
             advance_position(position, source, issue.start);
             if issue.grammar_code != 0 {
                 report_grammar_issue(message, path, position, source, GrammarIssue { code: issue.grammar_code, start: issue.start });
@@ -65630,6 +65687,10 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
                     message.text.append(issue.keyword_suffix);
                 }
                 message.text.append("'?");
+            } else if issue.typescript_syntax.len > 0 {
+                message.text.append(issue.typescript_syntax);
+                message.text.append(if issue.message == "TS8006: '" { "' declarations can only be used in TypeScript files." }
+                                    else { "' modifier can only be used in TypeScript files." });
             } else if issue.jsx_name.len > 0 {
                 message.text.append(issue.jsx_name);
                 message.text.append(if issue.jsx_unclosed { "' has no corresponding closing tag." } else { "'." });
@@ -65724,6 +65785,7 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
             }
         }
     }
+    if javascript && !is_module { bind_commonjs_exports(parser, source, program.declarations[declaration_start..]); }
     let source_start = program.sources.len;
     if !is_module {
         for declaration in program.declarations[declaration_start..] {
@@ -65853,12 +65915,32 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
             }
         }
     }
+    if javascript && !is_module && !commonjs_javascript {
+        // The definitions in a script are global.
+        for &declaration in program.declarations[declaration_start..] {
+            if declaration.alias { declaration.exported = false; }
+        }
+    }
     let grammar_start = program.grammar.len;
-    for &issue in parser.grammar {
-        if issue.code == 18060 && (program.module_kind == MODULE_ESNEXT || program.module_kind == MODULE_PRESERVE) { continue; }
-        program.grammar.push(issue);
+    program.grammar.append(parser.grammar);
+    let jsdoc_issue_start = program.jsdoc_issues.len;
+    for issue in parser.jsdoc_issues {
+        let message_start = program.jsdoc_messages.len;
+        program.jsdoc_messages.append(issue.message);
+        program.jsdoc_messages.append(source[issue.name.start..issue.name.end]);
+        program.jsdoc_messages.append(issue.suffix);
+        if issue.parent.start < issue.parent.end {
+            program.jsdoc_messages.append("' is not allowed without a leading '@param {object} ");
+            program.jsdoc_messages.append(source[issue.parent.start..issue.parent.end]);
+            program.jsdoc_messages.append("'.");
+        }
+        program.jsdoc_messages.push(10);
+        program.jsdoc_issues.push(JsdocReport {
+            start: issue.start, message: Span { start: message_start, end: program.jsdoc_messages.len },
+        });
     }
     program.parsed.push(ParsedFile {
+        jsdoc_issues: Span { start: jsdoc_issue_start, end: program.jsdoc_issues.len },
         grammar: Span { start: grammar_start, end: program.grammar.len },
         parameter_queries: Span { start: query_start, end: program.parameter_queries.len },
         source: Span { start: source_start, end: program.sources.len },
@@ -66672,9 +66754,12 @@ fn collect_global_bindings(program: Program&) {
         if parsed.is_module && declaration_file && parsed.has_namespace_global_export {
             collect_umd_globals(program, index, source, parsed);
         }
-        if !global_script && !parsed.has_global_augmentation && !parsed.has_module_augmentation { continue; }
+        // A lone JavaScript script still declares the types in its comments globally.
+        let script_definitions = !global_script && !parsed.is_module && javascript_source(program.paths[file.start..file.end]);
+        if !global_script && !script_definitions && !parsed.has_global_augmentation && !parsed.has_module_augmentation { continue; }
         for declaration_index in parsed.declarations.start..parsed.declarations.end {
             let declaration = program.declarations[declaration_index];
+            if script_definitions && !declaration.alias { continue; }
             if declaration.global_augmentation && !parsed.is_module { continue; }
             if declaration.ambient_module_body && declaration.namespace_owner < 0 {
                 let members = program.members[parsed.members.start..parsed.members.end];
@@ -66699,7 +66784,7 @@ fn collect_global_bindings(program: Program&) {
             }
             if declaration.class_member || declaration.namespace_owner >= 0 || declaration.namespace_declaration ||
                declaration.global_augmentation_marker || declaration.export_list ||
-               !(declaration.global_augmentation || (global_script && !declaration.ambient_module &&
+               !(declaration.global_augmentation || ((global_script || script_definitions) && !declaration.ambient_module &&
                  !declaration.executable_statement && !declaration.module_import && !declaration.export_assignment &&
                  !declaration.anonymous && (declaration.binding_pattern < 0 || declaration.binding_leaf))) { continue; }
             var types = TYPE_UNKNOWN;
@@ -81792,8 +81877,7 @@ fn emit_import(checker: Checker&, source: const u8[:], declaration: Declaration,
             if default_emitted { output.append(", * as "); }
             else {
                 let phase = scan(source, scan(source, declaration.statement_start).end);
-                let next = scan(source, phase.end);
-                output.append(if deferred_import(source, phase, next) { "import defer * as " } else { "import * as " });
+                output.append(if defers_import(source, phase) { "import defer * as " } else { "import * as " });
             }
             append_token(source, local, output);
             output.append(" from ");
@@ -82848,6 +82932,71 @@ fn json_module_export(shape: CallbackParameter) -> ModuleExport {
                           has_value: true, value_type: shape.types };
 }
 
+fn json_syntax_error(source: const u8[:], path: const u8[:], start: i64, text: const u8[:], message: Diagnostics&) {
+    var position = DiagnosticPosition { offset: 0, line: 1, column: 1 };
+    advance_position(position, source, start);
+    append_diagnostic_position(message, path, position);
+    message.text.append(text);
+    message.text.push(10);
+}
+
+recursive fn check_json_value(source: const u8[:], path: const u8[:], expressions: const Expression[:], index: i64,
+                              message: Diagnostics&) {
+    let quotes = "TS1327: String literal with double quotes expected.";
+    let value .= expressions[index];
+    if value.kind == ExpressionKind.Leaf {
+        if value.token.kind == TokenKind.String {
+            if source[value.token.start] == 39 { json_syntax_error(source, path, value.token.start, quotes, message); }
+            return;
+        }
+        if value.token.kind == TokenKind.Number || spells(source, value.token, "true") ||
+           spells(source, value.token, "false") || spells(source, value.token, "null") { return; }
+    } else if value.kind == ExpressionKind.Unary && spells(source, value.token, "-") &&
+              expressions[value.left].kind == ExpressionKind.Leaf && expressions[value.left].token.kind == TokenKind.Number {
+        return;
+    } else if value.kind == ExpressionKind.Object {
+        var next = value.left;
+        while next >= 0 {
+            let member .= expressions[next];
+            next = member.right;
+            let assigned = member.left >= 0 && expressions[member.left].kind != ExpressionKind.ObjectMethod &&
+                           !spells(source, member.token, "...") && (member.alternate >= 0 || scan_spells(source, member.token.end, ":"));
+            var start = if member.alternate >= 0 { expression_start(expressions, member.alternate) } else { member.token.start };
+            if member.alternate >= 0 { while start > 0 && source[start] != '[' { start -= 1; } }
+            if !assigned {
+                json_syntax_error(source, path, start, "TS1136: Property assignment expected.", message);
+                continue;
+            }
+            if member.alternate >= 0 || member.token.kind != TokenKind.String || source[member.token.start] == 39 {
+                json_syntax_error(source, path, start, quotes, message);
+            }
+            check_json_value(source, path, expressions, member.left, message);
+        }
+        return;
+    } else if value.kind == ExpressionKind.Array {
+        var next = value.left;
+        while next >= 0 {
+            let element .= expressions[next];
+            if element.left >= 0 { check_json_value(source, path, expressions, element.left, message); }
+            next = element.right;
+        }
+        return;
+    }
+    json_syntax_error(source, path, expression_start(expressions, index), "TS1328: Property value can only be string literal, numeric literal, 'true', 'false', 'null', object literal or array literal.", message);
+}
+
+// A JSON file is one JavaScript expression restricted to JSON values.
+fn check_json_module(source: const u8[:], path: const u8[:], errors: u8[>..]&) {
+    let first = scan(source, 0);
+    if first.kind == TokenKind.End { return; }
+    var parser = Parser { current: first, list_keyword: first };
+    let value = parse_expression(parser, source, 1);
+    if value < 0 || parser.recovered.len > 0 || parser.current.kind != TokenKind.End { return; }
+    var message = Diagnostics {};
+    check_json_value(source, path, parser.expressions, value, message);
+    errors.append(message.text);
+}
+
 fn compile_json_module(program: Program&, file_id: i64, no_emit: bool, output: u8[>..]&) {
     let source_span = program.parsed[file_id].source;
     let source = program.sources[source_span.start..source_span.end];
@@ -82855,9 +83004,11 @@ fn compile_json_module(program: Program&, file_id: i64, no_emit: bool, output: u
     var decoded: u8[>..] = [];
     var input: u8[>..] = [];
     normalize_json(source, input, true);
-    let root, error = json::parse(input, nodes, decoded);
+    // An empty file is an empty object.
+    let empty = scan(source, 0).kind == TokenKind.End;
+    let root, error = json::parse(if empty { "{}" } else { input[..] }, nodes, decoded);
     if root == null { abort(error); }
-    if !no_emit {
+    if !no_emit && !empty {
         let bom = source.len >= 3 && source[0] == 239 && source[1] == 187 && source[2] == 191;
         let start = if bom { 3 } else { 0 };
         let first = scan(source, start);
@@ -85740,10 +85891,17 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     var expression_base: i64 = -1;
     var class_without_base = false;
     if parsed.check_diagnostics {
+        for issue in program.jsdoc_issues[parsed.jsdoc_issues.start..parsed.jsdoc_issues.end] {
+            seek_diagnostic(checker, source, issue.start);
+            append_diagnostic_position(checker.diagnostics, input_path, checker.position);
+            checker.diagnostics.text.append(program.jsdoc_messages[issue.message.start..issue.message.end]);
+            checker.failed = true;
+        }
         let issues = program.grammar[parsed.grammar.start..parsed.grammar.end];
         for issue in issues {
             if issue.strict_null_only && !checker.strict_null_checks { continue; }
             if (issue.code == 1346 || issue.code == 1347) && checker.target_year < 2016 { continue; }
+            if issue.code == 18060 && program.deferred_imports { continue; }
             if issue.code == 1294 && (!program.erasable_syntax_only || checker.javascript || declaration_file) { continue; }
             if issue.checked_expression >= 0 && declarations.len > 0 {
                 var owner = 0;
@@ -87962,6 +88120,7 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
     program.module_kind = if config.options.module_kind >= 0 { config.options.module_kind }
                           else if config.options.target_year > 2025 { MODULE_ESNEXT } else if target >= 2022 { MODULE_ES2022 }
                           else if target >= 2020 { MODULE_ES2020 } else if target >= 2015 { MODULE_ES2015 } else { MODULE_COMMONJS };
+    program.deferred_imports = config.options.deferred_imports;
     program.module_assignment = config.options.module_assignment;
     program.top_level_await_options = target >= 2017 && (module == 1 || (module < 0 && target >= 2022));
     // Node modules treat every implementation file as a module by default.
@@ -88253,7 +88412,7 @@ fn main() {
     while discovered < program.files.len {
         let before = program.syntax_errors.len;
         parse_file(program, resolver, program.files[discovered], parse_cache, cache_identity, source_buffer);
-        if program.reports.len > 0 && program.syntax_errors.len > before {
+        if program.syntax_errors.len > before {
             let start = program.diagnostics.len;
             program.diagnostics.append(program.syntax_errors[before..]);
             program.reports.push(FileReport { path: program.files[discovered], start: start, end: program.diagnostics.len });
@@ -88266,8 +88425,7 @@ fn main() {
                           program.syntax_errors.len == 0 && report_missing_global_types(program);
     let early_errors = program.syntax_errors.len > 0 || program.option_errors.len > 0 || missing_globals;
     if early_errors {
-        if program.syntax_errors.len > 0 && program.reports.len > 0 { write_file_reports(program); }
-        else if program.syntax_errors.len > 0 { write_stdout(program.syntax_errors); }
+        if program.syntax_errors.len > 0 { write_file_reports(program); }
         else { write_stdout(program.option_errors); }
         if no_emit { exit(2); }
         if !emit_errors { exit(1); }
