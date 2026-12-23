@@ -768,6 +768,15 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
             append_token(source, scan(source, issue.start), message.text);
             message.text.append("'. Static and instance elements cannot share the same private name.\n");
         },
+        1191 => { message.text.append("TS1191: An import declaration cannot have modifiers.\n"); },
+        1363 => { message.text.append("TS1363: A type-only import can specify a default import or named bindings, but not both.\n"); },
+        2206 => { message.text.append("TS2206: The 'type' modifier cannot be used on a named import when 'import type' is used on its import statement.\n"); },
+        2207 => { message.text.append("TS2207: The 'type' modifier cannot be used on a named export when 'export type' is used on its export statement.\n"); },
+        2714 => { message.text.append("TS2714: The expression of an export assignment must be an identifier or qualified name in an ambient context.\n"); },
+        2858 => { message.text.append("TS2858: Import attribute values must be string literal expressions.\n"); },
+        18058 => { message.text.append("TS18058: Default imports are not allowed in a deferred import.\n"); },
+        18059 => { message.text.append("TS18059: Named imports are not allowed in a deferred import.\n"); },
+        18060 => { message.text.append("TS18060: Deferred imports are only supported when the '--module' flag is set to 'esnext' or 'preserve'.\n"); },
         1319 => { message.text.append("TS1319: A default export can only be used in an ECMAScript-style module.\n"); },
         2378 => { message.text.append("TS2378: A 'get' accessor must return a value.\n"); },
         _ => { abort("unknown grammar diagnostic"); },

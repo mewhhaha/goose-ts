@@ -64046,6 +64046,7 @@ root struct Program {
     jsx_runtime: u8[>..] = [],
     default_jsx_runtime_end: i64 = 0,
     top_level_await_options: bool = true,
+    deferred_imports: bool = false,
     import_options: bool = false,
     libraries: i64 = LIB_ES2022 | LIB_DOM | LIB_SCRIPT_HOST,
     library_globals: i64 = 0,
@@ -84336,6 +84337,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         for issue in issues {
             if issue.strict_null_only && !checker.strict_null_checks { continue; }
             if (issue.code == 1346 || issue.code == 1347) && checker.target_year < 2016 { continue; }
+            if issue.code == 18060 && program.deferred_imports { continue; }
             if issue.code == 1294 && (!program.erasable_syntax_only || checker.javascript || declaration_file) { continue; }
             if issue.checked_expression >= 0 && declarations.len > 0 {
                 var owner = 0;
@@ -86434,6 +86436,7 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
     program.experimental_decorators = config.options.experimental_decorators == 1;
     let module = config.options.module_await;
     program.import_options = config.options.import_options;
+    program.deferred_imports = config.options.deferred_imports;
     program.module_assignment = config.options.module_assignment;
     program.synthetic_default_imports = config.options.synthetic_default_imports != 0 && config.options.module_interop != 0;
     program.top_level_await_options = target >= 2017 && (module == 1 || (module < 0 && target >= 2022));
