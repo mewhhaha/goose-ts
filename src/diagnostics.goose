@@ -2111,6 +2111,73 @@ fn report_missing_export(message: Diagnostics&, path: const u8[:], position: Dia
     message.text.push('\n');
 }
 
+fn report_no_default_export(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                            module: const u8[:], name: const u8[:], named: bool) {
+    append_diagnostic_position(message, path, position);
+    message.text.append(if named { "TS2613: Module '" } else { "TS1192: Module '" });
+    message.text.append(module);
+    message.text.append("' has no default export.");
+    if named {
+        message.text.append(" Did you mean to use 'import { ");
+        message.text.append(name);
+        message.text.append(" } from ");
+        message.text.append(module);
+        message.text.append("' instead?");
+    }
+    message.text.push('\n');
+}
+
+fn report_module_spelling(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                          module: const u8[:], name: const u8[:], suggestion: const u8[:]) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS2724: '\"");
+    message.text.append(module);
+    message.text.append("\"' has no exported member named '");
+    message.text.append(name);
+    message.text.append("'. Did you mean '");
+    message.text.append(suggestion);
+    message.text.append("'?\n");
+}
+
+fn report_local_module_member(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                              module: const u8[:], name: const u8[:], renamed: const u8[:]) {
+    append_diagnostic_position(message, path, position);
+    message.text.append(if renamed.len > 0 { "TS2460: Module '\"" } else { "TS2459: Module '\"" });
+    message.text.append(module);
+    message.text.append("\"' declares '");
+    message.text.append(name);
+    message.text.append("' locally, but it is ");
+    if renamed.len > 0 {
+        message.text.append("exported as '");
+        message.text.append(renamed);
+        message.text.append("'.\n");
+    } else { message.text.append("not exported.\n"); }
+}
+
+fn report_assigned_member(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                          name: const u8[:], module: const u8[:], commonjs: bool, javascript: bool) {
+    append_diagnostic_position(message, path, position);
+    message.text.append(if !commonjs { "TS2595: '" } else if javascript { "TS2597: '" } else { "TS2616: '" });
+    message.text.append(name);
+    message.text.append("' can only be imported by using ");
+    if !commonjs { message.text.append("a default import.\n"); }
+    else if javascript { message.text.append("a 'require' call or by using a default import.\n"); }
+    else {
+        message.text.append("'import ");
+        message.text.append(name);
+        message.text.append(" = require(\"");
+        message.text.append(module);
+        message.text.append("\")' or a default import.\n");
+    }
+}
+
+fn report_named_json_import(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, module_kind: const u8[:]) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS1544: Named imports from a JSON file into an ECMAScript module are not allowed when 'module' is set to '");
+    message.text.append(module_kind);
+    message.text.append("'.\n");
+}
+
 fn report_type_as_value(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                         name: const u8[:], mapped: bool) {
     append_diagnostic_position(message, path, position);

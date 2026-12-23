@@ -63782,6 +63782,8 @@ struct ParsedFile {
     reference_issues: Span,
     check_diagnostics: bool,
     commonjs_javascript: bool,
+    // How Node loads this file: 1 for CommonJS, 2 for an ES module, or 0 when the 'module' option decides.
+    module_format: u8 = 0,
     is_module: bool,
     has_global_augmentation: bool,
     has_module_augmentation: bool = false,
@@ -64091,7 +64093,6 @@ root struct Program {
     module_exports: HashTable<ScopedMemberName, i64>&,
     visited: HashTable<const u8[:], i64>&,
     allow_ts_extensions: bool = false,
-    synthetic_default_imports: bool = true,
     jsx_preserve: bool = false,
     jsx_mode: i64 = -1,
     jsx_factory: u8[>..] = [],
@@ -65603,6 +65604,7 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
         reference_issues: Span { start: reference_start, end: program.reference_issues.len },
         check_diagnostics: check_diagnostics,
         commonjs_javascript: commonjs_javascript,
+        module_format: format,
         is_module: is_module || commonjs_javascript,
         has_global_augmentation: syntax.has_global_augmentation,
         has_module_augmentation: has_module_augmentation,
@@ -69659,7 +69661,7 @@ fn publish_module_exports(program: Program&, checker: Checker&, file_id: i64, so
                     member = restrict_export(namespace_export,
                                              specifier.type_only);
                 } else if declaration.reexport {
-                    let remote, found = find_import_export(program, declaration.dependency, name);
+                    let remote, found = find_import_export(program, file_id, declaration.dependency, name);
                     // The named export exists even when its target fails to resolve.
                     let target = if found { remote } else { ModuleExport { has_value: true, has_type: true } };
                     member = restrict_export(target, specifier.type_only);
@@ -79691,7 +79693,10 @@ recursive fn bind_namespace_members(program: Program&, checker: Checker&, depend
     return range;
 }
 
-fn import_module_member(program: Program&, checker: Checker&, file_id: i64, name: const u8[:]) -> const ModuleExport&, bool {
+fn import_module_member(program: Program&, checker: Checker&, importer: i64, file_id: i64, name: const u8[:]) -> const ModuleExport&, bool {
+    if name == "default" && node_default_wraps_module(program, importer, file_id) {
+        return synthetic_default_binding(program, checker, importer, file_id, name);
+    }
     if file_id >= 0 {
         let index = find_published_export(program, file_id, name);
         if index >= 0 {
@@ -79701,39 +79706,58 @@ fn import_module_member(program: Program&, checker: Checker&, file_id: i64, name
             return store_resolved_export(checker, resolved), true;
         }
         if module_assignment(program, file_id) < 0 {
-            return synthetic_default_binding(program, checker, file_id, name);
+            return synthetic_default_binding(program, checker, importer, file_id, name);
         }
     }
     let member, found = find_module_export(program, file_id, name);
-    if !found { return synthetic_default_binding(program, checker, file_id, name); }
+    if !found { return synthetic_default_binding(program, checker, importer, file_id, name); }
     return store_resolved_export(checker, member), true;
 }
 
-fn synthetic_default_available(program: Program&, file_id: i64) -> bool {
-    if !program.synthetic_default_imports || file_id == -1 { return false; }
+// Report whether static imports in this file stay ES module imports when emitted.
+fn emits_module_imports(program: Program&, file_id: i64) -> bool {
+    let format = program.parsed[file_id].module_format;
+    return format == 2 || (format == 0 && program.module_assignment != ModuleAssignmentMode.CommonJS);
+}
+
+// Node gives an ES module importer the whole 'module.exports' value as the default of a CommonJS module.
+fn node_default_wraps_module(program: Program&, importer: i64, file_id: i64) -> bool {
+    return file_id >= 0 && program.module_assignment == ModuleAssignmentMode.Node &&
+        program.parsed[file_id].module_format == 1 && program.parsed[importer].module_format == 2 &&
+        module_assignment(program, file_id) < 0;
+}
+
+fn synthetic_default_available(program: Program&, importer: i64, file_id: i64) -> bool {
+    if file_id == -1 { return false; }
     if file_id >= 0 {
+        if node_default_wraps_module(program, importer, file_id) { return true; }
+        let parsed .= program.parsed[file_id];
+        if parsed.module_format == 2 && emits_module_imports(program, importer) { return false; }
         let file .= program.files[file_id];
         let path = program.paths[file.start..file.end];
-        if !declaration_source(path) || has_suffix(path, ".d.mts") { return false; }
+        if !declaration_source(path) && !parsed.commonjs_javascript { return false; }
     }
     let _, marked = find_module_export(program, file_id, "__esModule");
     return !marked;
 }
 
-fn find_import_export(program: Program&, file_id: i64, name: const u8[:]) -> ModuleExport, bool {
+fn find_import_export(program: Program&, importer: i64, file_id: i64, name: const u8[:]) -> ModuleExport, bool {
+    if name == "default" && node_default_wraps_module(program, importer, file_id) {
+        return ModuleExport { namespace_file: file_id, has_value: true }, true;
+    }
     let member, found = find_module_export(program, file_id, name);
-    if found || name != "default" || !synthetic_default_available(program, file_id) { return member, found; }
+    if found || name != "default" || !synthetic_default_available(program, importer, file_id) { return member, found; }
     return ModuleExport { namespace_file: file_id, has_value: true }, true;
 }
 
-fn synthetic_default_binding(program: Program&, checker: Checker&, file_id: i64,
+fn synthetic_default_binding(program: Program&, checker: Checker&, importer: i64, file_id: i64,
                              name: const u8[:]) -> const ModuleExport&, bool {
-    if name != "default" || !synthetic_default_available(program, file_id) { return UNTYPED_MODULE_EXPORT, false; }
+    if name != "default" || !synthetic_default_available(program, importer, file_id) { return UNTYPED_MODULE_EXPORT, false; }
     let member = ModuleExport { namespace_file: file_id, has_value: true };
     return store_resolved_export(checker, member), true;
 }
 
-fn bind_imports(program: Program&, checker: Checker&, source: const u8[:],
+fn bind_imports(program: Program&, checker: Checker&, file_id: i64, source: const u8[:],
                 declaration: Declaration, specifiers: const ExportSpecifier[:]) {
     for specifier in specifiers {
         let remote = specifier.local;
@@ -79772,7 +79796,7 @@ fn bind_imports(program: Program&, checker: Checker&, source: const u8[:],
             continue;
         }
         let name = if specifier.default_import { "default" } else { module_export_name(checker, source, remote) };
-        let member, found .= import_module_member(program, checker, declaration.dependency, name);
+        let member, found .= import_module_member(program, checker, file_id, declaration.dependency, name);
         record_imported_member(checker, member);
         let parameter_start = import_parameter_start(checker, member);
         let has_namespace = member.namespace_file != -1 || member.namespace_exports.start >= 0;
@@ -80621,6 +80645,147 @@ fn circular_imported_initializer(program: Program&, file: i64, index: i64) -> bo
     return origin == start;
 }
 
+// A JSON module has no named exports when Node loads it as an ES module import.
+fn json_named_import(program: Program&, importer: i64, dependency: i64) -> bool {
+    if dependency < 0 || program.module_assignment != ModuleAssignmentMode.Node || !emits_module_imports(program, importer) {
+        return false;
+    }
+    let file = program.files[dependency];
+    let path = program.paths[file.start..file.end];
+    return has_suffix(path, ".json") || has_suffix(path, ".d.json.ts");
+}
+
+fn module_kind_name(node_module: i64) -> const u8[:] {
+    if node_module == 16 { return "Node16"; }
+    if node_module == 18 { return "Node18"; }
+    return if node_module == 20 { "Node20" } else { "NodeNext" };
+}
+
+enum MemberVisibility { Missing, Local, Exported }
+
+// Find how a module's own statements declare a name. A local member exported
+// under a different name also returns its export specifier, or -2 for the default export.
+fn declared_module_member(program: Program&, dependency: i64, name: const u8[:]) -> MemberVisibility, i64 {
+    let parsed .= program.parsed[dependency];
+    let source = program.sources[parsed.source.start..parsed.source.end];
+    var visibility = MemberVisibility.Missing;
+    var renamed = -1;
+    for index in parsed.declarations.start..parsed.declarations.end {
+        let declaration .= program.declarations[index];
+        if declaration.namespace_owner >= 0 || declaration.class_member || declaration.star_export { continue; }
+        if declaration.export_list || (declaration.module_import && !declaration.qualified_import) {
+            for entry in parsed.specifiers.start + declaration.export_start..parsed.specifiers.start + declaration.export_end {
+                let specifier .= program.specifiers[entry];
+                if spells(source, specifier.public_name, name) {
+                    if declaration.export_list { return MemberVisibility.Exported, -1; }
+                    visibility = MemberVisibility.Local;
+                }
+                if declaration.export_list && !declaration.reexport && spells(source, specifier.local, name) {
+                    renamed = entry;
+                }
+            }
+            continue;
+        }
+        if declaration.export_assignment || declaration.executable_statement || declaration.anonymous ||
+           !spells(source, declaration.name, name) { continue; }
+        if declaration.default_export { renamed = -2; }
+        else if declaration.exported { return MemberVisibility.Exported, -1; }
+        visibility = MemberVisibility.Local;
+    }
+    return visibility, renamed;
+}
+
+// Report whether 'export =' names this local declaration.
+fn exports_assigned_name(program: Program&, dependency: i64, name: const u8[:]) -> bool {
+    let parsed .= program.parsed[dependency];
+    let source = program.sources[parsed.source.start..parsed.source.end];
+    let expressions = program.expressions[parsed.expressions.start..parsed.expressions.end];
+    for index in parsed.declarations.start..parsed.declarations.end {
+        let declaration .= program.declarations[index];
+        if declaration.namespace_owner >= 0 || !declaration.export_assignment { continue; }
+        let value .= expressions[ungroup(expressions, declaration.initializer)];
+        return value.kind == ExpressionKind.Leaf && spells(source, value.token, name);
+    }
+    return false;
+}
+
+fn module_base_path(path: const u8[:]) -> const u8[:] {
+    for extension in [".d.ts", ".d.mts", ".d.cts", ".tsx", ".ts", ".mts", ".cts", ".jsx", ".js", ".mjs", ".cjs", ".json"] {
+        if has_suffix(path, extension) { return path[..path.len - extension.len]; }
+    }
+    return path;
+}
+
+fn report_missing_default(program: Program&, checker: Checker&, source: const u8[:], path: const u8[:],
+                          dependency: i64, token: Token) {
+    let name = source[token.start..token.end];
+    var module: u8[>..] = [];
+    module.push('"');
+    var named = false;
+    if dependency >= 0 {
+        let file = program.files[dependency];
+        var target: u8[>..] = [];
+        append_relative_path(checker.cwd, program.paths[file.start..file.end], target);
+        module.append(module_base_path(target));
+        let visibility, _ = declared_module_member(program, dependency, name);
+        named = visibility == MemberVisibility.Exported;
+    } else {
+        let pattern = program.ambient_modules[FIRST_AMBIENT_MODULE - dependency].pattern;
+        module.append(program.sources[pattern.start..pattern.end]);
+        named = find_published_export(program, dependency, name) >= 0;
+    }
+    module.push('"');
+    seek_diagnostic(checker, source, token.start);
+    report_no_default_export(checker.diagnostics, path, checker.position, module, name, named);
+    checker.failed = true;
+}
+
+// Explain a named import or re-export that its module does not provide.
+fn report_missing_member(program: Program&, checker: Checker&, source: const u8[:], path: const u8[:],
+                         dependency: i64, token: Token, name: const u8[:], module: const u8[:]) {
+    seek_diagnostic(checker, source, token.start);
+    checker.failed = true;
+    if token.kind != TokenKind.String {
+        var search = NameSuggestion { name: name, distance: (name.len * 2 / 5 + 1) * 10 };
+        var exports: i64[>..] = [];
+        collect_ambient_export_indices(program, dependency, exports);
+        for index in exports {
+            let span = program.published_exports[index].name;
+            consider_name(search, program.export_keys[span.start..span.end]);
+        }
+        if search.best.len > 0 {
+            report_module_spelling(checker.diagnostics, path, checker.position, module, name, search.best);
+            return;
+        }
+    }
+    let has_default = find_published_export(program, dependency, "default") >= 0 ||
+        (dependency <= FIRST_AMBIENT_MODULE && program.ambient_modules[FIRST_AMBIENT_MODULE - dependency].has_default);
+    let assigned = module_assignment(program, dependency) >= 0;
+    if !has_default && dependency >= 0 {
+        let visibility, renamed = declared_module_member(program, dependency, name);
+        if visibility == MemberVisibility.Local {
+            if assigned {
+                if exports_assigned_name(program, dependency, name) {
+                    report_assigned_member(checker.diagnostics, path, checker.position, name, module,
+                                           program.module_assignment == ModuleAssignmentMode.CommonJS, checker.javascript);
+                    return;
+                }
+            } else {
+                var public_name: u8[>..] = [];
+                if renamed == -2 { public_name.append("default"); }
+                else if renamed >= 0 {
+                    let start = program.parsed[dependency].source.start;
+                    let public = program.specifiers[renamed].public_name;
+                    public_name.append(program.sources[start + public.start..start + public.end]);
+                }
+                report_local_module_member(checker.diagnostics, path, checker.position, module, name, public_name);
+                return;
+            }
+        }
+    }
+    report_missing_export(checker.diagnostics, path, checker.position, module, source[token.start..token.end], has_default);
+}
+
 fn check_file_reference(program: Program&, checker: Checker&, source: const u8[:], path: const u8[:],
                 file_id: i64, index: i64, declaration: Declaration, specifiers: const ExportSpecifier[:]) {
     let token = declaration.name;
@@ -80636,16 +80801,24 @@ fn check_file_reference(program: Program&, checker: Checker&, source: const u8[:
         if specifier.namespace_specifier || declaration.import_equals { continue; }
         let remote = specifier.local;
         let name = if specifier.default_import { "default" } else { module_export_name(checker, source, remote) };
-        let member, found = find_import_export(program, declaration.dependency, name);
+        if name != "default" && json_named_import(program, file_id, declaration.dependency) {
+            seek_diagnostic(checker, source, remote.start);
+            report_named_json_import(checker.diagnostics, path, checker.position, module_kind_name(program.node_module));
+            checker.failed = true;
+            continue;
+        }
+        let member, found = find_import_export(program, file_id, declaration.dependency, name);
         if check_circular_module_alias(program, checker, source, path, file_id, index,
                                        declaration.export_start + position, member) { continue; }
         if declaration.reexport {
             check_export_specifier(checker, source, path, specifier,
-                                   member.has_value, member.has_type, module, found);
-        } else if !found {
-            let suggest_default = declaration.dependency <= FIRST_AMBIENT_MODULE &&
-                                  program.ambient_modules[FIRST_AMBIENT_MODULE - declaration.dependency].has_default;
-            check_missing_export(checker, source, path, remote, module, suggest_default);
+                                   member.has_value, member.has_type, module, true);
+        }
+        if found { continue; }
+        if specifier.default_import {
+            report_missing_default(program, checker, source, path, declaration.dependency, specifier.public_name);
+        } else {
+            report_missing_member(program, checker, source, path, declaration.dependency, remote, name, module);
         }
     }
 }
@@ -80692,7 +80865,7 @@ fn finish_remote_list(source: const u8[:], declaration: Declaration, output: u8[
     emit_module_specifier(source, declaration, output);
 }
 
-fn emit_reexport(program: Program&, checker: Checker&, source: const u8[:], declaration: Declaration,
+fn emit_reexport(program: Program&, checker: Checker&, file_id: i64, source: const u8[:], declaration: Declaration,
                  specifiers: const ExportSpecifier[:], output: u8[>..]&) -> bool {
     if declaration.star_export {
         if declaration.type_only_reference { return false; }
@@ -80712,7 +80885,7 @@ fn emit_reexport(program: Program&, checker: Checker&, source: const u8[:], decl
     for specifier in specifiers {
         if specifier.type_only { continue; }
         let token = specifier.local;
-        let member, found = find_import_export(program, declaration.dependency,
+        let member, found = find_import_export(program, file_id, declaration.dependency,
                                                module_export_name(checker, source, token));
         if found && !module_runtime_value(checker, member) { continue; }
         if emitted { output.append(", "); }
@@ -82727,7 +82900,7 @@ fn bind_inline_import_types(program: Program&, checker: Checker&, source: const 
     }
 }
 
-fn emit_file(program: Program&, checker: Checker&, parsed: const ParsedFile&, source: const u8[:],
+fn emit_file(program: Program&, checker: Checker&, file_id: i64, parsed: const ParsedFile&, source: const u8[:],
              input_path: const u8[:], export_specifiers: const ExportSpecifier[:], qualified_imports: const i64[:],
              preserve_assignments: bool, commonjs_assignments: bool, node_esm: bool,
              has_runtime_export: bool&, has_runtime_import: bool&, output: u8[>..]&) {
@@ -82839,7 +83012,7 @@ fn emit_file(program: Program&, checker: Checker&, parsed: const ParsedFile&, so
         } else if declaration.export_list {
             let specifiers = export_specifiers[declaration.export_start..declaration.export_end];
             if declaration.reexport {
-                if emit_reexport(program, checker, source, declaration, specifiers, output) {
+                if emit_reexport(program, checker, file_id, source, declaration, specifiers, output) {
                     has_runtime_export = true;
                 }
             } else if check_export_list(checker, source, input_path, specifiers,
@@ -83560,7 +83733,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             if !declaration.global_augmentation { is_module = true; }
             has_module_assignment = has_module_assignment || declaration.import_equals;
             if declaration.named_import {
-                bind_imports(program, checker, source, declaration,
+                bind_imports(program, checker, file_id, source, declaration,
                              export_specifiers[declaration.export_start..declaration.export_end]);
             }
             continue;
@@ -85796,7 +85969,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                                       checker.diagnostic_lines, parsed.check_diagnostics);
     }
     if !no_emit && (!checker.failed || emit_errors) {
-        emit_file(program, checker, parsed, source, input_path, export_specifiers, qualified_imports,
+        emit_file(program, checker, file_id, parsed, source, input_path, export_specifiers, qualified_imports,
                   preserve_assignments, commonjs_assignments, node_esm, has_runtime_export, has_runtime_import, output);
     }
     if !no_emit && is_module && !parsed.commonjs_javascript && !commonjs_assignments &&
@@ -86368,7 +86541,6 @@ fn configure_check_files(program: Program&, arguments: u8[:][:]) {
         else { abort("unsupported check-only option"); }
     }
     if program.files.len == 0 { abort("expected a source file"); }
-    program.synthetic_default_imports = options.synthetic_default_imports != 0 && options.module_interop != 0;
     apply_strict_options(program, options);
     if program.isolated_declarations && options.declaration != 1 {
         program.option_errors.append("error TS5069: Option 'isolatedDeclarations' cannot be specified without specifying option 'declaration' or option 'composite'.\n");
@@ -86841,7 +87013,6 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
     let module = config.options.module_await;
     program.import_options = config.options.import_options;
     program.module_assignment = config.options.module_assignment;
-    program.synthetic_default_imports = config.options.synthetic_default_imports != 0 && config.options.module_interop != 0;
     program.top_level_await_options = target >= 2017 && (module == 1 || (module < 0 && target >= 2022));
     // Node modules treat every implementation file as a module by default.
     program.module_detection = if config.options.module_detection == ModuleDetectionMode.Unspecified && program.node_module > 0 {
