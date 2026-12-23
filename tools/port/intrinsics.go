@@ -116,6 +116,9 @@ func init() {
 		"(*github.com/microsoft/TypeScript/tsc/internal/core.Arena[T]).NewSlice": func(f *function, _ *ast.CallExpr, a []string, targs []types.Type) string {
 			return "slice_exact(" + f.t.arena(targs[0]) + ", " + a[1] + ", " + f.typed(targs[0], f.t.zero(targs[0])) + ")"
 		},
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/maphash.String": func(_ *function, _ *ast.CallExpr, a []string, _ []types.Type) string {
+			return "hash_value(" + a[1] + ")"
+		},
 		"maps.Clone": func(f *function, _ *ast.CallExpr, a []string, targs []types.Type) string {
 			return "map_clone(" + f.t.entries(types.Unalias(targs[0]).Underlying().(*types.Map)) + ", " + a[0] + ")"
 		},
