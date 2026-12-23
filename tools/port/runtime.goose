@@ -406,25 +406,74 @@ inline fn same_value(a: u32, b: u32) -> bool { return a == b; }
 inline fn same_value(a: u64, b: u64) -> bool { return a == b; }
 inline fn same_value(a: f64, b: f64) -> bool { return a == b; }
 inline fn same_value(a: Unit, b: Unit) -> bool { return true; }
-inline fn same_value(a: Str, b: Str) -> bool { return a.n == b.n && (a.p == b.p || bytes_in(a) == bytes_in(b)); }
+inline fn same_value(a: Str, b: Str) -> bool { return a.n == b.n && (a.p == b.p || same_bytes(a.p, b.p, a.n)); }
+
+inline fn word_at(p: i64) -> u64 {
+    let c = HEAP[p..p + 8];
+    return (c[0] as u64) | (c[1] as u64) << 8 | (c[2] as u64) << 16 | (c[3] as u64) << 24 |
+        (c[4] as u64) << 32 | (c[5] as u64) << 40 | (c[6] as u64) << 48 | (c[7] as u64) << 56;
+}
+
+inline fn half_at(p: i64) -> u64 {
+    let c = HEAP[p..p + 4];
+    return (c[0] as u64) | (c[1] as u64) << 8 | (c[2] as u64) << 16 | (c[3] as u64) << 24;
+}
+
+fn same_bytes(a: u32, b: u32, n: u32) -> bool {
+    let x: i64 = a;
+    let y: i64 = b;
+    let size: i64 = n;
+    if size >= 8 {
+        var i: i64 = 0;
+        while i < size - 8 {
+            if word_at(x + i) != word_at(y + i) { return false; }
+            i += 8;
+        }
+        return word_at(x + size - 8) == word_at(y + size - 8);
+    }
+    if size >= 4 { return half_at(x) == half_at(y) && half_at(x + size - 4) == half_at(y + size - 4); }
+    for i in 0..size { if HEAP[x + i] != HEAP[y + i] { return false; } }
+    return true;
+}
 
 inline fn mix_hash(h: u64, x: u64) -> u64 {
     let m = (h ^ x) * 0x9e3779b97f4a7c15;
     return m ^ (m >> 32);
 }
 
-fn hash_value(a: bool) -> u64 { return if a { 1 } else { 2 }; }
-fn hash_value(a: i8) -> u64 { return mix_hash(0, a as! u64); }
-fn hash_value(a: i16) -> u64 { return mix_hash(0, a as! u64); }
-fn hash_value(a: i32) -> u64 { return mix_hash(0, a as! u64); }
-fn hash_value(a: i64) -> u64 { return mix_hash(0, a as! u64); }
-fn hash_value(a: u8) -> u64 { return mix_hash(0, a); }
-fn hash_value(a: u16) -> u64 { return mix_hash(0, a); }
-fn hash_value(a: u32) -> u64 { return mix_hash(0, a); }
-fn hash_value(a: u64) -> u64 { return mix_hash(0, a); }
-fn hash_value(a: f64) -> u64 { return mix_hash(0, if a == 0.0 { 0 as u64 } else { bits_of_f64(a) }); }
-fn hash_value(a: Unit) -> u64 { return 0; }
-fn hash_value(a: Str) -> u64 { return hash(bytes_in(a)); }
+inline fn hash_value(a: bool) -> u64 { return if a { 1 } else { 2 }; }
+inline fn hash_value(a: i8) -> u64 { return mix_hash(0, a as! u64); }
+inline fn hash_value(a: i16) -> u64 { return mix_hash(0, a as! u64); }
+inline fn hash_value(a: i32) -> u64 { return mix_hash(0, a as! u64); }
+inline fn hash_value(a: i64) -> u64 { return mix_hash(0, a as! u64); }
+inline fn hash_value(a: u8) -> u64 { return mix_hash(0, a); }
+inline fn hash_value(a: u16) -> u64 { return mix_hash(0, a); }
+inline fn hash_value(a: u32) -> u64 { return mix_hash(0, a); }
+inline fn hash_value(a: u64) -> u64 { return mix_hash(0, a); }
+inline fn hash_value(a: f64) -> u64 { return mix_hash(0, if a == 0.0 { 0 as u64 } else { bits_of_f64(a) }); }
+inline fn hash_value(a: Unit) -> u64 { return 0; }
+inline fn hash_value(a: Str) -> u64 { return hash_text(a.p, a.n); }
+
+fn hash_text(at: u32, n: u32) -> u64 {
+    let p: i64 = at;
+    let size: i64 = n;
+    var h = (n as u64) * 0x9e3779b97f4a7c15;
+    var last: u64 = 0;
+    if size >= 8 {
+        var i: i64 = 0;
+        while i < size - 8 {
+            h = mix_hash(h, word_at(p + i));
+            i += 8;
+        }
+        last = word_at(p + size - 8);
+    } else if size >= 4 {
+        last = half_at(p) | half_at(p + size - 4) << 32;
+    } else if size > 0 {
+        last = (HEAP[p] as u64) | (HEAP[p + (size >> 1)] as u64) << 8 | (HEAP[p + size - 1] as u64) << 16;
+    }
+    h = mix_hash(h, last) * 0xbf58476d1ce4e5b9;
+    return h ^ (h >> 32);
+}
 
 // Maps keep their entries in insertion order. Larger ones add an open-addressed index.
 

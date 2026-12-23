@@ -74,3 +74,12 @@ func Hash128(b []byte) Uint128 {
 }
 
 func HashString128(s string) Uint128 { return Hash128([]byte(s)) }
+
+// Add mixes a word into two independent sums, each of which changes with every change to v.
+func Add(h1, h2, v uint64) (uint64, uint64) {
+	h1 = (h1 ^ v) * 0x9e3779b97f4a7c15
+	h2 = ((h2<<29 | h2>>35) + v) * c1
+	return h1 ^ h1>>32, h2 ^ h2>>31
+}
+
+func Finish(h1, h2 uint64) Uint128 { return Uint128{Hi: mix(h1 + 1), Lo: mix(h2 + 1)} }
