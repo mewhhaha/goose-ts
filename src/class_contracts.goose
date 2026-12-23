@@ -2870,6 +2870,51 @@ fn parameter_index_mismatch(checker: Checker&, source: const u8[:], owner: i64, 
     return mismatch && append_override_type(display, actual);
 }
 
+// A type query for the global undefined value denotes the singleton
+// type under strict null checking. Keep aliases, bounded type parameters
+// and unresolved names out of this direct comparison.
+fn incompatible_undefined_field(checker: Checker&, source: const u8[:], owner: i64,
+                                 input: Span, display: Diagnostics&) -> bool {
+    if input.start >= input.end || !checker.strict_null_checks { return false; }
+    let node .= checker.type_members[input.start];
+    if node.end != input.end || node.keyof || node.intersection { return false; }
+    let name = object_member_name(source, node.token);
+    if node.kind == TypeSyntaxKind.Query && input.start + 1 == input.end {
+        let target = get(checker.symbols, name);
+        if target == null || name == "undefined" { return false; }
+        let value .= checker.declarations[target];
+        if value.function_declaration && !contains(checker.namespace_declarations, name) {
+            return append_local_function_signature(checker, source, value, false, display);
+        }
+        if !value.class_declaration && !value.function_declaration && !value.enum_declaration { return false; }
+        display.text.append("typeof ");
+        display.text.append(name);
+        return true;
+    }
+    if signature_atom(checker, input) {
+        if name == "undefined" || name == "never" || name == "any" { return false; }
+        let derived .= checker.declarations[owner];
+        let parameter = find_type_parameter(checker.type_members, source, name, derived.generic_start, derived.generic_end);
+        if parameter >= 0 {
+            let bound = parameter_constraint(checker, parameter);
+            if bound.start < bound.end { return false; }
+        } else if primitive_type(source, node.token) == TYPE_UNKNOWN && name != "unknown" && name != "object" &&
+                  !unshadowed_standard_type(checker, source, node.token) {
+            let target = type_view_declaration(checker, source, TypeView { syntax: input, owner: owner });
+            if target < 0 { return false; }
+            let value .= checker.declarations[target];
+            if !value.class_declaration && !value.interface_type && !value.enum_declaration { return false; }
+        }
+        display.text.append(name);
+        return true;
+    }
+    if node.kind != TypeSyntaxKind.Object && node.kind != TypeSyntaxKind.Function &&
+       inference_projection(checker, source, checker.type_members, input.start, input.end).kind != InferenceShapeKind.Array {
+        return false;
+    }
+    return append_jsx_prop_annotation(checker, source, checker.declarations, input, false, display);
+}
+
 fn check_override_field(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64,
                         index: i64, prior: i64) -> bool {
     let field .= checker.declarations[index];
@@ -2887,6 +2932,24 @@ fn check_override_field(checker: Checker&, source: const u8[:], path: const u8[:
     } else { OverrideType { types: class_field_primitive(checker, source, checker.declaration_base + index) } };
     let required = Span { start: original.type_start, end: original.type_end };
     var target = override_type(checker, source, owner, required);
+    if parent.generic_count == 0 && required.start + 1 == required.end {
+        let node .= checker.type_members[required.start];
+        if node.kind == TypeSyntaxKind.Query && spells(source, node.token, "undefined") &&
+           !contains(checker.symbols, "undefined") && undefined_query_type(checker, source, node.token) == TYPE_UNDEFINED {
+            var display = Diagnostics {};
+            let input = Span { start: field.type_start, end: field.type_end };
+            if incompatible_undefined_field(checker, source, owner, input, display) {
+                begin_contract_error(checker, source, path, field.name, derived.name, parent.name, owner);
+                checker.diagnostics.text.append(display.text);
+                checker.diagnostics.text.append("' is not assignable to type 'undefined'.\n");
+                return true;
+            }
+        }
+        if signature_atom(checker, required) && (actual.types == TYPE_STRING || actual.types == TYPE_NUMBER ||
+           actual.types == TYPE_BOOLEAN) && primitive_missing_class_field(checker, source, required, actual.types) {
+            target.name = object_member_name(source, node.token);
+        }
+    }
     var arguments = Diagnostics {};
     if parent.generic_count > 0 {
         if derived.initializer < 0 { return false; }
