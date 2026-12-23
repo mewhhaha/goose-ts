@@ -3924,6 +3924,10 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
             }
             if spells(source, parser.current, "<") &&
                parse_generic_type_arguments(parser, source, index) < 0 { return false; }
+            if !valid {
+                // The type is an error type whatever follows the invalid argument.
+                while parser.type_members.len > index + 1 { parser.type_members.pop(); }
+            }
         } else if spells(source, member, "typeof") {
             let name = parser.current;
             if !recover_query_target(parser, source, context) { return false; }
@@ -7243,9 +7247,12 @@ recursive fn parse_for(parser: Parser&, source: const u8[:]) -> i64 {
         if parser.statements[initializer].kind == StatementKind.Local && spells(source, parser.current, ")") &&
            scan_spells(source, parser.current.end, "{") { return recover_for_declaration(parser, source, token); }
     }
-    let kind = variable_iteration_kind(source, parser.current);
+    var kind = variable_iteration_kind(source, parser.current);
     if initializer >= 0 && kind != StatementKind.For {
-        if kind == StatementKind.ForIn && iteration_await != IterationAwait.None { return -1; }
+        if kind == StatementKind.ForIn && iteration_await != IterationAwait.None {
+            recover_syntax(parser, "TS1005: 'of' expected.");
+            kind = StatementKind.ForOf;
+        }
         return parse_iteration_loop(parser, source, token, kind, iteration_await, initializer);
     }
     if iteration_await != IterationAwait.None { return -1; }

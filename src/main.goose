@@ -64893,6 +64893,7 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
     }
     decode_source_bom(source);
     if has_suffix(path, ".json") {
+        check_json_module(source, path, program.syntax_errors);
         append_unparsed_file(program, source);
         return;
     }
@@ -81520,6 +81521,71 @@ fn json_module_export(shape: CallbackParameter) -> ModuleExport {
                           has_value: true, value_type: shape.types };
 }
 
+fn json_syntax_error(source: const u8[:], path: const u8[:], start: i64, text: const u8[:], message: Diagnostics&) {
+    var position = DiagnosticPosition { offset: 0, line: 1, column: 1 };
+    advance_position(position, source, start);
+    append_diagnostic_position(message, path, position);
+    message.text.append(text);
+    message.text.push(10);
+}
+
+recursive fn check_json_value(source: const u8[:], path: const u8[:], expressions: const Expression[:], index: i64,
+                              message: Diagnostics&) {
+    let quotes = "TS1327: String literal with double quotes expected.";
+    let value .= expressions[index];
+    if value.kind == ExpressionKind.Leaf {
+        if value.token.kind == TokenKind.String {
+            if source[value.token.start] == 39 { json_syntax_error(source, path, value.token.start, quotes, message); }
+            return;
+        }
+        if value.token.kind == TokenKind.Number || spells(source, value.token, "true") ||
+           spells(source, value.token, "false") || spells(source, value.token, "null") { return; }
+    } else if value.kind == ExpressionKind.Unary && spells(source, value.token, "-") &&
+              expressions[value.left].kind == ExpressionKind.Leaf && expressions[value.left].token.kind == TokenKind.Number {
+        return;
+    } else if value.kind == ExpressionKind.Object {
+        var next = value.left;
+        while next >= 0 {
+            let member .= expressions[next];
+            next = member.right;
+            let assigned = member.left >= 0 && expressions[member.left].kind != ExpressionKind.ObjectMethod &&
+                           !spells(source, member.token, "...") && (member.alternate >= 0 || scan_spells(source, member.token.end, ":"));
+            var start = if member.alternate >= 0 { expression_start(expressions, member.alternate) } else { member.token.start };
+            if member.alternate >= 0 { while start > 0 && source[start] != '[' { start -= 1; } }
+            if !assigned {
+                json_syntax_error(source, path, start, "TS1136: Property assignment expected.", message);
+                continue;
+            }
+            if member.alternate >= 0 || member.token.kind != TokenKind.String || source[member.token.start] == 39 {
+                json_syntax_error(source, path, start, quotes, message);
+            }
+            check_json_value(source, path, expressions, member.left, message);
+        }
+        return;
+    } else if value.kind == ExpressionKind.Array {
+        var next = value.left;
+        while next >= 0 {
+            let element .= expressions[next];
+            if element.left >= 0 { check_json_value(source, path, expressions, element.left, message); }
+            next = element.right;
+        }
+        return;
+    }
+    json_syntax_error(source, path, expression_start(expressions, index), "TS1328: Property value can only be string literal, numeric literal, 'true', 'false', 'null', object literal or array literal.", message);
+}
+
+// A JSON file is one JavaScript expression restricted to JSON values.
+fn check_json_module(source: const u8[:], path: const u8[:], errors: u8[>..]&) {
+    let first = scan(source, 0);
+    if first.kind == TokenKind.End { return; }
+    var parser = Parser { current: first, list_keyword: first };
+    let value = parse_expression(parser, source, 1);
+    if value < 0 || parser.recovered.len > 0 || parser.current.kind != TokenKind.End { return; }
+    var message = Diagnostics {};
+    check_json_value(source, path, parser.expressions, value, message);
+    errors.append(message.text);
+}
+
 fn compile_json_module(program: Program&, file_id: i64, no_emit: bool, output: u8[>..]&) {
     let source_span = program.parsed[file_id].source;
     let source = program.sources[source_span.start..source_span.end];
@@ -81527,9 +81593,11 @@ fn compile_json_module(program: Program&, file_id: i64, no_emit: bool, output: u
     var decoded: u8[>..] = [];
     var input: u8[>..] = [];
     normalize_json(source, input, true);
-    let root, error = json::parse(input, nodes, decoded);
+    // An empty file is an empty object.
+    let empty = scan(source, 0).kind == TokenKind.End;
+    let root, error = json::parse(if empty { "{}" } else { input[..] }, nodes, decoded);
     if root == null { abort(error); }
-    if !no_emit {
+    if !no_emit && !empty {
         let bom = source.len >= 3 && source[0] == 239 && source[1] == 187 && source[2] == 191;
         let start = if bom { 3 } else { 0 };
         let first = scan(source, start);
