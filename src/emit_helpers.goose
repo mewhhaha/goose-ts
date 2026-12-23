@@ -7,6 +7,7 @@ import diagnostics;
 enum EmitHelpers {
     Resources, AsyncGenerator, Awaiter, Decorate, DecorateParameter, StandardDecorators, NamedDecorators, ExportStar,
     ImportDefault, ImportStar, ObjectRest, AsyncValues,
+    PrivateGet, PrivateSet, PrivateIn,
 }
 
 fn helper_names(helpers: EmitHelpers) -> const u8[:] {
@@ -23,6 +24,9 @@ fn helper_names(helpers: EmitHelpers) -> const u8[:] {
         ImportStar => "__importStar",
         ObjectRest => "__rest",
         AsyncValues => "__asyncValues",
+        PrivateGet => "__classPrivateFieldGet",
+        PrivateSet => "__classPrivateFieldSet",
+        PrivateIn => "__classPrivateFieldIn",
     };
 }
 
@@ -136,6 +140,72 @@ fn request_function_helpers(program: Program&, checker: Checker&, source: const 
     }
 }
 
+// Mark each private member that an assignment pattern or a single target writes.
+fn mark_private_writes(source: const u8[:], expressions: const Expression[:], target: i64, role: u8, roles: u8[>..]&) {
+    var pending: i64[>..] = [target];
+    while pending.len > 0 {
+        let index = assignment_operand(expressions, pending.pop());
+        let expression .= expressions[index];
+        if expression.kind == ExpressionKind.Property { roles[index] = role; continue; }
+        if !assignment_pattern(expression.kind) { continue; }
+        var next = expression.left;
+        while next >= 0 {
+            let member .= expressions[next];
+            if member.left >= 0 {
+                let value .= expressions[member.left];
+                pending.push(if assignment_default(source, value) { value.left } else { member.left });
+            }
+            next = member.right;
+        }
+    }
+}
+
+fn request_private_helpers(program: Program&, checker: Checker&, source: const u8[:], requests: HelperRequest[>..]&) {
+    if program.target_year == 9999 && program.define_class_fields { return; }
+    let expressions = checker.expressions;
+    var roles: u8[>..] = [];
+    for &expression, index in expressions {
+        roles.push(0);
+        if expression.kind == ExpressionKind.Binary && spells(source, expression.token, "in") &&
+           source[expressions[expression.left].token.start] == '#' && expressions[expression.left].kind == ExpressionKind.Leaf {
+            requests.push(HelperRequest { start: expressions[expression.left].token.start, helpers: EmitHelpers.PrivateIn });
+        }
+    }
+    for &expression in expressions {
+        if expression.kind == ExpressionKind.Assignment {
+            // A logical assignment counts as a plain write.
+            let plain = spells(source, expression.token, "=") || spells(source, expression.token, "&&=") ||
+                        spells(source, expression.token, "||=") || spells(source, expression.token, "??=");
+            mark_private_writes(source, expressions, expression.left, if plain { 1 } else { 2 }, roles);
+        } else if expression.kind == ExpressionKind.Update {
+            mark_private_writes(source, expressions, expression.left, 2, roles);
+        }
+    }
+    for &statement in checker.statements {
+        if statement.iteration_target >= 0 { mark_private_writes(source, expressions, statement.iteration_target, 1, roles); }
+    }
+    for &expression, index in expressions {
+        if expression.kind != ExpressionKind.Property || source[expression.token.start] != '#' { continue; }
+        let start = expression_start(expressions, index);
+        if roles[index] != 1 { requests.push(HelperRequest { start: start, helpers: EmitHelpers.PrivateGet }); }
+        if roles[index] != 0 { requests.push(HelperRequest { start: start, helpers: EmitHelpers.PrivateSet }); }
+    }
+}
+
+// Older tslib versions take fewer arguments in the private field helpers.
+fn accepts_helper_arguments(program: Program&, module: i64, name: const u8[:], count: i64) -> bool {
+    if module < 0 { return true; }
+    let parsed .= program.parsed[module];
+    let text = program.sources[parsed.source.start..parsed.source.end];
+    var declared = false;
+    for &declaration in program.declarations[parsed.declarations.start..parsed.declarations.end] {
+        if declaration.namespace_owner >= 0 || declaration.class_member || !spells(text, declaration.name, name) { continue; }
+        declared = true;
+        if declaration.function_declaration && declaration.parameter_end - declaration.parameter_start >= count { return true; }
+    }
+    return !declared;
+}
+
 fn check_emit_helpers(program: Program&, resolver: PackageResolver&, checker: Checker&, specifiers: const ExportSpecifier[:],
                       source: const u8[:], path: const u8[:]) {
     var requests: HelperRequest[>..] = [];
@@ -153,6 +223,7 @@ fn check_emit_helpers(program: Program&, resolver: PackageResolver&, checker: Ch
     }
     request_decorator_helpers(program, source, checker.declarations, checker.parameters, checker.expressions, requests);
     request_function_helpers(program, checker, source, requests);
+    request_private_helpers(program, checker, source, requests);
     if emits_commonjs(program, resolver, path) { request_module_helpers(source, checker.declarations, specifiers, requests); }
     if requests.len == 0 { return; }
     sort(requests) { a, b => a.start < b.start }
@@ -188,7 +259,19 @@ fn check_emit_helpers(program: Program&, resolver: PackageResolver&, checker: Ch
             reported.append(name);
             reported.push(' ');
             let _, found = find_module_export(program, module, name);
-            if found { continue; }
+            let count = if name == "__classPrivateFieldGet" { 4 } else if name == "__classPrivateFieldSet" { 5 } else { 0 };
+            if found {
+                if count == 0 || accepts_helper_arguments(program, module, name, count) { continue; }
+                seek_diagnostic(checker, source, request.start);
+                append_diagnostic_position(checker.diagnostics, path, checker.position);
+                checker.diagnostics.text.append("TS2807: This syntax requires an imported helper named '");
+                checker.diagnostics.text.append(name);
+                checker.diagnostics.text.append("' with ");
+                format(checker.diagnostics.text, count);
+                checker.diagnostics.text.append(" parameters, which is not compatible with the one in 'tslib'. Consider upgrading your version of 'tslib'.\n");
+                checker.failed = true;
+                continue;
+            }
             seek_diagnostic(checker, source, request.start);
             append_diagnostic_position(checker.diagnostics, path, checker.position);
             checker.diagnostics.text.append("TS2343: This syntax requires an imported helper named '");
