@@ -116,6 +116,7 @@ struct ProjectOptions {
     synthetic_default_imports: i64 = -1,
     module_interop: i64 = -1,
     check_js: i64 = -1,
+    allow_umd_global_access: i64 = -1,
     jsx_mode: i64 = -1,
     jsx_import_source: Span = Span { start: -1, end: -1 },
     jsx_factory: Span = Span { start: -1, end: -1 },
@@ -936,6 +937,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
             synthetic_default_imports: read_config_bool(config, json::member(compiler, "allowSyntheticDefaultImports"), path),
             module_interop: read_config_bool(config, json::member(compiler, "esModuleInterop"), path),
             check_js: read_config_bool(config, json::member(compiler, "checkJs"), path),
+            allow_umd_global_access: read_config_bool(config, json::member(compiler, "allowUmdGlobalAccess"), path),
             jsx_mode: jsx_mode, jsx_import_source: jsx_import_source,
             jsx_factory: jsx_factory, jsx_fragment_factory: jsx_fragment,
             target_year: target_year,
@@ -1019,6 +1021,7 @@ fn merge_config(base: ProjectOptions&, override: ProjectOptions) {
     if override.module_suffixes.start >= 0 { base.module_suffixes = override.module_suffixes; }
     if override.conditions.start >= 0 { base.conditions = override.conditions; }
     if override.check_js >= 0 { base.check_js = override.check_js; }
+    if override.allow_umd_global_access >= 0 { base.allow_umd_global_access = override.allow_umd_global_access; }
     if override.jsx_mode >= 0 { base.jsx_mode = override.jsx_mode; }
     if override.jsx_import_source.start >= 0 { base.jsx_import_source = override.jsx_import_source; }
     if override.jsx_factory.start >= 0 { base.jsx_factory = override.jsx_factory; }

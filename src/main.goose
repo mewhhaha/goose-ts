@@ -795,6 +795,8 @@ struct GlobalBinding {
     value_type: u8 = TYPE_UNKNOWN,
     alias_type: u8 = TYPE_UNKNOWN,
     typed_array: u8 = TYPE_UNKNOWN,
+    // Named only by `export as namespace`, which a module may use in types but not in values.
+    umd: bool = false,
     value_file: i64 = -1,
     value_index: i64 = -1,
     type_file: i64 = -1,
@@ -804,6 +806,7 @@ struct GlobalBinding {
 
 struct GlobalNamespace {
     file: i64,
+    // -1 stands for the whole file.
     index: i64,
     previous: i64,
     ambient_syntax: bool,
@@ -1832,6 +1835,7 @@ root struct Checker {
     local_classes: const Declaration[:],
     type_members: const TypeSyntax[:],
     expressions: const Expression[:],
+    allow_umd_global_access: bool = false,
     global_bindings: HashTable<const u8[:], GlobalBinding>&,
     global_namespaces: const GlobalNamespace[:],
     published_objects: const ObjectCallback[:],
@@ -44623,7 +44627,17 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
         if name == "undefined" { return TYPE_UNDEFINED; }
         if checker.commonjs_javascript && (name == "module" || name == "exports") { return TYPE_UNKNOWN; }
         let global = global_binding(checker, name);
-        if global.has_value { return global.value_type; }
+        if global.has_value {
+            if global.umd && report && checker.is_module && !checker.allow_umd_global_access {
+                seek_diagnostic(checker, source, token.start);
+                append_diagnostic_position(checker.diagnostics, path, checker.position);
+                checker.diagnostics.text.append("TS2686: '");
+                checker.diagnostics.text.append(name);
+                checker.diagnostics.text.append("' refers to a UMD global, but the current file is a module. Consider adding an import instead.\n");
+                checker.failed = true;
+            }
+            return global.value_type;
+        }
         if standard_value(checker.libraries, name) {
             if name == "NaN" || name == "Infinity" { return TYPE_NUMBER; }
             if (checker.libraries & LIB_WORKER) != 0 && (checker.libraries & LIB_DOM) == 0 && name == "name" { return TYPE_STRING; }
@@ -48620,8 +48634,8 @@ fn ambient_namespace_type(checker: Checker&, fragment: GlobalNamespace, name: co
         }
     } else {
         let declarations = checker.all_declarations[file.declarations.start..file.declarations.end];
-        let body .= declarations[fragment.index];
-        for &item in declarations[fragment.index + 1..body.namespace_end] {
+        let end = if fragment.index < 0 { declarations.len } else { declarations[fragment.index].namespace_end };
+        for &item in declarations[fragment.index + 1..end] {
             let matches = if alias { item.alias && !item.interface_type } else { item.interface_type };
             if item.namespace_owner == fragment.index && matches &&
                item.generic_count == generic_count && spells(source, item.name, name) {
@@ -58786,12 +58800,13 @@ recursive fn global_namespace_path(source: const u8[:], members: const TypeSynta
                                    declarations: const Declaration[:], parent: i64) -> i64, i64 {
     var next = first;
     var index = parent + 1;
-    let scope .= declarations[parent];
+    let end_scope = if parent < 0 { declarations.len } else { declarations[parent].namespace_end };
+    let explicit = parent >= 0 && declarations[parent].namespace_explicit_exports;
     let name = members[first].token;
     let key = source[name.start..name.end];
-    while index < scope.namespace_end {
+    while index < end_scope {
         let child .= declarations[index];
-        let matches = (!scope.namespace_explicit_exports || child.exported) &&
+        let matches = (!explicit || child.exported) &&
                       spells(namespace_source, child.name, key);
         if child.namespace_declaration {
             if matches && first + 1 < end {
@@ -58890,7 +58905,9 @@ fn global_qualified_type(checker: Checker&, source: const u8[:], members: const 
             let resolved = ambient_primitive_type(namespace_source, types, declaration.type_start, declaration.type_end);
             return last, resolved, no_alias;
         }
-        if reached > next || (reached == next && binding.umd && display_name.start < 0) {
+        if binding.index < 0 {
+            next = max(next, reached);
+        } else if reached > next || (reached == next && binding.umd && display_name.start < 0) {
             next = reached;
             let target = declarations[binding.index].name;
             display_name = if binding.umd {
@@ -64218,6 +64235,7 @@ root struct Program {
     skip_lib_check: bool = false,
     check_declaration_types: bool = false,
     check_declaration_cycles: bool = false,
+    allow_umd_global_access: bool = false,
     check_js: bool = false,
     has_javascript_input: bool = false,
     grammar: GrammarIssue[>..] = [],
@@ -66351,28 +66369,62 @@ fn register_global_namespace(program: Program&, name: const u8[:], file: i64,
     });
 }
 
-fn collect_umd_namespace_aliases(program: Program&, file: i64, source: const u8[:], parsed: const ParsedFile&) {
+fn collect_umd_globals(program: Program&, file: i64, source: const u8[:], parsed: const ParsedFile&) {
     let declarations = program.declarations[parsed.declarations.start..parsed.declarations.end];
     let expressions = program.expressions[parsed.expressions.start..parsed.expressions.end];
     var target = Span { start: 0, end: 0 };
+    var assigned = false;
     for &declaration in declarations {
         if !declaration.export_assignment || declaration.namespace_owner >= 0 || declaration.initializer < 0 { continue; }
+        assigned = true;
         let value .= expressions[ungroup(expressions, declaration.initializer)];
-        if value.kind != ExpressionKind.Leaf || value.token.kind != TokenKind.Identifier { return; }
-        target = Span { start: value.token.start, end: value.token.end };
+        if value.kind == ExpressionKind.Leaf && value.token.kind == TokenKind.Identifier {
+            target = Span { start: value.token.start, end: value.token.end };
+        }
         break;
     }
-    if target.start >= target.end { return; }
-    let assigned_name = source[target.start..target.end];
     for &declaration in declarations {
         if !declaration.namespace_global_export || declaration.namespace_owner >= 0 { continue; }
         let name = source[declaration.name.start..declaration.name.end];
-        for &part, index in declarations {
-            if part.namespace_declaration && part.namespace_owner < 0 && spells(source, part.name, assigned_name) {
-                register_global_namespace(program, name, file, index, false, true);
+        // The first declaration of a global name wins over later UMD exports.
+        let existing = get(program.global_bindings, name);
+        if existing != null && (existing.umd || script_binding(program, existing)) { continue; }
+        // A global augmentation merges with the UMD name or replaces it.
+        let fresh = existing == null;
+        if !assigned {
+            register_global_namespace(program, name, file, -1, false, true, true);
+        } else {
+            for &part, index in declarations {
+                if part.namespace_owner >= 0 || part.class_member || target.start >= target.end ||
+                   !spells(source, part.name, source[target.start..target.end]) { continue; }
+                if part.namespace_declaration { register_global_namespace(program, name, file, index, false, true); }
+                let flags = declaration_symbol(source, declarations, index);
+                let binding: GlobalBinding& = get_or_insert(program.global_bindings, name, GlobalBinding {});
+                if (flags & SYMBOL_VALUES) != 0 && binding.value_file < 0 {
+                    binding.has_value = true;
+                    if !part.namespace_declaration {
+                        binding.value_file = file;
+                        binding.value_index = parsed.declarations.start + index;
+                    }
+                }
+                if (flags & SYMBOL_TYPES) != 0 {
+                    binding.has_type = true;
+                    binding.type_file = file;
+                    binding.type_index = parsed.declarations.start + index;
+                }
             }
         }
+        let binding: GlobalBinding& = get_or_insert(program.global_bindings, name, GlobalBinding {});
+        binding.umd = fresh;
+        // Another kind of assigned export still has some value.
+        if target.start >= target.end || (!binding.has_value && !binding.has_type && binding.namespace_head < 0) { binding.has_value = true; }
     }
+}
+
+fn script_binding(program: Program&, binding: GlobalBinding) -> bool {
+    if binding.value_file >= 0 && !program.parsed[binding.value_file].is_module { return true; }
+    if binding.type_file >= 0 && !program.parsed[binding.type_file].is_module { return true; }
+    return binding.namespace_head >= 0 && !program.parsed[program.global_namespaces[binding.namespace_head].file].is_module;
 }
 
 // An unannotated rest-only pattern gives a fresh array literal an Iterable
@@ -66559,7 +66611,7 @@ fn collect_global_bindings(program: Program&) {
         let global_script = !parsed.is_module && (declaration_file || program.parsed.len > 1);
         let source = program.sources[parsed.source.start..parsed.source.end];
         if parsed.is_module && declaration_file && parsed.has_namespace_global_export {
-            collect_umd_namespace_aliases(program, index, source, parsed);
+            collect_umd_globals(program, index, source, parsed);
         }
         if !global_script && !parsed.has_global_augmentation && !parsed.has_module_augmentation { continue; }
         for declaration_index in parsed.declarations.start..parsed.declarations.end {
@@ -66583,6 +66635,8 @@ fn collect_global_bindings(program: Program&) {
                 let local = declaration_index - parsed.declarations.start;
                 register_global_namespace(program, source[token.start..token.end], index,
                                           local, false, false, global_namespace_declares_value(declarations, local));
+                let binding: GlobalBinding& = get_or_insert(program.global_bindings, source[token.start..token.end], GlobalBinding {});
+                binding.umd = false;
             }
             if declaration.class_member || declaration.namespace_owner >= 0 || declaration.namespace_declaration ||
                declaration.global_augmentation_marker || declaration.export_list ||
@@ -66609,6 +66663,7 @@ fn collect_global_bindings(program: Program&) {
             let token = declaration.name;
             let name = source[token.start..token.end];
             let binding: GlobalBinding& = get_or_insert(program.global_bindings, name, GlobalBinding {});
+            binding.umd = false;
             if declaration.alias || declaration.class_declaration || declaration.enum_declaration {
                 var duplicate_alias = false;
                 if binding.has_type && binding.type_file == index && binding.type_index >= 0 {
@@ -70709,8 +70764,8 @@ fn collect_global_assertion_members(program: Program&, checker: Checker&, source
         let members = program.members[file.members.start..file.members.end];
         if !fragment.ambient_syntax {
             let declarations = program.declarations[file.declarations.start..file.declarations.end];
-            let scope .= declarations[fragment.index];
-            for &child in declarations[fragment.index + 1..scope.namespace_end] {
+            let end = if fragment.index < 0 { declarations.len } else { declarations[fragment.index].namespace_end };
+            for &child in declarations[fragment.index + 1..end] {
                 if child.namespace_owner == fragment.index && child.alias && spells(field_source, child.name, "Exclude") {
                     exclude = false;
                     break;
@@ -84128,7 +84183,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         declaration_base: parsed.declarations.start, parameters: parameters, statements: statements,
         locals: locals, local_classes: program.local_classes[parsed.local_classes.start..parsed.local_classes.end],
         type_members: type_members, expressions: expressions,
-        global_bindings: program.global_bindings,
+        allow_umd_global_access: program.allow_umd_global_access, global_bindings: program.global_bindings,
         global_namespaces: program.global_namespaces[..],
         published_objects: program.object_callbacks[..],
         callback_discriminants: program.callback_discriminants[..],
@@ -87859,6 +87914,7 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
     program.check_declaration_types = config.options.declaration == 1 || config.options.composite == 1;
     program.check_declaration_cycles = program.check_declaration_types && (!no_emit || !program.typescript);
     program.check_js = config.options.check_js == 1;
+    program.allow_umd_global_access = config.options.allow_umd_global_access == 1;
     program.no_unchecked_indexed_access = config.options.no_unchecked_indexed_access == 1;
     program.no_unchecked_side_effect_imports = config.options.no_unchecked_side_effect_imports != 0;
     program.no_implicit_override = config.options.no_implicit_override == 1;
