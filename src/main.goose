@@ -45216,7 +45216,12 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         }
         let receiver .= expressions[expression.left];
         if receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "import") {
-            if report && !spells(source, token, "meta") {
+            if report && spells(source, token, "defer") {
+                report_module_format(checker, source, path, token.end, "TS1005: '(' expected.\n");
+            } else if report && !spells(source, token, "meta") && (scan_spells(source, token.end, "(") || scan_spells(source, token.end, "<")) {
+                report_named_format(checker, source, path, token.start, "TS18061: '", source[token.start..token.end],
+                    "' is not a valid meta-property for keyword 'import'. Did you mean 'meta', 'defer', or 'source'?\n");
+            } else if report && !spells(source, token, "meta") {
                 seek_diagnostic(checker, source, token.start);
                 report_grammar_issue(checker.diagnostics, path, checker.position, source,
                     GrammarIssue { start: token.start, code: 17012, first_name: receiver.token.start });
@@ -84699,6 +84704,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             check_file_reference(program, checker, source, input_path, file_id, index, declaration,
                          export_specifiers[declaration.export_start..declaration.export_end], resolver.resolve_json_module);
             if parsed.check_diagnostics { check_required_module(program, resolver, checker, source, input_path, declaration); }
+            if parsed.check_diagnostics { check_deferred_import(checker, source, input_path, declaration); }
             if declaration.import_attributes >= 0 {
                 let keyword = scan(source, declaration.import_attributes);
                 if spells(source, keyword, "assert") {

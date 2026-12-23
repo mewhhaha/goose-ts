@@ -3069,6 +3069,11 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             }
             let name = advance(parser, source);
             if name.kind != TokenKind.Identifier { return missing_identifier(parser, name, separator_end); }
+            // A deferred import call is an import call that spells its phase.
+            // The checker reads the phase back from the text after import.
+            if !optional && spells(source, name, "defer") && parser.expressions[left].kind == ExpressionKind.Leaf &&
+               spells(source, parser.expressions[left].token, "import") &&
+               (spells(source, parser.current, "(") || spells(source, parser.current, "<")) { continue; }
             // A plain dot can continue an optional receiver chain. Grouping
             // ends that chain, even if the inner expression uses '?.'.
             if source[name.start] == '#' && (optional || optional_assignment_target(parser.expressions, left)) {
@@ -8762,6 +8767,14 @@ fn recover_import_keyword(parser: Parser&, source: const u8[:], name: Token, nex
     }
 }
 
+// True when the word after import is the defer modifier and not a binding.
+fn defers_import(source: const u8[:], word: Token) -> bool {
+    if !spells(source, word, "defer") { return false; }
+    let next = scan(source, word.end);
+    if spells(source, next, "from") { return scan(source, next.end).kind != TokenKind.String; }
+    return !spells(source, next, ",") && !spells(source, next, "=");
+}
+
 fn parse_import_clause(parser: Parser&, source: const u8[:], first: Token, type_only: bool) -> Token, bool, bool {
     var binding = first;
     var has_named = spells(source, binding, "{");
@@ -9585,6 +9598,10 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         declaration.name = advance(parser, source);
         if declaration.name.kind != TokenKind.Identifier { return declaration, false; }
     } else if declaration.module_import {
+        if defers_import(source, name) {
+            name = advance(parser, source);
+            declaration.name = name;
+        }
         let after_binding = parser.current;
         let type_modifier = spells(source, name, "type") && after_binding.kind == TokenKind.Identifier &&
                             !spells(source, after_binding, "from");

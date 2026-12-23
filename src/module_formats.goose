@@ -85,7 +85,7 @@ fn check_import_meta(checker: Checker&, source: const u8[:], path: const u8[:]) 
         if expression.kind != ExpressionKind.Property || expression.left < 0 { continue; }
         let receiver .= expressions[expression.left];
         if receiver.kind != ExpressionKind.Leaf || !spells(source, receiver.token, "import") ||
-           !spells(source, expression.token, "meta") { continue; }
+           spells(source, expression.token, "defer") || spells(source, expression.token, "source") { continue; }
         report_module_format(checker, source, path, receiver.token.start, if checker.commonjs_source {
             "TS1470: The 'import.meta' meta-property is not allowed in files which will build into CommonJS output.\n"
         } else {
@@ -94,10 +94,37 @@ fn check_import_meta(checker: Checker&, source: const u8[:], path: const u8[:]) 
     }
 }
 
+const DEFERRED_IMPORT_FORMAT = "TS18060: Deferred imports are only supported when the '--module' flag is set to 'esnext' or 'preserve'.\n";
+
+fn check_deferred_import(checker: Checker&, source: const u8[:], path: const u8[:], declaration: const Declaration&) {
+    if !declaration.module_import { return; }
+    let word = scan(source, declaration.keyword.end);
+    if !defers_import(source, word) { return; }
+    let binding = scan(source, word.end);
+    if binding.kind == TokenKind.String {
+        report_module_format(checker, source, path, word.start,
+            "TS18117: A deferred import must specify a namespace binding.\n");
+    } else if spells(source, binding, "{") {
+        report_module_format(checker, source, path, word.start,
+            "TS18059: Named imports are not allowed in a deferred import.\n");
+    } else if !spells(source, binding, "*") {
+        report_module_format(checker, source, path, word.start,
+            "TS18058: Default imports are not allowed in a deferred import.\n");
+    } else if checker.module_kind != MODULE_ESNEXT && checker.module_kind != MODULE_PRESERVE {
+        report_module_format(checker, source, path, word.start, DEFERRED_IMPORT_FORMAT);
+    }
+}
+
 // Report an import call that the module option rejects outright.
 fn unsupported_import_call(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64) -> bool {
     if checker.verbatim_module_syntax && checker.module_kind == MODULE_COMMONJS {
         report_verbatim_syntax(checker, source, path, offset);
+        return true;
+    }
+    let word = scan(source, offset);
+    if spells(source, word, "import") && scan_spells(source, word.end, ".") {
+        if checker.module_kind == MODULE_ESNEXT || checker.module_kind == MODULE_PRESERVE { return false; }
+        report_module_format(checker, source, path, offset, DEFERRED_IMPORT_FORMAT);
         return true;
     }
     if checker.module_kind != MODULE_ES2015 { return false; }
