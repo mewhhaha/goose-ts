@@ -165,3 +165,19 @@ func main() {
 		out(n(k))
 	}
 }
+
+type cursor struct{ pos int }
+
+func (c *cursor) next() int        { c.pos++; return c.pos }
+func (c *cursor) both() (int, int) { return c.pos, c.next() }
+func pair(a, b, c int) string      { return n(a) + n(b) + n(c) }
+func created() map[string]int      { return map[string]int{"k": 7} }
+
+func init() {
+	c := &cursor{}
+	note(pair(c.pos, c.next(), c.pos))
+	a, b := c.both()
+	note(n(a) + n(b))
+	c.pos += c.next()
+	note(n(c.pos) + n(c.pos*10+c.next()) + n(created()["k"]))
+}

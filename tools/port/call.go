@@ -6,6 +6,7 @@ import (
 	"go/types"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -71,7 +72,7 @@ func (f *function) call(x *ast.CallExpr) string {
 		return f.errorf(x, "call of %s", f.typ(fun))
 	}
 	args := append([]string{f.expr(fun)}, f.arguments(x, sig)...)
-	return f.callee(f.t.caller(sig)) + "(" + strings.Join(args, ", ") + ")"
+	return f.invoke(f.t.caller(sig), args)
 }
 
 func (f *function) callFunction(x *ast.CallExpr, fn *types.Func, args []string) string {
@@ -90,7 +91,7 @@ func (f *function) callFunction(x *ast.CallExpr, fn *types.Func, args []string) 
 		f.t.library(fn.Pkg())
 		return "libs_Lookup(" + args[0] + ")"
 	}
-	return f.callee(f.t.want(fn.Origin(), targs, nil)) + "(" + strings.Join(args, ", ") + ")"
+	return f.invoke(f.t.want(fn.Origin(), targs, nil), args)
 }
 
 // library writes the function that returns an embedded declaration file. A file's text joins HEAP when it is first
@@ -123,6 +124,44 @@ func (t *translator) library(pkg *types.Package) {
 	}
 	b.WriteString("    return Str {}, false;\n}\n")
 	t.helpers = append(t.helpers, b.String())
+}
+
+func (f *function) invoke(name string, args []string) string {
+	early, args := f.sequence(args)
+	call := f.callee(name) + "(" + strings.Join(args, ", ") + ")"
+	if early != "" {
+		return "({ " + early + call + " })"
+	}
+	return call
+}
+
+// sequence keeps Go's order for a list of expressions: calls run first, from left to right, and variables are read after
+// them. It returns the statements that must come first.
+func (f *function) sequence(list []string) (string, []string) {
+	last := 0
+	for i, s := range list {
+		if changes(s) {
+			last = i
+		}
+	}
+	read := false
+	for _, s := range list[:last] {
+		read = read || strings.Contains(s, "[") && !changes(s)
+	}
+	if !read {
+		return "", list
+	}
+	f.t.sequenced++
+	var early strings.Builder
+	list = slices.Clone(list)
+	for i, s := range list {
+		if changes(s) {
+			n := f.temp("a")
+			fmt.Fprintf(&early, "let %s = %s; ", n, s)
+			list[i] = n
+		}
+	}
+	return early.String(), list
 }
 
 // arguments converts call arguments to parameter types and packs variadic ones.
@@ -187,7 +226,7 @@ func (f *function) callMethod(targs []types.Type, base place, pkg *types.Package
 		base = f.field(base, i)
 	}
 	if f.t.isIface(base.typ) {
-		return f.callee(f.t.method(base.typ, m)) + "(" + strings.Join(append([]string{f.load(base)}, args...), ", ") + ")"
+		return f.invoke(f.t.method(base.typ, m), append([]string{f.load(base)}, args...))
 	}
 	origin := m.Origin()
 	recv := base.typ
@@ -230,7 +269,7 @@ func (f *function) callMethod(targs []types.Type, base place, pkg *types.Package
 	} else {
 		self = f.load(base)
 	}
-	return f.callee(f.t.want(origin, list, path)) + "(" + strings.Join(append([]string{self}, args...), ", ") + ")"
+	return f.invoke(f.t.want(origin, list, path), append([]string{self}, args...))
 }
 
 func embeddedOnly(path []*types.Var) bool {

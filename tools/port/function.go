@@ -828,7 +828,11 @@ func (f *function) value(e ast.Expr) string {
 		switch u := types.Unalias(typ).Underlying().(type) {
 		case *types.Map:
 			m := f.t.entries(u)
-			v := place{typ: u.Elem(), read: fmt.Sprintf("%s[map_find(%s, %s, %s)].v", m, m, f.expr(x.X), f.key(x.Index, u)), addressable: true}
+			head, key := f.expr(x.X), f.key(x.Index, u)
+			v := place{typ: u.Elem(), read: fmt.Sprintf("%s[map_find(%s, %s, %s)].v", m, m, head, key), addressable: true}
+			if impure(head) || impure(key) {
+				v.read = fmt.Sprintf("at_in(%s, map_find(%s, %s, %s)).v", m, m, head, key)
+			}
 			return f.load(v)
 		case *types.Basic:
 			return "HEAP[elem_at(" + f.expr(x.X) + ", " + f.index(x.Index) + ")]"

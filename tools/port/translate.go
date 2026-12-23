@@ -70,6 +70,7 @@ type translator struct {
 	bases       map[string]bool     // Goose types that a cast reaches from a struct at their start
 	taken       map[*types.Var]bool // variables whose address the program takes
 	backed      map[*types.Var]bool // arrays that are sliced, stored as separate elements
+	sequenced   int                 // expressions whose parts run in another order than written
 	dirty       bool
 	errors      []string
 	reported    map[string]bool
@@ -136,6 +137,7 @@ func newTranslator(p *program) *translator {
 
 func (t *translator) reset() {
 	t.errors = nil
+	t.sequenced = 0
 	t.reported = map[string]bool{}
 	t.spelled = map[types.Type]string{}
 	t.globals = map[string]string{}

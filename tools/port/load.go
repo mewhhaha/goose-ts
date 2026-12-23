@@ -263,6 +263,9 @@ func main() {
 	t := newTranslator(p)
 	t.checked = *checked
 	files := t.translate()
+	if os.Getenv("PORT_STATS") != "" {
+		fmt.Fprintln(os.Stderr, "sequenced", t.sequenced)
+	}
 	if len(t.errors) > 0 {
 		sort.Strings(t.errors)
 		for _, e := range t.errors {

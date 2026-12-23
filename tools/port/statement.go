@@ -515,6 +515,10 @@ func (f *function) returnStatement(s *ast.ReturnStmt) {
 		for i, e := range s.Results {
 			values = append(values, f.convert(e, results.At(i).Type()))
 		}
+		var early string
+		if early, values = f.sequence(values); early != "" {
+			f.line("%s", strings.TrimSpace(early))
+		}
 	}
 	if f.ranged != nil {
 		f.leaveRange(values, false)
