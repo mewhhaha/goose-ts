@@ -1357,9 +1357,62 @@ fn jsx_name_end(source: const u8[:], start: i64) -> i64 {
             let width = unicode_identifier_width(source, at, at > start);
             if width == 0 { break; }
             at += width;
+        } else if byte == 92 {
+            // Escapes are reported by the parser, but still name the element.
+            let width = identifier_escape_width(source, at, at > start);
+            if width == 0 { break; }
+            at += width;
+        } else if byte <= ' ' && at > start {
+            // Whitespace can surround the separators of a name.
+            var next = at;
+            while next < source.len && source[next] <= ' ' { next += 1; }
+            let separator = byte_at(source, next) == ':' || (byte_at(source, next) == '.' && byte_at(source, next + 1) != '.');
+            if !separator && source[at - 1] != ':' && source[at - 1] != '.' { break; }
+            if !separator && !identifier_start(byte_at(source, next)) { break; }
+            at = next;
         } else { break; }
     }
     return at;
+}
+
+// Compares names without the whitespace around separators, and with escapes read.
+fn same_jsx_name(a: const u8[:], b: const u8[:]) -> bool {
+    var left = 0;
+    var right = 0;
+    loop {
+        let first, first_end = jsx_name_unit(a, left);
+        let second, second_end = jsx_name_unit(b, right);
+        if first != second { return false; }
+        if first < 0 { return true; }
+        left = first_end;
+        right = second_end;
+    }
+}
+
+fn jsx_name_unit(name: const u8[:], start: i64) -> i64, i64 {
+    var at = start;
+    while at < name.len && name[at] <= ' ' { at += 1; }
+    if at >= name.len { return -1, at; }
+    if name[at] != 92 { return name[at] as i64, at + 1; }
+    let braced = byte_at(name, at + 2) == '{';
+    let value, end = escape_digits(name, at + (if braced { 3 } else { 2 }), if braced { 0 } else { 4 });
+    return value, end;
+}
+
+// Each part of a name is reported at its start if it holds an escape.
+fn check_jsx_name_escapes(parser: Parser&, source: const u8[:], start: i64, end: i64) {
+    var part = start;
+    var escaped = false;
+    for at in start..end {
+        let byte = source[at];
+        if byte == 92 { escaped = true; }
+        let separator = byte == '.' || byte == ':';
+        if escaped && (separator || at + 1 == end) {
+            parser.recovered.push(ParseIssue { start: part, message: "TS17021: Unicode escape sequence cannot appear here." });
+            escaped = false;
+        }
+        if separator { part = at + 1; while part < end && source[part] <= ' ' { part += 1; } }
+    }
 }
 
 fn jsx_attribute_start(source: const u8[:], first: i64, brace: i64) -> i64 {
@@ -1468,9 +1521,7 @@ fn jsx_intrinsic_name(name: const u8[:]) -> bool {
 }
 
 fn jsx_name_start(source: const u8[:], offset: i64) -> i64 {
-    var at = offset;
-    while at < source.len && source[at] <= ' ' { at += 1; }
-    return at;
+    return skip_trivia(source, offset).end;
 }
 
 // Consume a private identifier in a tag path for recovery. The diagnostic
@@ -1542,6 +1593,7 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
     let name_start = jsx_name_start(source, opening.end);
     let name_end = jsx_tag_name_end(parser, source, name_start);
     let fragment = name_end == name_start;
+    check_jsx_name_escapes(parser, source, name_start, name_end);
     if fragment && byte_at(source, name_end) != '>' { return -1; }
     let prefix = jsx_name_prefix(parser, source, name_start, name_end, false);
     let tag = source[name_start..prefix];
@@ -1554,7 +1606,7 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
     } else if !fragment && source[name_end - 1] == ':' {
         let suffix = scan(source, name_end);
         if suffix.kind == TokenKind.Identifier { jsx_namespace_suffix(parser, source, suffix.end); }
-    }
+    } else if !fragment { jsx_namespace_suffix(parser, source, name_end); }
     let first_issue = parser.recovered.len;
     var at = name_end;
     var start = opening.start;
@@ -1604,8 +1656,9 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
             if at >= source.len { return -1; }
             at += 1;
         } else if in_tag && at > attribute_start && source[at - 1] <= ' ' && (identifier_start(byte) ||
-                  byte == ':' || (byte >= 128 && unicode_identifier_width(source, at, false) > 0)) {
+                  byte == ':' || (byte == 92 && jsx_name_end(source, at) > at) || (byte >= 128 && unicode_identifier_width(source, at, false) > 0)) {
             let end = jsx_name_end(source, at);
+            check_jsx_name_escapes(parser, source, at, end);
             if byte == ':' { jsx_namespace_suffix(parser, source, end); }
             else { jsx_name_prefix(parser, source, at, end, false); }
             // Only check earlier attributes of this opening tag. Nested
@@ -1673,6 +1726,12 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
                 let ellipsis = advance(parser, source);
                 if in_tag { prefix_end = ellipsis.end; }
             }
+            if !in_tag && !spread && spells(source, parser.current, "<") && byte_at(source, parser.current.end) == '/' {
+                // A closing tag cannot start the expression. It still closes the element.
+                recover_syntax(parser, "TS1109: Expression expected.");
+                at = parser.current.start;
+                continue;
+            }
             if !spells(source, parser.current, "}") {
                 var value = parse_expression(parser, source, 1);
                 if value < 0 { return -1; }
@@ -1714,9 +1773,10 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
                 let close_issues = parser.recovered.len;
                 let close_end = jsx_tag_name_end(parser, source, close_start);
                 let private_path = parser.recovered.len > close_issues;
+                check_jsx_name_escapes(parser, source, close_start, close_end);
                 let close_prefix = jsx_name_prefix(parser, source, close_start, close_end, true);
                 let closing = source[close_start..close_prefix];
-                if closing != tag && nested && closing.len > 0 && closing == parent {
+                if !same_jsx_name(closing, tag) && nested && closing.len > 0 && same_jsx_name(closing, parent) {
                     while parser.recovered.len > close_issues { parser.recovered.pop(); }
                     break;
                 }
@@ -1745,7 +1805,7 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
                 if closing.len == 0 && !fragment && close.kind == TokenKind.End {
                     parser.recovered.push(ParseIssue { start: at + 2, message: "TS1003: Identifier expected." });
                 }
-                if closing != tag && !fragment && (closing.len > 0 || close.kind == TokenKind.End || close_start > at + 2) {
+                if !same_jsx_name(closing, tag) && !fragment && (closing.len > 0 || close.kind == TokenKind.End || close_start > at + 2) {
                     parser.recovered.push(ParseIssue { start: at + 2, message: "TS17002: Expected corresponding JSX closing tag for '", jsx_name: tag });
                     if private_path { insert_last_parse_issue(parser, close_issues); }
                 }
@@ -1755,7 +1815,7 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
                 if close.kind == TokenKind.End {
                     if !fragment { parser.recovered.push(ParseIssue { start: close.start, message: "TS1005: '>' expected." }); }
                 } else if !spells(source, close, ">") { return -1; }
-                if component && closing == tag {
+                if component && same_jsx_name(closing, tag) {
                     let root = scan(source, close_start);
                     let name = add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: root });
                     add_jsx_part(parser, first, last, start, close_start, name);
@@ -1801,6 +1861,17 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
     if !nested {
         scan_next(parser, source, at);
         if conflict_marker(source, at) { recover_conflict(parser, source); }
+        else if spells(source, parser.current, "<") && (jsx_name_end(source, jsx_name_start(source, parser.current.end)) >
+                jsx_name_start(source, parser.current.end) || byte_at(source, jsx_name_start(source, parser.current.end)) == '>') {
+            // An adjacent element is parsed with this one, but only one value can result.
+            let next = advance(parser, source);
+            if parse_jsx(parser, source, next, false) < 0 { return -1; }
+            let last_issue = parser.recovered.len - 1;
+            if last_issue < first_issue || parser.recovered[first_issue].message != "TS2657: JSX expressions must have one parent element." {
+                parser.recovered.push(ParseIssue { start: opening.start, message: "TS2657: JSX expressions must have one parent element." });
+                insert_last_parse_issue(parser, first_issue);
+            } else { parser.recovered[first_issue].start = opening.start; }
+        }
     }
     parser.has_jsx = true;
     return add_expression(parser, Expression {
