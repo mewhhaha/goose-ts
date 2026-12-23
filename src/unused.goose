@@ -433,7 +433,23 @@ fn check_unused_imports(checker: Checker&, source: const u8[:], path: const u8[:
     }
 }
 
-fn check_unused_bindings(checker: Checker&, source: const u8[:], path: const u8[:], exports: const ExportSpecifier[:],
+// A type parameter of a global class or interface may be used by a merged
+// declaration in another file, so tsc leaves it alone.
+fn merged_across_files(program: Program&, checker: Checker&, source: const u8[:], decl: const Declaration&) -> bool {
+    if checker.is_module || decl.namespace_owner >= 0 || (!decl.class_declaration && !decl.interface_type) { return false; }
+    let name = source[decl.name.start..decl.name.end];
+    for &file, index in program.parsed {
+        if index == checker.file_id || file.is_module { continue; }
+        let text = program.sources[file.source.start..file.source.end];
+        for &other in program.declarations[file.declarations.start..file.declarations.end] {
+            if other.namespace_owner < 0 && (other.class_declaration || other.interface_type) &&
+               text[other.name.start..other.name.end] == name { return true; }
+        }
+    }
+    return false;
+}
+
+fn check_unused_bindings(program: Program&, checker: Checker&, source: const u8[:], path: const u8[:], exports: const ExportSpecifier[:],
                          locals: bool, parameters: bool, jsx_name: const u8[:]) {
     if locals { check_unused_imports(checker, source, path, exports, jsx_name); }
     if parameters {
@@ -462,7 +478,7 @@ fn check_unused_bindings(checker: Checker&, source: const u8[:], path: const u8[
             unused_private_members(checker, source, path, index + 1, index + 1 + decl.class_member_count);
         }
         if parameters {
-            if decl.generic_count > 0 { unused_generics(checker, source, path, decl.generic_start, decl.generic_end); }
+            if decl.generic_count > 0 && !merged_across_files(program, checker, source, decl) { unused_generics(checker, source, path, decl.generic_start, decl.generic_end); }
             if decl.function_declaration && decl.body >= 0 {
                 for &formal in checker.parameters[decl.parameter_start..decl.parameter_end] {
                     if !formal.property && formal.binding < 0 {

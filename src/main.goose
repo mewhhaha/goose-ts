@@ -43209,6 +43209,24 @@ fn jsx_factory_in_scope(checker: Checker&, source: const u8[:], owner: i64, name
 fn missing_jsx_factory(checker: Checker&, path: const u8[:], name: const u8[:], fragment: bool) {
     let message = checker.diagnostics;
     append_diagnostic_position(message, path, checker.position);
+    // A close spelling replaces the JSX wording, as it does for any other name.
+    var search = NameSuggestion { name: name, distance: (name.len * 2 / 5 + 1) * 10 };
+    for entry in checker.symbols.slots {
+        if entry.tag != 0 { consider_name(search, entry.key); }
+    }
+    for entry in checker.imports.slots {
+        if entry.tag != 0 && !entry.value.type_only && entry.value.member.has_value { consider_name(search, entry.key); }
+    }
+    suggest_library_name(search, checker.libraries, false);
+    if search.best.len > 0 {
+        message.text.append("TS2552: Cannot find name '");
+        message.text.append(name);
+        message.text.append("'. Did you mean '");
+        message.text.append(search.best);
+        message.text.append("'?\n");
+        checker.failed = true;
+        return;
+    }
     if fragment { message.text.append("TS2879: Using JSX fragments requires fragment factory '"); }
     else { message.text.append("TS2874: This JSX tag requires '"); }
     message.text.append(name);
@@ -55296,7 +55314,9 @@ fn check_commonjs_class_name(checker: Checker&, source: const u8[:], path: const
        !spells(source, declaration.name, "Object") { return; }
     seek_diagnostic(checker, source, declaration.name.start);
     append_diagnostic_position(checker.diagnostics, path, checker.position);
-    checker.diagnostics.text.append("TS2725: Class name cannot be 'Object' when targeting ES5 and above with module CommonJS.\n");
+    checker.diagnostics.text.append("TS2725: Class name cannot be 'Object' when targeting ES5 and above with module ");
+    checker.diagnostics.text.append(module_name(checker.module_kind));
+    checker.diagnostics.text.append(".\n");
     checker.failed = true;
 }
 
@@ -64941,6 +64961,14 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
                                   program.declarations[declaration_start..], syntax);
             }
         }
+    }
+    var invalid_modes = 0;
+    for reference in references {
+        if reference.span.start < 0 || reference.path || reference.library || reference.invalid_mode < 0 { continue; }
+        parser.recovered.push(ParseIssue { start: reference.invalid_mode,
+            message: "TS1453: `resolution-mode` should be either `require` or `import`." });
+        insert_last_parse_issue(parser, invalid_modes);
+        invalid_modes += 1;
     }
     if parser.grammar.len > 0 && parser.error_start < 0 && parser.recovered.len == 0 {
         let last = parser.current;
@@ -82804,7 +82832,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         define_class_fields: program.define_class_fields,
         native_class_fields: program.define_class_fields && (program.target_year < 0 || program.target_year >= 2022),
         target_year: if program.target_year < 0 { 2025 } else { program.target_year },
-        commonjs_class_names: assignment_mode == ModuleAssignmentMode.CommonJS && !declaration_source(input_path) &&
+        commonjs_class_names: emits_commonjs(program, resolver, input_path) && !declaration_source(input_path) &&
                               !has_suffix(input_path, ".mts") && !has_suffix(input_path, ".mjs"),
         strict_property_initialization: program.strict_property_initialization,
         unknown_catch: program.unknown_catch,
@@ -85399,13 +85427,14 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     program.parsed[file_id].checked = true;
     if !publish_only && parsed.check_diagnostics {
         if is_module { check_import_meta(checker, source, input_path); }
+        check_reserved_syntax(checker, source, input_path);
         check_required_types(program, resolver, checker, source, input_path, parsed.import_types);
     }
     if is_module && !publish_only && parsed.check_diagnostics && checker.isolated_modules && !declaration_source(input_path) {
         check_module_formats(program, resolver, checker, export_specifiers, source, input_path);
     }
     if track_reads {
-        check_unused_bindings(checker, source, input_path, export_specifiers, program.no_unused_locals, program.no_unused_parameters,
+        check_unused_bindings(program, checker, source, input_path, export_specifiers, program.no_unused_locals, program.no_unused_parameters,
                               if !parsed.has_jsx { "" } else if checker.jsx_factory.len == 0 { "React" } else { checker.jsx_factory });
     }
     if checker.missing_jsx_runtime_at >= 0 { check_jsx_runtime(checker, source, input_path); }
@@ -86545,7 +86574,11 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
     program.check_js = config.options.check_js == 1;
     resolver.allow_js = project_allows_js(config.options);
     resolver.resolve_json_module = config.options.resolve_json_module == 1 ||
-                                   (config.options.resolve_json_module < 0 && config.options.bundler_resolution == 1);
+                                   (config.options.resolve_json_module < 0 &&
+                                    (config.options.bundler_resolution == 1 || program.module_kind == MODULE_NODE20 ||
+                                     program.module_kind == MODULE_NODENEXT ||
+                                     (config.options.bundler_resolution < 0 && program.module_kind < MODULE_NODE16) ||
+                                     (config.options.bundler_resolution < 0 && program.module_kind == MODULE_PRESERVE)));
     program.no_unchecked_indexed_access = config.options.no_unchecked_indexed_access == 1;
     program.no_unchecked_side_effect_imports = config.options.no_unchecked_side_effect_imports != 0;
     program.no_implicit_override = config.options.no_implicit_override == 1;

@@ -10,6 +10,7 @@ const MODULE_ES2022 = 7;
 const MODULE_ESNEXT = 99;
 const MODULE_NODE16 = 100;
 const MODULE_NODE18 = 101;
+const MODULE_NODE20 = 102;
 const MODULE_NODENEXT = 199;
 const MODULE_PRESERVE = 200;
 
@@ -23,11 +24,25 @@ fn effective_module(kind: const u8[:], target: i64) -> i64 {
     if kind == "ESNext" { return MODULE_ESNEXT; }
     if kind == "Node16" { return MODULE_NODE16; }
     if kind == "Node18" { return MODULE_NODE18; }
+    if kind == "Node20" { return MODULE_NODE20; }
     if starts_with(kind, "Node") { return MODULE_NODENEXT; }
     if kind == "Preserve" { return MODULE_PRESERVE; }
     if target == 9999 { return MODULE_ESNEXT; }
     if target >= 2022 { return MODULE_ES2022; }
     return if target >= 2020 { MODULE_ES2020 } else { MODULE_ES2015 };
+}
+
+fn module_name(kind: i64) -> const u8[:] {
+    if kind == MODULE_COMMONJS { return "CommonJS"; }
+    if kind == MODULE_SYSTEM { return "System"; }
+    if kind == MODULE_ES2015 { return "ES2015"; }
+    if kind == MODULE_ES2020 { return "ES2020"; }
+    if kind == MODULE_ES2022 { return "ES2022"; }
+    if kind == MODULE_NODE16 { return "Node16"; }
+    if kind == MODULE_NODE18 { return "Node18"; }
+    if kind == MODULE_NODE20 { return "Node20"; }
+    if kind == MODULE_NODENEXT { return "NodeNext"; }
+    return if kind == MODULE_PRESERVE { "Preserve" } else { "ESNext" };
 }
 
 // The module format one file is emitted in, which can differ from the option.
@@ -94,6 +109,30 @@ fn unsupported_import_call(checker: Checker&, source: const u8[:], path: const u
 fn quoted_text(source: const u8[:], token: Token) -> const u8[:] {
     if token.kind != TokenKind.String || token.end - token.start < 2 { return ""; }
     return source[token.start + 1..token.end - 1];
+}
+
+// TypeScript keeps syntax that could be read as JSX out of .mts and .cts files.
+fn check_reserved_syntax(checker: Checker&, source: const u8[:], path: const u8[:]) {
+    if !has_suffix(path, ".mts") && !has_suffix(path, ".cts") { return; }
+    for &expression in checker.expressions {
+        if (expression.kind == ExpressionKind.TypeAssertion || expression.kind == ExpressionKind.ConstAssertion) &&
+           spells(source, expression.token, "<") {
+            report_module_format(checker, source, path, expression.token.start,
+                "TS7059: This syntax is reserved in files with the .mts or .cts extension. Use an `as` expression instead.\n");
+        }
+        if expression.kind != ExpressionKind.Arrow || expression.generator_method ||
+           expression.generic_end <= expression.generic_start { continue; }
+        // A function expression starts with its own keyword.
+        if !spells(source, expression.token, "<") &&
+           !(spells(source, expression.token, "async") && scan_spells(source, expression.token.end, "<")) { continue; }
+        let generic .= checker.type_members[expression.generic_start];
+        if generic.end != expression.generic_end { continue; }
+        let name = generic.token;
+        if scan_spells(source, name.end, ">") || scan_spells(source, name.end, "=") {
+            report_module_format(checker, source, path, name.start,
+                "TS7060: This syntax is reserved in files with the .mts or .cts extension. Add a trailing comma or explicit constraint.\n");
+        }
+    }
 }
 
 struct ImportAttributes { keyword: i64, count: i64, mode: bool, value: Token }

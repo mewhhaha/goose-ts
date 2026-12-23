@@ -169,6 +169,7 @@ struct SourceReference {
     path: bool = false,
     library: bool = false,
     require_mode: i64 = -1,
+    invalid_mode: i64 = -1,
 }
 
 fn parse_source_reference(text: const u8[:], start: i64) -> SourceReference {
@@ -202,6 +203,7 @@ fn parse_source_reference(text: const u8[:], start: i64) -> SourceReference {
             let mode = text[value_start..at];
             if mode == "require" { result.require_mode = 1; }
             if mode == "import" { result.require_mode = 0; }
+            if result.require_mode < 0 { result.invalid_mode = start + value_start; }
         }
         at += 1;
     }
