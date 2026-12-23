@@ -49347,7 +49347,7 @@ fn assignment_target(checker: Checker&, source: const u8[:], declarations: const
         if name == "name" { return TYPE_UNKNOWN, 2588; }
         return dom_global_primitive(name), 0;
     }
-    if index < 0 { return TYPE_UNKNOWN, 2304; }
+    if index < 0 { return global_target_type(checker, name); }
     let declaration = declarations[index];
     if declaration.function_declaration { return TYPE_UNKNOWN, 2630; }
     if declaration.class_declaration { return TYPE_UNKNOWN, 2629; }
@@ -49368,6 +49368,24 @@ fn assignment_target(checker: Checker&, source: const u8[:], declarations: const
         return TYPE_UNKNOWN, 0;
     }
     return inferred, 0;
+}
+
+// Return the declared type of another script's variable, or the diagnostic code that forbids writing the name.
+fn global_target_type(checker: Checker&, name: const u8[:]) -> u8, i64 {
+    let binding = global_binding(checker, name);
+    if binding.value_index >= 0 {
+        let declaration .= checker.all_declarations[binding.value_index];
+        if declaration.function_declaration { return TYPE_UNKNOWN, 2630; }
+        if declaration.class_declaration { return TYPE_UNKNOWN, 2629; }
+        if declaration.enum_declaration { return TYPE_UNKNOWN, 2628; }
+        let file = checker.parsed_files[binding.value_file].source;
+        let source = checker.published_sources[file.start..file.end];
+        if declaration.resource != ResourceKind.None || spells(source, declaration.keyword, "const") { return TYPE_UNKNOWN, 2588; }
+        return binding.value_type, 0;
+    }
+    if binding.has_value && binding.value_file >= 0 { return binding.value_type, 0; }
+    if binding.namespace_head >= 0 { return TYPE_UNKNOWN, if binding.has_value { 2631 } else { 2708 }; }
+    return TYPE_UNKNOWN, 2304;
 }
 
 fn annotation_absorbs_nullish(checker: Checker&, source: const u8[:], span: Span) -> bool {
@@ -65919,6 +65937,13 @@ fn report_missing_global_types(program: Program&) -> bool {
     return missing;
 }
 
+fn widened_literal_type(source: const u8[:], value: const Expression&) -> u8 {
+    if value.kind != ExpressionKind.Leaf { return TYPE_UNKNOWN; }
+    if value.token.kind == TokenKind.String { return TYPE_STRING; }
+    if value.token.kind == TokenKind.Number { return TYPE_NUMBER; }
+    return if spells(source, value.token, "true") || spells(source, value.token, "false") { TYPE_BOOLEAN } else { TYPE_UNKNOWN };
+}
+
 fn collect_global_bindings(program: Program&) {
     for index in program.parsed.len {
         let parsed = program.parsed[index];
@@ -65970,11 +65995,15 @@ fn collect_global_bindings(program: Program&) {
                     }
                     types |= primitive;
                 }
+                if declaration.type_start == declaration.type_end && declaration.initializer >= 0 && !declaration.binding_leaf &&
+                   !spells(source, declaration.keyword, "const") {
+                    types = widened_literal_type(source, program.expressions[parsed.expressions.start + declaration.initializer]);
+                }
             }
             let token = declaration.name;
             let name = source[token.start..token.end];
             let binding: GlobalBinding& = get_or_insert(program.global_bindings, name, GlobalBinding {});
-            if declaration.alias || declaration.class_declaration {
+            if declaration.alias || declaration.class_declaration || declaration.enum_declaration {
                 var duplicate_alias = false;
                 if binding.has_type && binding.type_file == index && binding.type_index >= 0 {
                     let earlier = program.declarations[binding.type_index];
