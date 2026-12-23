@@ -7,6 +7,8 @@ import diagnostics;
 
 enum ModuleAssignmentMode { Unspecified, ESM, Preserve, CommonJS, Node }
 
+let NODE_NEXT = 99;
+
 enum ModuleDetectionMode { Unspecified, Auto, Force, Legacy }
 
 enum EffectSeverity { Off, Warning, Error, Suggestion, Message }
@@ -71,8 +73,17 @@ struct ProjectOptions {
     resolve_json_module: i64 = -1,
     preserve_symlinks: i64 = -1,
     bundler_resolution: i64 = -1,
-    package_self_resolution: i64 = -1,
+    node_resolution: i64 = 0,
+    // Node's module version. NodeNext follows every numbered release.
+    node_module: i64 = 0,
     package_exports: i64 = -1,
+    package_imports: i64 = -1,
+    allow_arbitrary: i64 = -1,
+    js_depth: i64 = -1,
+    declaration_dir: Span = Span { start: -1, end: -1 },
+    root_dirs: Span = Span { start: -1, end: -1 },
+    module_suffixes: Span = Span { start: -1, end: -1 },
+    conditions: Span = Span { start: -1, end: -1 },
     synthetic_default_imports: i64 = -1,
     module_interop: i64 = -1,
     check_js: i64 = -1,
@@ -735,6 +746,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
     var module_await = -1;
     var import_options = false;
     var module_assignment = ModuleAssignmentMode.Unspecified;
+    var node_module = 0;
     let module_node = json::member(compiler, "module");
     let module, valid_module = json::as_string(module_node);
     var removed_module: const u8[:] = "";
@@ -752,20 +764,23 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
                             else if lower == "node16" || lower == "node18" || lower == "node20" || lower == "nodenext" {
                                 ModuleAssignmentMode.Node
                             } else { ModuleAssignmentMode.ESM };
+        node_module = if lower == "node16" { 16 } else if lower == "node18" { 18 } else if lower == "node20" { 20 }
+                      else if lower == "nodenext" { NODE_NEXT } else { 0 };
     }
     let resolution_node = json::member(compiler, "moduleResolution");
     let resolution, has_resolution = json::as_string(resolution_node);
     var removed_resolution: const u8[:] = "";
     var bundler_resolution = -1;
-    var package_self_resolution = -1;
+    var node_resolution = 0;
     if has_resolution {
         var lower: u8[>..] = [];
         for byte in resolution { lower.push(byte | 32); }
         if lower == "classic" { removed_resolution = "moduleResolution=Classic"; }
         if lower == "node" || lower == "node10" { removed_resolution = "moduleResolution=node10"; }
         bundler_resolution = if lower == "bundler" { 1 } else { 0 };
-        package_self_resolution = if lower == "bundler" || lower == "node16" || lower == "nodenext" { 1 } else { 0 };
+        node_resolution = if lower == "node16" { 16 } else if lower == "nodenext" { NODE_NEXT } else { 0 };
     }
+    let js_depth, has_js_depth = json::as_i64(json::member(compiler, "maxNodeModuleJsDepth"));
     let iteration = json::member(compiler, "downlevelIteration");
     let isolated = json::member(compiler, "isolatedModules");
     let verbatim = json::member(compiler, "verbatimModuleSyntax");
@@ -877,8 +892,15 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
             resolve_json_module: read_config_bool(config, json::member(compiler, "resolveJsonModule"), path),
             preserve_symlinks: read_config_bool(config, json::member(compiler, "preserveSymlinks"), path),
             bundler_resolution: bundler_resolution,
-            package_self_resolution: package_self_resolution,
+            node_resolution: node_resolution, node_module: node_module,
             package_exports: read_config_bool(config, json::member(compiler, "resolvePackageJsonExports"), path),
+            package_imports: read_config_bool(config, json::member(compiler, "resolvePackageJsonImports"), path),
+            allow_arbitrary: read_config_bool(config, json::member(compiler, "allowArbitraryExtensions"), path),
+            js_depth: if has_js_depth { js_depth } else { -1 },
+            declaration_dir: read_config_directory(config, json::member(compiler, "declarationDir"), base),
+            root_dirs: read_config_paths(config, json::member(compiler, "rootDirs"), base, true),
+            module_suffixes: read_config_paths(config, json::member(compiler, "moduleSuffixes"), base, false),
+            conditions: read_config_paths(config, json::member(compiler, "customConditions"), base, false),
             synthetic_default_imports: read_config_bool(config, json::member(compiler, "allowSyntheticDefaultImports"), path),
             module_interop: read_config_bool(config, json::member(compiler, "esModuleInterop"), path),
             check_js: read_config_bool(config, json::member(compiler, "checkJs"), path),
@@ -951,12 +973,19 @@ fn merge_config(base: ProjectOptions&, override: ProjectOptions) {
     if override.preserve_symlinks >= 0 { base.preserve_symlinks = override.preserve_symlinks; }
     if override.bundler_resolution >= 0 {
         base.bundler_resolution = override.bundler_resolution;
+        base.node_resolution = override.node_resolution;
         base.removed_resolution = override.removed_resolution;
     }
     if override.package_exports >= 0 { base.package_exports = override.package_exports; }
     if override.synthetic_default_imports >= 0 { base.synthetic_default_imports = override.synthetic_default_imports; }
     if override.module_interop >= 0 { base.module_interop = override.module_interop; }
-    if override.package_self_resolution >= 0 { base.package_self_resolution = override.package_self_resolution; }
+    if override.package_imports >= 0 { base.package_imports = override.package_imports; }
+    if override.allow_arbitrary >= 0 { base.allow_arbitrary = override.allow_arbitrary; }
+    if override.js_depth >= 0 { base.js_depth = override.js_depth; }
+    if override.declaration_dir.start >= 0 { base.declaration_dir = override.declaration_dir; }
+    if override.root_dirs.start >= 0 { base.root_dirs = override.root_dirs; }
+    if override.module_suffixes.start >= 0 { base.module_suffixes = override.module_suffixes; }
+    if override.conditions.start >= 0 { base.conditions = override.conditions; }
     if override.check_js >= 0 { base.check_js = override.check_js; }
     if override.jsx_mode >= 0 { base.jsx_mode = override.jsx_mode; }
     if override.jsx_import_source.start >= 0 { base.jsx_import_source = override.jsx_import_source; }
@@ -972,6 +1001,7 @@ fn merge_config(base: ProjectOptions&, override: ProjectOptions) {
     if override.module_assignment != ModuleAssignmentMode.Unspecified {
         base.import_options = override.import_options;
         base.module_assignment = override.module_assignment;
+        base.node_module = override.node_module;
         base.removed_module = override.removed_module;
     }
     if override.preserve_const_enums >= 0 { base.preserve_const_enums = override.preserve_const_enums; }
@@ -1063,11 +1093,11 @@ fn load_project(config: ProjectConfig&, requested: const u8[:]) -> bool {
     config.root_directory = store_config_path(config, "", path[..directory_end(path)]);
     if remember_config(config, path) < 0 || config.failed { return false; }
 
-    var resolver_package_searches = HashTable<ResolutionName, CachedResolution> {};
+    var resolver_package_searches = HashTable<ResolutionName, PackageSearch> {};
     var resolver_module_ancestry = HashTable<const u8[:], i64> {};
     var resolver_scope_ancestry = HashTable<const u8[:], i64> {};
     var resolver_package_directories = HashTable<const u8[:], bool> {};
-    var resolver_package_realpaths = HashTable<const u8[:], Span> {};
+    var resolver_package_types = HashTable<const u8[:], bool> {};
     var resolver_manifests = HashTable<const u8[:], i64> {};
     var resolver_import_directories = HashTable<const u8[:], i64> {};
     var resolver_cache = HashTable<ResolutionName, CachedResolution> {};
@@ -1077,7 +1107,7 @@ fn load_project(config: ProjectConfig&, requested: const u8[:]) -> bool {
         module_ancestry: resolver_module_ancestry,
         scope_ancestry: resolver_scope_ancestry,
         package_directories: resolver_package_directories,
-        package_realpaths: resolver_package_realpaths,
+        package_types: resolver_package_types,
         import_directories: resolver_import_directories,
         cache: resolver_cache,
     };

@@ -8533,7 +8533,7 @@ fn parse_import_type_options(parser: Parser&, source: const u8[:]) -> i64 {
     if !spells(source, parser.current, "}") { return -1; }
     advance(parser, source);
     if spells(source, parser.current, ",") { advance(parser, source); }
-    return if mode == "require" { 1 } else { 0 };
+    return if mode == "require" { 1 } else { 2 };
 }
 
 fn parse_import_attributes(parser: Parser&, source: const u8[:]) -> bool {

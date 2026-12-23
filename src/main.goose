@@ -1691,6 +1691,8 @@ root struct Checker {
     verbatim_module_syntax: bool = false,
     dynamic_namespaces: HashTable<i64, DynamicNamespace>&,
     missing_runtime_modules: HashTable<i64, bool>&,
+    module_messages: const ModuleMessage[:],
+    module_message_text: const u8[:],
     import_types: HashTable<i64, ImportTypeBinding>&,
     local_alias_names: HashTable<const u8[:], i64>&,
     local_class_names: HashTable<const u8[:], i64>&,
@@ -23344,10 +23346,41 @@ fn dynamic_import_argument(source: const u8[:], expressions: const Expression[:]
 }
 
 fn check_runtime_module(checker: Checker&, source: const u8[:], path: const u8[:], specifier: Token) {
-    if !contains(checker.missing_runtime_modules, specifier.start) { return; }
-    seek_diagnostic(checker, source, specifier.start);
-    report_missing_module(checker.diagnostics, path, checker.position, source[specifier.start + 1..specifier.end - 1]);
+    if contains(checker.missing_runtime_modules, specifier.start) { report_unresolved_module(checker, source, path, specifier); }
+    report_module_notes(checker, source, path, specifier);
+}
+
+fn report_unresolved_module(checker: Checker&, source: const u8[:], path: const u8[:], specifier: Token, side_effect: bool = false) {
+    var message = ModuleMessage { offset: -1, text: Span { start: 0, end: 0 }, code: 2307, blocking: true };
+    for special in checker.module_messages {
+        if special.blocking && special.offset == specifier.start { message = special; }
+    }
+    // A side-effect import accepts scripts and untyped modules, and has its own error for missing ones.
+    if side_effect && (message.code == 7016 || message.code == 2306) { return; }
+    if message.code == 2307 || (side_effect && (message.code == 2732 || message.code == 2834)) {
+        seek_diagnostic(checker, source, specifier.start);
+        var decoded: u8[>..] = [];
+        let name = module_specifier_text(source[specifier.start + 1..specifier.end - 1], decoded);
+        if side_effect { report_missing_side_effect_import(checker.diagnostics, path, checker.position, name); }
+        else { report_missing_module(checker.diagnostics, path, checker.position, name); }
+        checker.failed = true;
+        return;
+    }
+    append_module_message(checker, source, path, message);
+}
+
+fn append_module_message(checker: Checker&, source: const u8[:], path: const u8[:], message: ModuleMessage) {
+    if message.text.start == message.text.end { return; }
+    seek_diagnostic(checker, source, message.offset);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append(checker.module_message_text[message.text.start..message.text.end]);
     checker.failed = true;
+}
+
+fn report_module_notes(checker: Checker&, source: const u8[:], path: const u8[:], specifier: Token) {
+    for message in checker.module_messages {
+        if !message.blocking && message.offset == specifier.start { append_module_message(checker, source, path, message); }
+    }
 }
 
 // Returns -1 for the default constructor and -2 when the signature is unknown.
@@ -60567,9 +60600,7 @@ fn resolve_namespace_import(checker: Checker&, source: const u8[:], path: const 
                 if child.dependency == -1 && !checker.values[current].missing_module_reported {
                     checker.values[current].missing_module_reported = true;
                     let token = child.name;
-                    seek_diagnostic(checker, source, token.start);
-                    report_missing_module(checker.diagnostics, path, checker.position, source[token.start + 1..token.end - 1]);
-                    checker.failed = true;
+                    report_unresolved_module(checker, source, path, token);
                 }
                 return true;
             }
@@ -61112,10 +61143,9 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                 }
             }
             let binding = get(checker.import_types, token.start);
+            report_module_notes(checker, source, path, token);
             if binding != null && binding.missing_module {
-                seek_diagnostic(checker, source, token.start);
-                report_missing_module(checker.diagnostics, path, checker.position, source[token.start + 1..token.end - 1]);
-                checker.failed = true;
+                report_unresolved_module(checker, source, path, token);
             } else if binding != null && binding.bare_type_start >= 0 {
                 seek_diagnostic(checker, source, binding.bare_type_start);
                 report_bare_import_type(checker.diagnostics, path, checker.position,
@@ -63747,6 +63777,8 @@ struct ParsedFile {
     global_jsx_attributes: bool = false,
     directives: Span,
     missing_runtime_modules: Span,
+    module_issues: Span = Span { start: 0, end: 0 },
+    module_messages: Span = Span { start: 0, end: 0 },
     reference_issues: Span,
     check_diagnostics: bool,
     commonjs_javascript: bool,
@@ -63773,6 +63805,22 @@ struct ImportTypeReference {
     dependency: i64,
     runtime_offset: i64 = -1,
 }
+
+// A specifier whose resolution needs something other than the usual missing-module error.
+struct ModuleIssue {
+    offset: i64,
+    code: i64,
+    // The declaration or import type that depends on this module.
+    declaration: i64 = -1,
+    import_type: i64 = -1,
+    specifier: Span,
+    resolution: CachedResolution,
+}
+
+// A blocking message replaces the missing-module error. Others accompany a usable module.
+struct ModuleMessage { offset: i64, text: Span, code: i64, blocking: bool }
+
+enum ModuleUse { Import, TypeOnlyImport, SideEffect, ImportType, ImportEquals, Dynamic, Require }
 
 struct PublishedExport {
     name: Span,
@@ -63875,6 +63923,11 @@ root struct Program {
     parameter_queries: i64[>..] = [],
     directives: CommentDirective[>..] = [],
     missing_runtime_modules: Token[>..] = [],
+    module_issues: ModuleIssue[>..] = [],
+    module_messages: ModuleMessage[>..] = [],
+    module_message_text: u8[>..] = [],
+    module_format: u8 = 0,
+    node_module: i64 = 0,
     reference_issues: ReferenceIssue[>..] = [],
     sources: u8[>..] = [],
     declarations: Declaration[>..] = [],
@@ -64182,14 +64235,327 @@ fn enqueue_file(program: Program&, path: const u8[:], external: bool) -> i64 {
 }
 
 fn resolve_dependency(program: Program&, resolver: PackageResolver&, file: SourceFile, input_path: const u8[:],
-                      source: const u8[:], token: Token, kind: ResolutionKind = ResolutionKind.Source) -> i64 {
-    let specifier = source[token.start + 1..token.end - 1];
-    var resolved: u8[>..] = [];
-    let found, external = resolve_package_path(resolver, input_path, specifier, kind, resolved);
-    if !found {
-        return -1;
+                      source: const u8[:], token: Token, kind: ResolutionKind, use: ModuleUse, format: u8,
+                      override: bool = false) -> i64 {
+    var decoded: u8[>..] = [];
+    let specifier = module_specifier_text(source[token.start + 1..token.end - 1], decoded);
+    let resolution = resolve_module(resolver, input_path, specifier, kind);
+    var code = 2307;
+    if resolution.found {
+        code = resolution_issue(resolver, resolution, input_path);
+        // JavaScript inside packages stays untyped unless the project asks for more depth.
+        if code == 0 && resolution.external && javascript_resolution(resolution) &&
+           (file.external || resolver.js_depth < 1) { code = 7016; }
+    } else if !resolver.resolve_json_module && has_suffix(specifier, ".json") {
+        code = 2732;
+    } else if resolver.node_resolution && kind != ResolutionKind.Require && relative_path(specifier) &&
+              file_ending(if has_suffix(specifier, "/") { specifier[..specifier.len - 1] } else { specifier }).len == 0 {
+        code = 2834;
     }
-    return enqueue_file(program, resolved, file.external || external);
+    if code != 0 && code != 2307 {
+        program.module_issues.push(ModuleIssue {
+            offset: token.start, code: code,
+            specifier: Span { start: token.start + 1, end: token.end - 1 }, resolution: resolution,
+        });
+    }
+    if code != 0 { return -1; }
+    let path = resolution.path;
+    let target = resolver.text[path.start..path.end];
+    var note = 0;
+    if resolution.ts_extension && (use == ModuleUse.Import || use == ModuleUse.ImportEquals || use == ModuleUse.Dynamic) {
+        if declaration_source(specifier) { note = if kind == ResolutionKind.Source { 2847 } else { 2846 }; }
+        else if !program.allow_ts_extensions && !declaration_source(input_path) { note = 5097; }
+    }
+    if note != 0 { push_module_note(program, token, note, resolution); }
+    if (program.node_module == 16 || program.node_module == 18) && !override &&
+       (use == ModuleUse.ImportEquals || (format == 1 && use != ModuleUse.Dynamic)) &&
+       file_module_format(program, resolver, target) == 2 {
+        push_module_note(program, token, if use == ModuleUse.ImportEquals { 1471 } else if use == ModuleUse.TypeOnlyImport { 1541 }
+                                         else if use == ModuleUse.ImportType { 1542 } else { 1479 }, resolution);
+    }
+    return enqueue_file(program, resolver.text[path.start..path.end], file.external || resolution.external);
+}
+
+fn push_module_note(program: Program&, token: Token, code: i64, resolution: CachedResolution) {
+    program.module_issues.push(ModuleIssue { offset: token.start, code: code,
+        specifier: Span { start: token.start + 1, end: token.end - 1 }, resolution: resolution });
+}
+
+fn module_specifier_text(raw: const u8[:], decoded: u8[>..]&) -> const u8[:] {
+    return if contains_byte(raw, 92) && append_escaped_export_name(raw, decoded) { decoded[..] } else { raw };
+}
+
+// Return how Node loads this file: 1 for CommonJS, 2 for an ES module, or 0 when the 'module' option decides.
+fn file_module_format(program: Program&, resolver: PackageResolver&, path: const u8[:]) -> u8 {
+    if has_suffix(path, ".mts") || has_suffix(path, ".mjs") { return 2; }
+    if has_suffix(path, ".cts") || has_suffix(path, ".cjs") { return 1; }
+    let node = program.module_assignment == ModuleAssignmentMode.Node;
+    if has_suffix(path, ".json") || (!node && !resolver.node_resolution && !within_modules(str("/", path))) { return 0; }
+    let index = file_package_scope(resolver, path);
+    if index >= 0 && resolver.package_scopes[index].esm { return 2; }
+    return if node || (index >= 0 && resolver.package_scopes[index].commonjs) { 1 } else { 0 };
+}
+
+// Static imports load CommonJS when the file's own format does.
+fn module_import_kind(program: Program&, resolver: PackageResolver&, path: const u8[:]) -> ResolutionKind {
+    let format = file_module_format(program, resolver, path);
+    return if format == 1 || (format == 0 && program.module_assignment == ModuleAssignmentMode.CommonJS) { ResolutionKind.Require }
+           else { ResolutionKind.Source };
+}
+
+fn contains_byte(text: const u8[:], wanted: u8) -> bool {
+    for byte in text { if byte == wanted { return true; } }
+    return false;
+}
+
+// A type-only import can choose its own mode: 1 for "require", 2 for "import".
+fn import_mode_override(source: const u8[:], attributes: i64) -> i64 {
+    if attributes < 0 { return 0; }
+    let open = scan(source, scan(source, attributes).end);
+    let key = scan(source, open.end);
+    if !spells(source, open, "{") || object_member_name(source, key) != "resolution-mode" { return 0; }
+    let value = scan(source, scan(source, key.end).end);
+    if value.kind != TokenKind.String { return 0; }
+    let mode = object_member_name(source, value);
+    let mark = scan(source, value.end);
+    let close = if spells(source, mark, ",") { scan(source, mark.end) } else { mark };
+    if !spells(source, close, "}") { return 0; }
+    return if mode == "require" { 1 } else if mode == "import" { 2 } else { 0 };
+}
+
+fn append_absolute_path(resolver: PackageResolver&, path: Span, output: u8[>..]&) {
+    append_relative_path(resolver.cwd, resolver.text[path.start..path.end], output);
+}
+
+fn append_untyped_module(program: Program&, resolver: PackageResolver&, issue: ModuleIssue, name: const u8[:], text: u8[>..]&) {
+    text.append("TS7016: Could not find a declaration file for module '");
+    text.append(name);
+    text.append("'. '");
+    append_absolute_path(resolver, issue.resolution.path, text);
+    text.append("' implicitly has an 'any' type.\n");
+    let package = resolver.text[issue.resolution.package.start..issue.resolution.package.end];
+    if path_specifier(name) || package.len == 0 { return; }
+    var mangled: u8[>..] = [];
+    mangle_scoped_package(package, mangled);
+    var types: u8[>..] = [];
+    types.append("@types/");
+    types.append(mangled);
+    let alternate = issue.resolution.alternate;
+    if alternate.start < alternate.end {
+        text.append("  There are types at '");
+        text.append(resolver.text[alternate.start..alternate.end]);
+        text.append("', but this result could not be resolved when respecting package.json \"exports\". The '");
+        text.append(if within_types_package(resolver.text[alternate.start..alternate.end]) { types[..] } else { package });
+        text.append("' library may need to update its package.json or typings.\n");
+    } else if contains(resolver.package_types, types[..]) {
+        text.append("  If the '");
+        text.append(package);
+        text.append("' package actually exposes this module, consider sending a pull request to amend 'https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/");
+        text.append(mangled);
+        text.append("'\n");
+    } else {
+        let entry = get(resolver.package_types, package);
+        var typed = false;
+        if entry != null { typed = entry; }
+        if typed {
+            text.append("  If the '");
+            text.append(package);
+            text.append("' package actually exposes this module, try adding a new declaration (.d.ts) file containing `declare module '");
+        } else {
+            text.append("  Try `npm i --save-dev @types/");
+            text.append(mangled);
+            text.append("` if it exists or add a new declaration (.d.ts) file containing `declare module '");
+        }
+        text.append(name);
+        text.append("';`\n");
+    }
+}
+
+fn within_types_package(path: const u8[:]) -> bool {
+    let marker = "/node_modules/@types/";
+    for index in 0..path.len - marker.len + 1 {
+        if path[index..index + marker.len] == marker { return true; }
+    }
+    return false;
+}
+
+let IMPORT_SUGGESTIONS: const u8[:][2][9] = [[".mts", ".mjs"], [".ts", ".js"], [".cts", ".cjs"], [".mjs", ".mjs"], [".js", ".js"],
+                                            [".cjs", ".cjs"], [".tsx", ".js"], [".jsx", ".jsx"], [".json", ".json"]];
+
+fn append_missing_extension(program: Program&, importer: const u8[:], resolver: PackageResolver&, name: const u8[:], text: u8[>..]&) {
+    var directory: u8[>..] = [];
+    append_relative_path(resolver.cwd, importer[..directory_end(importer)], directory);
+    var base: u8[>..] = [];
+    append_relative_path(directory, name, base);
+    for suggestion in IMPORT_SUGGESTIONS {
+        if !file_exists(str(base, suggestion[0])) { continue; }
+        text.append("TS2835: Relative import paths need explicit file extensions in ECMAScript imports when '--moduleResolution' is 'node16' or 'nodenext'. Did you mean '");
+        text.append(name);
+        text.append(if suggestion[0] == ".tsx" && program.jsx_preserve { ".jsx" } else { suggestion[1] });
+        text.append("'?\n");
+        return;
+    }
+    text.append("TS2834: Relative import paths need explicit file extensions in ECMAScript imports when '--moduleResolution' is 'node16' or 'nodenext'. Consider adding an extension to the import path.\n");
+}
+
+// Explain how a CommonJS importer can become an ES module.
+fn append_module_conversion(resolver: PackageResolver&, importer: const u8[:], text: u8[>..]&) {
+    if !has_suffix(importer, ".ts") && !has_suffix(importer, ".js") && !has_suffix(importer, ".tsx") &&
+       !has_suffix(importer, ".jsx") { return; }
+    let ending = if has_suffix(importer, ".js") { ".mjs" }
+                 else if has_suffix(importer, ".ts") && !declaration_source(importer) { ".mts" } else { "" };
+    let scope = file_package_scope(resolver, importer);
+    text.append("  To convert this file to an ECMAScript module, ");
+    if ending.len > 0 {
+        text.append("change its file extension to '");
+        text.append(ending);
+        text.push(39);
+    }
+    if scope >= 0 && !resolver.package_scopes[scope].typed {
+        text.append(if ending.len > 0 { ", or add the field `\"type\": \"module\"` to '" } else { "add the field `\"type\": \"module\"` to '" });
+        let directory = resolver.package_scopes[scope].directory;
+        append_relative_path(resolver.directory_keys[directory.start..directory.end], "package.json", text);
+        text.append("'.\n");
+    } else {
+        if ending.len > 0 { text.append(" or "); }
+        text.append("create a local package.json file with `{ \"type\": \"module\" }`.\n");
+    }
+}
+
+fn append_module_note(program: Program&, resolver: PackageResolver&, issue: ModuleIssue, importer: const u8[:], name: const u8[:],
+                      text: u8[>..]&) {
+    let ending = file_ending(name);
+    if issue.code == 2846 || issue.code == 2847 {
+        text.append("TS2846: A declaration file cannot be imported without 'import type'. Did you mean to import an implementation file '");
+        text.append(name[..name.len - ending.len]);
+        if issue.code == 2847 || program.module_assignment == ModuleAssignmentMode.ESM {
+            text.push('.');
+            if ending == ".d.mts" { text.push('m'); } else if ending == ".d.cts" { text.push('c'); }
+            text.append(if program.allow_ts_extensions { "ts" } else { "js" });
+        }
+        text.append("' instead?\n");
+    } else if issue.code == 5097 {
+        text.append("TS5097: An import path can only end with a '");
+        var shown = ending;
+        if !typescript_ending(ending) {
+            for candidate in IMPORT_ENDINGS {
+                if find_text(name, candidate) >= 0 { shown = candidate; break; }
+            }
+        }
+        text.append(shown);
+        text.append("' extension when 'allowImportingTsExtensions' is enabled.\n");
+    } else if issue.code == 1471 {
+        text.append("TS1471: Module '");
+        text.append(name);
+        text.append("' cannot be imported using this construct. The specifier only resolves to an ES module, which cannot be imported with 'require'. Use an ECMAScript import instead.\n");
+    } else {
+        if issue.code == 1541 {
+            text.append("TS1541: Type-only import of an ECMAScript module from a CommonJS module must have a 'resolution-mode' attribute.\n");
+        } else if issue.code == 1542 {
+            text.append("TS1542: Type import of an ECMAScript module from a CommonJS module must have a 'resolution-mode' attribute.\n");
+        } else {
+            text.append("TS1479: The current file is a CommonJS module whose imports will produce 'require' calls; however, the referenced file is an ECMAScript module and cannot be imported with 'require'. Consider writing a dynamic 'import(\"");
+            text.append(name);
+            text.append("\")' call instead.\n");
+        }
+        append_module_conversion(resolver, importer, text);
+    }
+}
+
+let IMPORT_ENDINGS: const u8[:][7] = [".ts", ".tsx", ".d.ts", ".cts", ".d.cts", ".mts", ".d.mts"];
+
+fn find_text(text: const u8[:], wanted: const u8[:]) -> i64 {
+    for index in 0..text.len - wanted.len + 1 {
+        if text[index..index + wanted.len] == wanted { return index; }
+    }
+    return -1;
+}
+
+fn append_script_module(program: Program&, resolver: PackageResolver&, target: i64, offset: i64) {
+    let start = program.module_message_text.len;
+    program.module_message_text.append("TS2306: File '");
+    let file = program.files[target];
+    append_relative_path(resolver.cwd, program.paths[file.start..file.end], program.module_message_text);
+    program.module_message_text.append("' is not a module.\n");
+    program.module_messages.push(ModuleMessage {
+        offset: offset, text: Span { start: start, end: program.module_message_text.len }, code: 2306, blocking: true,
+    });
+}
+
+// Explain unusual resolutions once the program knows every package and file.
+fn describe_module_issues(program: Program&, resolver: PackageResolver&) {
+    var scripts = false;
+    for &parsed in program.parsed { scripts = scripts || !parsed.is_module; }
+    for file_id in program.parsed.len {
+        let parsed = program.parsed[file_id];
+        let range = parsed.module_issues;
+        let file = program.files[file_id];
+        let importer = program.paths[file.start..file.end];
+        let first = program.module_messages.len;
+        for index in range.start..range.end {
+            let issue = program.module_issues[index];
+            let base = parsed.source.start;
+            var decoded: u8[>..] = [];
+            let name = module_specifier_text(program.sources[base + issue.specifier.start..base + issue.specifier.end], decoded);
+            let path = resolver.text[issue.resolution.path.start..issue.resolution.path.end];
+            var text: u8[>..] = [];
+            var blocking = true;
+            if issue.code == 6142 || (issue.code == 7016 && resolver.allow_js) {
+                // Another route can bring the file into the program.
+                let target = get(program.visited, path);
+                if target != null {
+                    if issue.declaration >= 0 { program.declarations[issue.declaration].dependency = target; }
+                    if issue.import_type >= 0 { program.import_types[issue.import_type].dependency = target; }
+                    blocking = false;
+                    if issue.code == 7016 { continue; }
+                }
+            }
+            if issue.code == 7016 {
+                if program.no_implicit_any { append_untyped_module(program, resolver, issue, name, text); }
+            } else if issue.code == 2732 {
+                text.append("TS2732: Cannot find module '");
+                text.append(name);
+                text.append("'. Consider using '--resolveJsonModule' to import module with '.json' extension.\n");
+            } else if issue.code == 2834 {
+                append_missing_extension(program, importer, resolver, name, text);
+            } else if issue.code == 6142 || issue.code == 6263 {
+                text.append(if issue.code == 6142 { "TS6142: Module '" } else { "TS6263: Module '" });
+                text.append(name);
+                text.append("' was resolved to '");
+                append_absolute_path(resolver, issue.resolution.path, text);
+                text.append(if issue.code == 6142 { "', but '--jsx' is not set.\n" } else { "', but '--allowArbitraryExtensions' is not set.\n" });
+            } else {
+                blocking = false;
+                let target = get(program.visited, path);
+                if issue.code < 2000 && (target == null || !program.parsed[target].is_module) { continue; }
+                append_module_note(program, resolver, issue, importer, name, text);
+            }
+            let start = program.module_message_text.len;
+            program.module_message_text.append(text);
+            program.module_messages.push(ModuleMessage {
+                offset: issue.offset, text: Span { start: start, end: program.module_message_text.len },
+                code: issue.code, blocking: blocking,
+            });
+        }
+        if scripts {
+            for index in parsed.declarations.start..parsed.declarations.end {
+                let declaration .= program.declarations[index];
+                if (!declaration.module_import && !declaration.reexport) || declaration.qualified_import ||
+                   declaration.dependency < 0 || program.parsed[declaration.dependency].is_module { continue; }
+                append_script_module(program, resolver, declaration.dependency, declaration.name.start);
+                declaration.dependency = -1;
+            }
+            for index in parsed.import_types.start..parsed.import_types.end {
+                let reference .= program.import_types[index];
+                if reference.dependency < 0 || program.parsed[reference.dependency].is_module { continue; }
+                let offset = if reference.runtime_offset >= 0 { reference.runtime_offset }
+                             else { program.members[parsed.members.start + reference.syntax + 1].token.start };
+                append_script_module(program, resolver, reference.dependency, offset);
+                reference.dependency = -1;
+            }
+        }
+        program.parsed[file_id].module_messages = Span { start: first, end: program.module_messages.len };
+    }
 }
 
 fn commonjs_export_assignment(source: const u8[:], expressions: const Expression[:], expression: const Expression&) -> bool {
@@ -64889,9 +65255,8 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
         if reference.path {
             code = resolve_reference_path(resolver, path, name, resolved);
         } else {
-            let require = reference.require_mode == 1 || (reference.require_mode < 0 &&
-                (has_suffix(path, ".cts") || has_suffix(path, ".cjs") ||
-                 (program.module_assignment == ModuleAssignmentMode.Node && !node_esm_source(resolver, path))));
+            let require = reference.require_mode == 1 ||
+                          (reference.require_mode < 0 && file_module_format(program, resolver, path) == 1);
             let kind = if require { ResolutionKind.TypeRequire } else { ResolutionKind.TypeReference };
             let found, _ = resolve_package_path(resolver, path, name, kind, resolved);
             if !found { code = 2688; }
@@ -64909,9 +65274,15 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
         jsx_allowed: has_suffix(path, ".tsx") || has_suffix(path, ".jsx") || has_suffix(path, ".js"),
     };
     let declaration_start = program.declarations.len;
-    var is_module = has_suffix(path, ".mts") || has_suffix(path, ".cts") ||
-                    has_suffix(path, ".mjs") || has_suffix(path, ".cjs") ||
-                    (program.module_detection == ModuleDetectionMode.Force && !parser.declaration_file);
+    let module_issue_start = program.module_issues.len;
+    let format = file_module_format(program, resolver, path);
+    let import_kind = module_import_kind(program, resolver, path);
+    let dynamic_kind = if program.module_assignment == ModuleAssignmentMode.Node ||
+                          program.module_assignment == ModuleAssignmentMode.Preserve { ResolutionKind.Source } else { import_kind };
+    // Ambient files need an import or export of their own.
+    var is_module = !parser.declaration_file &&
+                    (has_suffix(path, ".mts") || has_suffix(path, ".cts") || has_suffix(path, ".mjs") || has_suffix(path, ".cjs") ||
+                     program.module_detection == ModuleDetectionMode.Force);
     // Module detection uses the configured transform even when a file pragma changes the runtime.
     let jsx_implies_module = parser.jsx_allowed && !parser.declaration_file &&
                              program.module_detection != ModuleDetectionMode.Legacy &&
@@ -65051,8 +65422,15 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
         has_enums = has_enums || declaration.enum_declaration;
         if declaration.class_declaration && declaration.abstract_start >= 0 { has_abstract_classes = true; }
         if (declaration.module_import && !declaration.qualified_import) || declaration.reexport {
-            let kind = if declaration.import_equals { ResolutionKind.Require } else { ResolutionKind.Source };
-            program.declarations[index].dependency = resolve_dependency(program, resolver, file, path, source, declaration.name, kind);
+            let mode = if declaration.type_only_reference { import_mode_override(source, declaration.import_attributes) } else { 0 };
+            let kind = if declaration.import_equals || mode == 1 { ResolutionKind.Require }
+                       else if mode == 2 { ResolutionKind.Source } else { import_kind };
+            let unresolved = program.module_issues.len;
+            program.declarations[index].dependency = resolve_dependency(program, resolver, file, path, source, declaration.name, kind,
+                if declaration.import_equals { if declaration.type_only_reference { ModuleUse.TypeOnlyImport } else { ModuleUse.ImportEquals } }
+                else if !declaration.reexport && !declaration.named_import { ModuleUse.SideEffect }
+                else if declaration.type_only_reference { ModuleUse.TypeOnlyImport } else { ModuleUse.Import }, format, mode != 0);
+            for &issue in program.module_issues[unresolved..] { issue.declaration = index; }
         } else if is_module && declaration.ambient_module && declaration.namespace_owner < 0 {
             has_module_augmentation = has_module_augmentation || declaration.ambient_module_body;
         }
@@ -65124,8 +65502,13 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
            syntax.kind != TypeSyntaxKind.AmbientNamedReexport &&
            syntax.kind != TypeSyntaxKind.ImportType && syntax.kind != TypeSyntaxKind.ImportTypeQuery { continue; }
         let specifier .= parser.type_members[index + 1];
-        let kind = if require || specifier.arguments == 1 { ResolutionKind.Require } else { ResolutionKind.Source };
-        let dependency = resolve_dependency(program, resolver, file, path, source, specifier.token, kind);
+        let kind = if require || specifier.arguments == 1 { ResolutionKind.Require }
+                   else if specifier.arguments == 2 { ResolutionKind.Source } else { import_kind };
+        let unresolved = program.module_issues.len;
+        let dependency = resolve_dependency(program, resolver, file, path, source, specifier.token, kind,
+            if require { ModuleUse.ImportEquals } else if syntax.kind == TypeSyntaxKind.ImportType || syntax.kind == TypeSyntaxKind.ImportTypeQuery {
+                ModuleUse.ImportType } else { ModuleUse.Import }, format, specifier.arguments != 0);
+        for &issue in program.module_issues[unresolved..] { issue.import_type = program.import_types.len; }
         program.import_types.push(ImportTypeReference { syntax: index, dependency: dependency });
     }
     program.specifiers.append(parser.export_specifiers);
@@ -65147,7 +65530,7 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
     if runtime.start < runtime.end {
         var resolved: u8[>..] = [];
         let found, external = resolve_package_path(resolver, path, program.jsx_runtime[runtime.start..runtime.end],
-                                                   ResolutionKind.Source, resolved);
+                                                   import_kind, resolved);
         if found { jsx_runtime_file = enqueue_file(program, resolved, file.external || external); }
         else {
             missing_jsx_runtime_at = first_jsx_offset(parser.expressions, source.len);
@@ -65178,7 +65561,9 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
             }
             if argument < 0 { continue; }
             let token = parser.expressions[argument].token;
-            let dependency = resolve_dependency(program, resolver, file, path, source, token);
+            let dependency = resolve_dependency(program, resolver, file, path, source, token,
+                if dynamic >= 0 { dynamic_kind } else { ResolutionKind.Require },
+                if dynamic >= 0 { ModuleUse.Dynamic } else { ModuleUse.Require }, format);
             if dependency == -1 {
                 program.missing_runtime_modules.push(token);
             } else if dynamic >= 0 {
@@ -65214,6 +65599,7 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
         global_jsx_attributes: syntax.global_jsx_attributes || (!is_module && !commonjs_javascript && syntax.script_jsx_attributes),
         directives: Span { start: directive_start, end: program.directives.len },
         missing_runtime_modules: Span { start: runtime_modules_start, end: program.missing_runtime_modules.len },
+        module_issues: Span { start: module_issue_start, end: program.module_issues.len },
         reference_issues: Span { start: reference_start, end: program.reference_issues.len },
         check_diagnostics: check_diagnostics,
         commonjs_javascript: commonjs_javascript,
@@ -65283,7 +65669,7 @@ fn collect_module_augmentations(program: Program&, resolver: PackageResolver&) {
             let token = declaration.name;
             let name = source[token.start + 1..token.end - 1];
             var resolved: u8[>..] = [];
-            let found, _ = resolve_package_path(resolver, path, name, ResolutionKind.Source, resolved);
+            let found, _ = resolve_package_path(resolver, path, name, module_import_kind(program, resolver, path), resolved);
             if !found { continue; }
             let target = get(program.visited, resolved[..]);
             if target == null || !program.parsed[target].is_module { continue; }
@@ -80236,23 +80622,13 @@ fn circular_imported_initializer(program: Program&, file: i64, index: i64) -> bo
 }
 
 fn check_file_reference(program: Program&, checker: Checker&, source: const u8[:], path: const u8[:],
-                file_id: i64, index: i64, declaration: Declaration, specifiers: const ExportSpecifier[:],
-                resolve_json_module: bool) {
+                file_id: i64, index: i64, declaration: Declaration, specifiers: const ExportSpecifier[:]) {
     let token = declaration.name;
     let module = source[token.start + 1..token.end - 1];
+    report_module_notes(checker, source, path, token);
     if declaration.dependency == -1 {
         if !program.no_unchecked_side_effect_imports && !declaration.named_import && !declaration.reexport { return; }
-        seek_diagnostic(checker, source, token.start);
-        if declaration.named_import || declaration.reexport {
-            if !resolve_json_module && has_suffix(module, ".json") {
-                report_json_module_option(checker.diagnostics, path, checker.position, module);
-            } else {
-                report_missing_module(checker.diagnostics, path, checker.position, module);
-            }
-        } else {
-            report_missing_side_effect_import(checker.diagnostics, path, checker.position, module);
-        }
-        checker.failed = true;
+        report_unresolved_module(checker, source, path, token, !declaration.named_import && !declaration.reexport);
         return;
     }
     for position in specifiers.len {
@@ -80271,12 +80647,6 @@ fn check_file_reference(program: Program&, checker: Checker&, source: const u8[:
                                   program.ambient_modules[FIRST_AMBIENT_MODULE - declaration.dependency].has_default;
             check_missing_export(checker, source, path, remote, module, suggest_default);
         }
-    }
-    if (declaration.named_import || declaration.reexport) &&
-       !declaration.type_only_reference && !program.allow_ts_extensions && has_suffix(module, ".ts") {
-        seek_diagnostic(checker, source, token.start);
-        report_import_extension(checker.diagnostics, path, checker.position);
-        checker.failed = true;
     }
 }
 
@@ -81245,12 +81615,8 @@ fn check_resource_helper(program: Program&, resolver: PackageResolver&, checker:
     for &statement in checker.statements {
         if statement.resource != ResourceKind.None { first = min(first, statement.token.start); }
     }
-    if first == source.len || ambient_module_dependency(program, "tslib") != -1 { return; }
-    var resolved: u8[>..] = [];
-    let found, _ = resolve_package_path(resolver, path, "tslib", ResolutionKind.Source, resolved);
-    if found { return; }
-    let javascript, _ = resolve_package_path(resolver, path, "tslib", ResolutionKind.JavaScript, resolved);
-    if javascript { return; }
+    if first == source.len || ambient_module_dependency(program, "tslib") != -1 ||
+       resolve_module(resolver, path, "tslib", module_import_kind(program, resolver, path)).found { return; }
     seek_diagnostic(checker, source, first);
     append_diagnostic_position(checker.diagnostics, path, checker.position);
     checker.diagnostics.text.append("TS2354: This syntax requires an imported helper but module 'tslib' cannot be found.\n");
@@ -81269,14 +81635,15 @@ fn check_module_augmentation(program: Program&, resolver: PackageResolver&, chec
         }
     }
     var resolved: u8[>..] = [];
-    let found, _ = resolve_package_path(resolver, path, name, ResolutionKind.Source, resolved);
+    let found, _ = resolve_package_path(resolver, path, name, module_import_kind(program, resolver, path), resolved);
     let target = if found { get(program.visited, resolved) } else { null };
     if target != null && program.parsed[target].is_module { return; }
     seek_diagnostic(checker, source, token.start);
     var untyped = found && javascript_source(resolved);
     if !found {
-        let javascript, _ = resolve_package_path(resolver, path, name, ResolutionKind.JavaScript, resolved);
-        untyped = javascript;
+        let resolution = resolve_module(resolver, path, name, module_import_kind(program, resolver, path));
+        untyped = resolution.found && javascript_resolution(resolution);
+        resolved.append(resolver.text[resolution.path.start..resolution.path.end]);
     }
     if target != null || untyped {
         read_working_directory(resolver);
@@ -82757,6 +83124,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         verbatim_module_syntax: program.verbatim_module_syntax,
         dynamic_namespaces: checker_dynamic_namespaces,
         missing_runtime_modules: checker_missing_runtime_modules,
+        module_messages: program.module_messages[parsed.module_messages.start..parsed.module_messages.end],
+        module_message_text: program.module_message_text[..],
         import_types: checker_import_types,
         local_alias_names: checker_local_alias_names,
         local_class_names: checker_local_class_names,
@@ -84383,8 +84752,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     let specifier = scan(source, issue.first_name);
                     let name = source[specifier.start + 1..specifier.end - 1];
                     if !misplaced_ambient_module(source, issues, name) {
-                        seek_diagnostic(checker, source, specifier.start);
-                        report_missing_module(checker.diagnostics, input_path, checker.position, name);
+                        report_unresolved_module(checker, source, input_path, specifier);
                     }
                 }
             }
@@ -84677,7 +85045,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 publish_star_exports(program, checker, file_id, source, input_path, declarations, index);
             }
             check_file_reference(program, checker, source, input_path, file_id, index, declaration,
-                         export_specifiers[declaration.export_start..declaration.export_end], resolver.resolve_json_module);
+                         export_specifiers[declaration.export_start..declaration.export_end]);
             if declaration.import_attributes >= 0 {
                 let keyword = scan(source, declaration.import_attributes);
                 if spells(source, keyword, "assert") {
@@ -86258,6 +86626,56 @@ fn collect_effect_exports(program: Program&, resolver: PackageResolver&) {
     if !effect_v4 || other_version || program.unstable_exports.count == 0 { program.unstable_severity = EffectSeverity.Off; }
 }
 
+fn append_option_paths(resolver: PackageResolver&, config: ProjectConfig&, paths: Span, output: Span[>..]&, directories: bool) {
+    if paths.start < 0 { return; }
+    for span in config.paths[paths.start..paths.end] {
+        let start = resolver.option_text.len;
+        let text = config.text[span.start..span.end];
+        if directories { append_relative_path(resolver.cwd, text, resolver.option_text); }
+        else { resolver.option_text.append(text); }
+        output.push(Span { start: start, end: resolver.option_text.len });
+    }
+}
+
+fn store_option_directory(resolver: PackageResolver&, config: ProjectConfig&, directory: Span) -> Span {
+    let start = resolver.option_text.len;
+    append_relative_path(resolver.cwd, config.text[directory.start..directory.end], resolver.option_text);
+    return Span { start: start, end: resolver.option_text.len };
+}
+
+fn configure_resolution(program: Program&, resolver: PackageResolver&, config: ProjectConfig&) {
+    let options .= config.options;
+    read_working_directory(resolver);
+    // 'moduleResolution' follows 'module' until the project sets it.
+    let configured = options.bundler_resolution >= 0 && options.removed_resolution.len == 0;
+    let resolution = if configured { options.node_resolution } else if options.node_module == NODE_NEXT { NODE_NEXT }
+                     else if options.node_module > 0 { 16 } else { 0 };
+    resolver.node_resolution = resolution > 0;
+    resolver.root_imports = resolution != 16;
+    resolver.package_exports = options.package_exports != 0;
+    resolver.package_imports = options.package_imports != 0;
+    resolver.allow_js = project_allows_js(options);
+    resolver.allow_arbitrary = options.allow_arbitrary == 1;
+    resolver.has_jsx = options.jsx_mode >= 0;
+    resolver.js_depth = options.js_depth;
+    resolver.resolve_json_module = options.resolve_json_module == 1 ||
+        (options.resolve_json_module < 0 && (resolution == 0 || options.node_module >= 20));
+    program.node_module = options.node_module;
+    program.module_assignment = options.module_assignment;
+    append_option_paths(resolver, config, options.conditions, resolver.conditions, false);
+    append_option_paths(resolver, config, options.module_suffixes, resolver.module_suffixes, false);
+    append_option_paths(resolver, config, options.root_dirs, resolver.root_directories, true);
+    resolver.project_directory = store_option_directory(resolver, config, config.root_directory);
+    resolver.source_root = if options.root_dir.start >= 0 { store_option_directory(resolver, config, options.root_dir) }
+                           else { resolver.project_directory };
+    if options.declaration_dir.start >= 0 {
+        resolver.output_directories.push(store_option_directory(resolver, config, options.declaration_dir));
+    }
+    if options.out_dir.start >= 0 {
+        resolver.output_directories.push(store_option_directory(resolver, config, options.out_dir));
+    }
+}
+
 fn configure_type_roots(resolver: PackageResolver&, config: ProjectConfig&) {
     let roots = config.options.type_roots;
     if roots.start < 0 { return; }
@@ -86286,8 +86704,9 @@ fn enqueue_config_types(program: Program&, resolver: PackageResolver&, config: P
         let name = text[span.start..span.end];
         if name.len == 0 { continue; }
         var resolved: u8[>..] = [];
-        let found = if resolver.has_type_roots { search_type_roots(resolver, name, resolved) }
-                    else { search_config_types(resolver, base, name, resolved) };
+        let resolution = resolve_module(resolver, str(base, "/"), name, ResolutionKind.TypeReference, true);
+        let found = resolution.found;
+        resolved.append(resolver.text[resolution.path.start..resolution.path.end]);
         if !found {
             missing.push(span);
         } else if !absolute && resolver.cwd.len > 0 {
@@ -86358,11 +86777,7 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
         program.failed = true;
     }
     resolver.preserve_symlinks = config.options.preserve_symlinks == 1;
-    let module_mode = config.options.module_assignment;
-    resolver.package_exports = config.options.package_exports != 0 || module_mode == ModuleAssignmentMode.Node;
-    resolver.resolve_self_names = config.options.package_self_resolution == 1 ||
-        (config.options.package_self_resolution < 0 &&
-         (module_mode == ModuleAssignmentMode.Node || module_mode == ModuleAssignmentMode.Preserve));
+    configure_resolution(program, resolver, config);
     configure_type_roots(resolver, config);
     let mappings = config.options.path_mappings;
     if mappings.start >= 0 {
@@ -86396,7 +86811,7 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
         let path = config.text[span.start..span.end];
         append_normal_path(path[..directory_end(path)], root);
     }
-    program.allow_ts_extensions = no_emit && config.options.allow_ts_extensions == 1;
+    program.allow_ts_extensions = config.options.allow_ts_extensions == 1;
     let jsx_mode = config.options.jsx_mode;
     program.jsx_mode = jsx_mode;
     program.jsx_preserve = jsx_mode == 1;
@@ -86428,15 +86843,15 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
     program.module_assignment = config.options.module_assignment;
     program.synthetic_default_imports = config.options.synthetic_default_imports != 0 && config.options.module_interop != 0;
     program.top_level_await_options = target >= 2017 && (module == 1 || (module < 0 && target >= 2022));
-    program.module_detection = config.options.module_detection;
+    // Node modules treat every implementation file as a module by default.
+    program.module_detection = if config.options.module_detection == ModuleDetectionMode.Unspecified && program.node_module > 0 {
+        ModuleDetectionMode.Force
+    } else { config.options.module_detection };
     program.skip_lib_check = config.options.skip_lib_check == 1;
     // TS-Rust checks declaration serialization even in a noEmit project.
     program.check_declaration_types = config.options.declaration == 1 || config.options.composite == 1;
     program.check_declaration_cycles = program.check_declaration_types && (!no_emit || !program.typescript);
     program.check_js = config.options.check_js == 1;
-    resolver.allow_js = project_allows_js(config.options);
-    resolver.resolve_json_module = config.options.resolve_json_module == 1 ||
-                                   (config.options.resolve_json_module < 0 && config.options.bundler_resolution == 1);
     program.no_unchecked_indexed_access = config.options.no_unchecked_indexed_access == 1;
     program.no_unchecked_side_effect_imports = config.options.no_unchecked_side_effect_imports != 0;
     program.no_implicit_override = config.options.no_implicit_override == 1;
@@ -86650,11 +87065,11 @@ fn main() {
     var no_emit = false;
     var emit_tree = project;
     var emit_errors = false;
-    var resolver_package_searches = HashTable<ResolutionName, CachedResolution> {};
+    var resolver_package_searches = HashTable<ResolutionName, PackageSearch> {};
     var resolver_module_ancestry = HashTable<const u8[:], i64> {};
     var resolver_scope_ancestry = HashTable<const u8[:], i64> {};
     var resolver_package_directories = HashTable<const u8[:], bool> {};
-    var resolver_package_realpaths = HashTable<const u8[:], Span> {};
+    var resolver_package_types = HashTable<const u8[:], bool> {};
     var resolver_manifests = HashTable<const u8[:], i64> {};
     var resolver_import_directories = HashTable<const u8[:], i64> {};
     var resolver_cache = HashTable<ResolutionName, CachedResolution> {};
@@ -86664,7 +87079,7 @@ fn main() {
         module_ancestry: resolver_module_ancestry,
         scope_ancestry: resolver_scope_ancestry,
         package_directories: resolver_package_directories,
-        package_realpaths: resolver_package_realpaths,
+        package_types: resolver_package_types,
         import_directories: resolver_import_directories,
         cache: resolver_cache,
     };
@@ -86733,6 +87148,7 @@ fn main() {
         if !emit_errors { exit(1); }
         program.failed = true;
     }
+    describe_module_issues(program, resolver);
     apply_ambient_modules(program);
     if program.effect_diagnostics { collect_effect_exports(program, resolver); }
     collect_module_augmentations(program, resolver);
