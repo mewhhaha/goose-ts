@@ -549,6 +549,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         1102 => { message.text.append("TS1102: 'delete' cannot be called on an identifier in strict mode.\n"); },
         1098 => { message.text.append("TS1098: Type parameter list cannot be empty.\n"); },
         1099 => { message.text.append("TS1099: Type argument list cannot be empty.\n"); },
+        1191 => { message.text.append("TS1191: An import declaration cannot have modifiers.\n"); },
         1141 => { message.text.append("TS1141: String literal expected.\n"); },
         1142 => { message.text.append("TS1142: Line break not permitted here.\n"); },
         1147 => { message.text.append("TS1147: Import declarations in a namespace cannot reference a module.\n"); },

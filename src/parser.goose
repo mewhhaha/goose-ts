@@ -9610,7 +9610,14 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         let missing_equals = binding.kind == TokenKind.Identifier && !spells(source, equals, "from") &&
                              (equals.kind == TokenKind.Identifier || equals.kind == TokenKind.String ||
                               spells(source, equals, ";"));
-        if binding.kind == TokenKind.Identifier && (spells(source, equals, "=") || missing_equals) {
+        let assigned = binding.kind == TokenKind.Identifier && (spells(source, equals, "=") || missing_equals);
+        if declaration.exported && !assigned {
+            // Only an import assignment can be exported. The names stay local.
+            parser.grammar.push(GrammarIssue { start: first.start, code: 1191 });
+            declaration.exported = false;
+            parser.list_exported = false;
+        }
+        if assigned {
             if type_modifier { advance(parser, source); }
             if missing_equals {
                 if equals.kind != TokenKind.Identifier {
@@ -9650,8 +9657,6 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
                 if !parse_qualified_reference(parser, source) { return declaration, false; }
                 declaration.type_end = parser.type_members.len;
             }
-        } else if declaration.exported && !declaration.ambient {
-            return declaration, false;
         } else if name.kind != TokenKind.String {
             let type_only = spells(source, name, "type") && !spells(source, parser.current, "from") &&
                             !spells(source, parser.current, ",");
