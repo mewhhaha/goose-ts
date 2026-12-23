@@ -12010,6 +12010,173 @@ export {}; function make() { return { self() { return this; } }; }
     "context_call_property": declaration_check_project("""\
 function make() { return { n: 1, getValue() { return this.n; } }; }
 """),
+    **{
+        f"weak_record_same{index}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true,"lib":["es5"]},"files":["main.ts"]}',
+                "main.ts": """\
+type A={x:{a?:string}};
+type B={x:{b?:string}};
+type C={x:""" + value + """};
+const val:A&B={} as C;
+""",
+            },
+        )
+        for index, value in enumerate([
+            '{c:string}',
+            '{a:string}',
+            '{b:string}',
+            '{a:string,b:string}',
+            '{}',
+            '{c?:string}',
+        ])
+    },
+    **{
+        f"weak_record_flat{index}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true,"lib":["es5"]},"files":["main.ts"]}',
+                "main.ts": """\
+type A={a?:string};
+type B={b?:string};
+type C=""" + value + """;
+const val:A&B={} as C;
+""",
+            },
+        )
+        for index, value in enumerate([
+            '{c:string}',
+            '{a:string}',
+            '{b:string}',
+            '{a:string,b:string}',
+            '{}',
+            '{c?:string}',
+        ])
+    },
+    **{
+        f"weak_record_inner{index}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":false,"lib":["es5"]},"files":["main.ts"]}',
+                "main.ts": """\
+type A={a?:number, x?:{b?:number}};
+type B={nope?:string};
+declare let v:{x:""" + value + """};
+let t:A&B=v;
+""",
+            },
+        )
+        for index, value in enumerate([
+            '{c:string}',
+            '{b:number}',
+            '{}',
+            '{c?:string}',
+        ])
+    },
+    **{
+        f"weak_record_nested{index}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true,"lib":["es5"]},"files":["main.ts"]}',
+                "main.ts": """\
+type Config={mode?:'a'|'b'};interface A {x?:Config}
+interface B {x?:Config}
+interface Other {_?:any}
+const val:Other&{data:A&B}={data:{x:""" + value + """}};
+""",
+            },
+        )
+        for index, value in enumerate([
+            'false',
+            'true',
+            '123',
+            "{mode:'b'}",
+            'undefined',
+            '{}',
+        ])
+    },
+    **{
+        f"weak_record_partial{index}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true,"lib":["es5"]},"files":["main.ts"]}',
+                "main.ts": """\
+type Config={mode?:'a'|'b'};
+const val:Partial<{other:any}>&{data:{x?:Config}&Partial<{x?:Config}>}={data:{x:""" + value + """}};
+""",
+            },
+        )
+        for index, value in enumerate([
+            'false',
+            '123',
+            "{mode:'b'}",
+            'undefined',
+            '{}',
+        ])
+    },
+    "weak_record_asserted_constructor": strict_project("""\
+interface Settings {timeout?:number;onError?():void;}
+interface Ctor {new(s:string):{timeout:1000}}
+function use(s:Settings){}
+use(null as Ctor);
+"""),
+    **{
+        f"weak_record_call{index}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":false,"lib":["es5"]},"files":["main.ts"]}',
+                "main.ts": """\
+interface Settings {timeout?:number;onError?():void;}
+interface Ctor {new(s:string):{timeout:1000}}
+function getSettings(){return {timeout:1};}
+function use(s:Settings){}
+use(""" + value + """);
+""",
+            },
+        )
+        for index, value in enumerate([
+            'getSettings',
+            '()=>({timeout:1})',
+            'null as Ctor',
+            'getSettings()',
+            '{timeout:1}',
+            '()=>({other:1})',
+            '()=>({})',
+            "()=>({timeout:'s'})",
+        ])
+    },
+    **{
+        f"weak_record_push{index}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":false,"lib":["es5"]},"files":["main.ts"]}',
+                "main.ts": """\
+type A={a?:string};
+type B={b?:string};
+type AB=A&B;interface D {other?:number}type Options=AB&D;
+function send(v:""" + value + """={}){
+    let out:Options[]=[];
+    out.push(v);
+}
+""",
+            },
+        )
+        for index, value in enumerate([
+            '{c?:string}',
+            '{a?:string}',
+            'AB',
+            '{}',
+            '{other?:number}',
+        ])
+    },
     "indexed_member_access0": strict_project("""\
 declare class Box { get x():boolean|number;set x(v:boolean|string); get y():bigint|number;set y(v:boolean|null); }
 declare const box:Box;

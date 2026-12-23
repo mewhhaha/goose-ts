@@ -30194,6 +30194,17 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             if kind == ExpressionKind.Object || kind == ExpressionKind.Arrow || kind == ExpressionKind.Array {
                 let from, to, _ = expression_annotation(checker, source, declarations, expressions, owner, callee.left);
                 if from < to { context = array_element_annotation(checker, source, from, to); }
+            } else if kind == ExpressionKind.Leaf && owner >= 0 {
+                let first, last, _ = expression_annotation(checker, source, declarations, expressions, owner, callee.left);
+                if first >= 0 && first + 2 == last && checker.type_members[first].kind == TypeSyntaxKind.Name &&
+                   checker.type_members[first + 1].kind == TypeSyntaxKind.ArraySuffix {
+                    let span = contextual_type_span(checker, source, first, first + 1);
+                    if span.start < span.end && checker.type_members[span.start].end < span.end &&
+                       checker.type_members[checker.type_members[span.start].end].intersection {
+                        check_nested_weak_intersection(checker, source, path, owner, Span { start: first, end: first + 1 },
+                                                       span, argument.left, argument.token.start);
+                    }
+                }
             }
         }
         if report && context.start == context.end && !call.construct && !call.spread_arguments &&
@@ -31030,6 +31041,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                         check_overloaded_callback_count(checker, source, path, owner, context, local_generics, argument.left, offset);
                     let signature_error = overloaded || check_signature_assignment(checker, source, path, owner, context,
                                                                                    argument.left, actual, argument.token.start, true);
+                    if local_signature && generic_count == 0 && !signature_error && !rejected_argument &&
+                       check_weak_callable(checker, source, path, owner, context, argument.left, argument.token.start) {
+                        rejected_argument = true;
+                    }
                     if actual == TYPE_UNKNOWN && (local_signature || (arrow_signature_known && arrow_parameter_index >= 0)) {
                         var nullable = false;
                         if local_signature {
@@ -36850,6 +36865,30 @@ fn partial_operand(checker: Checker&, source: const u8[:], span: Span) -> Span {
     return property_utility_operand(checker, source, span, true);
 }
 
+// Repeated optional properties retain their common named type in an
+// intersection, including properties supplied by Partial<T>.
+fn common_optional_property(checker: Checker&, source: const u8[:], span: Span, key: const u8[:]) -> i64, i64 {
+    let nodes = checker.type_members;
+    if span.start >= span.end || nodes[span.start].end >= span.end { return 0, 0; }
+    var selected = 0;
+    var index = span.start;
+    while index < span.end {
+        let part .= nodes[index];
+        if (index != span.start && !part.intersection) || part.end <= index || part.end > span.end { return 0, 0; }
+        let branch = Span { start: index, end: part.end };
+        let partial = partial_operand(checker, source, branch);
+        let target = if partial.start < partial.end { partial } else { branch };
+        let first, last = property_annotation_named(checker, source, checker.declarations, key, target.start, target.end);
+        if first <= 0 || first + 1 != last || !nodes[first - 1].optional || nodes[first].kind != TypeSyntaxKind.Name ||
+           (selected > 0 && !spells(source, nodes[first].token, object_member_name(source, nodes[selected].token))) {
+            return 0, 0;
+        }
+        selected = first;
+        index = part.end;
+    }
+    return selected, selected + 1;
+}
+
 fn imported_object_callbacks(checker: Checker&, source: const u8[:], annotation: Span) -> Span {
     let span = contextual_type_span(checker, source, annotation.start, annotation.end);
     let imported = imported_named_type(checker, source, span, true).callbacks;
@@ -39305,6 +39344,9 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                                                                     object_annotation.start, object_annotation.end, record.fields);
                         }
                     }
+                    if simple && first == last && value.kind == ExpressionKind.Leaf {
+                        first, last = common_optional_property(checker, source, object_annotation, name);
+                    }
                     property_context = Span { start: first, end: last };
                     if first == last {
                         let token = member.token;
@@ -39723,6 +39765,13 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                           check_standard_object_target(checker, source, path, owner,
                                                        standard_assignment_annotation(checker, source, property_context, true),
                                                        member.left, actual, member.token.start, false) {
+                    incompatible = true;
+                } else if expression.kind == ExpressionKind.Object && optional && simple &&
+                          (actual == TYPE_BOOLEAN || actual == TYPE_NUMBER || actual == TYPE_STRING) &&
+                          signature_atom(checker, property_context) && declared_weak_object(checker, owner, property_context) &&
+                          (!expression.object_spread || member.right < 0) &&
+                          check_primitive_structure(checker, source, path, owner, property_context, member.left,
+                                                    actual, member.token.start, false, true, true) {
                     incompatible = true;
                 } else if expression.kind == ExpressionKind.Object && optional && simple &&
                           (actual == TYPE_BOOLEAN || actual == TYPE_NUMBER || actual == TYPE_STRING) &&
