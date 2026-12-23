@@ -395,7 +395,7 @@ var calls = regexp.MustCompile(`([A-Za-z_][A-Za-z_0-9]*)\(`)
 
 var pure = map[string]bool{
 	"elem_at": true, "len_of": true, "cap_of": true, "in_range": true, "array_at": true, "not_nil": true, "at_in": true,
-	"same_value": true, "compare_text": true, "map_find": true, "map_size": true, "hash_value": true, "shift_left": true,
+	"same_value": true, "same_text": true, "compare_text": true, "map_find": true, "map_size": true, "hash_value": true, "shift_left": true,
 	"shift_right": true, "rem_of": true, "min_of": true, "max_of": true, "slice_part": true, "slice_from": true, "slice_limit": true,
 	"text_part": true, "text_from": true, "slice_at": true,
 }

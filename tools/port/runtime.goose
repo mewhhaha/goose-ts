@@ -145,15 +145,36 @@ fn slice_of<T>(arena: T[>..]&, values: const T[:]) -> Slice {
     return Slice { p: p, n: values.len as! u32, c: values.len as! u32 };
 }
 
+fn slice_of_1<T>(arena: T[>..]&, a: T) -> Slice {
+    let p = arena.len as! u32;
+    arena.push(a);
+    return Slice { p: p, n: 1, c: 1 };
+}
+
+fn slice_of_2<T>(arena: T[>..]&, a: T, b: T) -> Slice {
+    let p = arena.len as! u32;
+    arena.push(a);
+    arena.push(b);
+    return Slice { p: p, n: 2, c: 2 };
+}
+
+fn slice_of_3<T>(arena: T[>..]&, a: T, b: T, c: T) -> Slice {
+    let p = arena.len as! u32;
+    arena.push(a);
+    arena.push(b);
+    arena.push(c);
+    return Slice { p: p, n: 3, c: 3 };
+}
+
 inline fn slice_at(p: u32, n: i64) -> Slice { return Slice { p: p, n: n as! u32, c: n as! u32 }; }
 
-inline fn slice_from(s: Slice, lo: i64) -> Slice {
+fn slice_from(s: Slice, lo: i64) -> Slice {
     if (lo as! u64) > s.n { out_of_range(); }
     let k = lo as! u32;
     return Slice { p: s.p + k, n: s.n - k, c: s.c - k };
 }
 
-inline fn slice_part(s: Slice, lo: i64, hi: i64) -> Slice {
+fn slice_part(s: Slice, lo: i64, hi: i64) -> Slice {
     if (hi as! u64) > room_of(s) || (lo as! u64) > (hi as! u64) { out_of_range(); }
     let k = lo as! u32;
     return Slice { p: s.p + k, n: (hi as! u32) - k, c: s.c - k };
@@ -244,12 +265,12 @@ fn join_text(a: Str, b: Str) -> Str {
 
 fn copy_bytes(p: u32, n: u32) { HEAP.append(HEAP[p..p + n]); }
 
-inline fn text_from(s: Str, lo: i64) -> Str {
+fn text_from(s: Str, lo: i64) -> Str {
     if (lo as! u64) > s.n { out_of_range(); }
     return Str { p: s.p + (lo as! u32), n: s.n - (lo as! u32) };
 }
 
-inline fn text_part(s: Str, lo: i64, hi: i64) -> Str {
+fn text_part(s: Str, lo: i64, hi: i64) -> Str {
     if (hi as! u64) > s.n || (lo as! u64) > (hi as! u64) { out_of_range(); }
     return Str { p: s.p + (lo as! u32), n: (hi as! u32) - (lo as! u32) };
 }
@@ -412,6 +433,8 @@ inline fn same_value(a: u64, b: u64) -> bool { return a == b; }
 inline fn same_value(a: f64, b: f64) -> bool { return a == b; }
 inline fn same_value(a: Unit, b: Unit) -> bool { return true; }
 inline fn same_value(a: Str, b: Str) -> bool { return a.n == b.n && (a.p == b.p || same_bytes(a.p, b.p, a.n)); }
+
+fn same_text(a: Str, b: Str) -> bool { return a.n == b.n && (a.p == b.p || same_bytes(a.p, b.p, a.n)); }
 
 inline fn word_at(p: i64) -> u64 {
     let c = HEAP[p..p + 8];

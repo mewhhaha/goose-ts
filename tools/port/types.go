@@ -590,6 +590,9 @@ func (t *translator) equal(typ types.Type, a, b string) string {
 		return a + " == " + b
 	}
 	t.equality(typ)
+	if t.goose(typ) == "Str" {
+		return "same_text(" + a + ", " + b + ")"
+	}
 	return "same_value(" + a + ", " + b + ")"
 }
 

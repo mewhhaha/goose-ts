@@ -1,5 +1,7 @@
 """What derive.py takes from upstream and how it changes it."""
 
+import re
+
 # Packages under internal/ to copy, in dependency order.
 PACKAGES = [
     "debug", "stringutil", "tspath", "collections", "core", "diagnostics", "spanmap", "ast", "vfs", "jsnum", "scanner",
@@ -33,6 +35,10 @@ def patch(files):
     # Layout: check_imports verifies statically that every converted struct starts with its header.
     f["ast/ast_generated.go"].regex(OFFSET_CHECKS, "")
     f["checker/types.go"].regex(OFFSET_CHECKS, "")
+    # A wrong cast is a bug in the compiler, never a property of its input, and casts are everywhere.
+    f["ast/ast_generated.go"].text, casts = re.subn(
+        r'\tif n\.Kind != Kind\w+ \{\n\t\tpanic\("Invalid node cast to \w+"\)\n\t\}\n', "", f["ast/ast_generated.go"].text)
+    assert casts > 150, casts
     f["checker/mapper.go"].regex(OFFSET_CHECKS, "")
     f["ast/flow.go"].regex(r"^var _ \[0 - unsafe\.Offsetof.*\n\n?", "", 2)
 
