@@ -4,6 +4,7 @@ import json;
 import hash_table;
 import libraries;
 import diagnostics;
+import options;
 
 enum ModuleAssignmentMode { Unspecified, ESM, Preserve, CommonJS, Node }
 
@@ -83,9 +84,24 @@ struct ProjectOptions {
     target_year: i64 = -1,
     define_class_fields: i64 = -1,
     removed_target: bool = false,
-    removed_module: const u8[:] = "",
-    removed_resolution: const u8[:] = "",
+    // Canonical names, or empty when the option is unset.
+    module_kind: const u8[:] = "",
+    resolution_kind: const u8[:] = "",
     downlevel_iteration: bool = false,
+    always_strict: i64 = -1,
+    incremental: i64 = -1,
+    source_map: i64 = -1,
+    inline_source_map: i64 = -1,
+    inline_sources: i64 = -1,
+    emit_declaration_only: i64 = -1,
+    rewrite_extensions: i64 = -1,
+    base_url: Span = Span { start: -1, end: -1 },
+    react_namespace: Span = Span { start: -1, end: -1 },
+    // Only whether these strings are set matters to a check.
+    out_file: i64 = -1,
+    map_root: i64 = -1,
+    source_root: i64 = -1,
+    declaration_dir: i64 = -1,
     module_await: i64 = -1,
     import_options: bool = false,
     module_assignment: ModuleAssignmentMode = ModuleAssignmentMode.Unspecified,
@@ -130,8 +146,6 @@ struct ProjectOptions {
 struct ConfigLayer {
     path: Span,
     parents: Span,
-    target_error: i64,
-    target_position: DiagnosticPosition,
     own: ProjectOptions,
     options: ProjectOptions = ProjectOptions {},
     active: bool = true,
@@ -146,26 +160,10 @@ root struct ProjectConfig {
     layers: ConfigLayer[>..] = [],
     root_directory: Span = Span { start: 0, end: 0 },
     compiler_key: i64 = -1,
-    target_value: i64 = -1,
-    module_value: i64 = -1,
-    resolution_value: i64 = -1,
-    iteration_key: i64 = -1,
-    isolated_key: i64 = -1,
-    verbatim_key: i64 = -1,
-    preserve_enums_key: i64 = -1,
-    library_key: i64 = -1,
-    null_checks_key: i64 = -1,
-    initialization_key: i64 = -1,
-    exact_optional_key: i64 = -1,
-    decorators_key: i64 = -1,
-    metadata_key: i64 = -1,
-    declaration_key: i64 = -1,
-    declaration_map_key: i64 = -1,
-    isolated_declarations_key: i64 = -1,
-    factory_key: i64 = -1,
-    factory_value: i64 = -1,
-    fragment_key: i64 = -1,
-    fragment_value: i64 = -1,
+    // Properties of the root compilerOptions object, for program diagnostics.
+    sites: OptionSite[>..] = [],
+    issues: OptionIssue[>..] = [],
+    messages: u8[>..] = [],
     root_source: u8[>..] = [],
     loaded: HashTable<const u8[:], i64>&,
     options: ProjectOptions = ProjectOptions {},
@@ -183,24 +181,6 @@ fn option_offset(text: u8[>..]&, node: json::Node?, value: bool = true) -> i64 {
     return skip_trivia(text, colon + 1).end;
 }
 
-struct OptionDiagnostic { offset: i64, code: i64, option: const u8[:], layer: i64 = 0 }
-
-fn dependency_offset(dependency: i64, key: i64) -> i64 {
-    if dependency >= 0 && (key < 0 || dependency < key) { return dependency; }
-    return key;
-}
-
-fn append_target_error(message: Diagnostics&, code: i64) {
-    if code == 5024 {
-        message.text.append("TS5024: Compiler option 'target' requires a value of type enum.\n");
-        return;
-    }
-    message.text.append("TS6046: Argument for '--target' option must be: 'es6', 'es2015', 'es2016', 'es2017', 'es2018', ");
-    message.text.append("'es2019', 'es2020', 'es2021', 'es2022', 'es2023', 'es2024', 'es2025', ");
-    message.text.append("'es2026', ");
-    message.text.append("'esnext'.\n");
-}
-
 fn valid_factory_name(name: const u8[:]) -> bool {
     var part = scan(name, 0);
     while part.kind == TokenKind.Identifier {
@@ -212,149 +192,231 @@ fn valid_factory_name(name: const u8[:]) -> bool {
     return false;
 }
 
-fn collect_option_errors(config: ProjectConfig&, output: u8[>..]&) {
+fn option_site(config: ProjectConfig&, first: const u8[:], second: const u8[:], on_key: bool) -> i64 {
+    for site in config.sites {
+        let name = config.text[site.name.start..site.name.end];
+        if name == first || (second.len > 0 && name == second) { return if on_key { site.key } else { site.value }; }
+    }
+    return config.compiler_key;
+}
+
+// Name one or two options and point at whichever comes first in the root config.
+fn option_error(config: ProjectConfig&, issues: OptionIssue[>..]&, first: const u8[:], second: const u8[:],
+                code: i64, message: const u8[:], on_key: bool = true) {
+    let position = DiagnosticPosition { offset: option_site(config, first, second, on_key), line: 0, column: 0 };
+    add_option_issue(issues, config.messages, 0, position, code, message);
+}
+
+fn removed_option(config: ProjectConfig&, issues: OptionIssue[>..]&, name: const u8[:], value: const u8[:]) {
+    let shown = if value.len > 0 { str(name, "=", value) } else { str(name) };
+    option_error(config, issues, name, "", if value.len > 0 { 5108 } else { 5102 },
+                 str("Option '", shown, "' has been removed. Please remove it from your configuration."), value.len == 0);
+}
+
+fn option_requires(config: ProjectConfig&, issues: OptionIssue[>..]&, option: const u8[:], required: const u8[:]) {
+    option_error(config, issues, option, required, 5052,
+                 str("Option '", option, "' cannot be specified without specifying option '", required, "'."));
+}
+
+fn option_requires_either(config: ProjectConfig&, issues: OptionIssue[>..]&, option: const u8[:], first: const u8[:],
+                          second: const u8[:]) {
+    option_error(config, issues, option, first, 5069,
+                 str("Option '", option, "' cannot be specified without specifying option '", first, "' or option '", second, "'."));
+}
+
+fn option_conflicts(config: ProjectConfig&, issues: OptionIssue[>..]&, option: const u8[:], other: const u8[:]) {
+    option_error(config, issues, option, other, 5053,
+                 str("Option '", option, "' cannot be specified with option '", other, "'."));
+}
+
+fn check_jsx_mode(config: ProjectConfig&, issues: OptionIssue[>..]&, option: const u8[:], mode: const u8[:]) {
+    option_error(config, issues, option, mode, 5089,
+                 str("Option '", option, "' cannot be specified when option 'jsx' is '", mode, "'."));
+}
+
+fn check_jsx_options(config: ProjectConfig&, issues: OptionIssue[>..]&) {
     let options .= config.options;
-    var errors: OptionDiagnostic[>..] = [];
-    let factory = options.jsx_factory;
-    for index in 0..2 {
-        let fragment = index == 1;
-        let span = if fragment { options.jsx_fragment_factory } else { factory };
-        if span.end <= span.start { continue; }
-        let name = if fragment { "jsxFragmentFactory" } else { "jsxFactory" };
-        let key = if fragment { config.fragment_key } else { config.factory_key };
-        if fragment && factory.end <= factory.start {
-            errors.push(OptionDiagnostic { offset: dependency_offset(config.factory_key, key), code: 5052, option: name });
+    let automatic = options.jsx_mode == 2 || options.jsx_mode == 3;
+    let mode = if options.jsx_mode == 3 { "react-jsxdev" } else { "react-jsx" };
+    let factory = config.text[max(options.jsx_factory.start, 0)..max(options.jsx_factory.end, 0)];
+    let fragment = config.text[max(options.jsx_fragment_factory.start, 0)..max(options.jsx_fragment_factory.end, 0)];
+    let react_name = config.text[max(options.react_namespace.start, 0)..max(options.react_namespace.end, 0)];
+    if factory.len > 0 {
+        if react_name.len > 0 { option_conflicts(config, issues, "reactNamespace", "jsxFactory"); }
+        if automatic { check_jsx_mode(config, issues, "jsxFactory", mode); }
+        if !valid_factory_name(factory) {
+            option_error(config, issues, "jsxFactory", "", 5067,
+                         str("Invalid value for 'jsxFactory'. '", factory, "' is not a valid identifier or qualified-name."), false);
         }
-        if options.jsx_mode == 2 || options.jsx_mode == 3 {
-            errors.push(OptionDiagnostic { offset: key, code: 5089, option: name });
+    } else if react_name.len > 0 {
+        let name = scan(react_name, 0);
+        if name.kind != TokenKind.Identifier || name.start != 0 || name.end != react_name.len {
+            option_error(config, issues, "reactNamespace", "", 5059,
+                         str("Invalid value for '--reactNamespace'. '", react_name, "' is not a valid identifier."), false);
         }
-        if !valid_factory_name(config.text[span.start..span.end]) {
-            errors.push(OptionDiagnostic { offset: if fragment { config.fragment_value } else { config.factory_value },
-                                           code: if fragment { 18035 } else { 5067 }, option: name });
+    }
+    if fragment.len > 0 {
+        if factory.len == 0 { option_requires(config, issues, "jsxFragmentFactory", "jsxFactory"); }
+        if automatic { check_jsx_mode(config, issues, "jsxFragmentFactory", mode); }
+        if !valid_factory_name(fragment) {
+            option_error(config, issues, "jsxFragmentFactory", "", 18035,
+                         str("Invalid value for 'jsxFragmentFactory'. '", fragment, "' is not a valid identifier or qualified-name."), false);
         }
     }
-    if options.no_lib == 1 && options.has_libraries {
-        errors.push(OptionDiagnostic { offset: config.library_key, code: 5053, option: "lib" });
+    if react_name.len > 0 && automatic { check_jsx_mode(config, issues, "reactNamespace", mode); }
+    if options.jsx_import_source.end > options.jsx_import_source.start && options.jsx_mode == 0 {
+        check_jsx_mode(config, issues, "jsxImportSource", "react");
     }
-    if options.preserve_const_enums == 0 && (options.isolated_modules == 1 || options.verbatim_module_syntax == 1) {
-        let verbatim = options.verbatim_module_syntax == 1;
-        let key = if verbatim { config.verbatim_key } else { config.isolated_key };
-        errors.push(OptionDiagnostic { offset: dependency_offset(config.preserve_enums_key, key),
-                                       code: 5091, option: if verbatim { "verbatimModuleSyntax" } else { "isolatedModules" } });
+}
+
+fn check_module_options(config: ProjectConfig&, issues: OptionIssue[>..]&) {
+    let module = config.options.module_kind;
+    let node_module = starts_with(module, "Node");
+    let explicit = config.options.resolution_kind;
+    // Removed resolution modes fall back to the mode the module option implies.
+    let resolution = if explicit.len > 0 && explicit != "Classic" && explicit != "node10" { explicit }
+                     else if module == "NodeNext" { module }
+                     else if node_module { "Node16" } else { "Bundler" };
+    if resolution == "Bundler" && (node_module || module == "AMD" || module == "System" || module == "UMD") {
+        option_error(config, issues, "moduleResolution", "", 5095,
+                     "Option 'bundler' can only be used when 'module' is set to 'preserve', 'commonjs', or 'es2015' or later.", false);
     }
-    if options.decorator_metadata == 1 && options.experimental_decorators != 1 {
-        errors.push(OptionDiagnostic { offset: dependency_offset(config.decorators_key, config.metadata_key),
-                                       code: 5052, option: "emitDecoratorMetadata" });
+    if node_module && resolution == "Bundler" {
+        option_error(config, issues, "moduleResolution", "", 5109,
+                     str("Option 'moduleResolution' must be set to '", if module == "NodeNext" { module } else { "Node16" },
+                         "' (or left unspecified) when option 'module' is set to '", module, "'."), false);
+    } else if !node_module && resolution != "Bundler" {
+        option_error(config, issues, "module", "", 5110,
+                     str("Option 'module' must be set to '", resolution, "' when option 'moduleResolution' is set to '",
+                         resolution, "'."), false);
     }
-    if options.composite == 1 && options.declaration == 0 {
-        errors.push(OptionDiagnostic { offset: config.declaration_key, code: 6304, option: "declaration" });
-    } else if options.declaration_map == 1 && options.declaration != 1 && options.composite != 1 {
-        errors.push(OptionDiagnostic { offset: dependency_offset(config.declaration_key, config.declaration_map_key),
-                                       code: 5069, option: "declarationMap" });
+}
+
+fn check_removed_options(config: ProjectConfig&, issues: OptionIssue[>..]&) {
+    let options .= config.options;
+    if options.base_url.start >= 0 {
+        let url = config.text[options.base_url.start..options.base_url.end];
+        var target: u8[>..] = [];
+        if !starts_with(url, "./") && !starts_with(url, "../") { target.append("./"); }
+        target.append(url);
+        if target[target.len - 1] != '/' { target.push('/'); }
+        target.push('*');
+        var shown: u8[>..] = [];
+        json::format_string(shown, target);
+        option_error(config, issues, "baseUrl", "", 5102,
+                     str("Option 'baseUrl' has been removed. Please remove it from your configuration.\n  Use '\"paths\": {\"*\": [",
+                         shown, "]}' instead."));
     }
-    if options.isolated_declarations == 1 && options.declaration != 1 && options.composite != 1 {
-        errors.push(OptionDiagnostic { offset: dependency_offset(config.declaration_key, config.isolated_declarations_key),
-                                       code: 5069, option: "isolatedDeclarations" });
-    }
+    if options.out_file == 1 { removed_option(config, issues, "outFile", ""); }
+    if options.removed_target { removed_option(config, issues, "target", "ES5"); }
+    let module = options.module_kind;
+    if module == "AMD" || module == "System" || module == "UMD" { removed_option(config, issues, "module", module); }
+    let resolution = options.resolution_kind;
+    if resolution == "Classic" || resolution == "node10" { removed_option(config, issues, "moduleResolution", resolution); }
+    if options.always_strict == 0 { removed_option(config, issues, "alwaysStrict", "false"); }
+    if options.module_interop == 0 { removed_option(config, issues, "esModuleInterop", "false"); }
+    if options.synthetic_default_imports == 0 { removed_option(config, issues, "allowSyntheticDefaultImports", "false"); }
+    if options.downlevel_iteration { removed_option(config, issues, "downlevelIteration", ""); }
+}
+
+fn check_program_options(config: ProjectConfig&, issues: OptionIssue[>..]&) {
+    check_removed_options(config, issues);
+    check_jsx_options(config, issues);
+    check_module_options(config, issues);
+    let options .= config.options;
+    let declarations = options.declaration == 1 || options.composite == 1;
     if options.strict_null_checks == 0 || (options.strict_null_checks < 0 && options.strict == 0) {
-        if options.exact_optional_property_types == 1 {
-            errors.push(OptionDiagnostic { offset: dependency_offset(config.null_checks_key, config.exact_optional_key),
-                                           code: 5052, option: "exactOptionalPropertyTypes" });
-        }
         if options.strict_property_initialization == 1 {
-            errors.push(OptionDiagnostic { offset: dependency_offset(config.null_checks_key, config.initialization_key),
-                                           code: 5052, option: "strictPropertyInitialization" });
+            option_requires(config, issues, "strictPropertyInitialization", "strictNullChecks");
+        }
+        if options.exact_optional_property_types == 1 {
+            option_requires(config, issues, "exactOptionalPropertyTypes", "strictNullChecks");
         }
     }
-    if options.removed_target {
-        errors.push(OptionDiagnostic { offset: config.target_value, code: 5108, option: "target=ES5" });
+    if options.isolated_declarations == 1 {
+        if project_allows_js(options) { option_conflicts(config, issues, "allowJs", "isolatedDeclarations"); }
+        if !declarations { option_requires_either(config, issues, "isolatedDeclarations", "declaration", "composite"); }
     }
-    if options.removed_module.len > 0 {
-        errors.push(OptionDiagnostic { offset: config.module_value, code: 5108, option: options.removed_module });
-        if options.bundler_resolution != 0 || options.removed_resolution.len > 0 {
-            errors.push(OptionDiagnostic { offset: config.resolution_value, code: 5095, option: "" });
+    if options.inline_source_map == 1 {
+        if options.source_map == 1 { option_conflicts(config, issues, "sourceMap", "inlineSourceMap"); }
+        if options.map_root == 1 { option_conflicts(config, issues, "mapRoot", "inlineSourceMap"); }
+    }
+    if options.composite == 1 {
+        if options.declaration == 0 {
+            option_error(config, issues, "declaration", "", 6304, "Composite projects may not disable declaration emit.");
+        }
+        if options.incremental == 0 {
+            option_error(config, issues, "declaration", "", 6379, "Composite projects may not disable incremental compilation.");
         }
     }
-    if options.removed_resolution.len > 0 {
-        errors.push(OptionDiagnostic { offset: config.resolution_value, code: 5108, option: options.removed_resolution });
+    if options.source_map != 1 && options.inline_source_map != 1 {
+        // The unbalanced quote matches the reference message.
+        if options.inline_sources == 1 {
+            option_error(config, issues, "inlineSources", "", 5051,
+                         "Option 'inlineSources can only be used when either option '--inlineSourceMap' or option '--sourceMap' is provided.");
+        }
+        if options.source_root == 1 {
+            option_error(config, issues, "sourceRoot", "", 5051,
+                         "Option 'sourceRoot can only be used when either option '--inlineSourceMap' or option '--sourceMap' is provided.");
+        }
     }
-    if options.downlevel_iteration {
-        errors.push(OptionDiagnostic { offset: config.iteration_key, code: 5102, option: "downlevelIteration" });
+    if options.map_root == 1 && options.source_map != 1 && options.declaration_map != 1 {
+        option_requires_either(config, issues, "mapRoot", "sourceMap", "declarationMap");
     }
-    if errors.len == 0 { return; }
+    if !declarations {
+        if options.declaration_dir == 1 { option_requires_either(config, issues, "declarationDir", "declaration", "composite"); }
+        if options.declaration_map == 1 { option_requires_either(config, issues, "declarationMap", "declaration", "composite"); }
+        if options.emit_declaration_only == 1 {
+            option_requires_either(config, issues, "emitDeclarationOnly", "declaration", "composite");
+        }
+    }
+    if options.no_lib == 1 && options.has_libraries { option_conflicts(config, issues, "lib", "noLib"); }
+    if options.preserve_const_enums == 0 && (options.isolated_modules == 1 || options.verbatim_module_syntax == 1) {
+        let name = if options.verbatim_module_syntax == 1 { "verbatimModuleSyntax" } else { "isolatedModules" };
+        option_error(config, issues, name, "preserveConstEnums", 5091,
+                     str("Option 'preserveConstEnums' cannot be disabled when '", name, "' is enabled."));
+    }
+    if options.check_js == 1 && !project_allows_js(options) { option_requires(config, issues, "checkJs", "allowJs"); }
+    if options.decorator_metadata == 1 && options.experimental_decorators != 1 {
+        option_requires(config, issues, "emitDecoratorMetadata", "experimentalDecorators");
+    }
+    if options.allow_ts_extensions == 1 && options.no_emit != 1 && options.emit_declaration_only != 1 &&
+       options.rewrite_extensions != 1 {
+        option_error(config, issues, "allowImportingTsExtensions", "", 5096,
+                     "Option 'allowImportingTsExtensions' can only be used when one of 'noEmit', 'emitDeclarationOnly', or 'rewriteRelativeImportExtensions' is set.",
+                     false);
+    }
+}
+
+fn collect_option_errors(config: ProjectConfig&, output: u8[>..]&) {
+    var issues: OptionIssue[>..] = [];
+    check_program_options(config, issues);
+    if issues.len == 0 { return; }
     // Conversion errors are also reported when option checks stop the build.
-    for &layer, index in config.layers {
-        if layer.target_error == 0 { continue; }
-        errors.push(OptionDiagnostic { offset: layer.target_position.offset, code: layer.target_error,
-                                       option: "target", layer: index });
-    }
-    for &issue in errors {
-        if issue.offset < 0 { issue.offset = config.compiler_key; }
-    }
+    issues.append(config.issues);
     let layers = config.layers[..];
     let paths = config.text[..];
-    sort(errors) { a, b =>
-        if a.layer == b.layer { a.offset < b.offset || (a.offset == b.offset && a.code < b.code) }
-        else {
+    let messages = config.messages[..];
+    sort(issues) { a, b =>
+        if a.layer != b.layer {
             let left = layers[a.layer].path;
             let right = layers[b.layer].path;
             compare(paths[left.start..left.end], paths[right.start..right.end]) < 0
-        }
+        } else if a.position.offset != b.position.offset { a.position.offset < b.position.offset }
+        else if a.code != b.code { a.code < b.code }
+        else { compare(messages[a.message.start..a.message.end], messages[b.message.start..b.message.end]) < 0 }
     }
     var message = Diagnostics {};
     var position = DiagnosticPosition { offset: 0, line: 1, column: 1 };
-    for issue in errors {
+    for issue in issues {
         let path = layers[issue.layer].path;
-        if issue.layer != 0 {
-            append_diagnostic_position(message, paths[path.start..path.end], layers[issue.layer].target_position);
-        } else if issue.offset >= 0 {
-            advance_position(position, config.root_source, issue.offset);
-            append_diagnostic_position(message, config.text[path.start..path.end], position);
+        if issue.position.line > 0 {
+            append_diagnostic_position(message, paths[path.start..path.end], issue.position);
+        } else if issue.position.offset >= 0 {
+            advance_position(position, config.root_source, issue.position.offset);
+            append_diagnostic_position(message, paths[path.start..path.end], position);
         } else { message.text.append("error "); }
-        if issue.code == 6046 || issue.code == 5024 {
-            append_target_error(message, issue.code);
-        } else if issue.code == 5067 || issue.code == 18035 {
-            let span = if issue.code == 5067 { options.jsx_factory } else { options.jsx_fragment_factory };
-            message.text.append(if issue.code == 5067 { "TS5067" } else { "TS18035" });
-            message.text.append(": Invalid value for '");
-            message.text.append(issue.option);
-            message.text.append("'. '");
-            message.text.append(config.text[span.start..span.end]);
-            message.text.append("' is not a valid identifier or qualified-name.\n");
-        } else if issue.code == 5089 {
-            message.text.append("TS5089: Option '");
-            message.text.append(issue.option);
-            message.text.append("' cannot be specified when option 'jsx' is '");
-            message.text.append(if options.jsx_mode == 3 { "react-jsxdev" } else { "react-jsx" });
-            message.text.append("'.\n");
-        } else if issue.code == 5091 {
-            message.text.append("TS5091: Option 'preserveConstEnums' cannot be disabled when '");
-            message.text.append(issue.option);
-            message.text.append("' is enabled.\n");
-        } else if issue.code == 5052 {
-            message.text.append("TS5052: Option '");
-            message.text.append(issue.option);
-            message.text.append("' cannot be specified without specifying option '");
-            message.text.append(if issue.option == "emitDecoratorMetadata" { "experimentalDecorators" }
-                                else if issue.option == "jsxFragmentFactory" { "jsxFactory" } else { "strictNullChecks" });
-            message.text.append("'.\n");
-        } else if issue.code == 5053 {
-            message.text.append("TS5053: Option 'lib' cannot be specified with option 'noLib'.\n");
-        } else if issue.code == 5069 {
-            message.text.append("TS5069: Option '");
-            message.text.append(issue.option);
-            message.text.append("' cannot be specified without specifying option 'declaration' or option 'composite'.\n");
-        } else if issue.code == 6304 {
-            message.text.append("TS6304: Composite projects may not disable declaration emit.\n");
-        } else if issue.code == 5095 {
-            message.text.append("TS5095: Option 'bundler' can only be used when 'module' is set to 'preserve', 'commonjs', or 'es2015' or later.\n");
-        } else {
-            message.text.append("TS");
-            format(message.text, issue.code);
-            message.text.append(": Option '");
-            message.text.append(issue.option);
-            message.text.append("' has been removed. Please remove it from your configuration.\n");
-        }
+        message.text.append(messages[issue.message.start..issue.message.end]);
     }
     output.append(message.text);
 }
@@ -467,7 +529,7 @@ fn read_path_mappings(config: ProjectConfig&, node: json::Node?, base: const u8[
 }
 
 fn read_config_paths(config: ProjectConfig&, node: json::Node?, base: const u8[:],
-                     relative_paths: bool, allow_single: bool = false) -> Span {
+                     relative_paths: bool, allow_single: bool = false, converted: bool = false) -> Span {
     if node == null { return Span { start: -1, end: -1 }; }
     let start = config.paths.len;
     match node.val {
@@ -475,12 +537,13 @@ fn read_config_paths(config: ProjectConfig&, node: json::Node?, base: const u8[:
             var child = node.first;
             while child {
                 let path, valid = json::as_string(child);
-                if !valid { config_error(config, "Expected a path string in ", base); }
-                else {
+                if valid {
                     let stored = if relative_paths { store_config_path(config, base, path) }
                                  else { store_config_specifier(config, path) };
                     config.paths.push(stored);
                 }
+                // Conversion has already reported a bad compilerOptions element.
+                else if !converted { config_error(config, "Expected a path string in ", base); }
                 child .= child.next;
             }
         },
@@ -496,10 +559,7 @@ fn read_config_paths(config: ProjectConfig&, node: json::Node?, base: const u8[:
 fn read_config_directory(config: ProjectConfig&, node: json::Node?, base: const u8[:]) -> Span {
     if node == null { return Span { start: -1, end: -1 }; }
     let value, valid = json::as_string(node);
-    if !valid {
-        config_error(config, "Expected a directory path in ", base);
-        return Span { start: -1, end: -1 };
-    }
+    if !valid { return Span { start: -1, end: -1 }; }
     return store_config_path(config, base, value);
 }
 
@@ -507,17 +567,11 @@ fn read_config_type_list(config: ProjectConfig&, node: json::Node?, base: const 
     if node != null {
         match node.val {
             Null => { return Span { start: -2, end: -2 }; },
-            _ => {},
+            Arr => {},
+            _ => { return Span { start: -1, end: -1 }; },
         }
     }
-    return read_config_paths(config, node, base, roots);
-}
-
-fn read_config_bool(config: ProjectConfig&, node: json::Node?, path: const u8[:]) -> i64 {
-    if node == null { return -1; }
-    let value, valid = json::as_bool(node);
-    if !valid { config_error(config, "Expected a boolean compiler option in ", path); }
-    return if value { 1 } else { 0 };
+    return read_config_paths(config, node, base, roots, false, true);
 }
 
 fn effect_bool(plugin: json::Node?, key: const u8[:], fallback: bool) -> bool {
@@ -683,6 +737,22 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
         _ => { config_error(config, "Expected a config object in ", path); return -1; },
     }
     let compiler = json::member(root, "compilerOptions");
+    let layer = config.layers.len;
+    if layer == 0 {
+        config.compiler_key = option_offset(text, compiler, false);
+        config.root_source.append(raw);
+        if compiler != null {
+            var property = compiler.first;
+            while property {
+                config.sites.push(OptionSite {
+                    name: store_config_specifier(config, property.key),
+                    key: option_offset(text, property, false), value: option_offset(text, property),
+                });
+                property .= property.next;
+            }
+        }
+    }
+    convert_options(raw, text, compiler, layer, config.issues, config.messages);
     let base = path[..directory_end(path)];
     let files = read_config_paths(config, json::member(root, "files"), base, true);
     let include = read_config_paths(config, json::member(root, "include"), base, true);
@@ -693,19 +763,19 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
     let mappings = read_path_mappings(config, json::member(compiler, "paths"), base);
     let out_dir = read_config_directory(config, json::member(compiler, "outDir"), base);
     let root_dir = read_config_directory(config, json::member(compiler, "rootDir"), base);
-    let no_emit = read_config_bool(config, json::member(compiler, "noEmit"), path);
-    let no_emit_on_error = read_config_bool(config, json::member(compiler, "noEmitOnError"), path);
-    let allow_ts_extensions = read_config_bool(config, json::member(compiler, "allowImportingTsExtensions"), path);
+    let no_emit = read_option_bool(compiler, "noEmit");
+    let no_emit_on_error = read_option_bool(compiler, "noEmitOnError");
+    let allow_ts_extensions = read_option_bool(compiler, "allowImportingTsExtensions");
     let jsx = json::member(compiler, "jsx");
     var jsx_mode = -1;
     if jsx != null {
         let mode, valid = json::as_string(jsx);
         if valid {
-            jsx_mode = if mode == "preserve" { 1 }
-                       else if mode == "react-jsx" { 2 }
-                       else if mode == "react-jsxdev" { 3 }
-                       else if mode == "react-native" { 4 }
-                       else { 0 };
+            jsx_mode = if ascii_equal_folded(mode, "preserve") { 1 }
+                       else if ascii_equal_folded(mode, "react-jsx") { 2 }
+                       else if ascii_equal_folded(mode, "react-jsxdev") { 3 }
+                       else if ascii_equal_folded(mode, "react-native") { 4 }
+                       else if ascii_equal_folded(mode, "react") { 0 } else { -1 };
         }
     }
     let import_source, has_import_source = json::as_string(json::member(compiler, "jsxImportSource"));
@@ -715,107 +785,43 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
     let fragment, has_fragment = json::as_string(json::member(compiler, "jsxFragmentFactory"));
     let jsx_factory = if has_factory { store_config_specifier(config, factory) } else { Span { start: -1, end: -1 } };
     let jsx_fragment = if has_fragment { store_config_specifier(config, fragment) } else { Span { start: -1, end: -1 } };
-    let target_node = json::member(compiler, "target");
-    let target, valid_target = json::as_string(target_node);
-    var target_year = if valid_target { config_target_year(target) } else { -1 };
-    var target_error = 0;
-    var target_position = DiagnosticPosition { offset: 0, line: 1, column: 1 };
-    if valid_target {
-        let latest = 2026;
-        if target.len == 0 { target_year = -1; }
-        else if !ascii_equal_folded(target, "es5") && !ascii_equal_folded(target, "esnext") &&
-                (target_year < 2015 || target_year > latest) {
-            target_error = 6046;
-            target_year = -1;
-        }
-    } else if target_node != null {
-        match target_node.val { Null => {}, _ => { target_error = 5024; }, }
-    }
-    if target_error != 0 { advance_position(target_position, raw, option_offset(text, target_node)); }
+    let react_name, has_namespace = json::as_string(json::member(compiler, "reactNamespace"));
+    let react_namespace = if has_namespace { store_config_specifier(config, react_name) } else { Span { start: -1, end: -1 } };
+    let url, has_url = json::as_string(json::member(compiler, "baseUrl"));
+    let base_url = if has_url { store_config_path(config, "", url) } else { Span { start: -1, end: -1 } };
+    let target, valid_target = json::as_string(json::member(compiler, "target"));
+    let target_year = if valid_target && option_accepts("target", target) { config_target_year(target) } else { -1 };
+    let removed_target = valid_target && ascii_equal_folded(target, "es5");
     var module_await = -1;
     var import_options = false;
     var module_assignment = ModuleAssignmentMode.Unspecified;
-    let module_node = json::member(compiler, "module");
-    let module, valid_module = json::as_string(module_node);
-    var removed_module: const u8[:] = "";
-    if valid_module {
-        var lower: u8[>..] = [];
-        for byte in module { lower.push(if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }); }
-        if lower == "amd" { removed_module = "module=AMD"; }
-        if lower == "umd" { removed_module = "module=UMD"; }
-        if lower == "system" { removed_module = "module=System"; }
-        import_options = lower == "esnext" || lower == "node16" || lower == "node18" ||
-                         lower == "node20" || lower == "nodenext" || lower == "preserve";
-        module_await = if lower == "es2022" || lower == "system" || import_options { 1 } else { 0 };
-        module_assignment = if lower == "preserve" { ModuleAssignmentMode.Preserve }
-                            else if lower == "commonjs" { ModuleAssignmentMode.CommonJS }
-                            else if lower == "node16" || lower == "node18" || lower == "node20" || lower == "nodenext" {
-                                ModuleAssignmentMode.Node
-                            } else { ModuleAssignmentMode.ESM };
+    let module, _ = json::as_string(json::member(compiler, "module"));
+    let module_kind = canonical_value(MODULE_KINDS, module);
+    if module_kind.len > 0 {
+        let node = starts_with(module_kind, "Node");
+        import_options = module_kind == "ESNext" || module_kind == "Preserve" || node;
+        module_await = if module_kind == "ES2022" || module_kind == "System" || import_options { 1 } else { 0 };
+        module_assignment = if module_kind == "Preserve" { ModuleAssignmentMode.Preserve }
+                            else if module_kind == "CommonJS" { ModuleAssignmentMode.CommonJS }
+                            else if node { ModuleAssignmentMode.Node } else { ModuleAssignmentMode.ESM };
     }
-    let resolution_node = json::member(compiler, "moduleResolution");
-    let resolution, has_resolution = json::as_string(resolution_node);
-    var removed_resolution: const u8[:] = "";
+    let resolution, _ = json::as_string(json::member(compiler, "moduleResolution"));
+    let resolution_kind = canonical_value(RESOLUTION_KINDS, resolution);
     var bundler_resolution = -1;
     var package_self_resolution = -1;
-    if has_resolution {
-        var lower: u8[>..] = [];
-        for byte in resolution { lower.push(byte | 32); }
-        if lower == "classic" { removed_resolution = "moduleResolution=Classic"; }
-        if lower == "node" || lower == "node10" { removed_resolution = "moduleResolution=node10"; }
-        bundler_resolution = if lower == "bundler" { 1 } else { 0 };
-        package_self_resolution = if lower == "bundler" || lower == "node16" || lower == "nodenext" { 1 } else { 0 };
-    }
-    let iteration = json::member(compiler, "downlevelIteration");
-    let isolated = json::member(compiler, "isolatedModules");
-    let verbatim = json::member(compiler, "verbatimModuleSyntax");
-    let preserve_enums = json::member(compiler, "preserveConstEnums");
-    let initialization = json::member(compiler, "strictPropertyInitialization");
-    let exact_optional = json::member(compiler, "exactOptionalPropertyTypes");
-    let decorators = json::member(compiler, "experimentalDecorators");
-    let metadata = json::member(compiler, "emitDecoratorMetadata");
-    let declaration = json::member(compiler, "declaration");
-    let declaration_map = json::member(compiler, "declarationMap");
-    let isolated_declarations = json::member(compiler, "isolatedDeclarations");
-    let removed_target = valid_target && ascii_equal_folded(target, "es5");
-    if config.layers.len == 0 && (parents.start >= 0 || target_error != 0 || removed_target || removed_module.len > 0 ||
-                                  removed_resolution.len > 0 || iteration != null || preserve_enums != null ||
-                                  initialization != null || exact_optional != null || metadata != null || has_factory || has_fragment ||
-                                  declaration != null || declaration_map != null || isolated_declarations != null ||
-                                  json::member(compiler, "noLib") != null) {
-        config.root_source.append(raw);
-        config.compiler_key = option_offset(text, compiler, false);
-        config.factory_key = option_offset(text, json::member(compiler, "jsxFactory"), false);
-        config.factory_value = option_offset(text, json::member(compiler, "jsxFactory"));
-        config.fragment_key = option_offset(text, json::member(compiler, "jsxFragmentFactory"), false);
-        config.fragment_value = option_offset(text, json::member(compiler, "jsxFragmentFactory"));
-        config.library_key = dependency_offset(option_offset(text, json::member(compiler, "lib"), false),
-                                                option_offset(text, json::member(compiler, "noLib"), false));
-        config.target_value = option_offset(text, target_node);
-        config.module_value = option_offset(text, module_node);
-        config.resolution_value = option_offset(text, resolution_node);
-        config.iteration_key = option_offset(text, iteration, false);
-        config.isolated_key = option_offset(text, isolated, false);
-        config.verbatim_key = option_offset(text, verbatim, false);
-        config.preserve_enums_key = option_offset(text, preserve_enums, false);
-        config.null_checks_key = option_offset(text, json::member(compiler, "strictNullChecks"), false);
-        config.initialization_key = option_offset(text, initialization, false);
-        config.exact_optional_key = option_offset(text, exact_optional, false);
-        config.decorators_key = option_offset(text, decorators, false);
-        config.metadata_key = option_offset(text, metadata, false);
-        config.declaration_key = option_offset(text, declaration, false);
-        config.declaration_map_key = option_offset(text, declaration_map, false);
-        config.isolated_declarations_key = option_offset(text, isolated_declarations, false);
+    if resolution_kind.len > 0 {
+        bundler_resolution = if resolution_kind == "Bundler" { 1 } else { 0 };
+        package_self_resolution = if resolution_kind == "Classic" || resolution_kind == "node10" { 0 } else { 1 };
     }
     let detection, valid_detection = json::as_string(json::member(compiler, "moduleDetection"));
     let module_detection = if !valid_detection { ModuleDetectionMode.Unspecified }
                            else if ascii_equal_folded(detection, "force") { ModuleDetectionMode.Force }
                            else if ascii_equal_folded(detection, "legacy") { ModuleDetectionMode.Legacy }
                            else { ModuleDetectionMode.Auto };
-    let no_lib = read_config_bool(config, json::member(compiler, "noLib"), path);
-    let strict = read_config_bool(config, json::member(compiler, "strict"), path);
-    let no_implicit_any = read_config_bool(config, json::member(compiler, "noImplicitAny"), path);
-    let no_unchecked_indexed_access = read_config_bool(config, json::member(compiler, "noUncheckedIndexedAccess"), path);
+    let no_lib = read_option_bool(compiler, "noLib");
+    let strict = read_option_bool(compiler, "strict");
+    let no_implicit_any = read_option_bool(compiler, "noImplicitAny");
+    let no_unchecked_indexed_access = read_option_bool(compiler, "noUncheckedIndexedAccess");
     var has_libraries = false;
     var library_mask: i64 = 0;
     var library_globals: i64 = 0;
@@ -858,69 +864,80 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
     insert(config.loaded, config.text[path_start..path_end], index);
     config.layers.push(ConfigLayer {
         path: Span { start: path_start, end: path_end }, parents: parents,
-        target_error: target_error, target_position: target_position,
         own: ProjectOptions {
             files: files, include: include, exclude: exclude, out_dir: out_dir, root_dir: root_dir,
             types: types, type_roots: type_roots,
             path_mappings: mappings,
             no_emit: no_emit, no_emit_on_error: no_emit_on_error,
-            no_emit_helpers: read_config_bool(config, json::member(compiler, "noEmitHelpers"), path),
-            import_helpers: read_config_bool(config, json::member(compiler, "importHelpers"), path),
-            experimental_decorators: read_config_bool(config, decorators, path),
-            decorator_metadata: read_config_bool(config, metadata, path),
-            declaration: read_config_bool(config, declaration, path),
-            declaration_map: read_config_bool(config, declaration_map, path),
-            isolated_declarations: read_config_bool(config, isolated_declarations, path),
-            composite: read_config_bool(config, json::member(compiler, "composite"), path),
+            no_emit_helpers: read_option_bool(compiler, "noEmitHelpers"),
+            import_helpers: read_option_bool(compiler, "importHelpers"),
+            experimental_decorators: read_option_bool(compiler, "experimentalDecorators"),
+            decorator_metadata: read_option_bool(compiler, "emitDecoratorMetadata"),
+            declaration: read_option_bool(compiler, "declaration"),
+            declaration_map: read_option_bool(compiler, "declarationMap"),
+            isolated_declarations: read_option_bool(compiler, "isolatedDeclarations"),
+            composite: read_option_bool(compiler, "composite"),
             allow_ts_extensions: allow_ts_extensions,
-            allow_js: read_config_bool(config, json::member(compiler, "allowJs"), path),
-            resolve_json_module: read_config_bool(config, json::member(compiler, "resolveJsonModule"), path),
-            preserve_symlinks: read_config_bool(config, json::member(compiler, "preserveSymlinks"), path),
+            allow_js: read_option_bool(compiler, "allowJs"),
+            resolve_json_module: read_option_bool(compiler, "resolveJsonModule"),
+            preserve_symlinks: read_option_bool(compiler, "preserveSymlinks"),
             bundler_resolution: bundler_resolution,
             package_self_resolution: package_self_resolution,
-            package_exports: read_config_bool(config, json::member(compiler, "resolvePackageJsonExports"), path),
-            synthetic_default_imports: read_config_bool(config, json::member(compiler, "allowSyntheticDefaultImports"), path),
-            module_interop: read_config_bool(config, json::member(compiler, "esModuleInterop"), path),
-            check_js: read_config_bool(config, json::member(compiler, "checkJs"), path),
+            package_exports: read_option_bool(compiler, "resolvePackageJsonExports"),
+            synthetic_default_imports: read_option_bool(compiler, "allowSyntheticDefaultImports"),
+            module_interop: read_option_bool(compiler, "esModuleInterop"),
+            check_js: read_option_bool(compiler, "checkJs"),
             jsx_mode: jsx_mode, jsx_import_source: jsx_import_source,
             jsx_factory: jsx_factory, jsx_fragment_factory: jsx_fragment,
             target_year: target_year,
-            define_class_fields: read_config_bool(config, json::member(compiler, "useDefineForClassFields"), path),
-            removed_target: removed_target, removed_module: removed_module,
-            removed_resolution: removed_resolution, downlevel_iteration: iteration != null,
+            define_class_fields: read_option_bool(compiler, "useDefineForClassFields"),
+            removed_target: removed_target, module_kind: module_kind, resolution_kind: resolution_kind,
+            downlevel_iteration: read_option_bool(compiler, "downlevelIteration") >= 0,
+            always_strict: read_option_bool(compiler, "alwaysStrict"),
+            incremental: read_option_bool(compiler, "incremental"),
+            source_map: read_option_bool(compiler, "sourceMap"),
+            inline_source_map: read_option_bool(compiler, "inlineSourceMap"),
+            inline_sources: read_option_bool(compiler, "inlineSources"),
+            emit_declaration_only: read_option_bool(compiler, "emitDeclarationOnly"),
+            rewrite_extensions: read_option_bool(compiler, "rewriteRelativeImportExtensions"),
+            base_url: base_url, react_namespace: react_namespace,
+            out_file: read_option_presence(compiler, "outFile"),
+            map_root: read_option_presence(compiler, "mapRoot"),
+            source_root: read_option_presence(compiler, "sourceRoot"),
+            declaration_dir: read_option_presence(compiler, "declarationDir"),
             module_await: module_await, import_options: import_options, module_assignment: module_assignment,
-            preserve_const_enums: read_config_bool(config, preserve_enums, path),
-            isolated_modules: read_config_bool(config, isolated, path),
-            verbatim_module_syntax: read_config_bool(config, verbatim, path),
-            erasable_syntax_only: read_config_bool(config, json::member(compiler, "erasableSyntaxOnly"), path),
+            preserve_const_enums: read_option_bool(compiler, "preserveConstEnums"),
+            isolated_modules: read_option_bool(compiler, "isolatedModules"),
+            verbatim_module_syntax: read_option_bool(compiler, "verbatimModuleSyntax"),
+            erasable_syntax_only: read_option_bool(compiler, "erasableSyntaxOnly"),
             module_detection: module_detection,
             has_libraries: has_libraries, libraries: library_mask, disposable_library: disposable_library, no_lib: no_lib,
             library_globals: library_globals,
             atomics_pause: atomics_pause,
             symbol_weak_keys: symbol_weak_keys,
             set_methods: set_methods,
-            skip_lib_check: read_config_bool(config, json::member(compiler, "skipLibCheck"), path),
+            skip_lib_check: read_option_bool(compiler, "skipLibCheck"),
             strict: strict,
-            strict_null_checks: read_config_bool(config, json::member(compiler, "strictNullChecks"), path),
-            strict_function_types: read_config_bool(config, json::member(compiler, "strictFunctionTypes"), path),
-            strict_bind_call_apply: read_config_bool(config, json::member(compiler, "strictBindCallApply"), path),
-            strict_property_initialization: read_config_bool(config, initialization, path),
-            unknown_catch: read_config_bool(config, json::member(compiler, "useUnknownInCatchVariables"), path),
-            exact_optional_property_types: read_config_bool(config, exact_optional, path),
+            strict_null_checks: read_option_bool(compiler, "strictNullChecks"),
+            strict_function_types: read_option_bool(compiler, "strictFunctionTypes"),
+            strict_bind_call_apply: read_option_bool(compiler, "strictBindCallApply"),
+            strict_property_initialization: read_option_bool(compiler, "strictPropertyInitialization"),
+            unknown_catch: read_option_bool(compiler, "useUnknownInCatchVariables"),
+            exact_optional_property_types: read_option_bool(compiler, "exactOptionalPropertyTypes"),
             effect_diagnostics: effect, effect_rules: effect_rules,
             no_implicit_any: no_implicit_any,
-            no_implicit_this: read_config_bool(config, json::member(compiler, "noImplicitThis"), path),
-            allow_unreachable_code: read_config_bool(config, json::member(compiler, "allowUnreachableCode"), path),
-            allow_unused_labels: read_config_bool(config, json::member(compiler, "allowUnusedLabels"), path),
-            no_fallthrough_cases: read_config_bool(config, json::member(compiler, "noFallthroughCasesInSwitch"), path),
-            no_implicit_returns: read_config_bool(config, json::member(compiler, "noImplicitReturns"), path),
-            no_unused_locals: read_config_bool(config, json::member(compiler, "noUnusedLocals"), path),
-            no_unused_parameters: read_config_bool(config, json::member(compiler, "noUnusedParameters"), path),
+            no_implicit_this: read_option_bool(compiler, "noImplicitThis"),
+            allow_unreachable_code: read_option_bool(compiler, "allowUnreachableCode"),
+            allow_unused_labels: read_option_bool(compiler, "allowUnusedLabels"),
+            no_fallthrough_cases: read_option_bool(compiler, "noFallthroughCasesInSwitch"),
+            no_implicit_returns: read_option_bool(compiler, "noImplicitReturns"),
+            no_unused_locals: read_option_bool(compiler, "noUnusedLocals"),
+            no_unused_parameters: read_option_bool(compiler, "noUnusedParameters"),
             no_unchecked_indexed_access: no_unchecked_indexed_access,
-            no_unchecked_side_effect_imports: read_config_bool(config, json::member(compiler, "noUncheckedSideEffectImports"), path),
-            no_implicit_override: read_config_bool(config, json::member(compiler, "noImplicitOverride"), path),
+            no_unchecked_side_effect_imports: read_option_bool(compiler, "noUncheckedSideEffectImports"),
+            no_implicit_override: read_option_bool(compiler, "noImplicitOverride"),
             no_property_access_from_index_signature:
-                read_config_bool(config, json::member(compiler, "noPropertyAccessFromIndexSignature"), path),
+                read_option_bool(compiler, "noPropertyAccessFromIndexSignature"),
         },
     });
     return index;
@@ -951,7 +968,7 @@ fn merge_config(base: ProjectOptions&, override: ProjectOptions) {
     if override.preserve_symlinks >= 0 { base.preserve_symlinks = override.preserve_symlinks; }
     if override.bundler_resolution >= 0 {
         base.bundler_resolution = override.bundler_resolution;
-        base.removed_resolution = override.removed_resolution;
+        base.resolution_kind = override.resolution_kind;
     }
     if override.package_exports >= 0 { base.package_exports = override.package_exports; }
     if override.synthetic_default_imports >= 0 { base.synthetic_default_imports = override.synthetic_default_imports; }
@@ -968,11 +985,24 @@ fn merge_config(base: ProjectOptions&, override: ProjectOptions) {
         base.removed_target = override.removed_target;
     }
     if override.downlevel_iteration { base.downlevel_iteration = true; }
+    if override.always_strict >= 0 { base.always_strict = override.always_strict; }
+    if override.incremental >= 0 { base.incremental = override.incremental; }
+    if override.source_map >= 0 { base.source_map = override.source_map; }
+    if override.inline_source_map >= 0 { base.inline_source_map = override.inline_source_map; }
+    if override.inline_sources >= 0 { base.inline_sources = override.inline_sources; }
+    if override.emit_declaration_only >= 0 { base.emit_declaration_only = override.emit_declaration_only; }
+    if override.rewrite_extensions >= 0 { base.rewrite_extensions = override.rewrite_extensions; }
+    if override.out_file >= 0 { base.out_file = override.out_file; }
+    if override.map_root >= 0 { base.map_root = override.map_root; }
+    if override.source_root >= 0 { base.source_root = override.source_root; }
+    if override.declaration_dir >= 0 { base.declaration_dir = override.declaration_dir; }
+    if override.base_url.start >= 0 { base.base_url = override.base_url; }
+    if override.react_namespace.start >= 0 { base.react_namespace = override.react_namespace; }
     if override.module_await >= 0 { base.module_await = override.module_await; }
     if override.module_assignment != ModuleAssignmentMode.Unspecified {
         base.import_options = override.import_options;
         base.module_assignment = override.module_assignment;
-        base.removed_module = override.removed_module;
+        base.module_kind = override.module_kind;
     }
     if override.preserve_const_enums >= 0 { base.preserve_const_enums = override.preserve_const_enums; }
     if override.isolated_modules >= 0 { base.isolated_modules = override.isolated_modules; }

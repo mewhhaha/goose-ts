@@ -86340,15 +86340,16 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
     if !load_project(config, command.path) { exit(1); }
     let no_emit = if command.no_emit >= 0 { command.no_emit == 1 }
                   else { config.options.no_emit == 1 };
+    config.options.no_emit = if no_emit { 1 } else { 0 };
     collect_option_errors(config, program.option_errors);
     // Config conversion errors coexist with syntax or semantic diagnostics.
     // Keep the originating config path even when a child overrides the value.
-    for &layer in config.layers {
-        if layer.target_error == 0 { continue; }
-        let path = config.text[layer.path.start..layer.path.end];
+    for issue in config.issues {
+        let source = config.layers[issue.layer].path;
+        let path = config.text[source.start..source.end];
         var message = Diagnostics {};
-        append_diagnostic_position(message, path, layer.target_position);
-        append_target_error(message, layer.target_error);
+        append_diagnostic_position(message, path, issue.position);
+        message.text.append(config.messages[issue.message.start..issue.message.end]);
         let base = program.paths.len;
         program.paths.append(path);
         let file = SourceFile { start: base, end: program.paths.len };
@@ -86396,7 +86397,7 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
         let path = config.text[span.start..span.end];
         append_normal_path(path[..directory_end(path)], root);
     }
-    program.allow_ts_extensions = no_emit && config.options.allow_ts_extensions == 1;
+    program.allow_ts_extensions = config.options.allow_ts_extensions == 1 || config.options.rewrite_extensions == 1;
     let jsx_mode = config.options.jsx_mode;
     program.jsx_mode = jsx_mode;
     program.jsx_preserve = jsx_mode == 1;
