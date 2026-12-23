@@ -45203,7 +45203,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 report_grammar_issue(checker.diagnostics, path, checker.position, source,
                     GrammarIssue { start: token.start, code: 17012, first_name: receiver.token.start });
                 checker.failed = true;
-            } else if report { check_import_meta(checker, source, path, receiver.token.start); }
+            }
             return TYPE_UNKNOWN;
         }
         if report && receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "Symbol") &&
@@ -84670,6 +84670,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
             check_file_reference(program, checker, source, input_path, file_id, index, declaration,
                          export_specifiers[declaration.export_start..declaration.export_end], resolver.resolve_json_module);
+            if parsed.check_diagnostics { check_required_module(program, resolver, checker, source, input_path, declaration); }
             if declaration.import_attributes >= 0 {
                 let keyword = scan(source, declaration.import_attributes);
                 if spells(source, keyword, "assert") {
@@ -85396,6 +85397,10 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     publish_pending_call_arguments(program, checker, source, parsed.source.start);
     program.parsed[file_id].exports = Span { start: export_start, end: program.published_exports.len };
     program.parsed[file_id].checked = true;
+    if !publish_only && parsed.check_diagnostics {
+        if is_module { check_import_meta(checker, source, input_path); }
+        check_required_types(program, resolver, checker, source, input_path, parsed.import_types);
+    }
     if is_module && !publish_only && parsed.check_diagnostics && checker.isolated_modules && !declaration_source(input_path) {
         check_module_formats(program, resolver, checker, export_specifiers, source, input_path);
     }

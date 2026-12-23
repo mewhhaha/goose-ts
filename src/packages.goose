@@ -56,6 +56,7 @@ struct PackageScope {
     has_exports: bool,
     effect_major: u8,
     esm: bool,
+    typed: bool,
 }
 
 root struct PackageResolver {
@@ -152,7 +153,7 @@ fn read_package_scope(resolver: PackageResolver&, directory: const u8[:]) -> i64
         directory: Span { start: name_end, end: resolver.directory_keys.len },
         name: Span { start: name_start, end: name_end },
         has_exports: json::member(manifest, "exports") != null, effect_major: effect_major,
-        esm: has_format && format == "module",
+        esm: has_format && format == "module", typed: has_format && (format == "module" || format == "commonjs"),
     });
     return scope;
 }

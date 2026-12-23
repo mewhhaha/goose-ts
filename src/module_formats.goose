@@ -63,13 +63,19 @@ fn report_verbatim_syntax(checker: Checker&, source: const u8[:], path: const u8
     });
 }
 
-fn check_import_meta(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64) {
-    if checker.commonjs_source {
-        report_module_format(checker, source, path, offset,
-            "TS1470: The 'import.meta' meta-property is not allowed in files which will build into CommonJS output.\n");
-    } else if checker.module_kind < MODULE_ES2020 && checker.module_kind != MODULE_SYSTEM {
-        report_module_format(checker, source, path, offset,
-            "TS1343: The 'import.meta' meta-property is only allowed when the '--module' option is 'es2020', 'es2022', 'esnext', 'system', 'node16', 'node18', 'node20', or 'nodenext'.\n");
+fn check_import_meta(checker: Checker&, source: const u8[:], path: const u8[:]) {
+    if !checker.commonjs_source && (checker.module_kind >= MODULE_ES2020 || checker.module_kind == MODULE_SYSTEM) { return; }
+    let expressions = checker.expressions;
+    for &expression in expressions {
+        if expression.kind != ExpressionKind.Property || expression.left < 0 { continue; }
+        let receiver .= expressions[expression.left];
+        if receiver.kind != ExpressionKind.Leaf || !spells(source, receiver.token, "import") ||
+           !spells(source, expression.token, "meta") { continue; }
+        report_module_format(checker, source, path, receiver.token.start, if checker.commonjs_source {
+            "TS1470: The 'import.meta' meta-property is not allowed in files which will build into CommonJS output.\n"
+        } else {
+            "TS1343: The 'import.meta' meta-property is only allowed when the '--module' option is 'es2020', 'es2022', 'esnext', 'system', 'node16', 'node18', 'node20', or 'nodenext'.\n"
+        });
     }
 }
 
@@ -90,40 +96,118 @@ fn quoted_text(source: const u8[:], token: Token) -> const u8[:] {
     return source[token.start + 1..token.end - 1];
 }
 
-fn check_statement_attributes(program: Program&, resolver: PackageResolver&, checker: Checker&, source: const u8[:],
-                           path: const u8[:], declaration: const Declaration&) {
-    let keyword = scan(source, declaration.import_attributes);
+struct ImportAttributes { keyword: i64, count: i64, mode: bool, value: Token }
+
+fn read_import_attributes(source: const u8[:], start: i64) -> ImportAttributes {
+    let keyword = scan(source, start);
     let open = scan(source, keyword.end);
-    var value = open;
-    var count = 0;
-    var mode = false;
+    var result = ImportAttributes { keyword: keyword.start, count: 0, mode: false, value: open };
     var token = scan(source, open.end);
     while token.kind != TokenKind.End && !spells(source, token, "}") {
-        mode = quoted_text(source, token) == "resolution-mode";
-        value = scan(source, scan(source, token.end).end);
-        count += 1;
-        token = scan(source, value.end);
+        result.mode = result.count == 0 && quoted_text(source, token) == "resolution-mode";
+        result.value = scan(source, scan(source, token.end).end);
+        result.count += 1;
+        token = scan(source, result.value.end);
         if spells(source, token, ",") { token = scan(source, token.end); }
     }
-    mode = mode && count == 1;
-    let requested = quoted_text(source, value);
-    let valid = mode && (requested == "import" || requested == "require");
+    return result;
+}
+
+fn overrides_resolution(source: const u8[:], attributes: const ImportAttributes&) -> bool {
+    let requested = quoted_text(source, attributes.value);
+    return attributes.mode && (requested == "import" || requested == "require");
+}
+
+fn check_statement_attributes(program: Program&, resolver: PackageResolver&, checker: Checker&, source: const u8[:],
+                              path: const u8[:], declaration: const Declaration&) {
+    let attributes = read_import_attributes(source, declaration.import_attributes);
+    let valid = overrides_resolution(source, attributes);
     if declaration.type_only_reference {
-        if mode && !valid && value.kind == TokenKind.String {
-            report_module_format(checker, source, path, value.start,
+        if attributes.mode && !valid && attributes.value.kind == TokenKind.String {
+            report_module_format(checker, source, path, attributes.value.start,
                 "TS1453: `resolution-mode` should be either `require` or `import`.\n");
         }
         return;
     }
     if checker.module_kind != MODULE_ESNEXT && checker.module_kind < MODULE_NODE18 {
-        report_module_format(checker, source, path, keyword.start,
+        report_module_format(checker, source, path, attributes.keyword,
             "TS2823: Import attributes are only supported when the '--module' option is set to 'esnext', 'node18', 'node20', 'nodenext', or 'preserve'.\n");
     } else if emits_commonjs(program, resolver, path) {
-        report_module_format(checker, source, path, keyword.start,
+        report_module_format(checker, source, path, attributes.keyword,
             "TS2856: Import attributes are not allowed on statements that compile to CommonJS 'require' calls.\n");
     } else if valid {
-        report_module_format(checker, source, path, keyword.start,
+        report_module_format(checker, source, path, attributes.keyword,
             "TS1454: `resolution-mode` can only be set for type-only imports.\n");
+    }
+}
+
+// Before Node 20, `require` cannot load an ECMAScript module.
+fn requires_esm(program: Program&, resolver: PackageResolver&, checker: Checker&, dependency: i64) -> bool {
+    if (checker.module_kind != MODULE_NODE16 && checker.module_kind != MODULE_NODE18) || dependency < 0 { return false; }
+    let file = program.files[dependency];
+    let target = program.paths[file.start..file.end];
+    return !has_suffix(target, ".json") && program.parsed[dependency].is_module && node_esm_source(resolver, target);
+}
+
+fn append_module_conversion(resolver: PackageResolver&, path: const u8[:], message: Diagnostics&) {
+    let typescript = has_suffix(path, ".ts");
+    let extended = typescript || has_suffix(path, ".js");
+    if declaration_source(path) || (!extended && !has_suffix(path, ".tsx") && !has_suffix(path, ".jsx")) { return; }
+    var directory: u8[>..] = [];
+    append_relative_path(resolver.cwd, path[..directory_end(path)], directory);
+    let scope = nearest_package_scope(resolver, directory);
+    let untyped = scope >= 0 && !resolver.package_scopes[scope].typed;
+    message.text.append("  To convert this file to an ECMAScript module, ");
+    if extended {
+        message.text.append("change its file extension to '");
+        message.text.append(if typescript { ".mts'" } else { ".mjs'" });
+        message.text.append(if untyped { ", or " } else { " or " });
+    }
+    if untyped {
+        message.text.append("add the field `\"type\": \"module\"` to '");
+        let owner = resolver.package_scopes[scope].directory;
+        append_relative_path(resolver.directory_keys[owner.start..owner.end], "package.json", message.text);
+        message.text.append("'.\n");
+    } else { message.text.append("create a local package.json file with `{ \"type\": \"module\" }`.\n"); }
+}
+
+fn check_required_module(program: Program&, resolver: PackageResolver&, checker: Checker&, source: const u8[:],
+                         path: const u8[:], declaration: const Declaration&) {
+    if !requires_esm(program, resolver, checker, declaration.dependency) { return; }
+    let name = quoted_text(source, declaration.name);
+    if declaration.import_equals {
+        report_named_format(checker, source, path, declaration.name.start, "TS1471: Module '", name,
+            "' cannot be imported using this construct. The specifier only resolves to an ES module, which cannot be imported with 'require'. Use an ECMAScript import instead.\n");
+        return;
+    }
+    if node_esm_source(resolver, path) { return; }
+    if declaration.import_attributes >= 0 {
+        let attributes = read_import_attributes(source, declaration.import_attributes);
+        if overrides_resolution(source, attributes) { return; }
+    }
+    if declaration.type_only_reference && !declaration.reexport {
+        report_module_format(checker, source, path, declaration.name.start,
+            "TS1541: Type-only import of an ECMAScript module from a CommonJS module must have a 'resolution-mode' attribute.\n");
+    } else {
+        report_named_format(checker, source, path, declaration.name.start,
+            "TS1479: The current file is a CommonJS module whose imports will produce 'require' calls; however, the referenced file is an ECMAScript module and cannot be imported with 'require'. Consider writing a dynamic 'import(\"",
+            name, "\")' call instead.\n");
+    }
+    append_module_conversion(resolver, path, checker.diagnostics);
+}
+
+fn check_required_types(program: Program&, resolver: PackageResolver&, checker: Checker&, source: const u8[:],
+                        path: const u8[:], references: Span) {
+    if checker.module_kind != MODULE_NODE16 && checker.module_kind != MODULE_NODE18 { return; }
+    for index in references.start..references.end {
+        let reference = program.import_types[index];
+        if reference.syntax < 0 || checker.type_members[reference.syntax].kind != TypeSyntaxKind.ImportType { continue; }
+        let specifier = checker.type_members[reference.syntax + 1].token;
+        if scan_spells(source, specifier.end, ",") || !requires_esm(program, resolver, checker, reference.dependency) ||
+           node_esm_source(resolver, path) { continue; }
+        report_module_format(checker, source, path, specifier.start,
+            "TS1542: Type import of an ECMAScript module from a CommonJS module must have a 'resolution-mode' attribute.\n");
+        append_module_conversion(resolver, path, checker.diagnostics);
     }
 }
 
