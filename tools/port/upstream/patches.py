@@ -601,6 +601,7 @@ func appendStrings(out []byte, values []string) []byte {
 	active             []bool // the checkers that have files to check
 	owners             []int  // the process of each checker
 	workers            *workers
+	cleanLibrary       bool // the prepared library files are known to have no errors: see prepared.go
 """)
     pool.sub("""		checkerCount := len(p.checkers)
 		wg := core.NewWorkGroup(core.WorkGroupConcurrency(p.program.SingleThreaded()))
@@ -621,10 +622,11 @@ func appendStrings(out []byte, values []string) []byte {
 }
 """, """		p.fileAssociations = make(map[*ast.SourceFile]int, len(p.program.files))
 		p.active = make([]bool, checkerCount)
+		p.cleanLibrary = p.program.hasCleanLibrary()
 		weight := 0
 		for i, file := range p.program.files {
 			p.fileAssociations[file] = associations[i]
-			if !p.program.SkipTypeChecking(file, false) {
+			if !p.skips(file) {
 				p.active[associations[i]] = true
 				weight += getCheckerAssociationBaseWeight(file.NodeCount, len(file.Text()))
 			}
@@ -652,6 +654,11 @@ func appendStrings(out []byte, values []string) []byte {
 			}
 		}
 	})
+}
+
+// skips reports whether a file needs no checker.
+func (p *checkerPool) skips(file *ast.SourceFile) bool {
+	return p.program.SkipTypeChecking(file, false) || p.cleanLibrary && isPrepared(file)
 }
 
 // owned returns the checker with an index, or nil if it belongs to another process.
@@ -701,7 +708,7 @@ func (p *checkerPool) checker(idx int) *checker.Checker {
 		}
 		if c := p.owned(idx); c != nil {
 			for i, file := range files {
-				if p.fileAssociations[file] == idx && !p.program.SkipTypeChecking(file, false) {
+				if p.fileAssociations[file] == idx && !p.skips(file) {
 					cb(c, i, file)
 				}
 			}
@@ -710,7 +717,7 @@ func (p *checkerPool) checker(idx int) *checker.Checker {
 	if p.workers.rank == 0 {
 		// The callback does not use a checker for these.
 		for i, file := range files {
-			if p.program.SkipTypeChecking(file, false) {
+			if p.skips(file) {
 				cb(nil, i, file)
 			}
 		}
@@ -734,6 +741,15 @@ func (p *checkerPool) checker(idx int) *checker.Checker {
 		})
 		p.shareDiagnostics(p.compilerCheckerPool.workers, diagnostics)
 """)
+    program.sub("""	compilerOptions := p.Options()
+	if p.SkipTypeChecking(sourceFile, false) {
+		return nil
+	}
+	var previousGlobals""", """	compilerOptions := p.Options()
+	if p.SkipTypeChecking(sourceFile, false) || p.compilerCheckerPool != nil && p.compilerCheckerPool.skips(sourceFile) {
+		return nil
+	}
+	var previousGlobals""")
     program.body("Program.GetDeclarationDiagnostics", """
 	if pool := p.compilerCheckerPool; sourceFile == nil && pool != nil {
 		pool.createCheckers()

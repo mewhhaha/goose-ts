@@ -113,6 +113,14 @@ func (fs *osFS) Realpath(path tspath.RootedPath) tspath.RootedPath {
 	return tspath.RootedPathFromAbsolute(resolved)
 }
 
+func makeDirs(directory string) bool {
+	if host.MakeDir(directory) {
+		return true
+	}
+	parent := strings.LastIndexByte(directory, '/')
+	return parent > 0 && makeDirs(directory[:parent]) && host.MakeDir(directory)
+}
+
 func (fs *osFS) WriteFile(path tspath.RootedFilePath, content string) error {
 	name := path.AsString()
 	if nativepath.IsNetworkPath(name) {
@@ -122,7 +130,7 @@ func (fs *osFS) WriteFile(path tspath.RootedFilePath, content string) error {
 		return nil
 	}
 	directory := path.Directory().AsString()
-	if !host.MakeDir(directory) {
+	if !makeDirs(directory) {
 		return errors.New("mkdir " + directory + ": permission denied")
 	}
 	if host.WriteFile(name, content) {
