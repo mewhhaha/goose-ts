@@ -63879,6 +63879,19 @@ struct ImportTypeReference {
     runtime_offset: i64 = -1,
 }
 
+// `import name = require(target)` whose module then exports the same name with `export =`.
+struct ExportAlias {
+    module: i64,
+    target: i64,
+    file: i64,
+    import_start: i64,
+    export_start: i64,
+    name: Token,
+    // 0 unvisited, 1 on the current path, 2 finished, 3 finished and leading into a cycle.
+    state: u8 = 0,
+    circular: bool = false,
+}
+
 // A specifier whose resolution needs something other than the usual missing-module error.
 struct ModuleIssue {
     offset: i64,
@@ -63975,6 +63988,8 @@ root struct Program {
     verbatim_module_syntax: bool = false,
     erasable_syntax_only: bool = false,
     interface_augmentations: InterfaceAugmentation[>..] = [],
+    merge_errors: HashTable<i64, u8>&,
+    merged_variables: HashTable<i64, MergedVariable>&,
     augmentation_heads: HashTable<i64, i64>&,
     module_assignment: ModuleAssignmentMode = ModuleAssignmentMode.ESM,
     target_year: i64 = -1,
@@ -64131,6 +64146,7 @@ root struct Program {
     indexed_type_displays: u8[>..] = [],
     members: TypeSyntax[>..] = [],
     import_types: ImportTypeReference[>..] = [],
+    export_aliases: ExportAlias[>..] = [],
     ambient_modules: AmbientModule[>..] = [],
     ambient_export_ranges: AmbientExportRange[>..] = [],
     ambient_star_exports: AmbientStarExport[>..] = [],
@@ -64291,6 +64307,106 @@ fn apply_ambient_modules(program: Program&) {
             let token = declaration.name;
             let name = source[token.start + 1..token.end - 1];
             program.declarations[index].dependency = ambient_module_dependency(program, name);
+        }
+    }
+}
+
+fn collect_export_aliases(program: Program&) {
+    for file_id in program.parsed.len {
+        let parsed .= program.parsed[file_id];
+        if !parsed.is_module { continue; }
+        let source = program.sources[parsed.source.start..parsed.source.end];
+        let declarations = program.declarations[parsed.declarations.start..parsed.declarations.end];
+        for &assigned in declarations {
+            if !assigned.export_assignment || assigned.namespace_owner >= 0 || assigned.initializer < 0 { continue; }
+            let value .= program.expressions[parsed.expressions.start + assigned.initializer];
+            if value.kind != ExpressionKind.Leaf || value.token.kind != TokenKind.Identifier { break; }
+            for &item in declarations {
+                if !item.import_equals || item.namespace_owner >= 0 || item.dependency == -1 { continue; }
+                let binding = program.specifiers[parsed.specifiers.start + item.export_start].local;
+                if !spells(source, binding, source[value.token.start..value.token.end]) { continue; }
+                program.export_aliases.push(ExportAlias {
+                    module: file_id, target: item.dependency, file: file_id,
+                    import_start: item.statement_start, export_start: assigned.statement_start, name: binding,
+                });
+                break;
+            }
+            break;
+        }
+    }
+    for &ambient, index in program.ambient_modules {
+        let parsed .= program.parsed[ambient.file];
+        let source = program.sources[parsed.source.start..parsed.source.end];
+        let members = program.members[parsed.members.start..parsed.members.end];
+        var assignment = -1;
+        var at = ambient.body.start;
+        while at < ambient.body.end {
+            if members[at].kind == TypeSyntaxKind.AmbientExportAssignment { assignment = at; }
+            at = members[at].end;
+        }
+        if assignment < 0 || members[assignment].end != members[assignment].base_end + 1 { continue; }
+        let assigned = members[members[assignment].base_end].token;
+        at = ambient.body.start;
+        while at < ambient.body.end {
+            let item .= members[at];
+            if item.kind == TypeSyntaxKind.AmbientImportEquals && spells(source, item.token, source[assigned.start..assigned.end]) {
+                for reference in program.import_types[parsed.import_types.start..parsed.import_types.end] {
+                    if reference.syntax != at || reference.dependency == -1 { continue; }
+                    program.export_aliases.push(ExportAlias {
+                        module: FIRST_AMBIENT_MODULE - index, target: reference.dependency, file: ambient.file,
+                        import_start: item.argument_end, export_start: members[assignment].argument_end, name: item.token,
+                    });
+                }
+                break;
+            }
+            at = item.end;
+        }
+    }
+}
+
+// Modules that only pass an `export =` around in a circle export nothing.
+fn find_export_cycles(program: Program&) {
+    collect_export_aliases(program);
+    if program.export_aliases.len == 0 { return; }
+    var modules = HashTable<i64, i64> {};
+    for &alias, index in program.export_aliases {
+        if !contains(modules, alias.module) { insert(modules, alias.module, index); }
+    }
+    var path: i64[>..] = [];
+    var cycles = false;
+    for start in program.export_aliases.len {
+        path.resize(0, 0);
+        var at: i64 = start;
+        while at >= 0 && program.export_aliases[at].state == 0 {
+            program.export_aliases[at].state = 1;
+            path.push(at);
+            let next = get(modules, program.export_aliases[at].target);
+            at = if next != null { next } else { -1 };
+        }
+        var state: u8 = 2;
+        if at >= 0 {
+            state = program.export_aliases[at].state;
+            if state == 1 {
+                state = 3;
+                cycles = true;
+                var member = path.len;
+                while member > 0 {
+                    member -= 1;
+                    program.export_aliases[path[member]].circular = true;
+                    if path[member] == at { break; }
+                }
+            }
+        }
+        for index in path { program.export_aliases[index].state = state; }
+    }
+    if !cycles { return; }
+    // An importer of such a module sees an unknown export, not a missing one.
+    for &declaration in program.declarations {
+        if !declaration.import_equals { continue; }
+        let alias = get(modules, declaration.dependency);
+        if alias != null && program.export_aliases[alias].state == 3 {
+            declaration.dependency = -1;
+            declaration.invalid_module_name = true;
         }
     }
 }
@@ -65786,6 +65902,381 @@ fn merge_script_shape(program: Program&, shape: MergedShape, target: i64) {
         source: parsed.source, members: parsed.members, fields: declaration_type_shape(members, declaration), previous: last,
     });
     last = program.interface_augmentations.len - 1;
+}
+
+// Binder symbol flags, limited to the kinds that can share a global name.
+let SYMBOL_VARIABLE: u16 = 1;
+let SYMBOL_BLOCK_VARIABLE: u16 = 2;
+let SYMBOL_PROPERTY: u16 = 4;
+let SYMBOL_METHOD: u16 = 8;
+let SYMBOL_FUNCTION: u16 = 16;
+let SYMBOL_CLASS: u16 = 32;
+let SYMBOL_INTERFACE: u16 = 64;
+let SYMBOL_ENUM: u16 = 128;
+let SYMBOL_CONST_ENUM: u16 = 256;
+let SYMBOL_VALUE_MODULE: u16 = 512;
+let SYMBOL_TYPE_ALIAS: u16 = 1024;
+let SYMBOL_NAMESPACE: u16 = 2048;
+let SYMBOL_VALUES: u16 = 1 | 2 | 4 | 8 | 16 | 32 | 128 | 256 | 512;
+let SYMBOL_TYPES: u16 = 32 | 64 | 128 | 256 | 1024;
+
+let MERGE_BLOCK_VARIABLE: u8 = 1;
+let MERGE_DUPLICATE: u8 = 2;
+let MERGE_ENUM: u8 = 4;
+let MERGE_CLASS_BODY: u8 = 8;
+let MERGE_FUNCTION_BODY: u8 = 16;
+let MERGE_DUPLICATE_BODY: u8 = 32;
+let MERGE_NAMESPACE_FILE: u8 = 64;
+let MERGE_NOT_MODULE: u8 = 128;
+
+struct MergedSymbol {
+    flags: u16 = 0,
+    // Last entry of the declaration chain.
+    declarations: i64 = -1,
+    plain_javascript: bool = false,
+    files: i64 = 1,
+    file: i64 = -1,
+}
+
+struct MergedDeclaration { index: i64, file: i64, previous: i64 }
+
+struct MergedVariable { first: i64, before: u8, after: u8 }
+
+fn excluded_symbols(flags: u16) -> u16 {
+    var excluded: u16 = 0;
+    if (flags & SYMBOL_VARIABLE) != 0 { excluded |= SYMBOL_VALUES & ~SYMBOL_VARIABLE; }
+    if (flags & SYMBOL_BLOCK_VARIABLE) != 0 { excluded |= SYMBOL_VALUES; }
+    if (flags & SYMBOL_PROPERTY) != 0 { excluded |= SYMBOL_VALUES & ~SYMBOL_PROPERTY; }
+    if (flags & SYMBOL_METHOD) != 0 { excluded |= SYMBOL_VALUES & ~SYMBOL_METHOD; }
+    if (flags & SYMBOL_FUNCTION) != 0 {
+        excluded |= SYMBOL_VALUES & ~(SYMBOL_FUNCTION | SYMBOL_VALUE_MODULE | SYMBOL_CLASS);
+    }
+    if (flags & SYMBOL_CLASS) != 0 {
+        excluded |= (SYMBOL_VALUES | SYMBOL_TYPES) & ~(SYMBOL_VALUE_MODULE | SYMBOL_INTERFACE | SYMBOL_FUNCTION);
+    }
+    if (flags & SYMBOL_INTERFACE) != 0 { excluded |= SYMBOL_TYPES & ~(SYMBOL_INTERFACE | SYMBOL_CLASS); }
+    if (flags & SYMBOL_ENUM) != 0 { excluded |= (SYMBOL_VALUES | SYMBOL_TYPES) & ~(SYMBOL_ENUM | SYMBOL_VALUE_MODULE); }
+    if (flags & SYMBOL_CONST_ENUM) != 0 { excluded |= (SYMBOL_VALUES | SYMBOL_TYPES) & ~SYMBOL_CONST_ENUM; }
+    if (flags & SYMBOL_VALUE_MODULE) != 0 {
+        excluded |= SYMBOL_VALUES & ~(SYMBOL_FUNCTION | SYMBOL_CLASS | SYMBOL_ENUM | SYMBOL_VALUE_MODULE);
+    }
+    if (flags & SYMBOL_TYPE_ALIAS) != 0 { excluded |= SYMBOL_TYPES; }
+    return excluded;
+}
+
+// Ambient members instantiate a namespace symbol even though they emit nothing.
+recursive fn namespace_symbol_has_value(declarations: const Declaration[:], start: i64) -> bool {
+    var index = start + 1;
+    while index < declarations[start].namespace_end {
+        let member .= declarations[index];
+        if member.namespace_declaration {
+            if namespace_symbol_has_value(declarations, index) { return true; }
+            index = member.namespace_end;
+            continue;
+        }
+        if !member.alias && !member.class_member && (!member.module_import || member.exported) &&
+           (!member.export_list || !member.type_only_reference) { return true; }
+        index += 1;
+    }
+    return false;
+}
+
+fn declaration_symbol(source: const u8[:], declarations: const Declaration[:], index: i64) -> u16 {
+    let item .= declarations[index];
+    if item.module_import || item.qualified_import || item.import_equals || item.export_list || item.export_assignment ||
+       item.star_export || item.namespace_global_export || item.executable_statement || item.anonymous ||
+       item.ambient_module || item.ambient_module_body || item.global_augmentation_marker || item.static_block ||
+       (item.binding_pattern >= 0 && !item.binding_leaf) || item.name.start >= item.name.end { return 0; }
+    if item.namespace_declaration {
+        return if namespace_symbol_has_value(declarations, index) { SYMBOL_VALUE_MODULE } else { SYMBOL_NAMESPACE };
+    }
+    if item.class_member {
+        // Instance members live in a separate table, and private names never merge.
+        if !item.static_member || item.computed_key >= 0 || source[item.name.start] == '#' { return 0; }
+        return if item.function_declaration && item.accessor == 0 { SYMBOL_METHOD } else { SYMBOL_PROPERTY };
+    }
+    if item.interface_type { return SYMBOL_INTERFACE; }
+    if item.enum_declaration { return if item.const_enum { SYMBOL_CONST_ENUM } else { SYMBOL_ENUM }; }
+    if item.class_declaration { return SYMBOL_CLASS; }
+    if item.alias { return SYMBOL_TYPE_ALIAS; }
+    if item.function_declaration { return SYMBOL_FUNCTION; }
+    if spells(source, item.keyword, "var") { return SYMBOL_VARIABLE; }
+    return if module_variable_declaration(source, item) { SYMBOL_BLOCK_VARIABLE } else { 0 };
+}
+
+fn mark_merge_error(program: Program&, links: const MergedDeclaration[:], symbol: MergedSymbol, error: u8) {
+    if symbol.plain_javascript { return; }
+    var at = symbol.declarations;
+    while at >= 0 {
+        let entry: u8& = get_or_insert(program.merge_errors, links[at].index, 0);
+        entry |= error;
+        at = links[at].previous;
+    }
+}
+
+// Merge every script's top-level symbols, then the contents of `declare global`, in program order.
+fn check_global_merges(program: Program&) {
+    if program.parsed.len < 2 { return; }
+    var table = HashTable<ScopedMemberName, i64> {};
+    var symbols: MergedSymbol[>..] = [];
+    var links: MergedDeclaration[>..] = [];
+    for file_id in program.parsed.len {
+        let parsed .= program.parsed[file_id];
+        if !parsed.is_module { merge_file_symbols(program, file_id, false, table, symbols, links); continue; }
+        if !parsed.has_namespace_global_export { continue; }
+        let source = program.sources[parsed.source.start..parsed.source.end];
+        let declarations = program.declarations[parsed.declarations.start..parsed.declarations.end];
+        // A global name of a UMD module merges as the module, or as the entity that it assigns to its exports.
+        var flags: u16 = SYMBOL_VALUE_MODULE;
+        for &item in declarations {
+            if !item.export_assignment || item.namespace_owner >= 0 || item.initializer < 0 { continue; }
+            let value .= program.expressions[parsed.expressions.start + item.initializer];
+            flags = 0;
+            if value.kind == ExpressionKind.Leaf {
+                for &other, index in declarations {
+                    if other.namespace_owner < 0 && !other.class_member &&
+                       spells(source, other.name, source[value.token.start..value.token.end]) {
+                        flags |= declaration_symbol(source, declarations, index);
+                    }
+                }
+            }
+            break;
+        }
+        for &item, index in declarations {
+            if !item.namespace_global_export || flags == 0 { continue; }
+            let key = ScopedMemberName { owner: -1, name: source[item.name.start..item.name.end] };
+            if contains(table, key) { continue; }
+            insert(table, key, symbols.len);
+            symbols.push(MergedSymbol { flags: flags, declarations: links.len, file: file_id });
+            links.push(MergedDeclaration { index: parsed.declarations.start + index, file: file_id, previous: -1 });
+        }
+    }
+    for file_id in program.parsed.len {
+        let parsed .= program.parsed[file_id];
+        if parsed.is_module && parsed.has_global_augmentation {
+            merge_file_symbols(program, file_id, true, table, symbols, links);
+        }
+    }
+    for symbol in symbols { if symbol.files > 1 { check_merged_symbol(program, symbol, links); } }
+}
+
+fn merge_file_symbols(program: Program&, file_id: i64, augmentation: bool, table: HashTable<ScopedMemberName, i64>&,
+                      symbols: MergedSymbol[>..]&, links: MergedDeclaration[>..]&) {
+    let parsed .= program.parsed[file_id];
+    let file = program.files[file_id];
+    let source = program.sources[parsed.source.start..parsed.source.end];
+    let declarations = program.declarations[parsed.declarations.start..parsed.declarations.end];
+    let plain = javascript_source(program.paths[file.start..file.end]) && !parsed.check_diagnostics;
+    // First bind the file by itself. A declaration that conflicts there gets no symbol.
+    var local = HashTable<ScopedMemberName, i64> {};
+    var file_symbols: MergedSymbol[>..] = [];
+    var keys: ScopedMemberName[>..] = [];
+    var owners: i64[>..] = [];
+    owners.resize(declarations.len, -1);
+    var class = -1;
+    for &item, index in declarations {
+        if !item.class_member { class = if item.class_declaration { index } else { -1 }; }
+        let flags = declaration_symbol(source, declarations, index);
+        if flags == 0 { continue; }
+        let parent = if item.class_member { class } else { item.namespace_owner };
+        var owner = -1;
+        if parent >= 0 {
+            owner = owners[parent];
+            let scope .= declarations[parent];
+            if owner < 0 || (!item.class_member && !item.exported && (!scope.ambient || scope.namespace_explicit_exports)) { continue; }
+        } else if item.class_member || item.global_augmentation != augmentation { continue; }
+        let key = ScopedMemberName { owner: owner, name: object_member_name(source, item.name) };
+        let slot: i64& = get_or_insert(local, key, -1);
+        if slot < 0 {
+            slot = file_symbols.len;
+            file_symbols.push(MergedSymbol { plain_javascript: plain, file: file_id });
+            keys.push(key);
+        }
+        if (file_symbols[slot].flags & excluded_symbols(flags)) != 0 { continue; }
+        owners[index] = slot;
+        file_symbols[slot].flags |= flags;
+        let previous = file_symbols[slot].declarations;
+        file_symbols[slot].declarations = links.len;
+        links.push(MergedDeclaration { index: parsed.declarations.start + index, file: file_id, previous: previous });
+    }
+    // A parent precedes its members, so its own merge is already decided.
+    var merged: i64[>..] = [];
+    for &symbol, index in file_symbols {
+        var key = keys[index];
+        if key.owner >= 0 { key.owner = merged[key.owner]; }
+        if key.owner < -1 { merged.push(-2); continue; }
+        var target = -1;
+        let found = get(table, key);
+        if found != null { target = found; }
+        if target < 0 {
+            if key.owner >= 0 && key.name == "prototype" && (symbols[key.owner].flags & SYMBOL_CLASS) != 0 &&
+               (symbol.flags & SYMBOL_PROPERTY) == 0 && (symbol.flags & SYMBOL_VALUES) != 0 {
+                // Every class has this property without a declaration.
+                mark_merge_error(program, links, symbol,
+                                 if (symbol.flags & SYMBOL_BLOCK_VARIABLE) != 0 { MERGE_BLOCK_VARIABLE } else { MERGE_DUPLICATE });
+                merged.push(-2);
+                continue;
+            }
+            merged.push(symbols.len);
+            insert(table, key, symbols.len);
+            symbols.push(symbol);
+            continue;
+        }
+        let existing = symbols[target];
+        if (existing.flags & excluded_symbols(symbol.flags)) != 0 {
+            if (existing.flags & SYMBOL_NAMESPACE) != 0 {
+                var first = symbol.declarations;
+                while links[first].previous >= 0 { first = links[first].previous; }
+                let entry: u8& = get_or_insert(program.merge_errors, links[first].index, 0);
+                entry |= MERGE_NOT_MODULE;
+                merged.push(-2);
+                continue;
+            }
+            let both = existing.flags | symbol.flags;
+            let error = if (both & (SYMBOL_ENUM | SYMBOL_CONST_ENUM)) != 0 { MERGE_ENUM }
+                        else if (both & SYMBOL_BLOCK_VARIABLE) != 0 { MERGE_BLOCK_VARIABLE } else { MERGE_DUPLICATE };
+            mark_merge_error(program, links, existing, error);
+            mark_merge_error(program, links, symbol, error);
+            merged.push(-2);
+            continue;
+        }
+        var first = symbol.declarations;
+        while links[first].previous >= 0 { first = links[first].previous; }
+        links[first].previous = existing.declarations;
+        symbols[target].declarations = symbol.declarations;
+        symbols[target].flags |= symbol.flags;
+        if existing.file != file_id { symbols[target].files += 1; }
+        symbols[target].file = file_id;
+        merged.push(target);
+    }
+}
+
+// Rules that the merged declarations of one symbol must satisfy together.
+fn check_merged_symbol(program: Program&, symbol: MergedSymbol, links: const MergedDeclaration[:]) {
+    var bodies = 0;
+    var classes = 0;
+    var first_body: i64 = -1;
+    var at = symbol.declarations;
+    while at >= 0 {
+        let item .= program.declarations[links[at].index];
+        if !merged_declaration_ambient(program, links[at]) && (item.class_declaration || item.function_declaration) &&
+           !item.overload_signature {
+            if item.class_declaration { classes += 1; } else { bodies += 1; }
+            first_body = at;
+        }
+        at = links[at].previous;
+    }
+    at = symbol.declarations;
+    while at >= 0 {
+        let index = links[at].index;
+        let item .= program.declarations[index];
+        var error: u8 = 0;
+        if item.function_declaration && !item.class_member {
+            if bodies > 1 { error |= MERGE_DUPLICATE_BODY; }
+            if classes > 0 { error |= MERGE_FUNCTION_BODY; }
+        } else if item.class_declaration && classes > 0 && (symbol.flags & SYMBOL_FUNCTION) != 0 {
+            error |= MERGE_CLASS_BODY;
+        } else if item.namespace_declaration && first_body >= 0 && links[first_body].file != links[at].file &&
+                  !merged_declaration_ambient(program, links[at]) {
+            let parsed .= program.parsed[links[at].file];
+            let declarations = program.declarations[parsed.declarations.start..parsed.declarations.end];
+            if namespace_has_runtime(declarations, index - parsed.declarations.start, program.preserve_const_enums) {
+                error |= MERGE_NAMESPACE_FILE;
+            }
+        }
+        if error != 0 {
+            let entry: u8& = get_or_insert(program.merge_errors, index, 0);
+            entry |= error;
+        }
+        at = links[at].previous;
+    }
+    if (symbol.flags & SYMBOL_VARIABLE) == 0 { return; }
+    // The first declaration fixes the type of a variable.
+    var first = symbol.declarations;
+    while links[first].previous >= 0 { first = links[first].previous; }
+    let before = merged_variable_type(program, links[first]);
+    if before == TYPE_UNKNOWN { return; }
+    at = symbol.declarations;
+    while at != first {
+        let after = merged_variable_type(program, links[at]);
+        if after != TYPE_UNKNOWN && after != before && links[at].file != links[first].file {
+            insert(program.merged_variables, links[at].index, MergedVariable { first: links[first].index, before: before, after: after });
+        }
+        at = links[at].previous;
+    }
+}
+
+fn merged_declaration_ambient(program: Program&, link: MergedDeclaration) -> bool {
+    let file = program.files[link.file];
+    return program.declarations[link.index].ambient || declaration_source(program.paths[file.start..file.end]);
+}
+
+fn merged_variable_type(program: Program&, link: MergedDeclaration) -> u8 {
+    let parsed .= program.parsed[link.file];
+    let source = program.sources[parsed.source.start..parsed.source.end];
+    let item .= program.declarations[link.index];
+    if item.binding_leaf || !spells(source, item.keyword, "var") { return TYPE_UNKNOWN; }
+    if item.type_start == item.type_end {
+        return if item.initializer < 0 { TYPE_UNKNOWN }
+               else { widened_literal_type(source, program.expressions[parsed.expressions.start + item.initializer]) };
+    }
+    if item.type_end != item.type_start + 1 { return TYPE_UNKNOWN; }
+    let syntax .= program.members[parsed.members.start + item.type_start];
+    if syntax.kind != TypeSyntaxKind.Name || syntax.keyof { return TYPE_UNKNOWN; }
+    let types = annotation_member_type(source, syntax.token);
+    return if types == TYPE_NUMBER || types == TYPE_STRING || types == TYPE_BOOLEAN { types } else { TYPE_UNKNOWN };
+}
+
+fn append_namespace_path(source: const u8[:], declarations: const Declaration[:], owner: i64, output: u8[>..]&) {
+    var parts: i64[>..] = [];
+    var at = owner;
+    while at >= 0 { parts.push(at); at = declarations[at].namespace_owner; }
+    while parts.len > 0 {
+        let name = declarations[parts[parts.len - 1]].name;
+        parts.resize(parts.len - 1, 0);
+        output.append(source[name.start..name.end]);
+        output.append(".");
+    }
+}
+
+fn report_export_cycles(program: Program&, checker: Checker&, source: const u8[:], path: const u8[:], file_id: i64) {
+    for &alias in program.export_aliases {
+        if alias.file != file_id || !alias.circular { continue; }
+        for start in [alias.import_start, alias.export_start] {
+            seek_diagnostic(checker, source, start);
+            report_circular_module_alias(checker.diagnostics, path, checker.position, source[alias.name.start..alias.name.end]);
+        }
+        checker.failed = true;
+    }
+}
+
+fn report_merge_errors(program: Program&, checker: Checker&, source: const u8[:], path: const u8[:], index: i64) {
+    let token = checker.declarations[index].name;
+    let name = source[token.start..token.end];
+    let variable = get(program.merged_variables, checker.declaration_base + index);
+    if variable != null {
+        report_redeclared_variable_type(checker, source, path, token, name, variable.before, variable.after, "", "");
+    }
+    let entry = get(program.merge_errors, checker.declaration_base + index);
+    if entry == null { return; }
+    let state .= checker.alias_states[index];
+    let errors: u8 = entry;
+    let conflicts = checker.values[index].variable_conflicts;
+    if (errors & MERGE_BLOCK_VARIABLE) != 0 && state.merge_error != 2451 && (conflicts & VARIABLE_BLOCK_CONFLICT) == 0 { export_error(checker, source, path, token.start, name, 2451); }
+    if (errors & MERGE_DUPLICATE) != 0 && !state.duplicate_name && (conflicts & VARIABLE_DUPLICATE) == 0 { export_error(checker, source, path, token.start, name, 2300); }
+    if (errors & MERGE_ENUM) != 0 && state.merge_error != 2567 { export_error(checker, source, path, token.start, name, 2567); }
+    if (errors & MERGE_CLASS_BODY) != 0 && state.merge_error != 2813 { export_error(checker, source, path, token.start, name, 2813); }
+    if (errors & MERGE_FUNCTION_BODY) != 0 && state.merge_error != 2814 { export_error(checker, source, path, token.start, name, 2814); }
+    if (errors & MERGE_DUPLICATE_BODY) != 0 && state.merge_error != 2393 { export_error(checker, source, path, token.start, name, 2393); }
+    if (errors & MERGE_NOT_MODULE) != 0 {
+        var qualified: u8[>..] = [];
+        append_namespace_path(source, checker.declarations, checker.declarations[index].namespace_owner, qualified);
+        qualified.append(name);
+        seek_diagnostic(checker, source, token.start);
+        report_value_augmentation(checker.diagnostics, path, checker.position, qualified);
+        checker.failed = true;
+    }
+    if (errors & MERGE_NAMESPACE_FILE) != 0 { export_error(checker, source, path, token.start, name, 2433); }
 }
 
 fn collect_module_augmentations(program: Program&, resolver: PackageResolver&) {
@@ -81048,6 +81539,7 @@ fn check_file_reference(program: Program&, checker: Checker&, source: const u8[:
     let module = source[token.start + 1..token.end - 1];
     report_module_notes(checker, source, path, token);
     if declaration.dependency == -1 {
+        if declaration.import_equals && declaration.invalid_module_name { return; }
         if !program.no_unchecked_side_effect_imports && !declaration.named_import && !declaration.reexport { return; }
         report_unresolved_module(checker, source, path, token, !declaration.named_import && !declaration.reexport);
         return;
@@ -85200,6 +85692,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         check_unreachable_declarations(checker, source, input_path, 0, declarations.len);
     }
     var ambient_statement_reported = false;
+    if parsed.check_diagnostics { report_export_cycles(program, checker, source, input_path, file_id); }
     let default_group = if parsed.check_diagnostics && default_exports <= 1 {
         default_merge_group(checker, source, named_default)
     } else { DefaultMerge {} };
@@ -85270,6 +85763,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 export_error(checker, source, input_path, declaration.name.start, name,
                              if declaration.class_declaration { 2813 } else if variable { 2300 } else { 2451 });
             } else if variable { check_global_constructor_variable(checker, source, input_path, index); }
+        }
+        if parsed.check_diagnostics && program.merge_errors.count + program.merged_variables.count > 0 {
+            report_merge_errors(program, checker, source, input_path, index);
         }
         if parsed.check_diagnostics && checker.alias_states[index].duplicate_name {
             let name = declaration.name;
@@ -87429,12 +87925,15 @@ fn main() {
     var property_call_names = HashTable<ScopedMemberName, bool> {};
     var indexed_local_types = HashTable<ScopedMemberName, bool> {};
     var indexed_overload_groups = HashTable<i32, Span> {};
+    var program_merge_errors = HashTable<i64, u8> {};
+    var program_merged_variables = HashTable<i64, MergedVariable> {};
     var program = Program {
         property_call_names: property_call_names,
         indexed_signature_paths: indexed_signature_paths, indexed_signature_slots: indexed_signature_slots, indexed_overload_groups: indexed_overload_groups, indexed_local_types: indexed_local_types,
         result_factories: result_factories, result_method_heads: result_method_heads, result_union_members: result_union_members,
         effect_apis: effect_apis, unstable_exports: unstable_exports,
         enum_definitions: program_enum_definitions,
+        merge_errors: program_merge_errors, merged_variables: program_merged_variables,
         augmentation_heads: program_augmentation_heads,
         parameter_tuple_signatures: program_parameter_tuple_signatures,
         generic_object_results: program_generic_object_results,
@@ -87585,8 +88084,10 @@ fn main() {
     }
     describe_module_issues(program, resolver);
     apply_ambient_modules(program);
+    find_export_cycles(program);
     if program.effect_diagnostics { collect_effect_exports(program, resolver); }
     collect_script_merges(program);
+    check_global_merges(program);
     collect_module_augmentations(program, resolver);
     for &entry in program.augmentation_heads.slots {
         if entry.tag == 0 { continue; }

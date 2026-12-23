@@ -1955,6 +1955,13 @@ fn report_enum_error(message: Diagnostics&, path: const u8[:], position: Diagnos
     }
 }
 
+fn report_value_augmentation(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, name: const u8[:]) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS2649: Cannot augment module '");
+    message.text.append(name);
+    message.text.append("' with value exports because it resolves to a non-module entity.\n");
+}
+
 fn report_circular_module_alias(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                                 name: const u8[:]) {
     append_diagnostic_position(message, path, position);
@@ -1981,6 +1988,7 @@ fn report_name_error(message: Diagnostics&, path: const u8[:], position: Diagnos
                             else { "' must have identical type parameters.\n" });
         return;
     }
+    else if code == 2433 { message.text.append(": A namespace declaration cannot be in a different file from a class or function with which it is merged.\n"); return; }
     else if code == 2434 { message.text.append(": A namespace declaration cannot be located prior to a class or function with which it is merged.\n"); return; }
     else if code == 2437 {
         message.text.append(": Module '");
