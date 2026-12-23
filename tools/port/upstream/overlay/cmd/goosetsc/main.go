@@ -2,12 +2,14 @@
 package main
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/bundled"
 	"github.com/microsoft/TypeScript/tsc/internal/checkcache"
 	"github.com/microsoft/TypeScript/tsc/internal/compiler"
+	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/diagnostics"
 	"github.com/microsoft/TypeScript/tsc/internal/diagnosticwriter"
 	"github.com/microsoft/TypeScript/tsc/internal/execute/tsc"
@@ -37,8 +39,11 @@ func Resume() {
 	args := host.Args()
 	var cache *checkcache.Cache
 	if len(args) >= 2 && args[0] == "--check-cache" {
-		cache = checkcache.Open(args[1], args[2:])
+		directory := args[1]
 		args = args[2:]
+		// Colors depend on the terminal, so they are part of what a run asks for.
+		key := []string{strconv.FormatBool(defaultIsPretty())}
+		cache = checkcache.Open(directory, append(key, args...))
 		if output, code, ok := cache.Find(); ok {
 			host.WriteStdout(output)
 			host.Exit(code)
@@ -65,8 +70,21 @@ func run(args []string, output *strings.Builder) int {
 	fs := bundled.WrapFS(osvfs.FS())
 	command := tsoptions.ParseCommandLine(args, fs, cwd)
 	format := &diagnosticwriter.FormattingOptions{NewLine: "\n", CurrentDirectory: cwd, CaseSensitivity: fs.CaseSensitivity(), Locale: command.Locale()}
+	pretty := command.CompilerOptions().Pretty.IsTrue() || command.CompilerOptions().Pretty.IsUnknown() && defaultIsPretty()
 	report := func(d *ast.Diagnostic) {
-		diagnosticwriter.WriteFormatDiagnostic(output, diagnosticwriter.WrapASTDiagnostic(d), format)
+		if command.CompilerOptions().Quiet.IsTrue() {
+			return
+		}
+		if pretty {
+			diagnosticwriter.FormatDiagnosticWithColorAndContext(output, diagnosticwriter.WrapASTDiagnostic(d), format)
+			output.WriteString("\n")
+		} else {
+			diagnosticwriter.WriteFormatDiagnostic(output, diagnosticwriter.WrapASTDiagnostic(d), format)
+		}
+	}
+	if option := unsupported(args, command.CompilerOptions()); option != "" {
+		host.WriteStderr("ts-goose does not support " + option + "\n")
+		return 1
 	}
 	if len(command.Errors) > 0 {
 		for _, d := range command.Errors {
@@ -74,10 +92,18 @@ func run(args []string, output *strings.Builder) int {
 		}
 		return 1
 	}
+	if command.CompilerOptions().Version.IsTrue() {
+		output.WriteString(diagnostics.Version_0.Localize(command.Locale(), core.Version()) + "\n")
+		return 0
+	}
 	config := command
 	cache := &tsc.ExtendedConfigCache{}
+	var name tspath.RootedFilePath
 	if project := command.CompilerOptions().Project; project != "" {
-		var name tspath.RootedFilePath
+		if len(command.FileNames()) != 0 {
+			report(ast.NewCompilerDiagnostic(diagnostics.Option_project_cannot_be_mixed_with_source_files_on_a_command_line))
+			return 1
+		}
 		if directory := tspath.RootedDirectoryPathFromPath(project); fs.DirectoryExists(directory) {
 			name = directory.ResolveFile("tsconfig.json")
 			if !fs.FileExists(name) {
@@ -91,6 +117,24 @@ func run(args []string, output *strings.Builder) int {
 				return 1
 			}
 		}
+	} else if !command.CompilerOptions().IgnoreConfig.IsTrue() || len(command.FileNames()) == 0 {
+		found, ok := cwd.ForEachAncestorDirectory(func(ancestor tspath.RootedDirectoryPath) (tspath.RootedFilePath, bool) {
+			file := ancestor.ResolveFile("tsconfig.json")
+			return file, fs.FileExists(file)
+		})
+		if len(command.FileNames()) != 0 {
+			if ok {
+				report(ast.NewCompilerDiagnostic(diagnostics.X_tsconfig_json_is_present_but_will_not_be_loaded_if_files_are_specified_on_commandline_Use_ignoreConfig_to_skip_this_error))
+				return 1
+			}
+		} else if !ok {
+			host.WriteStderr("ts-goose found no tsconfig.json here or in a parent directory, and no files were named\n")
+			return 1
+		} else {
+			name = found
+		}
+	}
+	if name != "" {
 		parsed, errors := tsoptions.GetParsedCommandLineOfConfigFilePath(name, fs.CaseSensitivity().PathKey(tspath.RootedPath(name)), command.CompilerOptions(), nil, tsoptions.NewDefaultParseConfigHost(fs), cache)
 		if len(errors) != 0 {
 			for _, d := range errors {
@@ -106,13 +150,29 @@ func run(args []string, output *strings.Builder) int {
 		return 6
 	}
 	all := compiler.GetDiagnosticsOfAnyProgram(ctx, program, nil, false, program.GetBindDiagnostics, program.GetSemanticDiagnostics)
-	emit := program.Emit(ctx, compiler.EmitOptions{})
+	var emit *compiler.EmitResult
+	if !config.CompilerOptions().ListFilesOnly.IsTrue() {
+		emit = program.Emit(ctx, compiler.EmitOptions{})
+	}
 	if emit != nil {
 		all = append(all, emit.Diagnostics...)
 	}
 	all = compiler.SortAndDeduplicateDiagnostics(all)
 	for _, d := range all {
 		report(d)
+	}
+	if emit != nil && config.CompilerOptions().ListEmittedFiles.IsTrue() {
+		for _, file := range emit.EmittedFiles {
+			output.WriteString("TSFILE: " + file.AsString() + "\n")
+		}
+	}
+	if config.CompilerOptions().ListFiles.IsTrue() || config.CompilerOptions().ListFilesOnly.IsTrue() {
+		for _, file := range program.GetSourceFiles() {
+			output.WriteString(file.FileName().AsString() + "\n")
+		}
+	}
+	if summary := config.CompilerOptions().Pretty; summary.IsTrue() || summary.IsUnknown() && defaultIsPretty() {
+		diagnosticwriter.WriteErrorSummaryText(output, diagnosticwriter.FromASTDiagnostics(all), format)
 	}
 	if len(all) == 0 {
 		return 0
@@ -121,4 +181,47 @@ func run(args []string, output *strings.Builder) int {
 		return 1
 	}
 	return 2
+}
+
+// unsupported returns the first thing asked for on the command line that this program leaves out, so that it is not
+// mistaken for done.
+func unsupported(args []string, options *core.CompilerOptions) string {
+	if len(args) > 0 && (args[0] == "-b" || args[0] == "--b" || args[0] == "-build" || args[0] == "--build") {
+		return "--build"
+	}
+	for _, option := range []struct {
+		name string
+		set  bool
+	}{
+		{"--watch", options.Watch.IsTrue()},
+		{"--init", options.Init.IsTrue()},
+		{"--help", options.Help.IsTrue()},
+		{"--all", options.All.IsTrue()},
+		{"--showConfig", options.ShowConfig.IsTrue()},
+		{"--explainFiles", options.ExplainFiles.IsTrue()},
+		{"--traceResolution", options.TraceResolution.IsTrue()},
+		{"--diagnostics", options.Diagnostics.IsTrue()},
+		{"--extendedDiagnostics", options.ExtendedDiagnostics.IsTrue()},
+		{"--generateTrace", options.GenerateTrace != ""},
+		{"--pprofDir", options.PprofDir != ""},
+	} {
+		if option.set {
+			return option.name
+		}
+	}
+	return ""
+}
+
+// defaultIsPretty is upstream's choice when no option asks for colors.
+func defaultIsPretty() bool {
+	if color, ok := host.Getenv("FORCE_COLOR"); ok {
+		return color == "" || color == "1" || color == "2" || color == "3" || color == "true"
+	}
+	if off, _ := host.Getenv("NO_COLOR"); off != "" {
+		return false
+	}
+	if term, _ := host.Getenv("TERM"); term == "dumb" {
+		return false
+	}
+	return host.IsTerminal()
 }

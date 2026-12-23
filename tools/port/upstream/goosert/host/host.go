@@ -70,6 +70,12 @@ func Args() []string { return os.Args[1:] }
 
 func Getenv(name string) (string, bool) { return os.LookupEnv(name) }
 
+// IsTerminal reports whether standard output is a terminal.
+func IsTerminal() bool {
+	info, err := os.Stdout.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
 func WriteStdout(s string) { _, _ = io.WriteString(os.Stdout, s) }
 
 func WriteStderr(s string) { _, _ = io.WriteString(os.Stderr, s) }

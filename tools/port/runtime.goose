@@ -11,6 +11,7 @@ extern fn getcwd(buffer: u8&, size: i64) -> u64 = "getcwd";
 extern fn realpath(path: const u8[:], output: u8[:]) -> i64 = "gs_os_realpath";
 extern fn wt_snapshot(path: const u8[:]) -> i32 = "wt_snapshot";
 extern fn wt_stat(path: const u8[:], out: u8&) -> i32 = "wt_stat"; // out has 48 bytes
+extern fn is_terminal(fd: i64) -> i32 = "gs_os_is_terminal";
 extern fn wt_fork() -> i64 = "wt_fork";
 extern fn wt_fork_send(handle: i64, data: const u8[:]) -> i32 = "wt_fork_send";
 extern fn wt_fork_receive(handle: i64, output: u8[>..]&, size: i64) -> i32 = "wt_fork_receive";
@@ -695,6 +696,8 @@ fn host_Getenv(name: Str) -> Str, bool {
     if !env(bytes_in(name), HEAP) { return Str {}, false; }
     return text_since(p), true;
 }
+
+fn host_IsTerminal() -> bool { return is_terminal(1) != 0; }
 
 fn host_ListDir(names: Str[>..]&, path: Str) -> Slice, bool {
     var p = HEAP.len;

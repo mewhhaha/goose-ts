@@ -70,7 +70,8 @@ func integer(arg any) (int64, bool) {
 	return 0, false
 }
 
-// Sprintf supports %s %v %w %d %q %c %x and %%, and a zero-padded width before d and x.
+// Sprintf supports %s %v %w %d %q %c %x and %%, and a width in digits or as *. It pads with zeros if the
+// width starts with one, otherwise with spaces.
 func Sprintf(format string, args ...any) string {
 	out := make([]byte, 0, len(format)+16*len(args))
 	next := 0
@@ -80,7 +81,16 @@ func Sprintf(format string, args ...any) string {
 			continue
 		}
 		i++
-		width := 0
+		width, padding := 0, byte(' ')
+		if i < len(format) && format[i] == '0' {
+			padding = '0'
+		}
+		if i < len(format) && format[i] == '*' && next < len(args) {
+			n, _ := integer(args[next])
+			width = int(n)
+			next++
+			i++
+		}
 		for i < len(format) && (format[i] == '#' || '0' <= format[i] && format[i] <= '9') {
 			if format[i] != '#' {
 				width = width*10 + int(format[i]-'0')
@@ -119,7 +129,7 @@ func Sprintf(format string, args ...any) string {
 			piece = text(arg)
 		}
 		for n := len(piece); n < width; n++ {
-			out = append(out, '0')
+			out = append(out, padding)
 		}
 		out = append(out, piece...)
 	}

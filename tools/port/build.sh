@@ -1,8 +1,9 @@
 #!/bin/sh
 # Translate the TypeScript compiler to Goose and build it. Usage: build.sh TYPESCRIPT_TSC_DIR OUTPUT_DIR
 #
-# OUTPUT_DIR/tsc is the finished program. It starts with the library parsed, bound and checked. Run it as
-#   tsc --allow-files / --allow-fork -- ARGUMENTS
+# OUTPUT_DIR/ts-goose takes the arguments of tsc. It grants files, processes and color settings to OUTPUT_DIR/tsc, the
+# finished program, which starts with the library parsed, bound and checked. To grant less, run that one as
+#   tsc --allow-files DIR -- ARGUMENTS
 # Without --allow-fork one process does all the work, with the same result. OUTPUT_DIR/tsc-plain is the same program
 # before that preparation. GOOSEW and WTIME_AOT name other tools than those on PATH. CHECKED=1 keeps the index and
 # memory checks of the generated code.
@@ -26,3 +27,13 @@ python3 -B "$here/upstream/derive.py" --source "$source" --output "$out/tree"
 "${WTIME_AOT:-wtime-aot}" "$out/tsc.wasm" -o "$out/tsc-plain" --backend x64 --whole-program \
   --native-stack-mib 4096 $memory
 "$out/tsc-plain" --allow-files / --allow-fork -- --write-image "$out/tsc"
+cat > "$out/ts-goose" <<'EOF'
+#!/bin/sh
+self=$0
+if [ -h "$self" ]; then self=$(readlink -f "$self"); fi
+exec "${self%/*}/tsc" --allow-files / --allow-fork --allow-env FORCE_COLOR --allow-env NO_COLOR --allow-env TERM -- "$@"
+EOF
+chmod +x "$out/ts-goose"
+# The program contains TypeScript.
+cp "$source/LICENSE" "$out/LICENSE-TYPESCRIPT"
+if [ -f "$source/../NOTICE.txt" ]; then cp "$source/../NOTICE.txt" "$out/NOTICE-TYPESCRIPT"; fi

@@ -8,7 +8,7 @@ Goose source. It was written for the tree that `upstream/derive.py` derives from
 
 ```sh
 sh build.sh /path/to/typescript/tsc /tmp/build
-/tmp/build/tsc --allow-files / --allow-fork -- -p tsconfig.json
+/tmp/build/ts-goose -p tsconfig.json
 ```
 
 It needs `goosew` and `wtime-aot` on `PATH`, or named by `GOOSEW` and `WTIME_AOT`.

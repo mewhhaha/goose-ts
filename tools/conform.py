@@ -1,7 +1,7 @@
 """Drive conformance work in parallel. Run every comparison in seconds and hand out failing groups.
 
   prepare  write each input and the TypeScript result once, for every checkout to share
-  build    compile the current checkout through goosew and wtime-aot
+  build    translate TypeScript and compile it through goosew and wtime-aot
   run      check the prepared inputs, list changes from a baseline and write a report
   claim    reserve the most common failure nobody else holds
   release  give a reserved failure back
@@ -17,6 +17,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -34,6 +35,19 @@ STORE = Path(os.environ.get("CONFORM_STORE", ROOT / "build/conform")).resolve()
 ARGUMENTS = ["--pretty", "false", "-p", "tsconfig.json"]
 SUITES = {"single": False, "multi": True}
 WORKER = local()
+
+
+# TypeScript prints where it is installed. The compiler here carries the library inside, so that path differs.
+LIBRARY = re.compile(r"(?:[^\s'\"(]*/node_modules/@typescript/[^/\s]+/lib|bundled:///libs)/(lib\.[\w.]*d\.ts)")
+HEADLINE = re.compile(r"^(?=\S)", re.MULTILINE)
+
+
+def without_library_path(result):
+    """Name library files alike and, as reports are sorted by path, compare such output in any order."""
+    text, count = LIBRARY.subn(r"<library>/\1", result["stdout"])
+    if count:
+        text = "".join(sorted(HEADLINE.split(text)))
+    return {**result, "stdout": text}
 
 
 def load(path):
@@ -90,22 +104,10 @@ def prepare(args):
 
 
 def build(args):
-    output = ROOT / "build"
-    output.mkdir(exist_ok=True)
-    module, binary = output / "ts-goose.wasm", output / "ts-goose-aot"
-    # Reused lifetime results cut a rebuild from about 19 seconds to 2.
-    cached = sorted((output / "cache").glob("b_*.bin"), key=lambda path: path.stat().st_mtime)
-    for path in cached[:-4]:
-        path.unlink()
     start = perf_counter()
-    compiled = subprocess.run(["goosew", "src/main.goose", "--target", "wasm-direct", "-O" + args.optimize,
-                               "--wasm-max-pages", "65535", "--cache-dir", output / "cache", "--jobs", "auto",
-                               "-o", module], cwd=ROOT, capture_output=True, text=True)
-    if compiled.returncode:
-        sys.stderr.write(compiled.stderr + compiled.stdout)
-        return compiled.returncode
-    subprocess.run(["wtime-aot", module, "-o", binary, "--backend", "x64", "--guard-pages"], check=True)
-    print(f"{binary} in {perf_counter() - start:.1f} s")
+    output = ROOT / "build/port"
+    subprocess.run([ROOT / "tools/port/build.sh", args.source, output], check=True)
+    print(f"{output / 'tsc'} in {perf_counter() - start:.1f} s")
     return 0
 
 
@@ -122,11 +124,13 @@ def run(args):
     if not rows:
         raise SystemExit("no prepared input matches")
 
+    grants = ["--allow-files", "/", "--allow-fork"]
+
     def check(row):
         directory = STORE / "cases" / row["id"]
         prefix = str(directory).encode() + b"/"
         try:
-            result = subprocess.run([binary, "--allow-files", directory, "--", *ARGUMENTS], cwd=directory,
+            result = subprocess.run([binary, *grants, "--", *ARGUMENTS], cwd=directory,
                                     capture_output=True, timeout=30)
             code, stdout, stderr = result.returncode, result.stdout, result.stderr
         except subprocess.TimeoutExpired:
@@ -134,7 +138,7 @@ def run(args):
         candidate = {"exit": code, "stdout": stdout.replace(prefix, b"<project>/").decode(errors="replace"),
                      "stderr": stderr.replace(prefix, b"<project>/").decode(errors="replace")}
         reference = {key: row[key] for key in candidate}
-        same = candidate == reference
+        same = without_library_path(candidate) == without_library_path(reference)
         crashed = bool(candidate["stderr"]) or code not in (0, 1, 2)
         report = {"id": row["id"], "suite": row["suite"], "case": row["case"], "options": row["options"],
                   "status": "match" if same else "candidate failure" if crashed else "mismatch", "exact_match": same,
@@ -208,10 +212,10 @@ def main():
     sub.add_argument("--jobs", type=int, default=cores)
     sub.set_defaults(action=prepare)
     sub = commands.add_parser("build")
-    sub.add_argument("-O", dest="optimize", default="2")
+    sub.add_argument("source", type=Path, help="the tsc directory of a TypeScript 7.1.2 checkout")
     sub.set_defaults(action=build)
     sub = commands.add_parser("run")
-    sub.add_argument("--aot", type=Path, default=ROOT / "build/ts-goose-aot")
+    sub.add_argument("--aot", type=Path, default=ROOT / "build/port/tsc")
     sub.add_argument("--suite", choices=("all", *SUITES), default="all")
     sub.add_argument("--case", action="append", metavar="PATTERN")
     sub.add_argument("--baseline", type=Path, help="earlier report; exit 1 if any of its matches now differs")
