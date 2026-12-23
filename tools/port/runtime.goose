@@ -26,7 +26,7 @@ struct MapHead { count: i64 = 0, used: u32 = 0, room: u32 = 0, p: u32 = 0, index
 var Map_heads: MapHead[>..] = [MapHead {}];
 var Map_index: u32[>..] = [0];
 
-fn do_nothing() { }
+inline fn do_nothing() { }
 
 fn go_panic(message: Str) {
     flush_stdout();
@@ -38,7 +38,7 @@ fn go_panic(message: Str) {
 
 fn out_of_range() { abort("index out of range"); }
 
-fn not_nil(id: u32) -> u32 {
+inline fn not_nil(id: u32) -> u32 {
     if id == 0 { abort("nil pointer"); }
     return id;
 }
@@ -51,51 +51,67 @@ fn new_in<T>(arena: T[>..]&, value: T) -> u32 {
     return id;
 }
 
-fn at_in<T>(arena: T[>..]&, id: u32) -> T& { return arena[id]; }
+inline fn at_in<T>(arena: T[>..]&, id: u32) -> T& { return arena[id]; }
 
 // Give an embedded or boxed field its own element the first time something writes to it.
-fn box_in<T>(arena: T[>..]&, slot: u32&, zero: T) -> u32 {
+inline fn box_in<T>(arena: T[>..]&, slot: u32&, zero: T) -> u32 {
     if slot == 0 { slot = new_in(arena, zero); }
     return slot;
 }
 
 fn index_put(index: u32[>..]&, id: u32, record: u32) {
-    while index.len <= id { index.push(0); }
+    if index.len <= id { add_copies(index, id + 1 - index.len, 0 as u32); }
     index[id] = record;
 }
 
 // Slices
 
-fn elem_at(s: Slice, i: i64) -> u32 {
+inline fn elem_at(s: Slice, i: i64) -> u32 {
     if (i as! u64) >= s.n { out_of_range(); }
     return s.p + (i as! u32);
 }
 
-fn elem_at(s: Str, i: i64) -> u32 {
+inline fn elem_at(s: Str, i: i64) -> u32 {
     if (i as! u64) >= s.n { out_of_range(); }
     return s.p + (i as! u32);
 }
 
-fn in_range(i: i64, n: i64) -> i64 {
+inline fn in_range(i: i64, n: i64) -> i64 {
     if (i as! u64) >= (n as! u64) { out_of_range(); }
     return i;
 }
 
-fn len_of(s: Slice) -> i64 { return s.n; }
-fn len_of(s: Str) -> i64 { return s.n; }
+inline fn len_of(s: Slice) -> i64 { return s.n; }
+inline fn len_of(s: Str) -> i64 { return s.n; }
 const LOOSE: u32 = 0x80000000;
 
-fn room_of(s: Slice) -> u32 { return s.c & 0x7fffffff; }
-fn cap_of(s: Slice) -> i64 { return room_of(s); }
+inline fn room_of(s: Slice) -> u32 { return s.c & 0x7fffffff; }
+inline fn cap_of(s: Slice) -> i64 { return room_of(s); }
 
 fn array_new<T>(arena: T[>..]&, n: i64, zero: T) -> u32 {
     let p = arena.len as! u32;
-    for i in 0..n { arena.push(zero); }
+    add_copies(arena, n, zero);
     return p;
 }
 
+// Add n elements with the same value.
+fn add_copies<T>(arena: T[>..]&, n: i64, value: T) {
+    if n <= 8 {
+        for i in 0..n { arena.push(value); }
+        return;
+    }
+    let p = arena.len;
+    for i in 0..8 { arena.push(value); }
+    var have: i64 = 8;
+    while have * 2 <= n {
+        arena.append(arena[p..p + have]);
+        have *= 2;
+    }
+    if have < n { arena.append(arena[p..p + n - have]); }
+}
+
 // The position of an element of an array that is stored as separate elements, where 0 means all zero.
-fn array_at(p: u32, i: i64, n: i64) -> u32 {
+inline fn array_at(p: u32, i: i64, n: i64) -> u32 {
     if (i as! u64) >= (n as! u64) { out_of_range(); }
     return if p == 0 { 0 } else { p + (i as! u32) };
 }
@@ -108,7 +124,7 @@ fn array_in<T>(arena: T[>..]&, slot: u32&, n: i64, zero: T) -> u32 {
 fn array_copy<T>(arena: T[>..]&, p: u32, n: i64) -> u32 {
     if p == 0 { return 0; }
     let r = arena.len as! u32;
-    for i in 0..n { arena.push(arena[p + i]); }
+    arena.append(arena[p..p + n]);
     return r;
 }
 
@@ -128,15 +144,15 @@ fn slice_of<T>(arena: T[>..]&, values: const T[:]) -> Slice {
     return Slice { p: p, n: values.len as! u32, c: values.len as! u32 };
 }
 
-fn slice_at(p: u32, n: i64) -> Slice { return Slice { p: p, n: n as! u32, c: n as! u32 }; }
+inline fn slice_at(p: u32, n: i64) -> Slice { return Slice { p: p, n: n as! u32, c: n as! u32 }; }
 
-fn slice_from(s: Slice, lo: i64) -> Slice {
+inline fn slice_from(s: Slice, lo: i64) -> Slice {
     if (lo as! u64) > s.n { out_of_range(); }
     let k = lo as! u32;
     return Slice { p: s.p + k, n: s.n - k, c: s.c - k };
 }
 
-fn slice_part(s: Slice, lo: i64, hi: i64) -> Slice {
+inline fn slice_part(s: Slice, lo: i64, hi: i64) -> Slice {
     if (hi as! u64) > room_of(s) || (lo as! u64) > (hi as! u64) { out_of_range(); }
     let k = lo as! u32;
     return Slice { p: s.p + k, n: (hi as! u32) - k, c: s.c - k };
@@ -153,13 +169,13 @@ fn grow_slice<T>(arena: T[>..]&, s: Slice, need: u32, zero: T) -> Slice {
     let old = room_of(s);
     if s.c >= LOOSE && s.p + old == arena.len {
         // Nothing follows the slice, so it can grow where it is.
-        for i in old..need { arena.push(zero); }
+        add_copies(arena, need - old, zero);
         return Slice { p: s.p, n: s.n, c: need | LOOSE };
     }
     let room = max(old * 2, need);
     let p = arena.len as! u32;
-    for i in 0..s.n { arena.push(arena[s.p + i]); }
-    for i in s.n..room { arena.push(zero); }
+    arena.append(arena[s.p..s.p + s.n]);
+    add_copies(arena, room - s.n, zero);
     return Slice { p: p, n: s.n, c: room | LOOSE };
 }
 
@@ -172,9 +188,21 @@ fn append_one<T>(arena: T[>..]&, s: Slice, value: T, zero: T) -> Slice {
 fn append_all<T>(arena: T[>..]&, s: Slice, more: Slice, zero: T) -> Slice {
     if more.n == 0 { return s; }
     let n = s.n + more.n;
-    let to = if n > room_of(s) { grow_slice(arena, s, n, zero) } else { s };
-    copy_into(arena, Slice { p: to.p + to.n, n: more.n, c: more.n }, more);
-    return Slice { p: to.p, n: n, c: to.c };
+    let room = room_of(s);
+    if n > room {
+        if s.n == room && s.c >= LOOSE && s.p + room == arena.len {
+            arena.append(arena[more.p..more.p + more.n]);
+            return Slice { p: s.p, n: n, c: n | LOOSE };
+        }
+        let p = arena.len as! u32;
+        let new_room = max(room * 2, n);
+        arena.append(arena[s.p..s.p + s.n]);
+        arena.append(arena[more.p..more.p + more.n]);
+        add_copies(arena, new_room - n, zero);
+        return Slice { p: p, n: n, c: new_room | LOOSE };
+    }
+    copy_into(arena, Slice { p: s.p + s.n, n: more.n, c: more.n }, more);
+    return Slice { p: s.p, n: n, c: s.c };
 }
 
 fn copy_into<T>(arena: T[>..]&, to: Slice, from: Slice) -> i64 {
@@ -191,8 +219,8 @@ fn clear_all<T>(arena: T[>..]&, s: Slice, zero: T) { for i in 0..s.n { arena[s.p
 
 // Text
 
-fn bytes_in(s: Str) -> const u8[:] { return HEAP[s.p..s.p + s.n]; }
-fn bytes_in(s: Slice) -> const u8[:] { return HEAP[s.p..s.p + s.n]; }
+inline fn bytes_in(s: Str) -> const u8[:] { return HEAP[s.p..s.p + s.n]; }
+inline fn bytes_in(s: Slice) -> const u8[:] { return HEAP[s.p..s.p + s.n]; }
 
 fn text_since(p: i64) -> Str { return Str { p: p as! u32, n: (HEAP.len - p) as! u32 }; }
 
@@ -211,19 +239,19 @@ fn join_text(a: Str, b: Str) -> Str {
 
 fn copy_bytes(p: u32, n: u32) { HEAP.append(HEAP[p..p + n]); }
 
-fn text_from(s: Str, lo: i64) -> Str {
+inline fn text_from(s: Str, lo: i64) -> Str {
     if (lo as! u64) > s.n { out_of_range(); }
     return Str { p: s.p + (lo as! u32), n: s.n - (lo as! u32) };
 }
 
-fn text_part(s: Str, lo: i64, hi: i64) -> Str {
+inline fn text_part(s: Str, lo: i64, hi: i64) -> Str {
     if (hi as! u64) > s.n || (lo as! u64) > (hi as! u64) { out_of_range(); }
     return Str { p: s.p + (lo as! u32), n: (hi as! u32) - (lo as! u32) };
 }
 
-fn text_at(p: u32, n: i64) -> Str { return Str { p: p, n: n as! u32 }; }
+inline fn text_at(p: u32, n: i64) -> Str { return Str { p: p, n: n as! u32 }; }
 
-fn slice_of_text(s: Str) -> Slice { return Slice { p: s.p, n: s.n, c: s.n }; }
+inline fn slice_of_text(s: Str) -> Slice { return Slice { p: s.p, n: s.n, c: s.n }; }
 
 fn bytes_of_text(s: Str) -> Slice {
     let p = HEAP.len as! u32;
@@ -346,41 +374,41 @@ fn text_has_suffix(s: Str, p: Str) -> bool {
 
 // Numbers
 
-fn shift_left<T>(x: T, n: u64, width: u64) -> T {
+inline fn shift_left<T>(x: T, n: u64, width: u64) -> T {
     if n >= width { return x ^ x; }
     return x << (n as! i64);
 }
 
-fn shift_right<T>(x: T, n: u64, width: u64) -> T {
+inline fn shift_right<T>(x: T, n: u64, width: u64) -> T {
     if n >= width { return if x < 0 { ~(x ^ x) } else { x ^ x }; }
     return x >> (n as! i64);
 }
 
-fn rem_of<T>(a: T, b: T) -> T { return rem(a, b); }
-fn min_of<T>(a: T, b: T) -> T { return if b < a { b } else { a }; }
-fn max_of<T>(a: T, b: T) -> T { return if a < b { b } else { a }; }
-fn min_of(a: Str, b: Str) -> Str { return if compare_text(b, a) < 0 { b } else { a }; }
-fn max_of(a: Str, b: Str) -> Str { return if compare_text(a, b) < 0 { b } else { a }; }
-fn leading_zeros(x: u64) -> i64 { return if x == 0 { 64 } else { clz(x) }; }
-fn trailing_zeros(x: u64) -> i64 { return if x == 0 { 64 } else { ctz(x) }; }
-fn ones_count(x: u64) -> i64 { return popcount(x); }
+inline fn rem_of<T>(a: T, b: T) -> T { return rem(a, b); }
+inline fn min_of<T>(a: T, b: T) -> T { return if b < a { b } else { a }; }
+inline fn max_of<T>(a: T, b: T) -> T { return if a < b { b } else { a }; }
+inline fn min_of(a: Str, b: Str) -> Str { return if compare_text(b, a) < 0 { b } else { a }; }
+inline fn max_of(a: Str, b: Str) -> Str { return if compare_text(a, b) < 0 { b } else { a }; }
+inline fn leading_zeros(x: u64) -> i64 { return if x == 0 { 64 } else { clz(x) }; }
+inline fn trailing_zeros(x: u64) -> i64 { return if x == 0 { 64 } else { ctz(x) }; }
+inline fn ones_count(x: u64) -> i64 { return popcount(x); }
 
 // Equality and hashing of map keys and interface values
 
-fn same_value(a: bool, b: bool) -> bool { return a == b; }
-fn same_value(a: i8, b: i8) -> bool { return a == b; }
-fn same_value(a: i16, b: i16) -> bool { return a == b; }
-fn same_value(a: i32, b: i32) -> bool { return a == b; }
-fn same_value(a: i64, b: i64) -> bool { return a == b; }
-fn same_value(a: u8, b: u8) -> bool { return a == b; }
-fn same_value(a: u16, b: u16) -> bool { return a == b; }
-fn same_value(a: u32, b: u32) -> bool { return a == b; }
-fn same_value(a: u64, b: u64) -> bool { return a == b; }
-fn same_value(a: f64, b: f64) -> bool { return a == b; }
-fn same_value(a: Unit, b: Unit) -> bool { return true; }
-fn same_value(a: Str, b: Str) -> bool { return a.n == b.n && (a.p == b.p || bytes_in(a) == bytes_in(b)); }
+inline fn same_value(a: bool, b: bool) -> bool { return a == b; }
+inline fn same_value(a: i8, b: i8) -> bool { return a == b; }
+inline fn same_value(a: i16, b: i16) -> bool { return a == b; }
+inline fn same_value(a: i32, b: i32) -> bool { return a == b; }
+inline fn same_value(a: i64, b: i64) -> bool { return a == b; }
+inline fn same_value(a: u8, b: u8) -> bool { return a == b; }
+inline fn same_value(a: u16, b: u16) -> bool { return a == b; }
+inline fn same_value(a: u32, b: u32) -> bool { return a == b; }
+inline fn same_value(a: u64, b: u64) -> bool { return a == b; }
+inline fn same_value(a: f64, b: f64) -> bool { return a == b; }
+inline fn same_value(a: Unit, b: Unit) -> bool { return true; }
+inline fn same_value(a: Str, b: Str) -> bool { return a.n == b.n && (a.p == b.p || bytes_in(a) == bytes_in(b)); }
 
-fn mix_hash(h: u64, x: u64) -> u64 {
+inline fn mix_hash(h: u64, x: u64) -> u64 {
     let m = (h ^ x) * 0x9e3779b97f4a7c15;
     return m ^ (m >> 32);
 }
@@ -406,7 +434,7 @@ fn map_new(room: i64) -> u32 {
     return id;
 }
 
-fn map_size(m: u32) -> i64 { return Map_heads[m].count; }
+inline fn map_size(m: u32) -> i64 { return Map_heads[m].count; }
 
 fn map_find<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K) -> u32 {
     let head .= Map_heads[m];

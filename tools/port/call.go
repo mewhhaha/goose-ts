@@ -55,7 +55,17 @@ func (f *function) call(x *ast.CallExpr) string {
 	}
 	sig := signatureOf(f.typ(fun))
 	if fn := f.static(fun); fn != nil {
-		return f.callFunction(x, fn, f.arguments(x, sig))
+		known := f.direct(x, fn)
+		args := f.arguments(x, sig)
+		if known = settle(known); known != nil {
+			return f.invoke(f.t.wantKnown(fn.Origin(), f.typeArgs(calledName(x.Fun)), nil, known), args)
+		}
+		return f.callFunction(x, fn, args)
+	}
+	if v := f.variableOf(fun); v != nil {
+		if k := f.knownVar(v); k != nil {
+			return f.callKnown(k, v, f.arguments(x, sig))
+		}
 	}
 	sel, ok := fun.(*ast.SelectorExpr)
 	if !ok {
@@ -65,8 +75,13 @@ func (f *function) call(x *ast.CallExpr) string {
 		}
 	}
 	if ok && f.info.Selections[sel] != nil && f.info.Selections[sel].Kind() == types.MethodVal {
-		base, _, _ := f.selection(sel)
-		return f.callMethod(f.typeArgs(sel.Sel), base, f.pkg, sel.Sel.Name, f.arguments(x, sig))
+		base, obj, _ := f.selection(sel)
+		var known map[int]*knownFunc
+		if m, ok := obj.(*types.Func); ok && !f.t.isIface(m.Signature().Recv().Type()) {
+			known = f.direct(x, m)
+		}
+		args := f.arguments(x, sig)
+		return f.callMethodKnown(f.typeArgs(sel.Sel), base, f.pkg, sel.Sel.Name, args, settle(known))
 	}
 	if sig == nil {
 		return f.errorf(x, "call of %s", f.typ(fun))
@@ -217,6 +232,10 @@ func (f *function) arguments(x *ast.CallExpr, sig *types.Signature) []string {
 
 // callMethod calls a method on a value, finding it through embedded fields.
 func (f *function) callMethod(targs []types.Type, base place, pkg *types.Package, name string, args []string) string {
+	return f.callMethodKnown(targs, base, pkg, name, args, nil)
+}
+
+func (f *function) callMethodKnown(targs []types.Type, base place, pkg *types.Package, name string, args []string, known map[int]*knownFunc) string {
 	obj, index := f.t.lookup(base.typ, pkg, name)
 	m, ok := obj.(*types.Func)
 	if !ok {
@@ -258,7 +277,7 @@ func (f *function) callMethod(targs []types.Type, base place, pkg *types.Package
 		switch {
 		case isPtr:
 			self = f.load(base)
-		case base.id != "" && len(base.path) > 0 && !f.t.unpathable[origin] && embeddedOnly(base.path):
+		case base.id != "" && len(base.path) > 0 && !f.t.unpathable[origin] && fieldsOnly(base.path):
 			self = base.idWrite
 			path = &receiverPath{root: base.root, path: base.path, suffix: base.suffix}
 		default:
@@ -269,12 +288,12 @@ func (f *function) callMethod(targs []types.Type, base place, pkg *types.Package
 	} else {
 		self = f.load(base)
 	}
-	return f.invoke(f.t.want(origin, list, path), append([]string{self}, args...))
+	return f.invoke(f.t.wantKnown(origin, list, path, known), append([]string{self}, args...))
 }
 
-func embeddedOnly(path []*types.Var) bool {
+func fieldsOnly(path []*types.Var) bool {
 	for _, v := range path {
-		if v == nil || !v.Embedded() {
+		if v == nil {
 			return false
 		}
 	}

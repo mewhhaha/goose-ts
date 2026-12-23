@@ -83,6 +83,40 @@ func appendJson(out []byte, input any) ([]byte, error) {
 }
 '''
     core.sub('import (\n', 'import (\n\t"errors"\n\t"github.com/microsoft/TypeScript/tsc/internal/collections"\n')
+    # An iterator costs a call through a value for each element.
+    core.sub("	for _, value := range slices.Backward(slice) {\n", """	for i := len(slice) - 1; i >= 0; i-- {
+		value := slice[i]
+""")
+    core.sub("	for i, value := range slices.Backward(slice) {\n", """	for i := len(slice) - 1; i >= 0; i-- {
+		value := slice[i]
+""")
+    # These took the address of the field, which would give it a place of its own.
+    utilities = f["ast/utilities.go"]
+    utilities.drop("GetSymbolTable")
+    for name, owner, field in (("GetMembers", "symbol.ensureExtra(arena)", "members"),
+                               ("GetExports", "symbol.ensureExtra(arena)", "exports"),
+                               ("GetLocals", "container.LocalsContainerData()", "Locals")):
+        utilities.body(name, f"""
+	owner := {owner}
+	if owner.{field} == nil {{
+		owner.{field} = NewSymbolTable()
+	}}
+	return owner.{field}
+""")
+    for name, count in (("checker/checker.go", 4), ("binder/binder.go", 1)):
+        f[name].regex(r"^(\t+)(.*)ast\.GetSymbolTable\(&([\w.]+)\)(.*)\n",
+                      r"\1if \3 == nil {\n\1\t\3 = ast.NewSymbolTable()\n\1}\n\1\2\3\4\n", count)
+    modules = f["transformers/moduletransforms/commonjsmodule.go"]
+    modules.regex(r"&(node|decl|exportSpecifier\.Name\(\))\.Loc\b", r"copyLoc(\1.Loc)", 5)
+    modules.text += "\nfunc copyLoc(loc core.TextRange) *core.TextRange { return &loc }\n"
+    grammar = f["checker/grammarchecks.go"]
+    grammar.sub("var commonProp *ast.NamedMemberBase", "var postfixToken *ast.Node")
+    grammar.regex(r"commonProp = &(prop\.As\w+\(\))\.NamedMemberBase", r"postfixToken = \1.PostfixToken", 2)
+    grammar.regex(r"commonProp\.PostfixToken", "postfixToken", 2)
+    # The two parts live in separate arrays, so a struct that joins them only costs time.
+    f["ast/symbol.go"].body("NewSymbol", "\tsymbol := &Symbol{}\n\tsymbol.data = &symbolData{}\n\treturn symbol")
+    f["checker/checker.go"].sub("c.symbolWithDataArena.New().Initialize()", "ast.NewSymbol()")
+    f["binder/binder.go"].sub("b.symbolWithDataArena.New().Initialize()", "ast.NewSymbol()")
     f["core/arena.go"].body("nextArenaSize", '''
 	// Upstream also limits a chunk to 512 bytes; the size of T is not available here.
 	return min(max(size, 1)*2, 32)

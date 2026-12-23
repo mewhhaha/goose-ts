@@ -350,9 +350,26 @@ func (t *translator) structName(typ types.Type, x *types.Struct) string {
 			d.fields = append(d.fields, fn+": u32 = 0")
 			continue
 		}
-		d.fields = append(d.fields, fn+": "+t.goose(f.Type())+" = "+t.zero(f.Type()))
+		d.fields = append(d.fields, fn+": "+t.goose(f.Type())+" = "+t.zeroField(f.Type()))
 	}
 	return name
+}
+
+// zeroField is the default of a field. goosew takes defaults that need other defaults, several levels deep, for a cycle,
+// so small structs are written out.
+func (t *translator) zeroField(typ types.Type) string {
+	zero := t.zero(typ)
+	d := t.structs[strings.TrimSuffix(zero, " {}")]
+	if d == nil || len(d.fields) == 0 || len(d.fields) > 4 {
+		return zero
+	}
+	var parts []string
+	for _, f := range d.fields {
+		name, _, _ := strings.Cut(f, ": ")
+		_, value, _ := strings.Cut(f, " = ")
+		parts = append(parts, name+": "+value)
+	}
+	return d.name + " { " + strings.Join(parts, ", ") + " }"
 }
 
 func (t *translator) fieldName(x *types.Struct, i int) string {
