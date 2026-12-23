@@ -29397,7 +29397,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                             if report { result = checker.values[target].types; }
                             else { result = infer_value(checker, source, declarations, expressions, target); }
                         }
-                        if call.construct && !checker.javascript && paired < 0 {
+                        if call.construct && paired < 0 {
                             construct_arrow = true;
                             nonvoid_construction = async_function || generator || (result != TYPE_VOID &&
                                 (declared_return || result != TYPE_UNKNOWN || (function.body >= 0 && sole_block_return(checker, function.body) >= 0)));
@@ -29665,7 +29665,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     generic_count = signature.generic_count;
                 }
             }
-            if first == last && !checker.javascript {
+            if first == last {
                 let target = if initializer >= 0 { ungroup(expressions, initializer) } else { callee_index };
                 let arrow .= expressions[target];
                 if arrow.kind == ExpressionKind.Arrow {
@@ -55206,7 +55206,7 @@ fn check_field_initialization(checker: Checker&, source: const u8[:], path: cons
         checker.failed = true;
         return;
     }
-    if !checker.strict_property_initialization || field.static_member || field.ambient ||
+    if !checker.strict_property_initialization || field.static_member || field.ambient || field.assigned_field ||
        field.abstract_start >= 0 || field.assignment_assertion >= 0 ||
        (origin.type_start < origin.type_end && checker.type_members[origin.type_start].invalid_unique) { return; }
     let suffix = scan(source, origin.name.end);
@@ -62724,7 +62724,8 @@ recursive fn emit_class_header(source: const u8[:], declaration: Declaration, me
 
 recursive fn emit_class_member(source: const u8[:], declaration: Declaration, body: BodySyntax,
                                indent: i64, output: u8[>..]&) {
-    if declaration.ambient || (declaration.abstract_start >= 0 && !declaration.function_declaration) { return; }
+    if declaration.ambient || declaration.assigned_field ||
+       (declaration.abstract_start >= 0 && !declaration.function_declaration) { return; }
     for level in indent { output.append("    "); }
     if declaration.decorators >= 0 && !declaration.static_block && !decorated_constructor(source, declaration) {
         emit_standard_decorators(source, body, declaration.decorators, indent, output);

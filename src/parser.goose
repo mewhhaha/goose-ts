@@ -82,6 +82,8 @@ struct Declaration {
     class_declaration: bool = false,
     local_class: bool = false,
     class_member: bool = false,
+    // A JavaScript class member declared by an assignment to 'this'.
+    assigned_field: bool = false,
     previous_field: i32 = -1,
     decorators: i64 = -1,
     auto_accessor: bool = false,
@@ -8111,9 +8113,82 @@ recursive fn parse_member_initializer(parser: Parser&, source: const u8[:], enum
     return initializer;
 }
 
+// JavaScript classes declare members by assigning to properties of 'this' in
+// their methods. Nested functions and classes have their own 'this'.
+fn collect_assigned_members(parser: Parser&, source: const u8[:], declaration: Declaration&, first_member: i64,
+                            first_expression: i64, first_statement: i64, first_class: i64) {
+    var nested: Span[>..] = [];
+    let last_member = parser.class_members.len;
+    for index in first_expression..parser.expressions.len {
+        let function .= parser.expressions[index];
+        if function.kind != ExpressionKind.Arrow || function.body < 0 { continue; }
+        var keyword = function.token;
+        if spells(source, keyword, "async") { keyword = scan(source, keyword.end); }
+        if !function.generator_method && !spells(source, keyword, "function") { continue; }
+        var own = false;
+        for member in first_member..last_member { own = own || parser.class_members[member].body == function.body; }
+        if own { continue; }
+        let body .= parser.statements[function.body];
+        nested.push(Span { start: body.token.start, end: body.scope_end });
+    }
+    for index in first_class..parser.local_classes.len {
+        let class .= parser.local_classes[index];
+        if class.class_declaration { nested.push(Span { start: class.class_body_start, end: class.class_body_end }); }
+    }
+    for index in first_statement..parser.statements.len {
+        let statement .= parser.statements[index];
+        if statement.kind == StatementKind.Assignment && statement.assignment_operator == '=' {
+            add_assigned_member(parser, source, declaration, first_member, last_member, nested[..], statement.child);
+        }
+    }
+    for index in first_expression..parser.expressions.len {
+        let assignment .= parser.expressions[index];
+        if assignment.kind == ExpressionKind.Assignment && spells(source, assignment.token, "=") {
+            add_assigned_member(parser, source, declaration, first_member, last_member, nested[..], assignment.left);
+        }
+    }
+}
+
+fn add_assigned_member(parser: Parser&, source: const u8[:], declaration: Declaration&, first_member: i64, last_member: i64,
+                       nested: const Span[:], target: i64) {
+    if target < 0 { return; }
+    let property .= parser.expressions[target];
+    if property.kind != ExpressionKind.Property || property.left < 0 || source[property.token.start] == '#' { return; }
+    let receiver .= parser.expressions[property.left];
+    if receiver.kind != ExpressionKind.Leaf || !spells(source, receiver.token, "this") { return; }
+    let at = receiver.token.start;
+    for span in nested { if span.start <= at && at < span.end { return; } }
+    var owner = -1;
+    for index in first_member..last_member {
+        let member .= parser.class_members[index];
+        if member.body < 0 { continue; }
+        let body .= parser.statements[member.body];
+        if body.token.start <= at && at < body.scope_end { owner = index; break; }
+    }
+    if owner < 0 { return; }
+    let static_member = parser.class_members[owner].static_member;
+    for index in first_member..parser.class_members.len {
+        let member .= parser.class_members[index];
+        if member.static_member == static_member && !member.static_block && member.computed_key < 0 &&
+           object_member_name(source, member.name) == source[property.token.start..property.token.end] { return; }
+    }
+    parser.class_members.push(Declaration {
+        keyword: declaration.keyword, name: property.token, type_start: parser.type_members.len,
+        type_end: parser.type_members.len, alias: false, exported: false, export_list: false, module_import: false,
+        statement_start: at, starts_statement: true, ends_statement: true, initializer: -1,
+        class_member: true, assigned_field: true, static_member: static_member,
+        generic_start: declaration.generic_start, generic_end: declaration.generic_end,
+    });
+    declaration.class_member_count += 1;
+}
+
 recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Declaration&,
                          ambient_syntax: bool = false) -> bool {
     declaration.class_declaration = true;
+    let first_expression = parser.expressions.len;
+    let first_statement = parser.statements.len;
+    let first_class = parser.local_classes.len;
+    let first_member = parser.class_members.len;
     recover_qualified_declaration_name(parser, source);
     if declaration.decorators >= 0 {
         declaration.local_start = parser.locals.len;
@@ -8620,6 +8695,9 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
         }
         parser.class_members.push(member);
         declaration.class_member_count += 1;
+    }
+    if parser.javascript && !ambient_syntax {
+        collect_assigned_members(parser, source, declaration, first_member, first_expression, first_statement, first_class);
     }
     check_class_names(parser, source, declaration, false);
     check_class_names(parser, source, declaration, true);

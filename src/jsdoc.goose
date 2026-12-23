@@ -1105,6 +1105,24 @@ fn empty_declaration(token: Token) -> Declaration {
     };
 }
 
+// Callers may omit every argument of a JavaScript function without parameter
+// types. Otherwise the last parameter that is not optional sets the arity.
+fn set_javascript_arity(parser: Parser&, declarations: Declaration[:]) {
+    for &declaration in declarations {
+        if !declaration.function_declaration { continue; }
+        var typed = false;
+        var minimum = 0;
+        for index in declaration.parameter_start..declaration.parameter_end {
+            let parameter .= parser.parameters[index];
+            typed = typed || parameter.type_start < parameter.type_end;
+            if !parameter.optional && !parameter.rest && parameter.default_value < 0 {
+                minimum = index + 1 - declaration.parameter_start;
+            }
+        }
+        declaration.minimum_arguments = if typed { minimum } else { 0 };
+    }
+}
+
 // The start of an object member, including the modifiers before its name.
 fn object_member_start(source: const u8[:], name: i64) -> i64 {
     var start = name;
@@ -1277,7 +1295,11 @@ fn document_nested(parser: Parser&, source: u8[:], file: JsdocFile&, index: i64)
 
 // Attach the types of a JavaScript file's JSDoc comments to its declarations.
 fn attach_jsdoc(parser: Parser&, source: u8[:], declarations: Declaration[>..]&, first: i64, implicit_any: bool) {
-    if find(source, "/**") < 0 { return; }
+    if find(source, "/**") < 0 {
+        set_javascript_arity(parser, declarations[first..]);
+        set_javascript_arity(parser, parser.local_classes[..]);
+        return;
+    }
     let javascript = parser.javascript;
     let declaration_file = parser.declaration_file;
     let directives = parser.track_directives;
@@ -1321,6 +1343,8 @@ fn attach_jsdoc(parser: Parser&, source: u8[:], declarations: Declaration[>..]&,
     // Members without their own type parameters see those of their class.
     inherit_class_generics(declarations[first..]);
     inherit_class_generics(parser.local_classes[..]);
+    set_javascript_arity(parser, declarations[first..]);
+    set_javascript_arity(parser, parser.local_classes[..]);
     declarations.append(file.aliases);
     parser.javascript = javascript;
     parser.jsdoc_comment = false;
