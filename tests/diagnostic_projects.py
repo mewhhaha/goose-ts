@@ -59,6 +59,65 @@ def regexp_project(source):
     )
 
 
+def enum_and_index_projects():
+    def project(source, options='"strict":true'):
+        config = '{"compilerOptions":{"target":"es2015",' + options + '},"files":["main.ts"]}'
+        return ["-p", "tsconfig.json", "--noEmit"], "dist", {"tsconfig.json": config, "main.ts": source + "\n"}
+
+    prefix = "enum E {A} enum F{B} var v=E.A; "
+    for i, target in enumerate((
+        "string", "number", "boolean", "Date", "void", "Object", "{}", "Function", "String", "Number",
+        "number[]", "{ x:number }", "()=>void", "any", "unknown", "string|number", "E", "F",
+    )):
+        statement = f"var x:{target}=v;"
+        yield f"direct_{i}", project(prefix + statement)
+        yield f"namespace_{i}", project(prefix + "namespace N{ " + statement + " }")
+
+    library = '"strict":true,"lib":["es2015"]'
+    for i, bound in enumerate((
+        "", "E", "F", "Date", "Number", "number", "any", "unknown", "string", "object", "{}", "boolean", "U",
+    )):
+        constraint = " extends " + bound if bound else ""
+        start = prefix + "function test<U,T" + constraint + ">(p:T){"
+        for kind, body in (("parameter", "p=v;"), ("variable", "var x:T=v;"), ("local", "let x:T=v;")):
+            yield f"{kind}_{i}", project(start + body + "}")
+        yield f"combined_{i}", project(start + "p=v; var x:T=v; let y:T=v;}", library)
+
+    for i, declaration in enumerate((
+        "enum E {A} var v=E.A", "enum E {A,B} var v=E.A", "enum E {A,B} const v=E.A",
+        "enum E {A,B} declare const v:E", "enum E {A,B} declare const v:E.A",
+        'enum E {A="v"} var v=E.A', 'enum E {A="v",B="p"} var v=E.A',
+        "enum E {A,B} var v=E.A;v=E.B", "enum E {A} var v=E.A;v=123",
+    )):
+        assignments = declaration + (
+            ";namespace Outer{var p:string=v; var b:boolean=v;var c:Date=v;var d:Function=v;"
+            "var a:number[]=v;var h:String=v;var z:number=v;}"
+        )
+        yield f"captured_{i}", project(assignments)
+        yield f"captured_lib_{i}", project(assignments, library)
+        yield f"captured_generic_{i}", project(declaration + (
+            ";function f<T,U extends T,V extends Date,A extends Number,B extends E>(x:T,y:U,z:V)"
+            "{x=v;y=v;z=v;var a:A=v;var b:B=v;}"
+        ), library)
+
+    declarations = (
+        "class A<X>{p:X} interface I<X>{p:X} type M<X>=X;enum E{A,B} function f(){}namespace f {export var a=1}"
+        "class c {p:string}namespace c{export var a=2}declare const v:number,z:string;function g(){}"
+    )
+    for kind, target in (("union", "string|number"), ("number", "number"), ("enum", "E|number")):
+        for i, member in enumerate((
+            "A<number>", "Array<string>", "Array<T>", "Set<number>", "<T>(x:T)=>T", "<V>(x:V)=>string",
+            "typeof f", "typeof c", "typeof unknownName", "T", "Object", "{}", "unknown", "any", "never",
+            "object", "I<T>", "M<number>", "typeof v", "typeof z", "typeof E",
+        )):
+            bag = " interface Bag<T>{[k:string]:" + target + ";val:" + member + ";}"
+            yield f"property_{kind}_{i}", project(declarations + bag, '"strict":false')
+    for i, bound in enumerate(("", "number", "string", "never", "number|string", "E")):
+        constraint = " extends " + bound if bound else ""
+        bag = "enum E {A} interface Obj<T" + constraint + ">{[x:string]:number|string;item:T;}"
+        yield f"bound_{i}", project(bag, '"strict":false')
+
+
 DIAGNOSTIC_PROJECTS = {
     "erasable_syntax_only": (
         ["-p", "tsconfig.json", "--noEmit"],
@@ -12735,6 +12794,7 @@ function make() { return { n: 1, getValue() { return this.n; } }; }
             ("loose6", 'function* g(){function* inner(){yield;} yield 1;}\n'),
         )
     },
+    **{f"enum_index_{name}": case for name, case in enum_and_index_projects()},
     "record_input_ctor0": strict_project("""\
 class Bar { x!:string; }
 declare function consume(arg:{v:Bar}):void;

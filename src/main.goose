@@ -20897,6 +20897,64 @@ fn enum_has_one_value(checker: Checker&, definition: EnumDefinition) -> bool {
     return true;
 }
 
+// A read of an enum variable keeps the enum's identity in a failed
+// assignment, even when its primitive representation is known.
+fn check_enum_variable_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                  offset: i64, target: Span, value: i64, input_type: u8) -> bool {
+    if target.start >= target.end { return false; }
+    let expressions = checker.expressions;
+    if expressions[value].kind != ExpressionKind.Leaf || expressions[value].token.kind != TokenKind.Identifier { return false; }
+    let nodes = checker.type_members;
+    let head .= nodes[target.start];
+    if head.keyof || head.kind != TypeSyntaxKind.Name || head.end != target.end { return false; }
+    let array = target.start + 2 == target.end && nodes[target.start + 1].kind == TypeSyntaxKind.ArraySuffix;
+    if target.start + 1 != target.end && !array { return false; }
+    let name = object_member_name(source, head.token);
+    let generic = assignment_type_parameter(checker, source, target.start, target.end);
+    var actual = input_type;
+    if generic < 0 {
+        if actual != TYPE_NUMBER && actual != TYPE_STRING { return false; }
+        let primitive = primitive_type(source, head.token);
+        if array {
+            if primitive == TYPE_UNKNOWN { return false; }
+        } else if primitive != TYPE_UNKNOWN {
+            if primitive == TYPE_NEVER || assignable(actual, primitive, checker.strict_null_checks) { return false; }
+        } else if standard_assignment_annotation(checker, source, target).len > 0 {
+            if boxed_primitive(name) == primitive_name(actual) { return false; }
+        } else if name != "Function" || !unshadowed_standard_type(checker, source, head.token) { return false; }
+    }
+    let item = assigned_enum_reference(checker, source, owner, value);
+    let definition = get(checker.enum_definitions, item.origin);
+    if definition == null || item.reverse || item.choices.start < item.choices.end || item.joined != 0 { return false; }
+    // A captured mutable binding may have no primitive flow fact.
+    if actual == TYPE_UNKNOWN { actual = definition.types; }
+    if actual != TYPE_NUMBER && actual != TYPE_STRING { return false; }
+    var supplied = Diagnostics {};
+    append_enum_display(checker, definition, true, supplied.text, item.origin);
+    if generic >= 0 {
+        let bound, _, known = assignment_constraint(checker, source, generic, -1);
+        if !known { return false; }
+        let same = bound == supplied.text;
+        if same && item.found && !enum_has_one_value(checker, definition) {
+            let key = checker.enum_values[item.member].name;
+            supplied.text.push('.');
+            supplied.text.append(checker.published_sources[key.start..key.end]);
+        }
+        let compatible = same || bound == "{}" || bound == "unknown" || bound == "Object" ||
+                         bound == primitive_name(actual) || boxed_primitive(bound) == primitive_name(actual);
+        seek_diagnostic(checker, source, offset);
+        report_parameter_assignment(checker.diagnostics, path, checker.position, supplied.text, name,
+                                    if compatible { bound } else { "" });
+        checker.failed = true;
+    } else {
+        var wanted = Diagnostics {};
+        wanted.text.append(name);
+        if array { wanted.text.append("[]"); }
+        report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, false);
+    }
+    return true;
+}
+
 fn check_enum_initializer_type(checker: Checker&, source: const u8[:], path: const u8[:], expressions: const Expression[:],
                                 owner: i64, name: Token, annotation: Span, initializer: i64, expected_type: u8,
                                 supplied_type: u8, assignment: i64 = -1, argument: bool = false, report: bool = true,
@@ -20943,6 +21001,8 @@ fn check_enum_initializer_type(checker: Checker&, source: const u8[:], path: con
        (expected_type == TYPE_UNKNOWN || supplied_type == TYPE_UNKNOWN ||
         assignable(supplied_type, expected_type, checker.strict_null_checks)))) { return false; }
     var index = ungroup(expressions, initializer);
+    if target == null && !argument && report &&
+       check_enum_variable_assignment(checker, source, path, owner, name.start, annotation, index, supplied_type) { return true; }
     if target != null && expressions[index].kind == ExpressionKind.Leaf {
         let inferred = prior_const_initializer(checker, source, expressions, owner, index, expressions[index].token.start);
         if inferred >= 0 { index = inferred; }

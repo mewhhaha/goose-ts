@@ -1763,6 +1763,21 @@ fn index_property_display(checker: Checker&, source: const u8[:], syntax: Span, 
                           optional: bool, display: Diagnostics&) -> bool {
     if syntax.start < syntax.end {
         let node .= checker.type_members[syntax.start];
+        if types == TYPE_UNKNOWN && node.kind == TypeSyntaxKind.GenericFunction && node.base_end == syntax.end {
+            let signature = callable_annotation(checker, source, syntax.start, syntax.end);
+            if signature.generic_count == 0 { return false; }
+            if optional { display.text.push('('); }
+            let count, _ = append_simple_signature(checker, source, signature, display);
+            if count < 0 { return false; }
+            if optional { display.text.append(") | undefined"); }
+            return true;
+        }
+        if types == TYPE_UNKNOWN && node.kind == TypeSyntaxKind.Query && syntax.start + 1 == syntax.end && !node.keyof {
+            display.text.append("typeof ");
+            append_token(source, node.token, display.text);
+            if optional { display.text.append(" | undefined"); }
+            return true;
+        }
         if node.kind == TypeSyntaxKind.Tuple && node.base_end == syntax.end {
             return append_simple_tuple_type(checker, source, syntax, display.text);
         }
@@ -2177,6 +2192,38 @@ fn append_primitive_index_target(checker: Checker&, source: const u8[:], value: 
     return false;
 }
 
+// A named class or interface instance, a function, and a constructor
+// object cannot satisfy a primitive index result. Type aliases may
+// themselves resolve to primitives, so do not assume they are objects.
+fn nonprimitive_index_source(checker: Checker&, source: const u8[:], syntax: Span) -> bool {
+    if syntax.start >= syntax.end { return false; }
+    let head .= checker.type_members[syntax.start];
+    if head.keyof || head.end != syntax.end || head.base_end != syntax.end { return false; }
+    let name = object_member_name(source, head.token);
+    if head.kind == TypeSyntaxKind.GenericFunction { return true; }
+    if head.kind == TypeSyntaxKind.Generic {
+        let local = get(checker.aliases, name);
+        if local != null {
+            let item .= checker.declarations[local];
+            return item.class_declaration || item.interface_type;
+        }
+        return (name == "Array" || name == "ReadonlyArray" || name == "Set" || name == "Map" ||
+                name == "Promise" || name == "PromiseLike") && unshadowed_standard_type(checker, source, head.token);
+    }
+    if syntax.start + 1 != syntax.end { return false; }
+    if head.kind == TypeSyntaxKind.Query {
+        let binding = get(checker.symbols, name);
+        if binding == null { return false; }
+        let item .= checker.declarations[binding];
+        return item.class_declaration || item.enum_declaration || item.namespace_declaration ||
+               (item.function_declaration && contains(checker.namespace_declarations, name));
+    }
+    if head.kind != TypeSyntaxKind.Name { return false; }
+    if name == "Object" && unshadowed_standard_type(checker, source, head.token) { return true; }
+    let parameter = assignment_type_parameter(checker, source, syntax.start, syntax.end);
+    return parameter >= 0 && checker.type_members[parameter].base_end == parameter + 1;
+}
+
 fn check_structured_index(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
                           name: const u8[:], key: const u8[:], syntax: Span, actual: u8,
                           signature: TypeSyntax, expected: u8, optional: bool, pair: bool = false) {
@@ -2202,7 +2249,8 @@ fn check_structured_index(checker: Checker&, source: const u8[:], path: const u8
         } else if !index_object_type(checker, source, target, true) &&
                   (pair || !append_primitive_index_target(checker, source, syntax, actual, target, required)) { return; }
     } else if expected != TYPE_UNKNOWN {
-        if !index_object_type(checker, source, syntax, false) { return; }
+        if !index_object_type(checker, source, syntax, false) &&
+           (pair || !nonprimitive_index_source(checker, source, syntax)) { return; }
     } else {
         if syntax.start >= syntax.end { return; }
         let left .= checker.type_members[syntax.start];
