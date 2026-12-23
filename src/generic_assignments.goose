@@ -19319,6 +19319,88 @@ fn check_intersected_constraints(checker: Checker&, source: const u8[:], path: c
     return true;
 }
 
+// Compare recursive field shapes without instantiating an ever-growing
+// chain such as Node<Node<T>>. Each layer must refer to the enclosing
+// class, and the innermost type must be its single type parameter.
+fn self_field_depth(checker: Checker&, source: const u8[:], class: const Declaration&, field: const Declaration&) -> i64 {
+    if !required_public_member(source, field) || field.function_declaration || field.accessor != 0 { return -1; }
+    let nodes = checker.type_members;
+    let name = object_member_name(source, class.name);
+    var at = field.type_start;
+    while at < field.type_end {
+        let part .= nodes[at];
+        if part.keyof || part.base_end != field.type_end || part.end != field.type_end { return -1; }
+        if part.kind == TypeSyntaxKind.Name && at + 1 == field.type_end &&
+           spells(source, part.token, object_member_name(source, nodes[class.generic_start].token)) {
+            return at - field.type_start;
+        }
+        if part.kind != TypeSyntaxKind.Generic || part.arguments != 1 || !spells(source, part.token, name) { return -1; }
+        at += 1;
+    }
+    return -1;
+}
+
+fn parallel_class_fields(checker: Checker&, source: const u8[:], a: i64, b: i64) -> bool {
+    let left .= checker.declarations[a];
+    let right .= checker.declarations[b];
+    if !left.class_declaration || !right.class_declaration || left.generic_count != 1 || right.generic_count != 1 ||
+       left.initializer >= 0 || right.initializer >= 0 || left.class_index_start >= 0 || right.class_index_start >= 0 ||
+       left.class_member_count != right.class_member_count || contains(checker.augmentation_heads, checker.declaration_base + a) ||
+       contains(checker.augmentation_heads, checker.declaration_base + b) { return false; }
+    for i in left.class_member_count {
+        let x .= checker.declarations[a + i + 1];
+        let y .= checker.declarations[b + i + 1];
+        let depth = self_field_depth(checker, source, left, x);
+        if depth < 0 || depth != self_field_depth(checker, source, right, y) ||
+           !spells(source, y.name, object_member_name(source, x.name)) { return false; }
+    }
+    return true;
+}
+
+fn applied_parameter_bound(checker: Checker&, source: const u8[:], start: i64, stop: i64) -> Span {
+    var current = start;
+    for _ in 24 {
+        if current == stop { break; }
+        let bound = parameter_constraint(checker, current);
+        if bound.start >= bound.end { break; }
+        let head .= checker.type_members[bound.start];
+        if head.kind == TypeSyntaxKind.Generic && !head.keyof && head.arguments == 1 &&
+           head.base_end == bound.end && head.end == bound.end { return bound; }
+        current = assignment_type_parameter(checker, source, bound.start, bound.end);
+        if current < 0 || current == start { break; }
+    }
+    return Span { start: 0, end: 0 };
+}
+
+// Sharing an upper bound does not make two type parameters interchangeable.
+// Follow parameter bounds in both directions, preserving T extends U.
+fn check_applied_parameter_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                 parameter: i64, target: i64, offset: i64) -> bool {
+    let supplied = applied_parameter_bound(checker, source, parameter, target);
+    let wanted = applied_parameter_bound(checker, source, target, -1);
+    if supplied.start >= supplied.end || wanted.start >= wanted.end { return false; }
+    let from = local_record_declaration(checker, source, supplied, owner);
+    let to = local_record_declaration(checker, source, wanted, owner);
+    if from < 0 || to < 0 || (from != to && !parallel_class_fields(checker, source, from, to)) { return false; }
+    let declaration .= checker.declarations[to];
+    if (!declaration.class_declaration && !declaration.interface_type) || declaration.generic_count != 1 { return false; }
+    let a = Span { start: supplied.start + 1, end: supplied.end };
+    let b = Span { start: wanted.start + 1, end: wanted.end };
+    var input = Diagnostics {};
+    var expected = Diagnostics {};
+    if !append_assignment_reference(checker, source, TypeView { syntax: a, owner: owner }, input) ||
+       !append_assignment_reference(checker, source, TypeView { syntax: b, owner: owner }, expected) ||
+       input.text[..] != expected.text[..] { return false; }
+    var display = Diagnostics {};
+    if !append_assignment_reference(checker, source, TypeView { syntax: wanted, owner: owner }, display) { return false; }
+    let nodes = checker.type_members;
+    seek_diagnostic(checker, source, offset);
+    report_parameter_assignment(checker.diagnostics, path, checker.position, object_member_name(source, nodes[parameter].token),
+                                object_member_name(source, nodes[target].token), display.text);
+    checker.failed = true;
+    return true;
+}
+
 fn check_parameter_source(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           target: i64, first: i64, index: i64, offset: i64, last: i64 = -1,
                           argument: bool = false) -> bool {
@@ -19420,6 +19502,8 @@ fn check_parameter_source(checker: Checker&, source: const u8[:], path: const u8
             return true;
         }
         let resolved, matches, known = assignment_constraint(checker, source, parameter, target);
+        if !known && !argument && target >= 0 && owner >= 0 &&
+           check_applied_parameter_write(checker, source, path, owner, parameter, target, offset) { return true; }
         if matches || !known || resolved == "never" { return false; }
         bound = resolved;
     }

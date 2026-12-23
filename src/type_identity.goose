@@ -1102,10 +1102,71 @@ fn template_variable_difference(checker: Checker&, source: const u8[:], owner: i
     return true;
 }
 
+// In an inferred array a concrete class absorbs its polymorphic this
+// subtype. A separate var declaration still requires identical types.
+fn receiver_array_redeclaration(checker: Checker&, source: const u8[:], path: const u8[:], token: Token,
+                                name: const u8[:], annotation: Span, value: VariableIdentity) -> bool {
+    let owner = value.view.owner;
+    if checker.this_class < 0 || owner < 0 || !checker.declarations[owner].class_member ||
+       checker.declarations[owner].static_member || checker.arrow_scopes.len > 0 ||
+       annotation.start < 0 || annotation.start + 2 != annotation.end || value.initializer < 0 { return false; }
+    let head .= checker.type_members[annotation.start];
+    if head.kind != TypeSyntaxKind.Name || head.keyof || head.end != annotation.end ||
+       checker.type_members[annotation.start + 1].kind != TypeSyntaxKind.ArraySuffix { return false; }
+    let origin = checker.declaration_base + checker.this_class;
+    let class = class_display_name(checker, origin);
+    let expected = object_member_name(source, head.token);
+    if class.len == 0 || (expected != "this" && expected != class) || checker.declarations[checker.this_class].generic_count != 0 {
+        return false;
+    }
+    let expressions = checker.expressions;
+    let array .= expressions[ungroup(expressions, value.initializer)];
+    if array.kind != ExpressionKind.Array { return false; }
+    var next = array.left;
+    var concrete = false;
+    var instance = false;
+    var nullish = TYPE_UNKNOWN;
+    while next >= 0 {
+        let item .= expressions[next];
+        if item.left < 0 || spells(source, item.token, "...") { return false; }
+        let index = ungroup(expressions, item.left);
+        let element .= expressions[index];
+        if element.kind == ExpressionKind.Leaf && spells(source, element.token, "null") {
+            nullish |= TYPE_NULL;
+        } else if element.kind == ExpressionKind.Leaf && spells(source, element.token, "undefined") &&
+                  check_expression(checker, source, "", checker.declarations, expressions, owner, index, false) == TYPE_UNDEFINED {
+            nullish |= TYPE_UNDEFINED;
+        } else {
+            let actual, receiver = receiver_field_instance(checker, source, owner, index);
+            if actual != origin { return false; }
+            instance = true;
+            if !receiver { concrete = true; }
+        }
+        next = item.right;
+    }
+    if !instance { return false; }
+    if !checker.strict_null_checks { nullish = TYPE_UNKNOWN; }
+    let element = if concrete { class } else { "this" };
+    if element == expected && nullish == TYPE_UNKNOWN { return false; }
+    var before = Diagnostics {};
+    before.text.append(expected);
+    before.text.append("[]");
+    var after = Diagnostics {};
+    if nullish != TYPE_UNKNOWN { after.text.push('('); }
+    after.text.append(element);
+    if (nullish & TYPE_NULL) != 0 { after.text.append(" | null"); }
+    if (nullish & TYPE_UNDEFINED) != 0 { after.text.append(" | undefined"); }
+    if nullish != TYPE_UNKNOWN { after.text.push(')'); }
+    after.text.append("[]");
+    report_redeclared_variable_type(checker, source, path, token, name, TYPE_UNKNOWN, TYPE_UNKNOWN, before.text, after.text);
+    return true;
+}
+
 fn compare_variables(checker: Checker&, source: const u8[:], path: const u8[:], token: Token,
                      name: const u8[:], left: VariableIdentity, right: VariableIdentity) {
     let first = variable_array_annotation(checker, source, left);
     let second = variable_array_annotation(checker, source, right);
+    if second.start == second.end && receiver_array_redeclaration(checker, source, path, token, name, first, right) { return; }
     if first.start == first.end && left.initializer >= 0 && second.start < second.end && right.initializer < 0 {
         let tag .= checker.expressions[ungroup(checker.expressions, left.initializer)];
         if tag.kind == ExpressionKind.TaggedTemplate {

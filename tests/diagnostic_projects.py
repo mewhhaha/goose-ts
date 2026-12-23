@@ -59,12 +59,66 @@ def regexp_project(source):
     )
 
 
-def array_callback_projects():
-    def project(source, strict=True):
-        flag = "true" if strict else "false"
-        config = '{"compilerOptions":{"target":"es2015","strict":' + flag + ',"lib":["es2015"]},"files":["main.ts"]}'
-        return ["-p", "tsconfig.json", "--noEmit"], "dist", {"tsconfig.json": config, "main.ts": source + "\n"}
+def es2015_library_project(source, strict=True):
+    flag = "true" if strict else "false"
+    config = '{"compilerOptions":{"target":"es2015","strict":' + flag + ',"lib":["es2015"]},"files":["main.ts"]}'
+    return ["-p", "tsconfig.json", "--noEmit"], "dist", {"tsconfig.json": config, "main.ts": source + "\n"}
 
+
+def applied_constraint_projects():
+    project = es2015_library_project
+    for i, fields in enumerate((
+        "data:T;", "data:T;next:SELF<SELF<T>>;", "data:T;next:SELF<T>;", "other:T;", "",
+        "data:T;next?:SELF<SELF<T>>;", "data:T;private hidden:T;",
+    )):
+        prefix = "class A<T>{" + fields.replace("SELF", "A") + "} class B<T>{" + fields.replace("SELF", "B") + "}"
+        bounds = ["T extends A<number>, U extends A<number>", "T extends U, U extends B<number>"]
+        if "?" not in fields and "private" not in fields:
+            bounds.append("T extends A<number>, U extends B<number>")
+        for j, pair in enumerate(bounds):
+            yield f"class_{i}_{j}", project(prefix + " function test<" + pair + ">(x:T,y:U){x=y;y=x;}", False)
+
+    for i, bound in enumerate(("A<number>", "A<string>", "A<boolean>", "A<Date>", "A<any>", "A<A<number>>")):
+        yield f"interface_{i}", project(
+            "interface A<T>{data:T} function test<T extends " + bound + ", U extends " + bound + ">(x:T,y:U){x=y;y=x;}"
+        )
+        for j, body in enumerate(("x=x;y=y;", "y=x;", "let z:U=x;", "let z:T=y;")):
+            yield f"chain_{i}_{j}", project(
+                "interface A<P>{data:P} function test<T extends U,U extends " + bound + ">(x:T,y:U){" + body + "}"
+            )
+    yield "array", project("interface A<T>{data:T} function test<T extends A<number[]>, U extends A<number[]>>(x:T,y:U){x=y;y=x;}")
+
+    for i, field in enumerate(("self=this", "self:C=this", "self=new C()", "self:C=new C()")):
+        for j, write in enumerate(("this.self=this;", "this.self=this.c;", "this.self=this.self;", "this.c=this.self;")):
+            yield f"field_{i}_{j}", project("class C{" + field + "; c=new C();test(){" + write + "}}")
+
+    for i, value in enumerate(("this", "this.self", "this.item", "new C()", "null as any", "new D()")):
+        method = "test(){this.self=" + value + ";}"
+        for j, (base, child) in enumerate(((method, ""), ("", method))):
+            yield f"self_{i}_{j}", project(
+                "class C{self=this; item=new C();" + base + "}class D extends C{extra=0;" + child + "}", False
+            )
+
+    for i, fields in enumerate((
+        "d=new D();", "extra=1;d=new D();", "field=this;d=new D();method(){}", "f=0;g=0;h=0;k=0;p=0;d=new D();",
+    )):
+        yield f"base_{i}", project(
+            "class C{c=new C();}class D extends C{" + fields + "test(){this.d=this.c;this.c=this.d;}}", False
+        )
+
+    for i, items in enumerate((
+        "this", "this,this", "this,this.self", "this,null", "this,undefined", "this,null,undefined",
+        "this,this.c", "this.c", "this,this.self,null,undefined",
+    )):
+        for target in ("this", "C"):
+            for strict in (False, True):
+                yield f"array_{i}_{target}_{strict}", project(
+                    "class C{self=this;c=new C();test(){var b:" + target + "[];var b=[" + items + "];}}", strict
+                )
+
+
+def array_callback_projects():
+    project = es2015_library_project
     prefix = "type Acc={ [k:string]:boolean };"
     for i, receiver in enumerate(("Object.keys(arg)", "values")):
         for j, key in enumerate(("keyof S", "string", "number", "never", "any", "unknown", "string|number", "keyof any")):
@@ -12852,6 +12906,7 @@ function make() { return { n: 1, getValue() { return this.n; } }; }
     },
     **{f"enum_index_{name}": case for name, case in enum_and_index_projects()},
     **{f"array_input_{name}": case for name, case in array_callback_projects()},
+    **{f"applied_bound_{name}": case for name, case in applied_constraint_projects()},
     "record_input_ctor0": strict_project("""\
 class Bar { x!:string; }
 declare function consume(arg:{v:Bar}):void;

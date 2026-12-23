@@ -51715,7 +51715,8 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
     }
     if report && !annotation_error && operator == '=' && !projected && !for_in && code == 0 &&
        statement.expression >= 0 && checker.diagnostics.text.len == prior_diagnostics {
-        annotation_error = check_array_record_write(checker, source, path, owner, target_index, statement.expression);
+        annotation_error = check_array_record_write(checker, source, path, owner, target_index, statement.expression) ||
+                           check_receiver_field_write(checker, source, path, owner, target_index, statement.expression);
     }
     let mismatch = !annotation_error && !(update && target == TYPE_NEVER) && target != TYPE_UNKNOWN && assigned != TYPE_UNKNOWN &&
                    !assignable(assigned, target, checker.strict_null_checks);
@@ -60040,6 +60041,89 @@ fn check_index_member_compatibility(checker: Checker&, source: const u8[:], path
                                    Span { start: member.base_end, end: member.end }, value, signature, expected, optional);
         }
     }
+}
+
+// A field initialized with this retains the polymorphic receiver type.
+// A field initialized with new C() instead holds a concrete C, even
+// when that field is accessed in a derived class.
+fn receiver_field_instance(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> i64, bool {
+    let expressions = checker.expressions;
+    let value .= expressions[ungroup(expressions, index)];
+    var current = checker.declaration_base + checker.this_class;
+    if value.kind == ExpressionKind.Leaf && spells(source, value.token, "this") { return current, true; }
+    var init = index;
+    var scope = owner;
+    if value.kind == ExpressionKind.Property && !value.optional {
+        let root .= expressions[ungroup(expressions, value.left)];
+        if root.kind != ExpressionKind.Leaf || !spells(source, root.token, "this") { return -1, false; }
+        let name = object_member_name(source, value.token);
+        init = -1;
+        for _ in 24 {
+            if current < checker.declaration_base || current >= checker.declaration_base + checker.declarations.len { break; }
+            let class .= checker.all_declarations[current];
+            if class.generic_count != 0 { break; }
+            for i in current + 1..current + 1 + class.class_member_count {
+                let field .= checker.all_declarations[i];
+                if field.static_member || !spells(source, field.name, name) { continue; }
+                if field.function_declaration || field.type_start != field.type_end || field.initializer < 0 ||
+                   !required_public_member(source, field) { return -1, false; }
+                init = field.initializer;
+                scope = i - checker.declaration_base;
+                break;
+            }
+            if init >= 0 { break; }
+            current = direct_class_base(checker, current, false);
+        }
+        if init < 0 { return -1, false; }
+    }
+    let input .= expressions[ungroup(expressions, init)];
+    if input.kind == ExpressionKind.Leaf && spells(source, input.token, "this") {
+        return checker.declaration_base + checker.this_class, true;
+    }
+    if input.kind != ExpressionKind.Call || !input.construct || input.type_arguments != 0 { return -1, false; }
+    let origin = class_value_origin(checker, source, expressions, scope, input.left);
+    if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len ||
+       !checker.all_declarations[origin].class_declaration || checker.all_declarations[origin].generic_count != 0 {
+        return -1, false;
+    }
+    return origin, false;
+}
+
+fn check_receiver_field_write(checker: Checker&, source: const u8[:], path: const u8[:],
+                              owner: i64, target: i64, value: i64) -> bool {
+    if checker.this_class < 0 || !checker.declarations[owner].class_member || checker.declarations[owner].static_member ||
+       checker.expressions[target].kind != ExpressionKind.Property || checker.arrow_scopes.len > 0 { return false; }
+    let expected, polymorphic = receiver_field_instance(checker, source, owner, target);
+    if expected < 0 { return false; }
+    let actual, receiver = receiver_field_instance(checker, source, owner, value);
+    if actual < 0 || receiver { return false; }
+    let a = class_display_name(checker, actual);
+    let b = class_display_name(checker, expected);
+    if a.len == 0 || b.len == 0 { return false; }
+    let offset = expression_start(checker.expressions, target);
+    if polymorphic {
+        var bound = b;
+        if !derives_from_class(checker, actual, expected) {
+            if direct_class_base(checker, expected, false) != actual { return false; }
+            var fields: Span[5] = default<Span[5]>();
+            if missing_own_members(checker, source, expected, actual, fields) <= 0 { return false; }
+            bound = "";
+        }
+        seek_diagnostic(checker, source, offset);
+        report_parameter_assignment(checker.diagnostics, path, checker.position, a, "this", bound);
+    } else {
+        if actual == expected || direct_class_base(checker, expected, false) != actual ||
+           checker.all_declarations[actual].initializer >= 0 { return false; }
+        var missing: Span[5] = default<Span[5]>();
+        let count = missing_own_members(checker, source, expected, actual, missing);
+        if count <= 0 { return false; }
+        let shown = if count > 5 { 4 } else { count };
+        seek_diagnostic(checker, source, offset);
+        report_missing_required_properties(checker.diagnostics, path, checker.position, a, b, source,
+                                           missing[..shown], count - shown);
+    }
+    checker.failed = true;
+    return true;
 }
 
 fn check_this_type_input(checker: Checker&, source: const u8[:], path: const u8[:], first: i64, last: i64,
