@@ -192,6 +192,13 @@ fn append_one<T>(arena: T[>..]&, s: Slice, value: T) -> Slice {
     return Slice { p: s.p, n: s.n + 1, c: s.c };
 }
 
+// Append the zero value.
+fn append_zero<T>(arena: T[>..]&, s: Slice) -> Slice {
+    if s.n == room_of(s) { return append_grown(arena, s, arena[0]); }
+    arena[s.p + s.n] = arena[0];
+    return Slice { p: s.p, n: s.n + 1, c: s.c };
+}
+
 // Append to a full slice.
 fn append_grown<T>(arena: T[>..]&, s: Slice, value: T) -> Slice {
     let n = s.n;

@@ -176,7 +176,7 @@ func (s *splitter) expand(name string, args []string) (string, bool) {
 		return "", false
 	}
 	for i, a := range args {
-		if !simpleArgument.MatchString(a) && (e.uses[i] > 1 || !path.MatchString(a) || impure(e.value)) {
+		if !simpleArgument.MatchString(a) && (e.uses[i] > 1 || impure(a) || impure(e.value)) {
 			return "", false
 		}
 	}
@@ -214,6 +214,16 @@ func (s *splitter) special(name string, args []string) string {
 	case "at_in":
 		if !impure(args[1]) {
 			return arena + "[" + args[1] + "]"
+		}
+		return ""
+	case "len_of":
+		if path.MatchString(arena) {
+			return "(" + arena + ".n as i64)"
+		}
+		return ""
+	case "append_one":
+		if typ := s.arenas[arena]; len(args) == 3 && !scalars[typ] && args[2] == typ+" {}" {
+			return "append_zero(" + arena + ", " + args[1] + ")"
 		}
 		return ""
 	case "slice_of":
@@ -580,7 +590,7 @@ func (s *splitter) rewrite(text string) string {
 }
 
 // special names the functions that the method of that name replaces.
-var special = map[string]bool{"map_find": true, "map_put": true, "map_delete": true, "new_in": true, "box_in": true, "at_in": true, "slice_of": true}
+var special = map[string]bool{"map_find": true, "map_put": true, "map_delete": true, "new_in": true, "box_in": true, "at_in": true, "slice_of": true, "len_of": true, "append_one": true}
 
 func (s *splitter) header(params string, types []string) string {
 	var list []string
