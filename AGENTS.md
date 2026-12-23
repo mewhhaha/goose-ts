@@ -67,3 +67,29 @@
   ```
 
 - Run `goosew guide` or `goosew guide --cheatsheet` for the syntax reference that matches the installed Goose version. Use `goosew guide --list` to list topics and `goosew guide <topic>` to open one section.
+
+## Parallel conformance work
+
+`tools/conform.py` runs every standalone and multi-file TypeScript input against
+prepared TypeScript 7.1.2 results. It needs `goosew` and `wtime-aot` on `PATH`.
+Set `CONFORM_STORE` to one directory shared by all worktrees and prepare it once.
+
+```sh
+export CONFORM_STORE="$HOME/conform"
+python3 tools/conform.py prepare --corpus /path/to/TypeScript/tests/cases
+python3 tools/conform.py build
+python3 tools/conform.py run --report "$CONFORM_STORE/baseline.jsonl"
+```
+
+Each worker repeats this loop in its own worktree and branch:
+
+1. `conform.py claim "$CONFORM_STORE/baseline.jsonl" --worker NAME` reserves the most
+   common failure nobody else holds and lists its inputs.
+2. Fix the missing type rule. Do not match on the shape of one test. Check the rule on
+   a program that is not in the corpus.
+3. `conform.py build`, then `conform.py run --baseline "$CONFORM_STORE/baseline.jsonl"`.
+   It exits 1 if an input that matched before now differs.
+4. Commit when nothing regressed, then `conform.py release CLAIM`.
+
+The `single` suite has shaped the checker for a long time. Treat the `multi` suite and
+the T3 projects as the better measure of how it handles code it has not seen.

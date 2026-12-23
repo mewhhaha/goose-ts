@@ -31,22 +31,54 @@ BOOLEAN = """strict noImplicitAny strictNullChecks noImplicitThis strictProperty
 SCALAR = """target module jsx moduleResolution moduleDetection jsxFactory jsxFragmentFactory
     jsxImportSource""".split()
 OPTIONS = {name.lower(): name for name in [*BOOLEAN, *SCALAR, "lib", "types"]}
+# Harness bookkeeping and output locations that a no-emit project check does not use.
+MULTI_FILE_IGNORED = {"filename", "outdir", "outfile", "traceresolution", "noimplicitreferences",
+                      "emitdeclarationonly", "declarationdir", "sourceroot", "maproot", "inlinesourcemap",
+                      "inlinesources", "currentdirectory", "tsbuildinfofile", "out"}
+FILENAME = re.compile(r"^[ \t]*//[ \t]*@filename[ \t]*:[ \t]*(.*?)[ \t]*\r?$", re.MULTILINE | re.IGNORECASE)
+SOURCE_SUFFIXES = (".ts", ".tsx", ".mts", ".cts")
+SCRIPT_SUFFIXES = (".js", ".jsx", ".mjs", ".cjs")
 WORKER = local()
 
 
-def case_configs(path):
+def read_source(path):
     raw = path.read_bytes()
     encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
-    source = raw.decode(encoding, errors="replace")
+    return raw.decode(encoding, errors="replace")
+
+
+def virtual_files(path):
+    """Split a multi-file input at its @filename directives, rooted at the project directory."""
+    source = read_source(path)
+    markers = list(FILENAME.finditer(source))
+    files = {}
+    for marker, following in zip(markers, [*markers[1:], None]):
+        name = marker[1].replace("\\", "/")
+        name = re.sub(r"^(?:[A-Za-z]:)?/+", "", name)
+        parts = [part for part in name.split("/") if part not in ("", ".")]
+        if not parts or ".." in parts or parts == ["tsconfig.json"]:
+            return None
+        body = source[marker.end():following.start() if following else len(source)]
+        files["/".join(parts)] = body.removeprefix("\n")
+    return files
+
+
+def case_configs(path, multi_file=False):
+    source = read_source(path)
     directives = [(name.lower(), value.strip()) for name, value in DIRECTIVE.findall(source)]
-    unsupported = sorted({name for name, _ in directives if name not in OPTIONS and name not in BASELINE_ONLY})
+    ignored = BASELINE_ONLY | MULTI_FILE_IGNORED if multi_file else BASELINE_ONLY
+    unsupported = sorted({name for name, _ in directives if name not in OPTIONS and name not in ignored})
     if unsupported:
         return [], ", ".join(unsupported)
-    if re.search(r'^\s*///\s*<reference\s+(?:path|types)\s*=', source, re.MULTILINE):
+    if multi_file and not any(name == "filename" for name, _ in directives):
+        return [], "single input"
+    if multi_file and virtual_files(path) is None:
+        return [], "virtual path outside the project or its own tsconfig"
+    if not multi_file and re.search(r'^\s*///\s*<reference\s+(?:path|types)\s*=', source, re.MULTILINE):
         return [], "reference to another input"
     variants = {}
     for key, value in directives:
-        if key in BASELINE_ONLY or key == "noemit":
+        if key in ignored or key == "noemit":
             continue
         name = OPTIONS[key]
         values = [item.strip() for item in value.split(",")]
@@ -61,14 +93,27 @@ def case_configs(path):
     return [dict(zip(variants, values)) for values in product(*variants.values())], ""
 
 
-def compare(case, binary, reference, cache, flags):
+def write_inputs(path, directory, options, multi_file):
+    if not multi_file:
+        (directory / path.name).write_bytes(path.read_bytes())
+        return [path.name]
+    files = virtual_files(path)
+    for name, body in files.items():
+        target = directory / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(body, encoding="utf-8", newline="")
+    suffixes = SOURCE_SUFFIXES + (SCRIPT_SUFFIXES if options.get("allowJs") or options.get("checkJs") else ())
+    return [name for name in files if name.endswith(suffixes) and "node_modules" not in name.split("/")]
+
+
+def compare(case, binary, reference, cache, flags, multi_file=False):
     path, relative, options = case
     if not hasattr(WORKER, "oracle"):
         WORKER.oracle = Oracle(reference, cache)
     with TemporaryDirectory() as temporary:
         directory = Path(temporary)
-        (directory / path.name).write_bytes(path.read_bytes())
-        config = {"compilerOptions": {"types": [], **options, "noEmit": True}, "files": [path.name]}
+        roots = write_inputs(path, directory, options, multi_file)
+        config = {"compilerOptions": {"types": [], **options, "noEmit": True}, "files": roots}
         (directory / "tsconfig.json").write_text(json.dumps(config))
         arguments = ["--pretty", "false", "-p", "tsconfig.json"]
         expected = WORKER.oracle.observe(arguments, directory)
@@ -103,6 +148,8 @@ def main():
     parser.add_argument("--aot", type=Path, required=True)
     parser.add_argument("--typescript", type=Path, metavar="TSC", help="compare the default mode with TypeScript 7.1")
     parser.add_argument("--report", type=Path, required=True, help="write one JSON record per comparison")
+    parser.add_argument("--multi-file", action="store_true",
+                        help="check inputs that hold several @filename sections, instead of standalone inputs")
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--sample-per-directory", type=int, help="deterministic number of inputs per directory")
     args = parser.parse_args()
@@ -118,7 +165,7 @@ def main():
         for path in sorted(base.rglob("*")):
             if path.suffix not in (".ts", ".tsx") or path.name.endswith(".d.ts"):
                 continue
-            configs, reason = case_configs(path)
+            configs, reason = case_configs(path, args.multi_file)
             if reason:
                 skipped[reason] += 1
                 continue
@@ -136,7 +183,7 @@ def main():
     cache = ROOT / "build" / ("typescript-reference.sqlite3" if args.typescript else "oracle-reference.sqlite3")
     flags = [] if args.typescript else ["--ts-rust"]
     with ThreadPoolExecutor(max_workers=args.jobs) as pool, args.report.open("w") as report:
-        for result in pool.map(lambda case: compare(case, binary, reference, cache, flags), cases):
+        for result in pool.map(lambda case: compare(case, binary, reference, cache, flags, args.multi_file), cases):
             counts[result["status"]] += 1
             exact_matches += result["exact_match"]
             report.write(json.dumps(result, ensure_ascii=True) + "\n")
