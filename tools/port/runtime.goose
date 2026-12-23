@@ -1,0 +1,586 @@
+// The memory model of translated Go programs. See tools/port/README.md.
+import std;
+import os;
+import math;
+
+extern fn f32_of_bits(bits: u32) -> f32 = "gs_f32_from_bits";
+extern fn f64_of_bits(bits: u64) -> f64 = "gs_f64_from_bits";
+extern fn bits_of_f32(v: f32) -> u32 = "gs_f32_to_bits";
+extern fn bits_of_f64(v: f64) -> u64 = "gs_f64_to_bits";
+extern fn exit(code: i32) = "exit";
+extern fn getcwd(buffer: u8&, size: i64) -> u64 = "getcwd";
+extern fn realpath(path: const u8[:], output: u8[:]) -> i64 = "gs_os_realpath";
+
+struct Unit { }
+// Bytes in HEAP. Strings never change, so slices of a string share its bytes.
+struct Str { p: u32 = 0, n: u32 = 0 }
+// Consecutive elements of the array that holds the element type.
+struct Slice { p: u32 = 0, n: u32 = 0, c: u32 = 0 }
+// A dynamic type and either a small value or the position of a larger one.
+struct Iface { tag: u32 = 0, id: u32 = 0 }
+// A function and the position of its captured variables.
+struct Func { tag: u32 = 0, env: u32 = 0 }
+
+struct Entry<K, V> { k: K, v: V, hash: u32 = 0, live: bool = false }
+struct MapHead { count: i64 = 0, used: u32 = 0, room: u32 = 0, p: u32 = 0, index: u32 = 0, mask: u32 = 0 }
+var Map_heads: MapHead[>..] = [MapHead {}];
+var Map_index: u32[>..] = [0];
+
+fn do_nothing() { }
+
+fn go_panic(message: Str) {
+    flush_stdout();
+    write_stderr("panic: ");
+    write_stderr(HEAP[message.p..message.p + message.n]);
+    write_stderr("\n");
+    abort("panic");
+}
+
+fn out_of_range() { abort("index out of range"); }
+
+fn not_nil(id: u32) -> u32 {
+    if id == 0 { abort("nil pointer"); }
+    return id;
+}
+
+// Pointers
+
+fn new_in<T>(arena: T[>..]&, value: T) -> u32 {
+    let id = arena.len as! u32;
+    arena.push(value);
+    return id;
+}
+
+fn at_in<T>(arena: T[>..]&, id: u32) -> T& { return arena[id]; }
+
+// Give an embedded or boxed field its own element the first time something writes to it.
+fn box_in<T>(arena: T[>..]&, slot: u32&, zero: T) -> u32 {
+    if slot == 0 { slot = new_in(arena, zero); }
+    return slot;
+}
+
+fn own_in<T>(arena: T[>..]&, owners: u32[>..]&, slot: u32&, owner: u32, zero: T) -> u32 {
+    if slot == 0 {
+        slot = new_in(arena, zero);
+        while owners.len <= slot { owners.push(0); }
+        owners[slot] = owner;
+    }
+    return slot;
+}
+
+fn owner_of(owners: u32[>..]&, id: u32) -> u32 {
+    if id == 0 { return 0; }
+    if id >= owners.len || owners[id] == 0 { abort("cast to a struct that does not hold this value"); }
+    return owners[id];
+}
+
+// Slices
+
+fn elem_at(s: Slice, i: i64) -> u32 {
+    if (i as! u64) >= s.n { out_of_range(); }
+    return s.p + (i as! u32);
+}
+
+fn elem_at(s: Str, i: i64) -> u32 {
+    if (i as! u64) >= s.n { out_of_range(); }
+    return s.p + (i as! u32);
+}
+
+fn in_range(i: i64, n: i64) -> i64 {
+    if (i as! u64) >= (n as! u64) { out_of_range(); }
+    return i;
+}
+
+fn len_of(s: Slice) -> i64 { return s.n; }
+fn len_of(s: Str) -> i64 { return s.n; }
+fn cap_of(s: Slice) -> i64 { return s.c; }
+
+fn array_new<T>(arena: T[>..]&, n: i64, zero: T) -> u32 {
+    let p = arena.len as! u32;
+    for i in 0..n { arena.push(zero); }
+    return p;
+}
+
+// The position of an element of an array that is stored as separate elements, where 0 means all zero.
+fn array_at(p: u32, i: i64, n: i64) -> u32 {
+    if (i as! u64) >= (n as! u64) { out_of_range(); }
+    return if p == 0 { 0 } else { p + (i as! u32) };
+}
+
+fn array_in<T>(arena: T[>..]&, slot: u32&, n: i64, zero: T) -> u32 {
+    if slot == 0 { slot = array_new(arena, n, zero); }
+    return slot;
+}
+
+fn array_copy<T>(arena: T[>..]&, p: u32, n: i64) -> u32 {
+    if p == 0 { return 0; }
+    let r = arena.len as! u32;
+    for i in 0..n { arena.push(arena[p + i]); }
+    return r;
+}
+
+fn slice_new<T>(arena: T[>..]&, n: i64, room: i64, zero: T) -> Slice {
+    if n < 0 || room < n { abort("makeslice: len out of range"); }
+    return Slice { p: array_new(arena, room, zero), n: n as! u32, c: room as! u32 };
+}
+
+fn slice_of<T>(arena: T[>..]&, values: const T[:]) -> Slice {
+    let p = arena.len as! u32;
+    arena.append(values);
+    return Slice { p: p, n: values.len as! u32, c: values.len as! u32 };
+}
+
+fn slice_at(p: u32, n: i64) -> Slice { return Slice { p: p, n: n as! u32, c: n as! u32 }; }
+
+fn slice_from(s: Slice, lo: i64) -> Slice {
+    if (lo as! u64) > s.n { out_of_range(); }
+    let k = lo as! u32;
+    return Slice { p: s.p + k, n: s.n - k, c: s.c - k };
+}
+
+fn slice_part(s: Slice, lo: i64, hi: i64) -> Slice {
+    if (hi as! u64) > s.c || (lo as! u64) > (hi as! u64) { out_of_range(); }
+    let k = lo as! u32;
+    return Slice { p: s.p + k, n: (hi as! u32) - k, c: s.c - k };
+}
+
+// Appending to the result must copy, so it cannot end at the end of the array.
+fn slice_limit<T>(arena: T[>..]&, s: Slice, lo: i64, hi: i64, limit: i64, zero: T) -> Slice {
+    if (limit as! u64) > s.c || (hi as! u64) > (limit as! u64) || (lo as! u64) > (hi as! u64) { out_of_range(); }
+    let k = lo as! u32;
+    if s.p + (limit as! u32) == arena.len { arena.push(zero); }
+    return Slice { p: s.p + k, n: (hi as! u32) - k, c: (limit as! u32) - k };
+}
+
+fn grow_slice<T>(arena: T[>..]&, s: Slice, need: u32, zero: T) -> Slice {
+    let room = max(s.c * 2, need);
+    let p = arena.len as! u32;
+    for i in 0..s.n { arena.push(arena[s.p + i]); }
+    for i in s.n..room { arena.push(zero); }
+    return Slice { p: p, n: s.n, c: room };
+}
+
+fn append_one<T>(arena: T[>..]&, s: Slice, value: T, zero: T) -> Slice {
+    if s.n == s.c {
+        if s.p != 0 && s.p + s.c == arena.len {
+            // Nothing follows the slice, so it can grow where it is.
+            arena.push(value);
+            return Slice { p: s.p, n: s.n + 1, c: s.c + 1 };
+        }
+        let g = grow_slice(arena, s, s.n + 1, zero);
+        arena[g.p + g.n] = value;
+        return Slice { p: g.p, n: g.n + 1, c: g.c };
+    }
+    arena[s.p + s.n] = value;
+    return Slice { p: s.p, n: s.n + 1, c: s.c };
+}
+
+fn append_all<T>(arena: T[>..]&, s: Slice, more: Slice, zero: T) -> Slice {
+    if more.n == 0 { return s; }
+    let n = s.n + more.n;
+    if n > s.c {
+        if s.p != 0 && s.p + s.c == arena.len {
+            for i in s.c..n { arena.push(zero); }
+            copy_into(arena, Slice { p: s.p + s.n, n: more.n, c: more.n }, more);
+            return Slice { p: s.p, n: n, c: n };
+        }
+        let g = grow_slice(arena, s, n, zero);
+        copy_into(arena, Slice { p: g.p + g.n, n: more.n, c: more.n }, more);
+        return Slice { p: g.p, n: n, c: g.c };
+    }
+    copy_into(arena, Slice { p: s.p + s.n, n: more.n, c: more.n }, more);
+    return Slice { p: s.p, n: n, c: s.c };
+}
+
+fn copy_into<T>(arena: T[>..]&, to: Slice, from: Slice) -> i64 {
+    let n = min(to.n, from.n);
+    if to.p <= from.p || from.p + n <= to.p {
+        for i in 0..n { arena[to.p + i] = arena[from.p + i]; }
+    } else {
+        for i in 0..n { arena[to.p + (n - 1 - i)] = arena[from.p + (n - 1 - i)]; }
+    }
+    return n;
+}
+
+fn clear_all<T>(arena: T[>..]&, s: Slice, zero: T) { for i in 0..s.n { arena[s.p + i] = zero; } }
+
+// Text
+
+fn bytes_in(s: Str) -> const u8[:] { return HEAP[s.p..s.p + s.n]; }
+fn bytes_in(s: Slice) -> const u8[:] { return HEAP[s.p..s.p + s.n]; }
+
+fn text_since(p: i64) -> Str { return Str { p: p as! u32, n: (HEAP.len - p) as! u32 }; }
+
+fn join_text(a: Str, b: Str) -> Str {
+    if a.n == 0 { return b; }
+    if b.n == 0 { return a; }
+    if a.p + a.n == HEAP.len {
+        copy_bytes(b.p, b.n);
+        return Str { p: a.p, n: a.n + b.n };
+    }
+    let p = HEAP.len;
+    copy_bytes(a.p, a.n);
+    copy_bytes(b.p, b.n);
+    return text_since(p);
+}
+
+fn copy_bytes(p: u32, n: u32) { HEAP.append(HEAP[p..p + n]); }
+
+fn text_from(s: Str, lo: i64) -> Str {
+    if (lo as! u64) > s.n { out_of_range(); }
+    return Str { p: s.p + (lo as! u32), n: s.n - (lo as! u32) };
+}
+
+fn text_part(s: Str, lo: i64, hi: i64) -> Str {
+    if (hi as! u64) > s.n || (lo as! u64) > (hi as! u64) { out_of_range(); }
+    return Str { p: s.p + (lo as! u32), n: (hi as! u32) - (lo as! u32) };
+}
+
+fn text_at(p: u32, n: i64) -> Str { return Str { p: p, n: n as! u32 }; }
+
+fn slice_of_text(s: Str) -> Slice { return Slice { p: s.p, n: s.n, c: s.n }; }
+
+fn bytes_of_text(s: Str) -> Slice {
+    let p = HEAP.len as! u32;
+    copy_bytes(s.p, s.n);
+    return Slice { p: p, n: s.n, c: s.n };
+}
+
+fn text_of_bytes(s: Slice) -> Str {
+    let p = HEAP.len;
+    copy_bytes(s.p, s.n);
+    return text_since(p);
+}
+
+fn put_rune(r: i64) {
+    let c = if r < 0 || r > 0x10ffff || (r >= 0xd800 && r <= 0xdfff) { 0xfffd } else { r };
+    if c < 0x80 { HEAP.push(c as! u8); return; }
+    if c < 0x800 {
+        HEAP.push((0xc0 | (c >> 6)) as! u8);
+    } else {
+        if c < 0x10000 {
+            HEAP.push((0xe0 | (c >> 12)) as! u8);
+        } else {
+            HEAP.push((0xf0 | (c >> 18)) as! u8);
+            HEAP.push((0x80 | ((c >> 12) & 0x3f)) as! u8);
+        }
+        HEAP.push((0x80 | ((c >> 6) & 0x3f)) as! u8);
+    }
+    HEAP.push((0x80 | (c & 0x3f)) as! u8);
+}
+
+fn text_of_rune(r: i64) -> Str {
+    let p = HEAP.len;
+    put_rune(r);
+    return text_since(p);
+}
+
+fn text_of_runes(arena: i32[>..]&, s: Slice) -> Str {
+    let p = HEAP.len;
+    for i in 0..s.n { put_rune(arena[s.p + i]); }
+    return text_since(p);
+}
+
+fn runes_of_text(arena: i32[>..]&, s: Str) -> Slice {
+    let p = arena.len as! u32;
+    var i: i64 = 0;
+    while i < s.n {
+        let r, w = decode_rune(s, i);
+        arena.push(r);
+        i += w;
+    }
+    let n = (arena.len as! u32) - p;
+    return Slice { p: p, n: n, c: n };
+}
+
+fn decode_rune(s: Str, i: i64) -> i32, i64 {
+    let p = s.p + i;
+    let left = s.n - i;
+    let a: i64 = HEAP[p];
+    if a < 0x80 { return a as! i32, 1; }
+    if a < 0xc2 || a > 0xf4 || left < 2 { return 0xfffd, 1; }
+    let b: i64 = HEAP[p + 1];
+    if a < 0xe0 {
+        if (b & 0xc0) != 0x80 { return 0xfffd, 1; }
+        return (((a & 0x1f) << 6) | (b & 0x3f)) as! i32, 2;
+    }
+    if left < 3 { return 0xfffd, 1; }
+    let c: i64 = HEAP[p + 2];
+    if (b & 0xc0) != 0x80 || (c & 0xc0) != 0x80 { return 0xfffd, 1; }
+    if a < 0xf0 {
+        if (a == 0xe0 && b < 0xa0) || (a == 0xed && b > 0x9f) { return 0xfffd, 1; }
+        return (((a & 0xf) << 12) | ((b & 0x3f) << 6) | (c & 0x3f)) as! i32, 3;
+    }
+    if left < 4 { return 0xfffd, 1; }
+    let d: i64 = HEAP[p + 3];
+    if (d & 0xc0) != 0x80 || (a == 0xf0 && b < 0x90) || (a == 0xf4 && b > 0x8f) { return 0xfffd, 1; }
+    return (((a & 7) << 18) | ((b & 0x3f) << 12) | ((c & 0x3f) << 6) | (d & 0x3f)) as! i32, 4;
+}
+
+fn compare_text(a: Str, b: Str) -> i64 { return compare(bytes_in(a), bytes_in(b)); }
+fn compare_bytes(a: Slice, b: Slice) -> i64 { return compare(bytes_in(a), bytes_in(b)); }
+fn equal_bytes(a: Slice, b: Slice) -> bool { return bytes_in(a) == bytes_in(b); }
+
+fn byte_index(p: u32, n: u32, c: u8) -> i64 {
+    for i in 0..n { if HEAP[p + i] == c { return i; } }
+    return -1;
+}
+
+fn text_index_byte(s: Str, c: u8) -> i64 { return byte_index(s.p, s.n, c); }
+fn bytes_index_byte(s: Slice, c: u8) -> i64 { return byte_index(s.p, s.n, c); }
+
+fn text_last_index_byte(s: Str, c: u8) -> i64 {
+    var i: i64 = s.n;
+    while i > 0 {
+        i -= 1;
+        if HEAP[s.p + i] == c { return i; }
+    }
+    return -1;
+}
+
+fn text_count_byte(s: Str, c: u8) -> i64 {
+    var n: i64 = 0;
+    for i in 0..s.n { if HEAP[s.p + i] == c { n += 1; } }
+    return n;
+}
+
+fn text_index(s: Str, sub: Str) -> i64 {
+    if sub.n == 0 { return 0; }
+    if sub.n > s.n { return -1; }
+    let first = HEAP[sub.p];
+    for i in 0..(s.n - sub.n + 1) {
+        if HEAP[s.p + i] == first && HEAP[s.p + i..s.p + i + sub.n] == bytes_in(sub) { return i; }
+    }
+    return -1;
+}
+
+fn text_has_prefix(s: Str, p: Str) -> bool { return s.n >= p.n && HEAP[s.p..s.p + p.n] == bytes_in(p); }
+fn text_has_suffix(s: Str, p: Str) -> bool {
+    return s.n >= p.n && HEAP[s.p + (s.n - p.n)..s.p + s.n] == bytes_in(p);
+}
+
+// Numbers
+
+fn shift_left<T>(x: T, n: u64, width: u64) -> T {
+    if n >= width { return x ^ x; }
+    return x << (n as! i64);
+}
+
+fn shift_right<T>(x: T, n: u64, width: u64) -> T {
+    if n >= width { return if x < 0 { ~(x ^ x) } else { x ^ x }; }
+    return x >> (n as! i64);
+}
+
+fn rem_of<T>(a: T, b: T) -> T { return rem(a, b); }
+fn min_of<T>(a: T, b: T) -> T { return if b < a { b } else { a }; }
+fn max_of<T>(a: T, b: T) -> T { return if a < b { b } else { a }; }
+fn min_of(a: Str, b: Str) -> Str { return if compare_text(b, a) < 0 { b } else { a }; }
+fn max_of(a: Str, b: Str) -> Str { return if compare_text(a, b) < 0 { b } else { a }; }
+fn leading_zeros(x: u64) -> i64 { return if x == 0 { 64 } else { clz(x) }; }
+fn trailing_zeros(x: u64) -> i64 { return if x == 0 { 64 } else { ctz(x) }; }
+fn ones_count(x: u64) -> i64 { return popcount(x); }
+
+// Equality and hashing of map keys and interface values
+
+fn same_value(a: bool, b: bool) -> bool { return a == b; }
+fn same_value(a: i8, b: i8) -> bool { return a == b; }
+fn same_value(a: i16, b: i16) -> bool { return a == b; }
+fn same_value(a: i32, b: i32) -> bool { return a == b; }
+fn same_value(a: i64, b: i64) -> bool { return a == b; }
+fn same_value(a: u8, b: u8) -> bool { return a == b; }
+fn same_value(a: u16, b: u16) -> bool { return a == b; }
+fn same_value(a: u32, b: u32) -> bool { return a == b; }
+fn same_value(a: u64, b: u64) -> bool { return a == b; }
+fn same_value(a: f64, b: f64) -> bool { return a == b; }
+fn same_value(a: Unit, b: Unit) -> bool { return true; }
+fn same_value(a: Str, b: Str) -> bool { return a.n == b.n && (a.p == b.p || bytes_in(a) == bytes_in(b)); }
+
+fn mix_hash(h: u64, x: u64) -> u64 {
+    let m = (h ^ x) * 0x9e3779b97f4a7c15;
+    return m ^ (m >> 32);
+}
+
+fn hash_value(a: bool) -> u64 { return if a { 1 } else { 2 }; }
+fn hash_value(a: i8) -> u64 { return mix_hash(0, a as! u64); }
+fn hash_value(a: i16) -> u64 { return mix_hash(0, a as! u64); }
+fn hash_value(a: i32) -> u64 { return mix_hash(0, a as! u64); }
+fn hash_value(a: i64) -> u64 { return mix_hash(0, a as! u64); }
+fn hash_value(a: u8) -> u64 { return mix_hash(0, a); }
+fn hash_value(a: u16) -> u64 { return mix_hash(0, a); }
+fn hash_value(a: u32) -> u64 { return mix_hash(0, a); }
+fn hash_value(a: u64) -> u64 { return mix_hash(0, a); }
+fn hash_value(a: f64) -> u64 { return mix_hash(0, if a == 0.0 { 0 as u64 } else { bits_of_f64(a) }); }
+fn hash_value(a: Unit) -> u64 { return 0; }
+fn hash_value(a: Str) -> u64 { return hash(bytes_in(a)); }
+
+// Maps keep their entries in insertion order. Larger ones add an open-addressed index.
+
+fn map_new(room: i64) -> u32 {
+    let id = Map_heads.len as! u32;
+    Map_heads.push(MapHead {});
+    return id;
+}
+
+fn map_size(m: u32) -> i64 { return Map_heads[m].count; }
+
+fn map_find<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K) -> u32 {
+    let head .= Map_heads[m];
+    if head.mask == 0 {
+        for i in 0..head.used {
+            let at = head.p + i;
+            if entries[at].live && same_value(entries[at].k, k) { return at as! u32; }
+        }
+        return 0;
+    }
+    let h = hash_value(k) as! u32;
+    var slot = h & head.mask;
+    loop {
+        let i = Map_index[head.index + slot];
+        if i == 0 { return 0; }
+        let at = head.p + i - 1;
+        if entries[at].hash == h && entries[at].live && same_value(entries[at].k, k) { return at; }
+        slot = (slot + 1) & head.mask;
+    }
+    return 0;
+}
+
+fn map_index_entry(m: u32, h: u32, i: u32) {
+    let head .= Map_heads[m];
+    var slot = h & head.mask;
+    while Map_index[head.index + slot] != 0 { slot = (slot + 1) & head.mask; }
+    Map_index[head.index + slot] = i + 1;
+}
+
+fn map_grow<K, V>(entries: Entry<K, V>[>..]&, m: u32) {
+    let old = Map_heads[m];
+    let head .= Map_heads[m];
+    head.room = if old.count * 2 < old.used { old.room } else if old.room == 0 { 4 } else { old.room * 2 };
+    if old.p != 0 && old.p + old.room == entries.len && old.count == old.used {
+        for i in old.room..head.room { entries.push(Entry<K, V> { k: entries[0].k, v: entries[0].v }); }
+    } else {
+        head.p = entries.len as! u32;
+        head.used = 0;
+        for i in 0..old.used {
+            // Keep the positions of deleted entries unless most are gone, so a range over the map can go on.
+            if entries[old.p + i].live || old.count * 2 >= old.used {
+                entries.push(entries[old.p + i]);
+                head.used += 1;
+            }
+        }
+        for i in head.used..head.room { entries.push(Entry<K, V> { k: entries[0].k, v: entries[0].v }); }
+    }
+    if head.room > 8 {
+        var size: u32 = 32;
+        while size < head.room * 2 { size *= 2; }
+        head.index = Map_index.len as! u32;
+        head.mask = size - 1;
+        for i in 0..size { Map_index.push(0); }
+        for i in 0..head.used {
+            if old.mask == 0 { entries[head.p + i].hash = hash_value(entries[head.p + i].k) as! u32; }
+            map_index_entry(m, entries[head.p + i].hash, i as! u32);
+        }
+    }
+}
+
+fn map_put<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K, v: V) {
+    let at = map_find(entries, m, k);
+    if at != 0 { entries[at].v = v; return; }
+    if m == 0 { abort("assignment to entry in nil map"); }
+    if Map_heads[m].used == Map_heads[m].room { map_grow(entries, m); }
+    let head .= Map_heads[m];
+    let h = if head.mask != 0 { hash_value(k) as! u32 } else { 0 as u32 };
+    entries[head.p + head.used] = Entry<K, V> { k: k, v: v, hash: h, live: true };
+    if head.mask != 0 { map_index_entry(m, h, head.used); }
+    head.used += 1;
+    head.count += 1;
+}
+
+fn map_delete<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K) {
+    let at = map_find(entries, m, k);
+    if at == 0 { return; }
+    entries[at].live = false;
+    entries[at].v = entries[0].v;
+    Map_heads[m].count -= 1;
+}
+
+fn map_clear<K, V>(entries: Entry<K, V>[>..]&, m: u32) { Map_heads[m] = MapHead {}; }
+
+fn map_clone<K, V>(entries: Entry<K, V>[>..]&, m: u32) -> u32 {
+    if m == 0 { return 0; }
+    let r = map_new(0);
+    for i in 0..Map_heads[m].used {
+        let at = Map_heads[m].p + i;
+        if entries[at].live { map_put(entries, r, entries[at].k, entries[at].v); }
+    }
+    return r;
+}
+
+// The host
+
+fn host_ReadFile(path: Str) -> Str, bool {
+    let name = bytes_in(path);
+    let p = HEAP.len;
+    if !read_file(name, HEAP) { return Str {}, false; }
+    return text_since(p), true;
+}
+
+fn host_WriteFile(path: Str, data: Str) -> bool { return write_file(bytes_in(path), bytes_in(data)); }
+fn host_IsDir(path: Str) -> bool { return is_dir(bytes_in(path)); }
+fn host_FileExists(path: Str) -> bool { return file_exists(bytes_in(path)); }
+fn host_MakeDir(path: Str) -> bool { return make_dir(bytes_in(path)); }
+fn host_DeleteFile(path: Str) -> bool { return delete_file(bytes_in(path)); }
+fn host_WriteStdout(s: Str) { write_stdout(bytes_in(s)); }
+fn host_WriteStderr(s: Str) { write_stderr(bytes_in(s)); }
+fn host_Exit(code: i64) { flush_stdout(); exit(code as! i32); }
+fn host_NowNanos() -> i64 { return time_ns(); }
+
+fn host_Getenv(name: Str) -> Str, bool {
+    let p = HEAP.len;
+    if !env(bytes_in(name), HEAP) { return Str {}, false; }
+    return text_since(p), true;
+}
+
+fn host_ListDir(names: Str[>..]&, path: Str) -> Slice, bool {
+    var p = HEAP.len;
+    if !list_dir(bytes_in(path), HEAP) { return Slice {}, false; }
+    let first = names.len as! u32;
+    for i in p..HEAP.len {
+        if HEAP[i] == '\n' {
+            names.push(Str { p: p as! u32, n: (i - p) as! u32 });
+            p = i + 1;
+        }
+    }
+    let n = (names.len as! u32) - first;
+    return Slice { p: first, n: n, c: n }, true;
+}
+
+fn host_Args(names: Str[>..]&) -> Slice {
+    let first = names.len as! u32;
+    for i in 1..arg_count() {
+        let p = HEAP.len;
+        arg(i, HEAP);
+        names.push(text_since(p));
+    }
+    let n = (names.len as! u32) - first;
+    return Slice { p: first, n: n, c: n };
+}
+
+fn host_Realpath(path: Str) -> Str, bool {
+    var out: u8[4096] = [0; 4096];
+    let n = realpath(bytes_in(path), out[..]);
+    if n <= 0 || n >= out.len { return Str {}, false; }
+    let p = HEAP.len;
+    HEAP.append(out[..n]);
+    return text_since(p), true;
+}
+
+fn host_Getwd() -> Str {
+    var out: u8[4096] = [0; 4096];
+    if getcwd(out[0], out.len) == 0 { return Str {}; }
+    let p = HEAP.len;
+    for c in out {
+        if c == 0 { break; }
+        HEAP.push(c);
+    }
+    return text_since(p);
+}
