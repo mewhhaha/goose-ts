@@ -108,7 +108,7 @@ func (c *Cache) Find() (output string, code int, ok bool) {
 	code = d.number()
 	started := d.number()
 	for len(d.text) > 0 {
-		r := record{question: question{kind: kind(d.number()), path: d.next()}, answer: d.next(), identity: d.next()}
+		r := d.record()
 		if r.kind == readFile && r.identity != "" {
 			identity, changed, ok := host.Stat(r.path)
 			if ok && identity == r.identity && changed < started-timeStep {
@@ -129,8 +129,30 @@ func Forked() {
 	}
 }
 
-// Changed reports whether this process recorded something since Forked. Other processes do not know about it.
-func (c *Cache) Changed() bool { return c != nil && (c.unsafe || len(c.records) > c.forked) }
+// Added returns what this process recorded since Forked, for Merge in the process that stores the result.
+func (c *Cache) Added() string {
+	e := &encoder{}
+	if c.unsafe {
+		e.number(0)
+	} else {
+		e.number(1)
+	}
+	e.records(c.records[c.forked:])
+	return e.String()
+}
+
+// Merge adds what another process recorded.
+func (c *Cache) Merge(added string) {
+	d := &decoder{text: added}
+	if d.number() == 0 {
+		c.unsafe = true
+	}
+	for len(d.text) > 0 {
+		r := d.record()
+		c.add(r.question, r.answer, r.identity)
+	}
+	c.unsafe = c.unsafe || d.failed
+}
 
 // Store keeps the result of this run.
 func (c *Cache) Store(output string, code int) {
@@ -142,12 +164,7 @@ func (c *Cache) Store(output string, code int) {
 	e.text(output)
 	e.number(code)
 	e.number(c.started)
-	for _, r := range c.records {
-		e.number(int(r.kind))
-		e.text(r.path)
-		e.text(r.answer)
-		e.text(r.identity)
-	}
+	e.records(c.records)
 	entry := e.String()
 	// A reader that sees part of the file finds that the hash is wrong.
 	host.WriteFile(c.file, fingerprint(entry)+entry)
@@ -278,6 +295,15 @@ func (e *encoder) text(s string) {
 
 func (e *encoder) number(n int) { e.text(strconv.Itoa(n)) }
 
+func (e *encoder) records(records []record) {
+	for _, r := range records {
+		e.number(int(r.kind))
+		e.text(r.path)
+		e.text(r.answer)
+		e.text(r.identity)
+	}
+}
+
 type decoder struct {
 	text   string
 	failed bool
@@ -293,6 +319,15 @@ func (d *decoder) next() string {
 	}
 	d.text = rest[n:]
 	return rest[:n]
+}
+
+func (d *decoder) record() record {
+	r := record{}
+	r.kind = kind(d.number())
+	r.path = d.next()
+	r.answer = d.next()
+	r.identity = d.next()
+	return r
 }
 
 func (d *decoder) number() int {

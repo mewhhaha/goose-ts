@@ -47,13 +47,13 @@ func Resume() {
 	var output strings.Builder
 	code := run(args, &output)
 	if compiler.IsWorker() {
-		if cache.Changed() {
-			host.Exit(compiler.WorkerFoundInput)
+		if cache != nil {
+			host.Send(0, cache.Added())
 		}
 		host.Exit(0)
 	}
 	host.WriteStdout(output.String())
-	if cache != nil && compiler.WaitWorkers() {
+	if cache != nil && compiler.JoinWorkers(cache) {
 		cache.Store(output.String(), code)
 	}
 	host.Exit(code)

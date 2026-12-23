@@ -28,19 +28,18 @@ var workerRank int
 // IsWorker reports whether this process was forked by another one, which prints for both.
 func IsWorker() bool { return workerRank != 0 }
 
-// WorkerFoundInput is the exit code of a worker whose inputs the first process does not know.
-const WorkerFoundInput = 3
-
 var children []int
 
-// WaitWorkers ends all other processes of this program and reports whether each of them ended normally.
-func WaitWorkers() bool {
-	ok := true
+// JoinWorkers collects what the other processes added to the cache at their end. It reports whether they ended normally.
+func JoinWorkers(cache *checkcache.Cache) bool {
 	for _, child := range children {
-		ok = host.Wait(child) == 0 && ok
+		added, ok := host.Receive(child)
+		if !ok || host.Wait(child) != 0 {
+			return false
+		}
+		cache.Merge(added)
 	}
-	children = nil
-	return ok
+	return true
 }
 
 func startWorkers(count int, weight int) *workers {
