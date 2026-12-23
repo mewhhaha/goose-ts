@@ -65777,7 +65777,10 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
         }
     }
     let grammar_start = program.grammar.len;
-    program.grammar.append(parser.grammar);
+    for &issue in parser.grammar {
+        if issue.code == 18060 && (program.module_kind == MODULE_ESNEXT || program.module_kind == MODULE_PRESERVE) { continue; }
+        program.grammar.push(issue);
+    }
     program.parsed.push(ParsedFile {
         grammar: Span { start: grammar_start, end: program.grammar.len },
         parameter_queries: Span { start: query_start, end: program.parameter_queries.len },
@@ -81183,11 +81186,15 @@ fn check_ambient_qualification(program: Program&, checker: Checker&, source: con
             }
             missing = item.base_end + 1;
         } else {
-            seek_diagnostic(checker, source, root.start);
-            if !assignment {
-                unresolved_namespace(checker, source, path, root_name);
-            } else { report_unknown_name(checker.diagnostics, path, checker.position, root_name); }
-            checker.failed = true;
+            // Another script may declare the namespace.
+            let shared = get(program.global_bindings, root_name);
+            if shared == null || shared.namespace_head < 0 {
+                seek_diagnostic(checker, source, root.start);
+                if !assignment {
+                    unresolved_namespace(checker, source, path, root_name);
+                } else { report_unknown_name(checker.diagnostics, path, checker.position, root_name); }
+                checker.failed = true;
+            }
         }
     } else if qualified.qualified_alias >= 0 {
         var trail: ForwardedExport[>..<] = [];
@@ -81669,7 +81676,11 @@ fn emit_import(checker: Checker&, source: const u8[:], declaration: Declaration,
         }
         if specifier.namespace_specifier {
             if default_emitted { output.append(", * as "); }
-            else { output.append("import * as "); }
+            else {
+                let phase = scan(source, scan(source, declaration.statement_start).end);
+                let next = scan(source, phase.end);
+                output.append(if deferred_import(source, phase, next) { "import defer * as " } else { "import * as " });
+            }
             append_token(source, local, output);
             output.append(" from ");
             emit_module_specifier(source, declaration, output);
