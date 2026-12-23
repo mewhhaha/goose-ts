@@ -4,6 +4,7 @@ import os;
 import diagnostics;
 import annotation_cycles;
 import regexp;
+import jsdoc;
 import dynamic_imports;
 import comparisons;
 import index_keys;
@@ -60820,20 +60821,22 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
         let syntax .= members[index];
         let direct = start + index == merged_member;
         if direct { merged_member = syntax.end; }
-        if syntax.jsdoc_prefix >= 0 {
+        // These operators are part of the type syntax in JSDoc comments.
+        if syntax.jsdoc_prefix >= 0 && !checker.javascript {
             var prefix = syntax.jsdoc_prefix as i64;
             while prefix < syntax.token.start && (source[prefix] == '?' || source[prefix] == '!') {
                 invalid_jsdoc_modifier(checker, source, path, start + index, syntax.end, source[prefix], prefix);
                 prefix = scan(source, prefix + 1).start;
             }
         }
-        for count in syntax.jsdoc_bangs {
+        for count in (if checker.javascript { 0 } else { syntax.jsdoc_bangs }) {
             invalid_jsdoc_modifier(checker, source, path, start + index, syntax.base_end, '!');
         }
-        if syntax.jsdoc_suffix != 0 {
+        if syntax.jsdoc_suffix != 0 && !checker.javascript {
             invalid_jsdoc_modifier(checker, source, path, start + index, syntax.end, syntax.jsdoc_suffix);
         }
         if syntax.kind == TypeSyntaxKind.Name && spells(source, syntax.token, "*") {
+            if checker.javascript { continue; }
             seek_diagnostic(checker, source, syntax.token.start);
             append_diagnostic_position(checker.diagnostics, path, checker.position);
             checker.diagnostics.text.append("TS8020: JSDoc types can only be used inside documentation comments.\n");
@@ -61457,7 +61460,8 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
         if standard_type(checker.libraries, name) {
             let minimum, maximum, parameters = standard_type_arity(name);
             let count = if syntax.kind == TypeSyntaxKind.Generic { syntax.arguments } else { 0 };
-            if maximum >= 0 && (count < minimum || count > maximum) {
+            // Without noImplicitAny a JavaScript reference may omit its arguments.
+            if maximum >= 0 && (count < minimum || count > maximum) && !(checker.javascript && !checker.no_implicit_any) {
                 var label: u8[>..] = [];
                 label.append(name);
                 label.append(parameters);
@@ -61821,7 +61825,8 @@ fn check_type_arguments(checker: Checker&, source: const u8[:], path: const u8[:
     let count = if usage.kind == TypeSyntaxKind.Generic { usage.arguments } else { 0 };
     let required, maximum = type_argument_limits(checker, start, end, merged_required);
     var index = start;
-    if count < required || count > maximum {
+    let permissive = checker.javascript && !checker.no_implicit_any && named_parameters;
+    if (count < required || count > maximum) && !permissive {
         let token = usage.token;
         var label: u8[>..] = [];
         label.append(type_name_text(checker, source, token));
@@ -64951,6 +64956,9 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
             }
         }
     }
+    if javascript && parser.error_start < 0 && parser.recovered.len == 0 && parser.javascript_issues.len == 0 {
+        attach_jsdoc(parser, source, program.declarations, declaration_start, program.no_implicit_any);
+    }
     if parser.grammar.len > 0 && parser.error_start < 0 && parser.recovered.len == 0 && parser.javascript_issues.len == 0 {
         let last = parser.current;
         var at = 0;
@@ -65213,6 +65221,12 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
                 read_working_directory(resolver);
                 program.import_types.push(ImportTypeReference { dependency: dependency, runtime_offset: token.start });
             }
+        }
+    }
+    if javascript && !is_module && !commonjs_javascript {
+        // The definitions in a script are global.
+        for &declaration in program.declarations[declaration_start..] {
+            if declaration.alias { declaration.exported = false; }
         }
     }
     let grammar_start = program.grammar.len;
@@ -65569,9 +65583,12 @@ fn collect_global_bindings(program: Program&) {
         if parsed.is_module && declaration_file && parsed.has_namespace_global_export {
             collect_umd_namespace_aliases(program, index, source, parsed);
         }
-        if !global_script && !parsed.has_global_augmentation && !parsed.has_module_augmentation { continue; }
+        // The type definitions in a JavaScript file's comments are global when it is a script.
+        let script_definitions = !parsed.is_module && javascript_source(program.paths[file.start..file.end]);
+        if !global_script && !script_definitions && !parsed.has_global_augmentation && !parsed.has_module_augmentation { continue; }
         for declaration_index in parsed.declarations.start..parsed.declarations.end {
             let declaration = program.declarations[declaration_index];
+            if script_definitions && !declaration.alias { continue; }
             if declaration.global_augmentation && !parsed.is_module { continue; }
             if declaration.ambient_module_body && declaration.namespace_owner < 0 {
                 let members = program.members[parsed.members.start..parsed.members.end];
@@ -65594,7 +65611,7 @@ fn collect_global_bindings(program: Program&) {
             }
             if declaration.class_member || declaration.namespace_owner >= 0 || declaration.namespace_declaration ||
                declaration.global_augmentation_marker || declaration.export_list ||
-               !(declaration.global_augmentation || (global_script && !declaration.ambient_module &&
+               !(declaration.global_augmentation || ((global_script || script_definitions) && !declaration.ambient_module &&
                  (declaration.alias || declaration.ambient || declaration.function_declaration))) { continue; }
             var types = TYPE_UNKNOWN;
             if !declaration.function_declaration && !declaration.interface_type && !declaration.class_declaration {
