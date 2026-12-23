@@ -12010,6 +12010,229 @@ export {}; function make() { return { self() { return this; } }; }
     "context_call_property": declaration_check_project("""\
 function make() { return { n: 1, getValue() { return this.n; } }; }
 """),
+    "record_input_ctor0": strict_project("""\
+class Bar { x!:string; }
+declare function consume(arg:{v:Bar}):void;
+consume({v:Bar});
+"""),
+    "record_input_ctor1": strict_project("""\
+class Bar { x!:string; }
+declare function consume(arg:{v:Bar}):void;
+consume({v:new Bar()});
+"""),
+    "record_input_ctor2": strict_project("""\
+class Bar { x!:string; }
+declare function consume(arg:{v:Bar}):void;
+consume({v:null as any});
+"""),
+    "record_input_ctor3": strict_project("""\
+class Bar { x!:string; }
+declare function consume(arg:{v:Bar}):void;
+consume({v:{}});
+"""),
+    "record_input_ctor4": strict_project("""\
+class Bar { x!:string; }
+declare function consume(arg:{v:Bar}):void;
+consume({v:{x:""}});
+"""),
+    "record_input_date0": strict_project("""\
+declare function consume(arg:{v:Date}):void;
+consume({v:Date});
+"""),
+    "record_input_date1": strict_project("""\
+declare function consume(arg:{v:Date}):void;
+consume({v:new Date()});
+"""),
+    "record_input_date2": strict_project("""\
+declare function consume(arg:{v:Date}):void;
+consume({v:undefined as any});
+"""),
+    "record_input_tuple0": strict_project("""\
+declare function getNum():number;
+declare function consume(a:number,items?:[number,number,number]):void;
+consume(0,[1,2,getNum]);
+"""),
+    "record_input_tuple1": strict_project("""\
+declare function getNum():number;
+declare function consume(a:number,items?:[number,number,number]):void;
+consume(0,[1,2,getNum()]);
+"""),
+    "record_input_tuple2": strict_project("""\
+declare function getNum():number;
+declare function consume(a:number,items?:[number,number,number]):void;
+consume(0,[1,2,2]);
+"""),
+    "record_input_tuple3": strict_project("""\
+declare function getNum():number;
+declare function consume(a:number,items?:[number,number,number]):void;
+consume(0,[1,2,null as any]);
+"""),
+    "record_input_func0": strict_project("""\
+declare function getNum():number;
+declare function consume(a:number):void;
+consume(getNum);
+"""),
+    "record_input_func1": strict_project("""\
+declare function getNum():number;
+declare function consume(a:number):void;
+consume(getNum());
+"""),
+    "record_input_func2": strict_project("""\
+declare function getNum():number;
+declare function consume(a:number):void;
+consume(1);
+"""),
+    "record_input_branch0": strict_project("""\
+interface Foo {f:any}
+interface Bar {b:any}
+interface A<T>{a:T}
+interface B<T>{b:T}
+interface C<T>{c:T}
+declare let val:A<Bar>|B<Bar>|C<Bar>;
+declare const item:A<Foo>;
+val=item;
+"""),
+    "record_input_branch1": strict_project("""\
+interface Foo {f:any}
+interface Bar {b:any}
+interface A<T>{a:T}
+interface B<T>{b:T}
+interface C<T>{c:T}
+declare let val:A<Bar>|B<Bar>|C<Bar>;
+declare const item:B<Foo>;
+val=item;
+"""),
+    "record_input_branch2": strict_project("""\
+interface Foo {f:any}
+interface Bar {b:any}
+interface A<T>{a:T}
+interface B<T>{b:T}
+interface C<T>{c:T}
+declare let val:A<Bar>|B<Bar>|C<Bar>;
+declare const item:C<Foo>;
+val=item;
+"""),
+    "record_input_branch3": strict_project("""\
+interface Foo {f:any}
+interface Bar {b:any}
+interface A<T>{a:T}
+interface B<T>{b:T}
+interface C<T>{c:T}
+declare let val:A<Bar>|B<Bar>|C<Bar>;
+declare const item:A<Bar>;
+val=item;
+"""),
+    "record_input_branch4": strict_project("""\
+interface Foo {f:any}
+interface Bar {b:any}
+interface A<T>{a:T}
+interface B<T>{b:T}
+interface C<T>{c:T}
+declare let val:A<Bar>|B<Bar>|C<Bar>;
+declare const item:B<Bar>;
+val=item;
+"""),
+    "record_input_branch5": strict_project("""\
+interface Foo {f:any}
+interface Bar {b:any}
+interface A<T>{a:T}
+interface B<T>{b:T}
+interface C<T>{c:T}
+declare let val:A<Bar>|B<Bar>|C<Bar>;
+declare const item:A<any>;
+val=item;
+"""),
+    "record_input_branch6": strict_project("""\
+interface Foo {f:any}
+interface Bar {b:any}
+interface A<T>{a:T}
+interface B<T>{b:T}
+interface C<T>{c:T}
+declare let val:A<Bar>|B<Bar>|C<Bar>;
+declare const item:A<never>;
+val=item;
+"""),
+    "record_input_alias0": strict_project("""\
+interface Foo {f:any}
+interface Bar {b:any}
+type A<T>={a:T}
+type B<T>={b:T}
+declare let val:A<Bar>|B<Bar>;
+declare const item:A<Foo>;
+val=item;
+"""),
+    "record_input_alias1": strict_project("""\
+interface Foo {f:any}
+interface Bar {b:any}
+type A<T>={a:T}
+type B<T>={b:T}
+declare let val:A<Bar>|B<Bar>;
+declare const item:B<Foo>;
+val=item;
+"""),
+    "record_input_alias2": strict_project("""\
+interface Foo {f:any}
+interface Bar {b:any}
+type A<T>={a:T}
+type B<T>={b:T}
+declare let val:A<Bar>|B<Bar>;
+declare const item:B<Bar>;
+val=item;
+"""),
+    "record_input_alias3": strict_project("""\
+interface Foo {f:any}
+interface Bar {b:any}
+type A<T>={a:T}
+type B<T>={b:T}
+declare let val:A<Bar>|B<Bar>;
+declare const item:A<any>;
+val=item;
+"""),
+    "record_input_guard0": strict_project("""\
+interface Foo {f:any}
+interface Bar {b:any}
+interface A<T>{a:T}
+interface B<T>{b:T}
+declare let val:A<Bar>|A<Foo>;
+declare const item:A<Foo>;
+val=item;
+"""),
+    "record_input_guard1": strict_project("""\
+interface Foo {f:any}
+interface Bar {b:any}
+interface A<T>{a:T}
+interface B<T>{b:T}
+declare let val:A<Bar>|B<Bar>;
+declare const item:A<Foo>;
+val=item;
+"""),
+    "record_input_guard3": strict_project("""\
+interface Foo {f:any}
+interface Bar {b:any}
+interface A<T>{a:T}
+interface B<T>{b:T}
+declare let val:B<Bar>|A<Foo>;
+declare const item:A<Foo>;
+val=item;
+"""),
+    "record_input_guard4": strict_project("""\
+interface Foo {f:any}
+interface Bar {b:any}
+interface A<T>{a:T}
+interface B<T>{b:T}
+declare let val:A<Bar>|{};
+declare const item:A<Foo>;
+val=item;
+"""),
+    "record_input_guard5": strict_project("""\
+interface Foo {f:any}
+interface Bar {b:any}
+interface A<T>{a:T}
+interface B<T>{b:T}
+declare let val:A<Bar>|A<any>;
+declare const item:A<Foo>;
+val=item;
+"""),
     **{
         f"weak_record_same{index}": (
             ["-p", "tsconfig.json", "--noEmit"],

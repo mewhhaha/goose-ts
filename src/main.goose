@@ -39684,6 +39684,37 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
             let item .= expressions[item_index];
             let nested_literal = expression.kind == ExpressionKind.Array && actual == TYPE_UNKNOWN &&
                                  (item.kind == ExpressionKind.Array || item.kind == ExpressionKind.Object);
+            // The initializer can be a constructor or function value even
+            // when it has no scalar type mask. Diagnose the value itself.
+            if report && owner >= 0 && !contextual_tuple && !asserted_array && !any_elements &&
+               actual == TYPE_UNKNOWN && item.kind == ExpressionKind.Leaf && item.token.kind == TokenKind.Identifier &&
+               !contextual_types.overload_context && !contextual_types.local_overload &&
+               signature_atom(checker, property_context) {
+                // Index signatures validate all their values together.
+                if expression.kind == ExpressionKind.Object && simple && !expression.object_spread &&
+                   property_context.start > 0 && checker.type_members[property_context.start - 1].kind == TypeSyntaxKind.ObjectProperty {
+                    if check_constructor_as_instance(checker, source, path, owner, property_context, item_index,
+                                                     item.token.start, -1) {
+                        incompatible = true;
+                    } else if spells(source, item.token, "Date") &&
+                              standard_assignment_annotation(checker, source, property_context, true) == "Date" &&
+                              check_standard_object_target(checker, source, path, owner, "Date", item_index,
+                                                           actual, item.token.start, false) {
+                        incompatible = true;
+                    }
+                } else if expression.kind == ExpressionKind.Array && !delegated && property_context.start > 0 &&
+                          checker.type_members[property_context.start - 1].kind == TypeSyntaxKind.TupleElement {
+                    let expected = primitive_type(source, checker.type_members[property_context.start].token);
+                    if expected == TYPE_NUMBER || expected == TYPE_STRING || expected == TYPE_BOOLEAN {
+                        var supplied = Diagnostics {};
+                        if append_function_value(checker, source, owner, item_index, supplied) {
+                            report_assignment_difference(checker, source, path, item.token.start, supplied.text,
+                                                         primitive_name(expected), false);
+                            incompatible = true;
+                        }
+                    }
+                }
+            }
             if report && !contextual_tuple && !asserted_array && !any_elements &&
                !(delegated && expression.kind == ExpressionKind.Array) &&
                (actual != TYPE_UNKNOWN || nested_union_object || unknown_element || nested_literal) && property_context.start < property_context.end {
@@ -51018,6 +51049,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
             let context = Span { start: start, end: end };
             annotation_error = check_class_primitive_target(checker, source, path, owner, statement.expression,
                                                             target, target_expression.token.start) ||
+                check_wrapper_union(checker, source, path, owner, context, statement.expression, target_expression.token.start) ||
                 check_literal_target(checker, source, path, owner, context, statement.expression,
                                                      assigned, target_expression.token.start) ||
                 check_array_assignment(checker, source, path, owner, context, statement.expression,

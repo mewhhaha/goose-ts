@@ -774,6 +774,93 @@ fn append_assignment_property_detail(checker: Checker&, name: const u8[:], value
     checker.diagnostics.text.append("'.\n");
 }
 
+// For a union of distinct one-field wrappers, only the branch with
+// the same outer field can match. Compare its instantiated payload.
+fn wrapper_field(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> const u8[:] {
+    let nodes = checker.type_members;
+    let head .= nodes[index];
+    if head.kind != TypeSyntaxKind.Generic || head.arguments != 1 || head.end != index + 2 ||
+       head.base_end != head.end || head.keyof || head.intersection || nodes[index + 1].kind != TypeSyntaxKind.Name { return ""; }
+    let record = annotated_record(checker, source, owner, index, head.end);
+    let at = record.fields.start;
+    if at >= record.fields.end || nodes[at].end != record.fields.end || nodes[at].optional ||
+       nodes[at].kind != TypeSyntaxKind.ObjectProperty || nodes[at].token.kind != TokenKind.Identifier ||
+       merged_assignment_record(checker, source, record) ||
+       type_parameter_index(source, nodes, record.parameters, Span { start: at + 1, end: record.fields.end }) != 0 { return ""; }
+    let key = object_member_name(source, nodes[at].token);
+    return if object_prototype_property(key) { "" } else { key };
+}
+
+fn check_wrapper_union(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                       context: Span, value: i64, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    if value < 0 || context.start < 0 || context.start + 4 > context.end ||
+       nodes[context.start].kind != TypeSyntaxKind.Generic { return false; }
+    let input = ungroup(checker.expressions, value);
+    if checker.expressions[input].kind != ExpressionKind.Leaf ||
+       !unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, input) { return false; }
+    let from = literal_reference_annotation(checker, source, owner, input);
+    if from.start < 0 || from.start + 2 != from.end { return false; }
+    let key = wrapper_field(checker, source, owner, from.start);
+    if key.len == 0 { return false; }
+    let origin = local_record_declaration(checker, source, from, owner);
+    if origin < 0 { return false; }
+    var selected = -1;
+    var at = context.start;
+    var union = Diagnostics {};
+    var previous = -1;
+    while at < context.end {
+        let field = wrapper_field(checker, source, owner, at);
+        if field.len == 0 || at + 2 > context.end { return false; }
+        let branch = local_record_declaration(checker, source, Span { start: at, end: at + 2 }, owner);
+        // Keep only unambiguous declarations in canonical declaration order.
+        if branch <= previous { return false; }
+        previous = branch;
+        if field == key {
+            if branch != origin || selected >= 0 { return false; }
+            selected = at;
+        }
+        if at != context.start { union.text.append(" | "); }
+        append_token(source, nodes[at].token, union.text);
+        union.text.push('<');
+        append_token(source, nodes[at + 1].token, union.text);
+        union.text.push('>');
+        at += 2;
+    }
+    if selected < 0 { return false; }
+    let left = annotated_record(checker, source, owner, from.start + 1, from.end);
+    let right = annotated_record(checker, source, owner, selected + 1, selected + 2);
+    for record in [left, right] {
+        let index = record.fields.start;
+        if index >= record.fields.end || nodes[index].end != record.fields.end ||
+           nodes[index].kind != TypeSyntaxKind.ObjectProperty || nodes[index].optional ||
+           nodes[index].token.kind != TokenKind.Identifier || record.parameters.start < record.parameters.end ||
+           merged_assignment_record(checker, source, record) { return false; }
+    }
+    let missing = object_member_name(source, nodes[right.fields.start].token);
+    if spells(source, nodes[left.fields.start].token, missing) || object_prototype_property(missing) { return false; }
+    var supplied = Diagnostics {};
+    append_token(source, nodes[from.start].token, supplied.text);
+    supplied.text.push('<');
+    append_token(source, nodes[from.start + 1].token, supplied.text);
+    supplied.text.push('>');
+    report_assignment_difference(checker, source, path, offset, supplied.text, union.text, false);
+    checker.diagnostics.text.append("  Type '");
+    checker.diagnostics.text.append(supplied.text);
+    checker.diagnostics.text.append("' is not assignable to type '");
+    append_token(source, nodes[selected].token, checker.diagnostics.text);
+    checker.diagnostics.text.push('<');
+    append_token(source, nodes[selected + 1].token, checker.diagnostics.text);
+    checker.diagnostics.text.append(">'.\n    Property '");
+    checker.diagnostics.text.append(missing);
+    checker.diagnostics.text.append("' is missing in type '");
+    append_token(source, nodes[from.start + 1].token, checker.diagnostics.text);
+    checker.diagnostics.text.append("' but required in type '");
+    append_token(source, nodes[selected + 1].token, checker.diagnostics.text);
+    checker.diagnostics.text.append("'.\n");
+    return true;
+}
+
 fn report_union_assignment(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
                            supplied: const u8[:], union: Span, argument: bool, conflict: const u8[:] = "") -> bool {
     var outer = Diagnostics {};
@@ -13494,6 +13581,10 @@ fn check_standard_object_target(checker: Checker&, source: const u8[:], path: co
                      standard_object_input(checker, source, owner, input);
         let supplied = if nested { "Object" }
                        else if node.kind == ExpressionKind.Object && node.left < 0 { "{}" }
+                       else if !argument && expected == "Date" && node.kind == ExpressionKind.Leaf && owner >= 0 &&
+                               !contains(checker.interface_heads, "DateConstructor") &&
+                               unshadowed_standard_value(checker, source, checker.declarations[owner],
+                                                         checker.expressions, owner, input, "Date") { "DateConstructor" }
                        else { standard_assignment_source(checker, source, owner, input) };
         if supplied.len == 0 || supplied == expected { return false; }
         if nested {
