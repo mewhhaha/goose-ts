@@ -652,6 +652,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
             message.text.append(" declarations are not allowed in ambient contexts.\n");
         },
         1254 => { message.text.append("TS1254: A 'const' initializer in an ambient context must be a string or numeric literal or literal enum reference.\n"); },
+        1316 => { message.text.append("TS1316: Global module exports may only appear at top level.\n"); },
         1184 => { message.text.append("TS1184: Modifiers cannot appear here.\n"); },
         1231 => { message.text.append("TS1231: An export assignment must be at the top level of a file or module declaration.\n"); },
         1232 => { message.text.append("TS1232: An import declaration can only be used at the top level of a namespace or module.\n"); },

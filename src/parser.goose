@@ -5273,6 +5273,93 @@ fn parse_ambient_type(parser: Parser&, source: const u8[:]) -> bool {
     return true;
 }
 
+// A literal initializer is the type of an ambient constant.
+fn parse_ambient_initializer(parser: Parser&, source: const u8[:], index: i64, binding: LocalDeclaration&, constant: bool) {
+    let start = expression_start(parser.expressions, binding.initializer);
+    let inferred = binding.type_start == binding.type_end;
+    let value = parser.expressions[binding.initializer];
+    let literal = ambient_literal(source, parser.expressions, binding.initializer) && value.kind != ExpressionKind.Template;
+    if !inferred || !constant || (!literal && value.kind != ExpressionKind.Property && value.kind != ExpressionKind.Element &&
+                                  value.kind != ExpressionKind.Template) {
+        parser.grammar.push(GrammarIssue { start: start, code: if constant && inferred { 1254 } else { 1039 } });
+    }
+    if !inferred { return; }
+    while parser.type_members.len > index + 1 { parser.type_members.pop(); }
+    if literal {
+        let next = parser.current;
+        let previous_end = parser.previous_end;
+        scan_next(parser, source, start);
+        if !parse_type_members(parser, source) { while parser.type_members.len > index + 1 { parser.type_members.pop(); } }
+        parser.current = next;
+        parser.previous_end = previous_end;
+    }
+    if parser.type_members.len == index + 1 {
+        parser.type_members.push(TypeSyntax {
+            kind: TypeSyntaxKind.ImplicitAny, token: value.token, base_end: index + 2, end: index + 2,
+        });
+    }
+    binding.type_start = index + 1;
+    binding.type_end = parser.type_members.len;
+    binding.bare_variable = false;
+}
+
+// Names bound by an ambient pattern keep no type of their own.
+fn parse_ambient_pattern(parser: Parser&, source: const u8[:], opening: Token, mutable: bool, exported: bool) -> bool {
+    let pattern = if spells(source, opening, "{") { parse_object_binding(parser, source, opening, true, false) }
+                  else { parse_array_binding(parser, source, opening, true, false) };
+    if pattern < 0 { return false; }
+    let types = parser.type_members.len;
+    if spells(source, parser.current, ":") {
+        advance(parser, source);
+        if !parse_type_members(parser, source) { return false; }
+    }
+    if spells(source, parser.current, "=") {
+        advance(parser, source);
+        parser.grammar.push(GrammarIssue { start: parser.current.start, code: 1039 });
+        if parse_expression(parser, source, 1) < 0 { return false; }
+    }
+    while parser.type_members.len > types { parser.type_members.pop(); }
+    let first = parser.binding_declarations.len;
+    collect_binding_declarations(parser, Declaration {
+        keyword: opening, name: opening, type_start: 0, type_end: 0, alias: false,
+        exported: false, export_list: false, module_import: false,
+        starts_statement: true, ends_statement: true, initializer: -1,
+    }, pattern);
+    for at in first..parser.binding_declarations.len {
+        let name = parser.binding_declarations[at].name;
+        let index = parser.type_members.len;
+        parser.type_members.push(TypeSyntax {
+            kind: TypeSyntaxKind.AmbientVariable, token: name, base_end: index + 1, end: index + 2,
+            arguments: if mutable { 1 } else { 0 }, ambient_exported: exported,
+        });
+        parser.type_members.push(TypeSyntax { kind: TypeSyntaxKind.ImplicitAny, token: name, base_end: index + 2, end: index + 2 });
+    }
+    while parser.binding_declarations.len > first { parser.binding_declarations.pop(); }
+    return true;
+}
+
+// Only a name or a dotted name can be exported in an ambient context.
+fn ambient_entity_follows(source: const u8[:], first: Token) -> bool {
+    var token = first;
+    loop {
+        if token.kind != TokenKind.Identifier || (token.start == first.start && (literal_type(source, token) != TYPE_UNKNOWN ||
+            unary_operator(source, token) || spells(source, token, "function") || spells(source, token, "class") ||
+            spells(source, token, "new") || spells(source, token, "async"))) { return false; }
+        token = scan(source, token.end);
+        if !spells(source, token, ".") {
+            return token.kind == TokenKind.End || token.line_break || spells(source, token, ";") || spells(source, token, "}");
+        }
+        token = scan(source, token.end);
+    }
+}
+
+fn parse_ambient_export_expression(parser: Parser&, source: const u8[:]) -> bool {
+    let start = parser.current.start;
+    if parse_expression(parser, source, 1) < 0 { return false; }
+    parser.grammar.push(GrammarIssue { start: start, code: 2714 });
+    return finish_statement(parser, source);
+}
+
 fn parse_ambient_variable(parser: Parser&, source: const u8[:], keep_binding: bool, export_start: i64) -> bool {
     let resource = resource_declaration_kind(source, parser.current);
     let start = parser.current.start;
@@ -5288,6 +5375,12 @@ fn parse_ambient_variable(parser: Parser&, source: const u8[:], keep_binding: bo
     let keyword = advance(parser, source);
     loop {
         let name = advance(parser, source);
+        if spells(source, name, "{") || spells(source, name, "[") {
+            if !parse_ambient_pattern(parser, source, name, spells(source, keyword, "var"), export_start >= 0) { return false; }
+            if !spells(source, parser.current, ",") { break; }
+            advance(parser, source);
+            continue;
+        }
         let index = parser.type_members.len;
         parser.type_members.push(TypeSyntax {
             kind: TypeSyntaxKind.AmbientVariable, token: name, base_end: index + 1,
@@ -5295,7 +5388,9 @@ fn parse_ambient_variable(parser: Parser&, source: const u8[:], keep_binding: bo
         });
         let binding, valid = parse_variable_binding(parser, source, keyword, name, true, false, resource, start);
         if !valid { return false; }
-        if binding.initializer >= 0 && resource == ResourceKind.None { return false; }
+        if binding.initializer >= 0 && resource == ResourceKind.None {
+            parse_ambient_initializer(parser, source, index, binding, spells(source, keyword, "const"));
+        }
         if binding.bare_variable && resource != ResourceKind.None {
             parser.grammar.push(GrammarIssue { start: name.start, code: 7005 });
         }
@@ -5335,10 +5430,12 @@ fn parse_ambient_function(parser: Parser&, source: const u8[:], default_name: i6
     return true;
 }
 
-fn parse_ambient_class(parser: Parser&, source: const u8[:]) -> bool {
+fn parse_ambient_class(parser: Parser&, source: const u8[:], default_name: i64 = -1) -> bool {
     let abstract_start = if spells(source, parser.current, "abstract") { advance(parser, source).start } else { -1 };
     let keyword = advance(parser, source);
-    let name = advance(parser, source);
+    let anonymous = default_name >= 0 && (spells(source, parser.current, "{") || spells(source, parser.current, "<") ||
+                                          heritage_clause(source, parser.current));
+    let name = if anonymous { scan(source, default_name) } else { advance(parser, source) };
     if !spells(source, keyword, "class") || name.kind != TokenKind.Identifier { return false; }
     let index = parser.type_members.len;
     parser.type_members.push(TypeSyntax { kind: TypeSyntaxKind.AmbientClass, token: name });
@@ -9314,6 +9411,7 @@ fn parse_ambient_import(parser: Parser&, source: const u8[:], exported: bool, ne
 
 fn parse_ambient_export_assignment(parser: Parser&, source: const u8[:], keyword: Token) -> bool {
     let equals = advance(parser, source);
+    if !ambient_entity_follows(source, parser.current) { return parse_ambient_export_expression(parser, source); }
     return parse_ambient_qualified_reference(parser, source, TypeSyntax {
         kind: TypeSyntaxKind.AmbientExportAssignment, token: equals, argument_end: keyword.start,
     });
@@ -9607,11 +9705,9 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
                            !spells(source, next, "instanceof") && !spells(source, next, "in") &&
                            !spells(source, next, "as") && !spells(source, next, "satisfies");
     }
-    // Some declaration bundles preserve a string directive from the original source.
-    let ambient_string = parser.declaration_file && first.kind == TokenKind.String;
     let decorated_using = decorators >= 0 && spells(source, first, "using");
     let decorated_pattern = decorated_using && scan_spells(source, first.end, "[");
-    if starts_statement && decorators != -2 && (ambient_string || !parser.declaration_file) &&
+    if starts_statement && decorators != -2 &&
        !spells(source, first, "export") && !spells(source, first, "default") && !import_declaration &&
        !declare_modifier && !spells(source, first, "function") && !starts_async &&
        !type_alias && !interface_declaration && !spells(source, first, "class") && !abstract_declaration && !quoted_module &&
@@ -9906,6 +10002,15 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
                         let modifier = advance(parser, source);
                         parser.grammar.push(GrammarIssue { start: modifier.start, code: 1038 });
                     }
+                    if spells(source, parser.current, "as") && scan_spells(source, parser.current.end, "namespace") {
+                        parser.grammar.push(GrammarIssue { start: keyword.start, code: 1316 });
+                        advance(parser, source);
+                        advance(parser, source);
+                        if advance(parser, source).kind != TokenKind.Identifier || !finish_statement(parser, source) {
+                            return declaration, false;
+                        }
+                        continue;
+                    }
                     if spells(source, parser.current, "import") {
                         if !parse_ambient_import(parser, source, true, false, keyword.start) { return declaration, false; }
                         continue;
@@ -9933,12 +10038,36 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
                             let parsed = if spells(source, parser.current, "function") {
                                 parse_ambient_function(parser, source, default_keyword.start)
                             } else if spells(source, parser.current, "interface") { parse_ambient_type(parser, source) }
-                            else { parse_ambient_class(parser, source) };
+                            else { parse_ambient_class(parser, source, default_keyword.start) };
                             if !parsed { return declaration, false; }
                             let start = parser.export_specifiers.len;
                             parser.export_specifiers.push(ExportSpecifier {
                                 start: default_keyword.start, local: parser.type_members[member].token,
                                 public_name: default_keyword, type_only: false,
+                            });
+                            parser.type_members.push(TypeSyntax {
+                                kind: TypeSyntaxKind.AmbientExportList, token: keyword, base_end: start,
+                                end: parser.type_members.len + 1, argument_end: start + 1,
+                            });
+                            continue;
+                        }
+                        let entity = ambient_entity_follows(source, parser.current);
+                        if !entity || scan_spells(source, parser.current.end, ".") {
+                            if !entity {
+                                if !parse_ambient_export_expression(parser, source) { return declaration, false; }
+                                let index = parser.type_members.len;
+                                parser.type_members.push(TypeSyntax {
+                                    kind: TypeSyntaxKind.AmbientVariable, token: default_keyword, base_end: index + 1, end: index + 2,
+                                });
+                                parser.type_members.push(TypeSyntax {
+                                    kind: TypeSyntaxKind.ImplicitAny, token: default_keyword, base_end: index + 2, end: index + 2,
+                                });
+                            } else if !parse_ambient_qualified_reference(parser, source, TypeSyntax {
+                                kind: TypeSyntaxKind.AmbientQualifiedImport, token: default_keyword, argument_end: keyword.start,
+                            }) { return declaration, false; }
+                            let start = parser.export_specifiers.len;
+                            parser.export_specifiers.push(ExportSpecifier {
+                                start: default_keyword.start, local: default_keyword, public_name: default_keyword, type_only: false,
                             });
                             parser.type_members.push(TypeSyntax {
                                 kind: TypeSyntaxKind.AmbientExportList, token: keyword, base_end: start,
