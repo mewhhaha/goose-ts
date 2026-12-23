@@ -52,11 +52,15 @@ struct ProjectOptions {
     files: Span = Span { start: -1, end: -1 },
     include: Span = Span { start: -1, end: -1 },
     exclude: Span = Span { start: -1, end: -1 },
+    // The include and exclude lists as JSON text, for TS18003.
+    include_text: Span = Span { start: -1, end: -1 },
+    exclude_text: Span = Span { start: -1, end: -1 },
     types: Span = Span { start: -1, end: -1 },
     type_roots: Span = Span { start: -1, end: -1 },
     path_mappings: Span = Span { start: -1, end: -1 },
     out_dir: Span = Span { start: -1, end: -1 },
     root_dir: Span = Span { start: -1, end: -1 },
+    declaration_directory: Span = Span { start: -1, end: -1 },
     no_emit: i64 = -1,
     no_emit_on_error: i64 = -1,
     no_emit_helpers: i64 = -1,
@@ -163,7 +167,12 @@ root struct ProjectConfig {
     // Properties of the root compilerOptions object, for program diagnostics.
     sites: OptionSite[>..] = [],
     issues: OptionIssue[>..] = [],
+    // Problems with the root files and type libraries. These stop the build.
+    root_issues: OptionIssue[>..] = [],
     messages: u8[>..] = [],
+    // The files value and the references count in the root config, -1 if absent.
+    files_value: i64 = -1,
+    references: i64 = -1,
     root_source: u8[>..] = [],
     loaded: HashTable<const u8[:], i64>&,
     options: ProjectOptions = ProjectOptions {},
@@ -391,6 +400,7 @@ fn check_program_options(config: ProjectConfig&, issues: OptionIssue[>..]&) {
 fn collect_option_errors(config: ProjectConfig&, output: u8[>..]&) {
     var issues: OptionIssue[>..] = [];
     check_program_options(config, issues);
+    issues.append(config.root_issues);
     if issues.len == 0 { return; }
     // Conversion errors are also reported when option checks stop the build.
     issues.append(config.issues);
@@ -398,7 +408,9 @@ fn collect_option_errors(config: ProjectConfig&, output: u8[>..]&) {
     let paths = config.text[..];
     let messages = config.messages[..];
     sort(issues) { a, b =>
-        if a.layer != b.layer {
+        let located = a.position.line > 0 || a.position.offset >= 0;
+        if located != (b.position.line > 0 || b.position.offset >= 0) { !located }
+        else if a.layer != b.layer {
             let left = layers[a.layer].path;
             let right = layers[b.layer].path;
             compare(paths[left.start..left.end], paths[right.start..right.end]) < 0
@@ -408,8 +420,13 @@ fn collect_option_errors(config: ProjectConfig&, output: u8[>..]&) {
     }
     var message = Diagnostics {};
     var position = DiagnosticPosition { offset: 0, line: 1, column: 1 };
+    var previous = Span { start: 0, end: 0 };
     for issue in issues {
         let path = layers[issue.layer].path;
+        let global = issue.position.line <= 0 && issue.position.offset < 0;
+        let body = messages[issue.message.start..issue.message.end];
+        if global && body == messages[previous.start..previous.end] { continue; }
+        previous = issue.message;
         if issue.position.line > 0 {
             append_diagnostic_position(message, paths[path.start..path.end], issue.position);
         } else if issue.position.offset >= 0 {
@@ -554,6 +571,38 @@ fn read_config_paths(config: ProjectConfig&, node: json::Node?, base: const u8[:
         _ => { config_error(config, "Invalid config path list in ", base); },
     }
     return Span { start: start, end: config.paths.len };
+}
+
+fn append_json_string(output: u8[>..]&, value: const u8[:]) {
+    output.push('"');
+    for byte in value {
+        if byte == '"' || byte == 92 { output.push(92); }
+        output.push(byte);
+    }
+    output.push('"');
+}
+
+// Keep the path specs as written, relative to the root config's directory.
+fn store_spec_text(config: ProjectConfig&, node: json::Node?, base: const u8[:]) -> Span {
+    if node == null { return Span { start: -1, end: -1 }; }
+    let root = config.root_directory;
+    var prefix: u8[>..] = [];
+    if starts_with(base, config.text[root.start..root.end]) { prefix.append(base[root.end - root.start..]); }
+    else { prefix.append(base); }
+    let start = config.text.len;
+    config.text.push('[');
+    var child = node.first;
+    while child {
+        let path, valid = json::as_string(child);
+        if valid {
+            if config.text[config.text.len - 1] != '[' { config.text.push(','); }
+            if absolute_path(path) { append_json_string(config.text, path); }
+            else { append_json_string(config.text, str(prefix, path)); }
+        }
+        child .= child.next;
+    }
+    config.text.push(']');
+    return Span { start: start, end: config.text.len };
 }
 
 fn read_config_directory(config: ProjectConfig&, node: json::Node?, base: const u8[:]) -> Span {
@@ -741,6 +790,13 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
     if layer == 0 {
         config.compiler_key = option_offset(text, compiler, false);
         config.root_source.append(raw);
+        let references = json::member(root, "references");
+        if references != null {
+            config.references = 0;
+            var reference = references.first;
+            while reference { config.references += 1; reference .= reference.next; }
+        }
+        config.files_value = option_offset(text, json::member(root, "files"));
         if compiler != null {
             var property = compiler.first;
             while property {
@@ -757,11 +813,14 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
     let files = read_config_paths(config, json::member(root, "files"), base, true);
     let include = read_config_paths(config, json::member(root, "include"), base, true);
     let exclude = read_config_paths(config, json::member(root, "exclude"), base, true);
+    let include_text = store_spec_text(config, json::member(root, "include"), base);
+    let exclude_text = store_spec_text(config, json::member(root, "exclude"), base);
     let parents = read_config_paths(config, json::member(root, "extends"), base, false, true);
     let types = read_config_type_list(config, json::member(compiler, "types"), base, false);
     let type_roots = read_config_type_list(config, json::member(compiler, "typeRoots"), base, true);
     let mappings = read_path_mappings(config, json::member(compiler, "paths"), base);
     let out_dir = read_config_directory(config, json::member(compiler, "outDir"), base);
+    let declaration_directory = read_config_directory(config, json::member(compiler, "declarationDir"), base);
     let root_dir = read_config_directory(config, json::member(compiler, "rootDir"), base);
     let no_emit = read_option_bool(compiler, "noEmit");
     let no_emit_on_error = read_option_bool(compiler, "noEmitOnError");
@@ -865,7 +924,8 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
     config.layers.push(ConfigLayer {
         path: Span { start: path_start, end: path_end }, parents: parents,
         own: ProjectOptions {
-            files: files, include: include, exclude: exclude, out_dir: out_dir, root_dir: root_dir,
+            files: files, include: include, exclude: exclude, include_text: include_text, exclude_text: exclude_text,
+            declaration_directory: declaration_directory, out_dir: out_dir, root_dir: root_dir,
             types: types, type_roots: type_roots,
             path_mappings: mappings,
             no_emit: no_emit, no_emit_on_error: no_emit_on_error,
@@ -945,8 +1005,9 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
 
 fn merge_config(base: ProjectOptions&, override: ProjectOptions) {
     if override.files.start >= 0 { base.files = override.files; }
-    if override.include.start >= 0 { base.include = override.include; }
-    if override.exclude.start >= 0 { base.exclude = override.exclude; }
+    if override.include.start >= 0 { base.include = override.include; base.include_text = override.include_text; }
+    if override.exclude.start >= 0 { base.exclude = override.exclude; base.exclude_text = override.exclude_text; }
+    if override.declaration_directory.start >= 0 { base.declaration_directory = override.declaration_directory; }
     if override.types.start != -1 { base.types = override.types; }
     if override.type_roots.start != -1 { base.type_roots = override.type_roots; }
     if override.path_mappings.start >= 0 { base.path_mappings = override.path_mappings; }
@@ -1215,7 +1276,10 @@ fn project_excludes(config: ProjectConfig&, path: const u8[:]) -> bool {
     let exclude = config.options.exclude;
     if exclude.start < 0 {
         let out_dir = config.options.out_dir;
-        return out_dir.start >= 0 && matches_path(config.text[out_dir.start..out_dir.end], path, PatternMode.Exclude);
+        let declarations = config.options.declaration_directory;
+        return (out_dir.start >= 0 && matches_path(config.text[out_dir.start..out_dir.end], path, PatternMode.Exclude)) ||
+               (declarations.start >= 0 &&
+                matches_path(config.text[declarations.start..declarations.end], path, PatternMode.Exclude));
     }
     for index in exclude.start..exclude.end {
         let pattern = config.paths[index];
@@ -1369,20 +1433,122 @@ fn normalize_include_patterns(config: ProjectConfig&, sources: ProjectSources&) 
     return Span { start: start, end: config.paths.len };
 }
 
-fn list_project_sources(config: ProjectConfig&, sources: ProjectSources&) -> bool {
+fn project_resolves_json(options: ProjectOptions) -> bool {
+    if options.resolve_json_module >= 0 { return options.resolve_json_module == 1; }
+    if options.bundler_resolution >= 0 { return options.bundler_resolution == 1; }
+    return options.module_kind != "Node16" && options.module_kind != "Node18";
+}
+
+fn append_config_path(sources: ProjectSources&, path: const u8[:], output: u8[>..]&) {
+    if sources.cwd.len == 0 { append_working_directory(sources.cwd); }
+    append_relative_path(sources.cwd, path, output);
+}
+
+fn report_root_file(config: ProjectConfig&, sources: ProjectSources&, path: const u8[:], code: i64,
+                    before: const u8[:], after: const u8[:]) {
+    var message: u8[>..] = [];
+    message.append(before);
+    append_config_path(sources, path, message);
+    message.append(after);
+    if code == 6054 || code == 6231 {
+        let javascript = project_allows_js(config.options);
+        var separate = false;
+        for extension in SOURCE_EXTENSIONS {
+            if !javascript && javascript_source(extension) { continue; }
+            message.append(if separate { ", '" } else { "'" });
+            message.append(extension);
+            message.push(39);
+            separate = true;
+        }
+        message.push('.');
+    }
+    message.append("\n  The file is in the program because:\n    Part of 'files' list in tsconfig.json");
+    add_option_issue(config.root_issues, config.messages, 0, DiagnosticPosition { offset: -1, line: 0, column: 0 },
+                     code, message);
+}
+
+fn list_root_file(config: ProjectConfig&, sources: ProjectSources&, path: const u8[:], scratch: u8[>..]&) {
+    var name = path.len;
+    var extension_found = false;
+    while name > 0 && path[name - 1] != '/' {
+        name -= 1;
+        if path[name] == '.' { extension_found = true; }
+    }
+    if !extension_found {
+        var candidate: u8[>..] = [];
+        for extension in SOURCE_EXTENSIONS[0..5] {
+            if javascript_source(extension) && !project_allows_js(config.options) { continue; }
+            candidate.resize(0, 0);
+            candidate.append(path);
+            candidate.append(extension);
+            if file_exists(project_probe_path(sources, candidate, scratch)) {
+                add_project_file(sources, candidate);
+                return;
+            }
+        }
+        report_root_file(config, sources, path, 6231, "Could not resolve the path '", "' with the extensions: ");
+        return;
+    }
+    if !project_source(config.options, path) && !(has_suffix(path, ".json") && project_resolves_json(config.options)) {
+        if javascript_source(path) {
+            report_root_file(config, sources, path, 6504, "File '",
+                             "' is a JavaScript file. Did you mean to enable the 'allowJs' option?");
+        } else {
+            report_root_file(config, sources, path, 6054, "File '",
+                             "' has an unsupported extension. The only supported extensions are ");
+        }
+        return;
+    }
+    if file_exists(project_probe_path(sources, path, scratch)) { add_project_file(sources, path); }
+    else { report_root_file(config, sources, path, 6053, "File '", "' not found."); }
+}
+
+fn report_empty_project(config: ProjectConfig&, sources: ProjectSources&) {
+    let config_path = config.layers[0].path;
+    let path = config.text[config_path.start..config_path.end];
+    var message: u8[>..] = [];
+    let files = config.options.files;
+    if config.files_value >= 0 && files.start == files.end && config.references <= 0 &&
+       config.layers[0].parents.start == config.layers[0].parents.end {
+        message.append("The 'files' list in config file '");
+        append_config_path(sources, path, message);
+        message.append("' is empty.");
+        var position = DiagnosticPosition { offset: 0, line: 1, column: 1 };
+        advance_position(position, config.root_source, config.files_value);
+        add_option_issue(config.issues, config.messages, 0, position, 18002, message);
+    }
+    if sources.files.len > 0 || config.root_issues.len > 0 || files.start >= 0 || config.references >= 0 { return; }
+    message.append("No inputs were found in config file '");
+    append_config_path(sources, path, message);
+    message.append("'. Specified 'include' paths were '");
+    let include = config.options.include_text;
+    message.append(if include.start >= 0 { config.text[include.start..include.end] } else { "[\"**/*\"]" });
+    message.append("' and 'exclude' paths were '");
+    let exclude = config.options.exclude_text;
+    if exclude.start >= 0 { message.append(config.text[exclude.start..exclude.end]); }
+    else {
+        message.push('[');
+        for directory in [config.options.out_dir, config.options.declaration_directory] {
+            if directory.start < 0 { continue; }
+            var resolved: u8[>..] = [];
+            append_config_path(sources, config.text[directory.start..directory.end], resolved);
+            if message[message.len - 1] != '[' { message.push(','); }
+            append_json_string(message, resolved);
+        }
+        message.push(']');
+    }
+    message.append("'.");
+    add_option_issue(config.issues, config.messages, 0, DiagnosticPosition { offset: -1, line: 0, column: 0 }, 18003, message);
+}
+
+fn list_project_sources(config: ProjectConfig&, sources: ProjectSources&) {
     var scratch: u8[>..] = [];
     let files = config.options.files;
     if files.start >= 0 {
         for index in files.start..files.end {
             let span = config.paths[index];
             let path = config.text[span.start..span.end];
-            if file_exists(project_probe_path(sources, path, scratch)) { add_project_file(sources, path); }
-            else {
-                write_stdout("error TS6053: File '");
-                write_stdout(path);
-                write_stdout("' not found.\n  The file is in the program because:\n    Part of 'files' list in tsconfig.json\n");
-                config.failed = true;
-            }
+            list_root_file(config, sources, path, scratch);
         }
     }
     let patterns = normalize_include_patterns(config, sources);
@@ -1419,9 +1585,5 @@ fn list_project_sources(config: ProjectConfig&, sources: ProjectSources&) -> boo
         }
     }
     select_included_sources(sources);
-    if sources.files.len == 0 && !config.failed {
-        write_stdout("error TS18003: No inputs were found in the project config.\n");
-        config.failed = true;
-    }
-    return !config.failed;
+    report_empty_project(config, sources);
 }

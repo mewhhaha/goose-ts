@@ -86408,6 +86408,49 @@ fn configure_type_roots(resolver: PackageResolver&, config: ProjectConfig&) {
     }
 }
 
+// Expand the '*' entry of types to every package below the type roots.
+fn append_wildcard_types(resolver: PackageResolver&, base: const u8[:], names: u8[>..]&, types: Span[>..]&) {
+    var roots: u8[>..] = [];
+    var spans: Span[>..] = [];
+    if resolver.has_type_roots {
+        roots.append(resolver.type_root_text);
+        spans.append(resolver.type_root_paths);
+    } else {
+        var root = nearest_module_root(resolver, base);
+        while root >= 0 {
+            let module_root = resolver.module_roots[root];
+            let start = roots.len;
+            append_relative_path(resolver.directory_keys[module_root.path.start..module_root.path.end], "@types", roots);
+            spans.push(Span { start: start, end: roots.len });
+            root = module_root.parent;
+        }
+    }
+    var listing: u8[>..] = [];
+    for span in spans {
+        listing.resize(0, 0);
+        if !list_dir(roots[span.start..span.end], listing) { continue; }
+        var start = 0;
+        while start < listing.len {
+            var end = start;
+            while end < listing.len && listing[end] != '\n' { end += 1; }
+            let name = listing[start..end];
+            start = end + 1;
+            if name.len == 0 || name[0] == '.' { continue; }
+            let directory = str(roots[span.start..span.end], "/", name);
+            if !is_dir(directory) { continue; }
+            // A package that needs no types of its own says so with null.
+            let manifest = package_manifest(resolver, directory);
+            if manifest != null {
+                let typings = json::member(manifest, "typings");
+                if typings != null { match typings.val { Null => { continue; }, _ => {}, } }
+            }
+            let at = names.len;
+            names.append(name);
+            types.push(Span { start: at, end: names.len });
+        }
+    }
+}
+
 fn enqueue_config_types(program: Program&, resolver: PackageResolver&, config: ProjectConfig&) {
     let types = config.options.types;
     if types.start < 0 || types.start == types.end { return; }
@@ -86418,16 +86461,31 @@ fn enqueue_config_types(program: Program&, resolver: PackageResolver&, config: P
     var base: u8[>..] = [];
     append_relative_path(if absolute { "" } else { resolver.cwd[..] }, directory, base);
 
-    var missing: Span[>..] = [];
-    let text = config.text[..];
+    var names: u8[>..] = [];
+    var entries: Span[>..] = [];
+    var expanded = false;
     for span in config.paths[types.start..types.end] {
-        let name = text[span.start..span.end];
-        if name.len == 0 { continue; }
+        let name = config.text[span.start..span.end];
+        if name == "*" { expanded = true; append_wildcard_types(resolver, base, names, entries); }
+        else if name.len > 0 {
+            let start = names.len;
+            names.append(name);
+            entries.push(Span { start: start, end: names.len });
+        }
+    }
+    var seen = HashTable<const u8[:], bool> {};
+    for entry in entries {
+        let name = names[entry.start..entry.end];
+        if contains(seen, name) { continue; }
+        insert(seen, name, true);
         var resolved: u8[>..] = [];
         let found = if resolver.has_type_roots { search_type_roots(resolver, name, resolved) }
                     else { search_config_types(resolver, base, name, resolved) };
         if !found {
-            missing.push(span);
+            add_option_issue(config.root_issues, config.messages, 0, DiagnosticPosition { offset: -1, line: 0, column: 0 }, 2688,
+                str("Cannot find type definition file for '", name, "'.\n  The file is in the program because:\n    ",
+                    if expanded { "Entry point for implicit type library '" } else { "Entry point of type library '" }, name,
+                    if expanded { "'" } else { "' specified in compilerOptions" }));
         } else if !absolute && resolver.cwd.len > 0 {
             var relative: u8[>..] = [];
             append_from_directory(resolver.cwd, resolved, relative);
@@ -86436,20 +86494,6 @@ fn enqueue_config_types(program: Program&, resolver: PackageResolver&, config: P
             enqueue_file(program, resolved, true);
         }
     }
-    if missing.len == 0 { return; }
-    sort(missing) { a, b => compare(text[a.start..a.end], text[b.start..b.end]) < 0 }
-    var previous = Span { start: 0, end: 0 };
-    for span in missing {
-        let name = text[span.start..span.end];
-        if name == text[previous.start..previous.end] { continue; }
-        write_stdout("error TS2688: Cannot find type definition file for '");
-        write_stdout(name);
-        write_stdout("'.\n  The file is in the program because:\n    Entry point of type library '");
-        write_stdout(name);
-        write_stdout("' specified in compilerOptions\n");
-        previous = span;
-    }
-    exit(2);
 }
 
 fn write_file_reports(program: Program&) {
@@ -86479,23 +86523,6 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
     let no_emit = if command.no_emit >= 0 { command.no_emit == 1 }
                   else { config.options.no_emit == 1 };
     config.options.no_emit = if no_emit { 1 } else { 0 };
-    collect_option_errors(config, program.option_errors);
-    // Config conversion errors coexist with syntax or semantic diagnostics.
-    // Keep the originating config path even when a child overrides the value.
-    for issue in config.issues {
-        let source = config.layers[issue.layer].path;
-        let path = config.text[source.start..source.end];
-        var message = Diagnostics {};
-        append_diagnostic_position(message, path, issue.position);
-        message.text.append(config.messages[issue.message.start..issue.message.end]);
-        let base = program.paths.len;
-        program.paths.append(path);
-        let file = SourceFile { start: base, end: program.paths.len };
-        let start = program.diagnostics.len;
-        program.diagnostics.append(message.text);
-        program.reports.push(FileReport { path: file, start: start, end: program.diagnostics.len });
-        program.failed = true;
-    }
     resolver.preserve_symlinks = config.options.preserve_symlinks == 1;
     let module_mode = config.options.module_assignment;
     resolver.package_exports = config.options.package_exports != 0 || module_mode == ModuleAssignmentMode.Node;
@@ -86516,11 +86543,34 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
     var sources = ProjectSources {
         seen: sources_seen,
     };
-    if !list_project_sources(config, sources) { exit(2); }
+    list_project_sources(config, sources);
+    if config.failed { exit(2); }
     for span in sources.files {
         enqueue_file(program, sources.text[span.start..span.end], false);
     }
     enqueue_config_types(program, resolver, config);
+    collect_option_errors(config, program.option_errors);
+    sort(config.issues) { a, b =>
+        a.layer < b.layer || (a.layer == b.layer && (a.position.line < b.position.line ||
+            (a.position.line == b.position.line && a.position.column < b.position.column)))
+    }
+    // Config conversion errors coexist with syntax or semantic diagnostics.
+    // Keep the originating config path even when a child overrides the value.
+    for issue in config.issues {
+        let source = config.layers[issue.layer].path;
+        let path = config.text[source.start..source.end];
+        var message = Diagnostics {};
+        if issue.position.line > 0 { append_diagnostic_position(message, path, issue.position); }
+        else { message.text.append("error "); }
+        message.text.append(config.messages[issue.message.start..issue.message.end]);
+        let base = program.paths.len;
+        if issue.position.line > 0 { program.paths.append(path); }
+        let file = SourceFile { start: base, end: program.paths.len };
+        let start = program.diagnostics.len;
+        program.diagnostics.append(message.text);
+        program.reports.push(FileReport { path: file, start: start, end: program.diagnostics.len });
+        program.failed = true;
+    }
 
     let out_dir = config.options.out_dir;
     if out_dir.start >= 0 {
@@ -86579,12 +86629,7 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
     program.check_declaration_cycles = program.check_declaration_types && (!no_emit || !program.typescript);
     program.check_js = config.options.check_js == 1;
     resolver.allow_js = project_allows_js(config.options);
-    resolver.resolve_json_module = config.options.resolve_json_module == 1 ||
-                                   (config.options.resolve_json_module < 0 &&
-                                    (config.options.bundler_resolution == 1 || program.module_kind == MODULE_NODE20 ||
-                                     program.module_kind == MODULE_NODENEXT ||
-                                     (config.options.bundler_resolution < 0 && program.module_kind < MODULE_NODE16) ||
-                                     (config.options.bundler_resolution < 0 && program.module_kind == MODULE_PRESERVE)));
+    resolver.resolve_json_module = project_resolves_json(config.options);
     program.no_unchecked_indexed_access = config.options.no_unchecked_indexed_access == 1;
     program.no_unchecked_side_effect_imports = config.options.no_unchecked_side_effect_imports != 0;
     program.no_implicit_override = config.options.no_implicit_override == 1;
