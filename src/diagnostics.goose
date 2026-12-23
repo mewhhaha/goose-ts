@@ -774,6 +774,11 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         2207 => { message.text.append("TS2207: The 'type' modifier cannot be used on a named export when 'export type' is used on its export statement.\n"); },
         2714 => { message.text.append("TS2714: The expression of an export assignment must be an identifier or qualified name in an ambient context.\n"); },
         2858 => { message.text.append("TS2858: Import attribute values must be string literal expressions.\n"); },
+        18061 => {
+            message.text.append("TS18061: '");
+            append_token(source, scan(source, issue.start), message.text);
+            message.text.append("' is not a valid meta-property for keyword 'import'. Did you mean 'meta', 'defer', or 'source'?\n");
+        },
         18058 => { message.text.append("TS18058: Default imports are not allowed in a deferred import.\n"); },
         18059 => { message.text.append("TS18059: Named imports are not allowed in a deferred import.\n"); },
         18060 => { message.text.append("TS18060: Deferred imports are only supported when the '--module' flag is set to 'esnext' or 'preserve'.\n"); },

@@ -45197,7 +45197,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             if report && !spells(source, token, "meta") {
                 seek_diagnostic(checker, source, token.start);
                 report_grammar_issue(checker.diagnostics, path, checker.position, source,
-                    GrammarIssue { start: token.start, code: 17012, first_name: receiver.token.start });
+                    GrammarIssue { start: token.start, code: if scan_spells(source, token.end, "(") { 18061 } else { 17012 }, first_name: receiver.token.start });
                 checker.failed = true;
             }
             return TYPE_UNKNOWN;
@@ -64325,6 +64325,12 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
             continue;
         }
         if !parser.continuing_list && recover_statement_closer(parser, source) { continue; }
+        if !parser.continuing_list && parser.recovered.len > 0 && parser.current.kind == TokenKind.Punctuation &&
+           !starts_statement_token(source, parser.current) && !spells(source, parser.current, "}") {
+            recover_syntax(parser, "TS1128: Declaration or statement expected.");
+            advance(parser, source);
+            continue;
+        }
         if !parser.continuing_list &&
             (parser.declaration_file || parser.global_augmentation || spells(source, parser.current, "declare") ||
             spells(source, parser.current, "export")) &&
@@ -64343,6 +64349,12 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
             if spells(source, parser.current, "export") || spells(source, parser.current, "declare") {
                 let modifier = parser.current;
                 let next = scan(source, modifier.end);
+                if spells(source, modifier, "export") && spells(source, next, "defer") {
+                    // A deferred export is not a declaration. Parse the rest as an expression.
+                    recover_syntax(parser, "TS1128: Declaration or statement expected.");
+                    advance(parser, source);
+                    continue;
+                }
                 if spells(source, modifier, "export") && next.kind == TokenKind.Identifier &&
                    !next.escaped && scan_spells(source, next.end, "class") &&
                    !class_modifier(source, next) && !spells(source, next, "default") &&
@@ -64969,7 +64981,13 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
     if parser.recovered.len > 0 {
         var position = DiagnosticPosition { offset: 0, line: 1, column: 1 };
         var message = Diagnostics {};
+        var previous = -1;
         for issue in parser.recovered {
+            // Only the first of several parse errors at one token is kept. Errors at
+            // the end of the file can come from different scanner positions.
+            let javascript_issue = starts_with(issue.message, "TS80");
+            if !javascript_issue && issue.start == previous && issue.start < source.len { continue; }
+            if !javascript_issue { previous = issue.start; }
             advance_position(position, source, issue.start);
             if issue.grammar_code != 0 {
                 report_grammar_issue(message, path, position, source, GrammarIssue { code: issue.grammar_code, start: issue.start });
