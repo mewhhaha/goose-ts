@@ -9,6 +9,11 @@ extern fn bits_of_f32(v: f32) -> u32 = "gs_f32_to_bits";
 extern fn bits_of_f64(v: f64) -> u64 = "gs_f64_to_bits";
 extern fn getcwd(buffer: u8&, size: i64) -> u64 = "getcwd";
 extern fn realpath(path: const u8[:], output: u8[:]) -> i64 = "gs_os_realpath";
+extern fn wt_snapshot(path: const u8[:]) -> i32 = "wt_snapshot";
+extern fn wt_fork() -> i64 = "wt_fork";
+extern fn wt_fork_send(handle: i64, data: const u8[:]) -> i32 = "wt_fork_send";
+extern fn wt_fork_receive(handle: i64, output: u8[>..]&, size: i64) -> i32 = "wt_fork_receive";
+extern fn wt_fork_wait(handle: i64) -> i64 = "wt_fork_wait";
 
 struct Unit { }
 // Bytes in HEAP. Strings never change, so slices of a string share its bytes.
@@ -585,3 +590,26 @@ fn host_Getwd() -> Str {
     }
     return text_since(p);
 }
+
+fn host_Snapshot(path: Str) -> bool { flush_stdout(); return wt_snapshot(bytes_in(path)) == 1; }
+
+// Flush first: a child would write the parent's pending output again.
+fn host_Fork() -> i64 { flush_stdout(); return wt_fork(); }
+
+fn host_Send(handle: i64, data: Str) -> bool {
+    var size: u8[8] = [0; 8];
+    for i in 8 { size[i] = ((data.n as i64) >> ((i * 8) as! u32)) as! u8; }
+    return wt_fork_send(handle, size) == 1 && wt_fork_send(handle, bytes_in(data)) == 1;
+}
+
+fn host_Receive(handle: i64) -> Str, bool {
+    var p = HEAP.len;
+    if wt_fork_receive(handle, HEAP, 8) != 1 { return Str {}, false; }
+    var size: i64 = 0;
+    for i in 8 { size |= (HEAP[p + i] as i64) << ((i * 8) as! u32); }
+    p = HEAP.len;
+    if wt_fork_receive(handle, HEAP, size) != 1 { return Str {}, false; }
+    return text_since(p), true;
+}
+
+fn host_Wait(handle: i64) -> i64 { return wt_fork_wait(handle); }

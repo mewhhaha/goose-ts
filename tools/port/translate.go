@@ -260,6 +260,10 @@ func (t *translator) translate() map[string]string {
 
 func (t *translator) run() {
 	main := t.want(t.entry, nil, nil)
+	resume := ""
+	if t.resume != nil {
+		resume = t.want(t.resume, nil, nil)
+	}
 	var starts []string
 	for _, pkg := range t.pkgs {
 		if t.std[pkg.Types] {
@@ -309,6 +313,9 @@ func (t *translator) run() {
 		}
 	}
 	fmt.Fprintf(entry, "}\n\nfn main() {\n    initialize();\n    %s();\n}\n", main)
+	if resume != "" {
+		fmt.Fprintf(entry, "\nexport fn wt_resume() {\n    %s();\n    flush_stdout();\n}\n", resume)
+	}
 }
 
 func (t *translator) size() int {
