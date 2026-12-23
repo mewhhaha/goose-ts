@@ -85405,7 +85405,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         check_module_formats(program, resolver, checker, export_specifiers, source, input_path);
     }
     if track_reads {
-        check_unused_bindings(checker, source, input_path, export_specifiers, program.no_unused_locals, program.no_unused_parameters);
+        check_unused_bindings(checker, source, input_path, export_specifiers, program.no_unused_locals, program.no_unused_parameters,
+                              if !parsed.has_jsx { "" } else if checker.jsx_factory.len == 0 { "React" } else { checker.jsx_factory });
     }
     if checker.missing_jsx_runtime_at >= 0 { check_jsx_runtime(checker, source, input_path); }
     if program.generator_libraries != 0 && !publish_only {

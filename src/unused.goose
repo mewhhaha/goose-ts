@@ -375,8 +375,67 @@ fn unused_variable_list(checker: Checker&, source: const u8[:], start: i64) -> i
     return start;
 }
 
+fn identifier_byte(byte: u8) -> bool {
+    return identifier_start(byte) || (byte >= '0' && byte <= '9') || byte >= 128;
+}
+
+// Any other mention of an imported name counts as a use, even in a comment, so
+// a shadowed or commented name can hide an unused import but never invent one.
+fn import_mentioned(checker: Checker&, source: const u8[:], name: const u8[:]) -> bool {
+    var next = 0;
+    var skip_start = -1;
+    var skip_end = -1;
+    var at = 0;
+    while at + name.len <= source.len {
+        if at > skip_end {
+            skip_start = source.len;
+            skip_end = source.len;
+            while next < checker.declarations.len {
+                let decl .= checker.declarations[next];
+                next += 1;
+                if !decl.module_import || decl.qualified_import || decl.name.end <= at { continue; }
+                skip_start = decl.statement_start;
+                skip_end = decl.name.end;
+                break;
+            }
+        }
+        if at >= skip_start && at < skip_end { at = skip_end; continue; }
+        if source[at] == name[0] && source[at..at + name.len] == name &&
+           (at == 0 || !identifier_byte(source[at - 1])) && !identifier_byte(byte_at(source, at + name.len)) {
+            let member = at > 0 && source[at - 1] == '.' && (at < 2 || source[at - 2] != '.');
+            if !member { return true; }
+        }
+        at += 1;
+    }
+    return false;
+}
+
+fn check_unused_imports(checker: Checker&, source: const u8[:], path: const u8[:], specifiers: const ExportSpecifier[:],
+                        jsx_name: const u8[:]) {
+    for &decl in checker.declarations {
+        if !decl.module_import || decl.qualified_import || !decl.named_import || decl.ambient || decl.exported ||
+           decl.reexport || decl.namespace_owner >= 0 { continue; }
+        var unused: i64[>..] = [];
+        for index in decl.export_start..decl.export_end {
+            let local = specifiers[index].public_name;
+            let name = source[local.start..local.end];
+            if name.len == 0 || name == jsx_name || (name[0] == '_' && !decl.import_equals) { continue; }
+            if !import_mentioned(checker, source, name) { unused.push(index); }
+        }
+        if unused.len > 1 && unused.len == decl.export_end - decl.export_start {
+            seek_diagnostic(checker, source, decl.statement_start);
+            append_diagnostic_position(checker.diagnostics, path, checker.position, true);
+            checker.diagnostics.text.append("TS6192: All imports in import declaration are unused.\n");
+            checker.failed = true;
+            continue;
+        }
+        for index in unused { unused_binding(checker, source, path, specifiers[index].public_name, decl.type_only_reference); }
+    }
+}
+
 fn check_unused_bindings(checker: Checker&, source: const u8[:], path: const u8[:], exports: const ExportSpecifier[:],
-                         locals: bool, parameters: bool) {
+                         locals: bool, parameters: bool, jsx_name: const u8[:]) {
+    if locals { check_unused_imports(checker, source, path, exports, jsx_name); }
     if parameters {
         check_signature_generics(checker, source, path);
         merge_generic_reads(checker, source);
