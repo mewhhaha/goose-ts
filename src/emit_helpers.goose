@@ -28,15 +28,6 @@ fn helper_names(helpers: EmitHelpers) -> const u8[:] {
 
 struct HelperRequest { start: i64, helpers: EmitHelpers }
 
-// The module format one file is emitted in, which can differ from the option.
-fn emits_commonjs(program: Program&, resolver: PackageResolver&, path: const u8[:]) -> bool {
-    if program.module_assignment == ModuleAssignmentMode.Preserve { return false; }
-    if has_suffix(path, ".cts") || has_suffix(path, ".cjs") { return true; }
-    if has_suffix(path, ".mts") || has_suffix(path, ".mjs") { return false; }
-    if program.module_assignment == ModuleAssignmentMode.Node { return !node_esm_source(resolver, path); }
-    return program.module_assignment == ModuleAssignmentMode.CommonJS;
-}
-
 fn request_decorator_helpers(program: Program&, source: const u8[:], declarations: const Declaration[:],
                              parameters: const Parameter[:], expressions: const Expression[:],
                              requests: HelperRequest[>..]&) {

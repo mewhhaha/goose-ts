@@ -15,7 +15,8 @@ fn report_resource_context(checker: Checker&, source: const u8[:], path: const u
                            context: IterationAwait) {
     if context == IterationAwait.Function || context == IterationAwait.None ||
        (context == IterationAwait.TopLevel && checker.is_module &&
-        checker.top_level_await_options && !checker.commonjs_source) { return; }
+        checker.top_level_await_options && !checker.commonjs_source) ||
+       (context == IterationAwait.TopLevel && reparsed_await(checker, source, token.start)) { return; }
     seek_diagnostic(checker, source, token.start);
     if context == IterationAwait.Invalid {
         append_diagnostic_position(checker.diagnostics, path, checker.position);

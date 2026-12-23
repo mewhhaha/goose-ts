@@ -60,6 +60,7 @@ import hash_table;
 import project;
 import libraries;
 import parse_cache;
+import module_formats;
 import std;
 
 fn append_token(source: const u8[:], token: Token, output: u8[>..]&) {
@@ -1954,6 +1955,8 @@ root struct Checker {
     is_module: bool = false,
     top_level_await_options: bool = true,
     import_options: bool = false,
+    module_kind: i64 = MODULE_ESNEXT,
+    isolated_option: bool = false,
     libraries: i64 = LIB_ES2022 | LIB_DOM | LIB_SCRIPT_HOST,
     disposable_library: bool = false,
     atomics_pause: bool = false,
@@ -45200,7 +45203,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 report_grammar_issue(checker.diagnostics, path, checker.position, source,
                     GrammarIssue { start: token.start, code: 17012, first_name: receiver.token.start });
                 checker.failed = true;
-            }
+            } else if report { check_import_meta(checker, source, path, receiver.token.start); }
             return TYPE_UNKNOWN;
         }
         if report && receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "Symbol") &&
@@ -45684,11 +45687,12 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             report_static_block_await(checker.diagnostics, path, checker.position);
             checker.failed = true;
         } else if report && expression.top_level_await {
-            if !checker.is_module || !checker.top_level_await_options || checker.commonjs_source {
+            if (!checker.is_module || !checker.top_level_await_options || checker.commonjs_source) &&
+               !reparsed_await(checker, source, token.start) {
                 seek_diagnostic(checker, source, token.start);
                 if !checker.is_module { report_script_await(checker.diagnostics, path, checker.position); }
-                if !checker.top_level_await_options { report_target_await(checker.diagnostics, path, checker.position); }
-                else if checker.commonjs_source { report_commonjs_await(checker.diagnostics, path, checker.position); }
+                if checker.commonjs_source { report_commonjs_await(checker.diagnostics, path, checker.position); }
+                else if !checker.top_level_await_options { report_target_await(checker.diagnostics, path, checker.position); }
                 checker.failed = true;
             }
         }
@@ -56595,7 +56599,8 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
             if statement.kind == StatementKind.ForOf {
                 let context = statement.iteration_await;
                 if context == IterationAwait.Invalid || context == IterationAwait.StaticBlock ||
-                   (context == IterationAwait.TopLevel && (!checker.is_module || !checker.top_level_await_options || checker.commonjs_source)) {
+                   (context == IterationAwait.TopLevel && (!checker.is_module || !checker.top_level_await_options || checker.commonjs_source) &&
+                    !reparsed_await(checker, source, statement.token.start)) {
                     let keyword = scan(source, statement.token.end);
                     seek_diagnostic(checker, source, keyword.start);
                     if context == IterationAwait.Invalid {
@@ -56604,8 +56609,8 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
                         report_static_block_await(checker.diagnostics, path, checker.position, true);
                     } else {
                         if !checker.is_module { report_script_await(checker.diagnostics, path, checker.position, true); }
-                        if !checker.top_level_await_options { report_target_await(checker.diagnostics, path, checker.position, true); }
-                        else if checker.commonjs_source { report_commonjs_await(checker.diagnostics, path, checker.position); }
+                        if checker.commonjs_source { report_commonjs_await(checker.diagnostics, path, checker.position); }
+                        else if !checker.top_level_await_options { report_target_await(checker.diagnostics, path, checker.position, true); }
                     }
                     checker.failed = true;
                 }
@@ -64048,6 +64053,8 @@ root struct Program {
     default_jsx_runtime_end: i64 = 0,
     top_level_await_options: bool = true,
     import_options: bool = false,
+    module_kind: i64 = MODULE_ESNEXT,
+    isolated_option: bool = false,
     libraries: i64 = LIB_ES2022 | LIB_DOM | LIB_SCRIPT_HOST,
     library_globals: i64 = 0,
     disposable_library: bool = false,
@@ -79859,18 +79866,19 @@ fn check_qualified_import(program: Program&, checker: Checker&, resolver: Packag
         check_namespace_root(checker, source, path, root, declaration.type_start + 1, declaration.type_end);
         return;
     }
-    if checker.verbatim_module_syntax && !declaration.type_only_reference {
+    if checker.isolated_modules && !declaration.type_only_reference {
         let member, found = qualified_import_member(checker, source, declaration);
         if found && !member.has_value {
-            seek_diagnostic(checker, source, declaration.statement_start);
             // Namespace checking clears the export flag on its local copy.
             if checker.declarations[checker.type_owner].exported {
-                append_diagnostic_position(checker.diagnostics, path, checker.position);
-                checker.diagnostics.text.append("TS1269: Cannot use 'export import' on a type or type-only namespace when 'verbatimModuleSyntax' is enabled.\n");
+                report_named_format(checker, source, path, declaration.statement_start,
+                    "TS1269: Cannot use 'export import' on a type or type-only namespace when '", isolated_flag_name(checker),
+                    "' is enabled.\n");
             }
-            append_diagnostic_position(checker.diagnostics, path, checker.position);
-            checker.diagnostics.text.append("TS1288: An import alias cannot resolve to a type or type-only declaration when 'verbatimModuleSyntax' is enabled.\n");
-            checker.failed = true;
+            if checker.verbatim_module_syntax {
+                report_module_format(checker, source, path, declaration.statement_start,
+                    "TS1288: An import alias cannot resolve to a type or type-only declaration when 'verbatimModuleSyntax' is enabled.\n");
+            }
         }
     }
     if checker.type_owner >= 0 && checker.values[checker.type_owner].namespace_target >= 0 { return; }
@@ -82885,7 +82893,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         returned_element_callbacks: program.returned_element_callbacks,
         callback_wrappers: program.callback_wrappers, initializer_signatures: program.initializer_signatures, applied_selectors: program.applied_selectors,
         is_module: parsed.is_module, top_level_await_options: program.top_level_await_options,
-        import_options: program.import_options,
+        import_options: program.import_options, module_kind: program.module_kind, isolated_option: program.isolated_option,
         libraries: program.libraries, disposable_library: program.disposable_library,
         atomics_pause: program.atomics_pause,
         symbol_weak_keys: program.symbol_weak_keys,
@@ -82902,7 +82910,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         no_implicit_returns: program.no_implicit_returns,
         track_reads: track_reads, read_bindings: read_bindings,
         binding_literals: binding_literals,
-        commonjs_source: has_suffix(input_path, ".cts"),
+        commonjs_source: program.module_assignment == ModuleAssignmentMode.Node && !node_esm_source(resolver, input_path),
         class_member_lists: class_member_lists,
         class_heritage: program.class_heritage, published_predicates: program.published_predicates,
         predicate_shapes: program.predicate_shapes[..],
@@ -84668,6 +84676,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     seek_diagnostic(checker, source, keyword.start);
                     report_legacy_import_assertion(checker.diagnostics, input_path, checker.position);
                     checker.failed = true;
+                } else if parsed.check_diagnostics {
+                    check_statement_attributes(program, resolver, checker, source, input_path, declaration);
                 }
             }
             continue;
@@ -85386,6 +85396,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     publish_pending_call_arguments(program, checker, source, parsed.source.start);
     program.parsed[file_id].exports = Span { start: export_start, end: program.published_exports.len };
     program.parsed[file_id].checked = true;
+    if is_module && !publish_only && parsed.check_diagnostics && checker.isolated_modules && !declaration_source(input_path) {
+        check_module_formats(program, resolver, checker, export_specifiers, source, input_path);
+    }
     if track_reads {
         check_unused_bindings(checker, source, input_path, export_specifiers, program.no_unused_locals, program.no_unused_parameters);
     }
@@ -85424,6 +85437,105 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         let start = program.diagnostics.len;
         program.diagnostics.append(checker.diagnostics.text);
         program.reports.push(FileReport { path: file, start: start, end: program.diagnostics.len });
+    }
+}
+
+// The exported name in `export default name` or `export = name` must be a real value.
+fn check_exported_name(checker: Checker&, source: const u8[:], path: const u8[:], declaration: const Declaration&) {
+    let value .= checker.expressions[declaration.initializer];
+    if value.kind != ExpressionKind.Leaf || value.token.kind != TokenKind.Identifier { return; }
+    let name = source[value.token.start..value.token.end];
+    let member = local_export(checker, source, name, false);
+    if member.has_value || !module_member_exists(member) { return; }
+    let is_type = type_only_target(member);
+    let assignment = declaration.export_assignment;
+    if checker.verbatim_module_syntax {
+        report_named_format(checker, source, path, value.token.start,
+            if assignment {
+                if is_type { "TS1282: An 'export =' declaration must reference a value when 'verbatimModuleSyntax' is enabled, but '" }
+                else { "TS1283: An 'export =' declaration must reference a real value when 'verbatimModuleSyntax' is enabled, but '" }
+            } else if is_type { "TS1284: An 'export default' must reference a value when 'verbatimModuleSyntax' is enabled, but '" }
+            else { "TS1285: An 'export default' must reference a real value when 'verbatimModuleSyntax' is enabled, but '" },
+            name, if is_type { "' only refers to a type.\n" } else { "' resolves to a type-only declaration.\n" });
+    }
+    let imported = get(checker.imports, name);
+    if imported == null || imported.type_only || (is_type && !member.has_type) { return; }
+    seek_diagnostic(checker, source, value.token.start);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    let message .= checker.diagnostics.text;
+    message.append(if is_type { if assignment { "TS1291: '" } else { "TS1292: '" } }
+                   else if assignment { "TS1289: '" } else { "TS1290: '" });
+    message.append(name);
+    message.append(if is_type { "' resolves to a type and must be marked type-only in this file before re-exporting when '" }
+                   else { "' resolves to a type-only declaration and must be marked type-only in this file before re-exporting when '" });
+    message.append(isolated_flag_name(checker));
+    message.append(if assignment { "' is enabled. Consider using 'import type' where '" }
+                   else { "' is enabled. Consider using 'export type { " });
+    message.append(name);
+    message.append(if assignment { "' is imported.\n" } else { " as default }'.\n" });
+    checker.failed = true;
+}
+
+fn check_module_formats(program: Program&, resolver: PackageResolver&, checker: Checker&,
+                        specifiers: const ExportSpecifier[:], source: const u8[:], path: const u8[:]) {
+    let verbatim = checker.verbatim_module_syntax;
+    let commonjs = (verbatim || checker.module_kind == MODULE_PRESERVE) && emits_commonjs(program, resolver, path);
+    let javascript = javascript_source(path);
+    var last_statement = -1;
+    for &declaration, index in checker.declarations {
+        if declaration.namespace_owner >= 0 || declaration.global_augmentation || declaration.ambient ||
+           declaration.global_augmentation_marker || declaration.ambient_module || declaration.class_member { continue; }
+        let remote = declaration.module_import || declaration.reexport;
+        if !remote && !declaration.export_list && !declaration.qualified_import {
+            let named = declaration.function_declaration || declaration.class_declaration;
+            if declaration.export_assignment || (declaration.default_export && !named && !declaration.interface_type) {
+                if verbatim && commonjs && !declaration.export_assignment {
+                    report_verbatim_syntax(checker, source, path, declaration.statement_start);
+                } else if declaration.initializer >= 0 { check_exported_name(checker, source, path, declaration); }
+                continue;
+            }
+        }
+        if verbatim && commonjs && declaration.exported && !declaration.export_list && !declaration.reexport &&
+           !declaration.alias && !declaration.interface_type && declaration.statement_start != last_statement &&
+           (!declaration.namespace_declaration || instantiated_namespace(checker, source, index)) {
+            last_statement = declaration.statement_start;
+            report_module_format(checker, source, path, export_modifier_start(source, declaration),
+                "TS1287: A top-level 'export' modifier cannot be used on value declarations in a CommonJS module when 'verbatimModuleSyntax' is enabled.\n");
+        }
+        if javascript || declaration.type_only_reference || (!remote && !declaration.export_list) ||
+           (remote && (declaration.dependency == -1 || shorthand_module(program, declaration.dependency))) { continue; }
+        for &specifier in specifiers[declaration.export_start..declaration.export_end] {
+            if specifier.type_only { continue; }
+            if declaration.module_import && !declaration.reexport {
+                let imported = get(checker.imports, module_export_name(checker, source, specifier.public_name));
+                if imported == null || imported.unresolved || !module_member_exists(imported.member) { continue; }
+                check_isolated_import(checker, source, path, declaration, specifier, imported.member);
+                if !imported.type_only { check_const_enum_alias(checker, source, path, specifier.start, imported.member); }
+                if !declaration.import_equals {
+                    let at = if specifier.namespace_specifier { specifier.public_name.start } else { specifier.start };
+                    check_esm_specifier(checker, source, path, at, commonjs);
+                }
+                continue;
+            }
+            let name = module_export_name(checker, source, specifier.local);
+            if declaration.reexport {
+                if !specifier.namespace_specifier {
+                    let member, found = find_import_export(program, declaration.dependency, name);
+                    if !found { continue; }
+                    check_isolated_export(checker, source, path, specifier, member);
+                    check_const_enum_alias(checker, source, path, specifier.start, member);
+                }
+            } else {
+                let member = local_export(checker, source, name, false);
+                let imported = get(checker.imports, name);
+                if !module_member_exists(member) || (imported != null && imported.unresolved) { continue; }
+                if verbatim || imported == null || !imported.type_only {
+                    check_isolated_export(checker, source, path, specifier, member);
+                    check_const_enum_alias(checker, source, path, specifier.start, member);
+                }
+            }
+            check_esm_specifier(checker, source, path, specifier.start, commonjs);
+        }
     }
 }
 
@@ -86008,6 +86120,7 @@ fn apply_strict_options(program: Program&, options: const ProjectOptions&) {
     program.erasable_syntax_only = options.erasable_syntax_only == 1;
     program.verbatim_module_syntax = options.verbatim_module_syntax == 1;
     program.isolated_modules = options.isolated_modules == 1 || program.verbatim_module_syntax;
+    program.isolated_option = options.isolated_modules == 1;
     program.isolated_declarations = options.isolated_declarations == 1;
     program.preserve_const_enums = program.isolated_modules || options.preserve_const_enums == 1;
     program.define_class_fields = if options.define_class_fields >= 0 { options.define_class_fields == 1 }
@@ -86410,10 +86523,15 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
     program.experimental_decorators = config.options.experimental_decorators == 1;
     let module = config.options.module_await;
     program.import_options = config.options.import_options;
+    program.module_kind = effective_module(config.options.module_kind, target);
     program.module_assignment = config.options.module_assignment;
     program.synthetic_default_imports = config.options.synthetic_default_imports != 0 && config.options.module_interop != 0;
     program.top_level_await_options = target >= 2017 && (module == 1 || (module < 0 && target >= 2022));
     program.module_detection = config.options.module_detection;
+    // Node modules treat every implementation file as a module unless told otherwise.
+    if program.module_detection == ModuleDetectionMode.Unspecified && program.module_assignment == ModuleAssignmentMode.Node {
+        program.module_detection = ModuleDetectionMode.Force;
+    }
     program.skip_lib_check = config.options.skip_lib_check == 1;
     // TS-Rust checks declaration serialization even in a noEmit project.
     program.check_declaration_types = config.options.declaration == 1 || config.options.composite == 1;
