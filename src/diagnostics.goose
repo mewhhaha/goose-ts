@@ -480,9 +480,6 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         1079 => { message.text.append("TS1079: A 'declare' modifier cannot be used with an import declaration.\n"); },
         1120 => { message.text.append("TS1120: An export assignment cannot have modifiers.\n"); },
         1191 => { message.text.append("TS1191: An import declaration cannot have modifiers.\n"); },
-        18058 => { message.text.append("TS18058: Default imports are not allowed in a deferred import.\n"); },
-        18059 => { message.text.append("TS18059: Named imports are not allowed in a deferred import.\n"); },
-        18060 => { message.text.append("TS18060: Deferred imports are only supported when the '--module' flag is set to 'esnext' or 'preserve'.\n"); },
         1193 => { message.text.append("TS1193: An export declaration cannot have modifiers.\n"); },
         1063 => { message.text.append("TS1063: An export assignment cannot be used in a namespace.\n"); },
         1194 => { message.text.append("TS1194: Export declarations are not permitted in a namespace.\n"); },
@@ -2117,14 +2114,6 @@ fn report_missing_jsx_runtime(message: Diagnostics&, path: const u8[:], position
     message.text.append("' to exist, but none could be found. Make sure you have types for the appropriate package installed.\n");
 }
 
-fn report_json_module_option(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                             module: const u8[:]) {
-    append_diagnostic_position(message, path, position);
-    message.text.append("TS2732: Cannot find module '");
-    message.text.append(module);
-    message.text.append("'. Consider using '--resolveJsonModule' to import module with '.json' extension.\n");
-}
-
 fn report_missing_module(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                          specifier: const u8[:]) {
     if node_builtin_module(specifier) {
@@ -2265,11 +2254,6 @@ fn report_value_as_type(message: Diagnostics&, path: const u8[:], position: Diag
     message.text.append("' refers to a value, but is being used as a type here. Did you mean 'typeof ");
     message.text.append(name);
     message.text.append("'?\n");
-}
-
-fn report_import_extension(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition) {
-    append_diagnostic_position(message, path, position);
-    message.text.append("TS5097: An import path can only end with a '.ts' extension when 'allowImportingTsExtensions' is enabled.\n");
 }
 
 fn report_star_conflict(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,

@@ -98,11 +98,11 @@ struct PackageScope {
     directory: Span,
     name: Span,
     effect_major: u8,
+    info: i64,
     // The "type" field is absent, "commonjs" or "module".
     typed: bool,
     commonjs: bool,
     esm: bool,
-    info: i64,
 }
 
 root struct PackageResolver {

@@ -476,10 +476,6 @@ root struct Parser {
     jsdoc_issues: JsdocIssue[>..] = [],
     recovered: ParseIssue[>..] = [],
     module_await_issues: ParseIssue[>..] = [],
-    // Expression ranges of module statements where 'await' could also be a name.
-    reparsed_awaits: Span[>..] = [],
-    await_statement: i64 = 0,
-    ambiguous_await: bool = false,
     grammar: GrammarIssue[>..] = [],
     error_start: i64 = -1,
     error_message: const u8[:] = "",
@@ -3094,8 +3090,6 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             recover_syntax(parser, "TS1109: Expression expected.");
             return add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: first });
         }
-        if !parser.await_allowed && parser.top_level_await && spells(source, first, "await") &&
-           !unambiguous_await_operand(source, parser.current, true) { parser.ambiguous_await = true; }
         let operand = parse_expression(parser, source, PRECEDENCE_UNARY);
         if operand < 0 { return -1; }
         left = add_expression(parser, Expression {
@@ -3277,6 +3271,11 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             }
             let name = advance(parser, source);
             if name.kind != TokenKind.Identifier { return missing_identifier(parser, name, separator_end); }
+            // A deferred import call is an import call that spells its phase.
+            // The checker reads the phase back from the text after import.
+            if !optional && spells(source, name, "defer") && parser.expressions[left].kind == ExpressionKind.Leaf &&
+               spells(source, parser.expressions[left].token, "import") &&
+               (spells(source, parser.current, "(") || spells(source, parser.current, "<")) { continue; }
             // A plain dot can continue an optional receiver chain. Grouping
             // ends that chain, even if the inner expression uses '?.'.
             if source[name.start] == '#' && (optional || optional_assignment_target(parser.expressions, left)) {
@@ -3286,15 +3285,6 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             if !optional && parser.expressions[left].kind == ExpressionKind.Leaf &&
                spells(source, parser.expressions[left].token, "import") {
                 if spells(source, name, "meta") { parser.has_import_meta = true; }
-                if spells(source, name, "defer") {
-                    // A deferred call has the same type as the ordinary dynamic import.
-                    if !spells(source, parser.current, "(") {
-                        recover_syntax(parser, "TS1005: '(' expected.");
-                        return left;
-                    }
-                    parser.grammar.push(GrammarIssue { start: parser.expressions[left].token.start, code: 18060 });
-                    continue;
-                }
             }
             left = add_expression(parser, Expression {
                 kind: ExpressionKind.Property, token: name, left: left, optional: optional,
@@ -9337,7 +9327,7 @@ fn defers_import(source: const u8[:], word: Token) -> bool {
 // The first token of the clause has been consumed, or is empty when the
 // clause lacks its default binding.
 fn parse_import_clause(parser: Parser&, source: const u8[:], first: Token, type_only: bool,
-                       clause_start: i64 = 0, deferred: bool = false) -> Token, bool, bool {
+                       clause_start: i64 = 0) -> Token, bool, bool {
     var binding = first;
     var has_named = spells(source, binding, "{");
     var named = true;
@@ -9361,10 +9351,7 @@ fn parse_import_clause(parser: Parser&, source: const u8[:], first: Token, type_
             }
         }
     }
-    if deferred && (default_import || has_named) {
-        parser.grammar.push(GrammarIssue { start: clause_start, code: if default_import { 18058 } else { 18059 } });
-    } else if deferred { parser.grammar.push(GrammarIssue { start: clause_start, code: 18060 }); }
-    else if type_only && default_import && named && !parser.jsdoc_comment {
+    if type_only && default_import && named && !parser.jsdoc_comment {
         parser.grammar.push(GrammarIssue { start: clause_start, code: 1363 });
     }
     if named && spells(source, binding, "*") {
@@ -10245,6 +10232,10 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         declaration.name = advance(parser, source);
         if declaration.name.kind != TokenKind.Identifier { return declaration, false; }
     } else if declaration.module_import {
+        if parser.current.kind == TokenKind.String && defers_import(source, name) {
+            name = advance(parser, source);
+            declaration.name = name;
+        }
         let after_binding = parser.current;
         var type_modifier = spells(source, name, "type") && after_binding.kind == TokenKind.Identifier;
         if type_modifier && spells(source, after_binding, "from") {
@@ -10330,7 +10321,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
             if type_only { typescript_only(parser, statement_start, "TS8006: '", "import type"); }
             declaration.type_only_reference = type_only;
             declaration.export_start = parser.export_specifiers.len;
-            let module, valid, trailing_comma = parse_import_clause(parser, source, binding, type_only, name.start, deferred);
+            let module, valid, trailing_comma = parse_import_clause(parser, source, binding, type_only, name.start);
             if !valid { return declaration, false; }
             declaration.export_trailing_comma = trailing_comma;
             declaration.export_end = parser.export_specifiers.len;

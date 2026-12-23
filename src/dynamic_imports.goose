@@ -2,6 +2,7 @@ fn check_import_syntax(checker: Checker&, source: const u8[:], path: const u8[:]
     let expressions = checker.expressions;
     var start = token.start;
     var code = 0;
+    if call.kind != ExpressionKind.Instantiation && unsupported_import_call(checker, source, path, start) { return; }
     if call.type_arguments > 0 || call.kind == ExpressionKind.Instantiation {
         code = 1326;
     } else if call.alternate >= 2 && !checker.import_options {

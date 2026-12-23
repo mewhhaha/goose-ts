@@ -642,7 +642,7 @@ fn add_jsdoc_import(parser: Parser&, source: u8[:], file: JsdocFile&, tag: const
         statement_start: tag.at, type_only_reference: true, export_start: specifiers,
         starts_statement: true, ends_statement: true, initializer: -1,
     };
-    let module, valid, _ = parse_import_clause(parser, source, name, true, name.start, false);
+    let module, valid, _ = parse_import_clause(parser, source, name, true, name.start);
     declaration.name = module;
     declaration.export_end = parser.export_specifiers.len;
     if valid && module.kind == TokenKind.String && module.end < end && parser.error_start < 0 &&
