@@ -65,7 +65,7 @@ fn index_put(index: u32[>..]&, id: u32, record: u32) {
     index[id] = record;
 }
 
-// Slices
+// Slices. Element 0 of every array is the zero value.
 
 inline fn elem_at(s: Slice, i: i64) -> u32 {
     if (i as! u64) >= s.n { out_of_range(); }
@@ -89,9 +89,9 @@ const LOOSE: u32 = 0x80000000;
 inline fn room_of(s: Slice) -> u32 { return s.c & 0x7fffffff; }
 inline fn cap_of(s: Slice) -> i64 { return room_of(s); }
 
-fn array_new<T>(arena: T[>..]&, n: i64, zero: T) -> u32 {
+fn array_new<T>(arena: T[>..]&, n: i64) -> u32 {
     let p = arena.len as! u32;
-    add_copies(arena, n, zero);
+    add_copies(arena, n, arena[0]);
     return p;
 }
 
@@ -117,8 +117,8 @@ inline fn array_at(p: u32, i: i64, n: i64) -> u32 {
     return if p == 0 { 0 } else { p + (i as! u32) };
 }
 
-fn array_in<T>(arena: T[>..]&, slot: u32&, n: i64, zero: T) -> u32 {
-    if slot == 0 { slot = array_new(arena, n, zero); }
+fn array_in<T>(arena: T[>..]&, slot: u32&, n: i64) -> u32 {
+    if slot == 0 { slot = array_new(arena, n); }
     return slot;
 }
 
@@ -129,14 +129,14 @@ fn array_copy<T>(arena: T[>..]&, p: u32, n: i64) -> u32 {
     return r;
 }
 
-fn slice_new<T>(arena: T[>..]&, n: i64, room: i64, zero: T) -> Slice {
+fn slice_new<T>(arena: T[>..]&, n: i64, room: i64) -> Slice {
     if n < 0 || room < n { abort("makeslice: len out of range"); }
-    return Slice { p: array_new(arena, room, zero), n: n as! u32, c: room as! u32 };
+    return Slice { p: array_new(arena, room), n: n as! u32, c: room as! u32 };
 }
 
-fn slice_exact<T>(arena: T[>..]&, n: i64, zero: T) -> Slice {
+fn slice_exact<T>(arena: T[>..]&, n: i64) -> Slice {
     if n == 0 { return Slice {}; }
-    return slice_new(arena, n, n, zero);
+    return slice_new(arena, n, n);
 }
 
 fn slice_of<T>(arena: T[>..]&, values: const T[:]) -> Slice {
@@ -186,14 +186,14 @@ fn slice_limit(s: Slice, lo: i64, hi: i64, limit: i64) -> Slice {
     return Slice { p: s.p + k, n: (hi as! u32) - k, c: (limit as! u32) - k };
 }
 
-fn append_one<T>(arena: T[>..]&, s: Slice, value: T, zero: T) -> Slice {
-    if s.n == room_of(s) { return append_grown(arena, s, value, zero); }
+fn append_one<T>(arena: T[>..]&, s: Slice, value: T) -> Slice {
+    if s.n == room_of(s) { return append_grown(arena, s, value); }
     arena[s.p + s.n] = value;
     return Slice { p: s.p, n: s.n + 1, c: s.c };
 }
 
 // Append to a full slice.
-fn append_grown<T>(arena: T[>..]&, s: Slice, value: T, zero: T) -> Slice {
+fn append_grown<T>(arena: T[>..]&, s: Slice, value: T) -> Slice {
     let n = s.n;
     if s.c >= LOOSE && s.p + n == arena.len {
         // Nothing follows the slice, so it can grow where it is.
@@ -207,11 +207,11 @@ fn append_grown<T>(arena: T[>..]&, s: Slice, value: T, zero: T) -> Slice {
     }
     arena.append(arena[s.p..s.p + n]);
     arena.push(value);
-    if n > 1 { add_copies(arena, n - 1, zero); }
+    if n > 1 { add_copies(arena, n - 1, arena[0]); }
     return Slice { p: p, n: n + 1, c: (n * 2) | LOOSE };
 }
 
-fn append_all<T>(arena: T[>..]&, s: Slice, more: Slice, zero: T) -> Slice {
+fn append_all<T>(arena: T[>..]&, s: Slice, more: Slice) -> Slice {
     if more.n == 0 { return s; }
     let n = s.n + more.n;
     let room = room_of(s);
@@ -224,7 +224,7 @@ fn append_all<T>(arena: T[>..]&, s: Slice, more: Slice, zero: T) -> Slice {
         let new_room = max(room * 2, n);
         arena.append(arena[s.p..s.p + s.n]);
         arena.append(arena[more.p..more.p + more.n]);
-        add_copies(arena, new_room - n, zero);
+        add_copies(arena, new_room - n, arena[0]);
         return Slice { p: p, n: n, c: new_room | LOOSE };
     }
     copy_into(arena, Slice { p: s.p + s.n, n: more.n, c: more.n }, more);
@@ -241,7 +241,7 @@ fn copy_into<T>(arena: T[>..]&, to: Slice, from: Slice) -> i64 {
     return n;
 }
 
-fn clear_all<T>(arena: T[>..]&, s: Slice, zero: T) { for i in 0..s.n { arena[s.p + i] = zero; } }
+fn clear_all<T>(arena: T[>..]&, s: Slice) { for i in 0..s.n { arena[s.p + i] = arena[0]; } }
 
 // Text
 

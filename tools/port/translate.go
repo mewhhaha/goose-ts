@@ -696,7 +696,7 @@ func (t *translator) variable(v *types.Var) string {
 	t.variables[v] = n
 	b := t.file(t.fileOf(v.Pkg()) + "_constants")
 	if a, ok := v.Type().Underlying().(*types.Array); ok && t.backed[v] {
-		fmt.Fprintf(b, "let %s: u32 = array_new(%s, %d, %s);\n", n, t.arena(a.Elem()), a.Len(), t.zero(a.Elem()))
+		fmt.Fprintf(b, "let %s: u32 = array_new(%s, %d);\n", n, t.arena(a.Elem()), a.Len())
 	} else if t.boxed[v] {
 		fmt.Fprintf(b, "let %s: u32 = %s;\n", n, t.create(v.Type(), t.zero(v.Type())))
 	} else {
@@ -807,7 +807,7 @@ func (t *translator) assemble() map[string]string {
 	for _, name := range t.fileOrder {
 		split.find(t.files[name].String(), inline)
 	}
-	finish := func(text string) string { return resolveMarks(split.rewrite(text), cyclic, inlined) }
+	finish := func(text string) string { return resolveMarks(split.finish(text), cyclic, inlined) }
 	out["runtime.goose"] = finish(runtimeText)
 	out["layout.goose"] = layout + finish(helpers)
 	imports := []string{"import layout;", "import runtime;"}

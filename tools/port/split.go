@@ -13,7 +13,10 @@ import (
 
 // splitter knows how to divide parameters.
 type splitter struct {
-	structs map[string][][2]string // fields of the structs that divide, as names and types
+	structs map[string][][2]string // the numbers in the structs that divide, as paths and types
+	fields  map[string][][2]string // fields of those structs
+	results map[string][]string    // types of the several results of functions that return a struct among them
+	current []string               // the results of the function being rewritten
 	params  map[string][]string    // parameter types of the functions that take one
 	bodies  map[string]*expression // functions that only return a struct expression
 	arenas  map[string]string      // element types of arrays
@@ -26,14 +29,15 @@ type splitter struct {
 }
 
 var (
-	structPattern   = regexp.MustCompile(`(?m)^struct (\w+) \{([^}]*)\}`)
+	structPattern   = regexp.MustCompile(`(?ms)^struct (\w+) \{(.*?)\}$`)
 	functionPattern = regexp.MustCompile(`(?m)^(?:\x01[^\x01]*\x01)?(?:inline |recursive )?fn (\w+)(?:<[\w, ]+>)?`)
 	definition      = regexp.MustCompile(`^<[\w, ]+>\(`)
 	arenaPattern    = regexp.MustCompile(`(?m)^var (\w+): (\w+)(?:<(\w+), .*>)?\[>\.\.\]`)
 	path            = regexp.MustCompile(`^\w+(?:\[\w+\]|\[\w+(?:\[\w+\]|\.\w+)*\]|\.\w+)*$`)
 	scalars         = map[string]bool{"bool": true, "i8": true, "i16": true, "i32": true, "i64": true, "u8": true, "u16": true, "u32": true, "u64": true, "f32": true, "f64": true}
 	simpleArgument  = regexp.MustCompile(`^(?:\w+|\(-\d+\)|\(\w+ as \w+\))$`)
-	hoistable       = regexp.MustCompile(`^(?:return |(?:let |var )[\w: ]+ = |[\w.\[\]]+ = |)$`)
+	hoistable       = regexp.MustCompile(`^(?:return |(?:let |var )[\w:, ]+ = |[\w.\[\]]+ = |)$`)
+	severalLets     = regexp.MustCompile(`^let ((?:\w+, )+\w+) = (\w+)\(`)
 )
 
 // expression is the body of a function that returns one struct expression.
@@ -44,27 +48,10 @@ type expression struct {
 }
 
 func newSplitter(texts []string) *splitter {
-	s := &splitter{structs: map[string][][2]string{}, params: map[string][]string{}, bodies: map[string]*expression{},
+	s := &splitter{structs: map[string][][2]string{}, fields: map[string][][2]string{}, results: map[string][]string{}, params: map[string][]string{}, bodies: map[string]*expression{},
 		arenas: map[string]string{}, keys: map[string]string{}, extra: map[string]string{}, same: map[string]bool{}, source: texts[0]}
-	for _, text := range texts {
-		for _, m := range structPattern.FindAllStringSubmatch(text, -1) {
-			if strings.Contains(m[2], "{") {
-				continue
-			}
-			var fields [][2]string
-			for _, f := range divide(m[2]) {
-				name, rest, ok := strings.Cut(f, ": ")
-				typ, _, _ := strings.Cut(rest, " ")
-				if !ok || !scalars[typ] {
-					fields = nil
-					break
-				}
-				fields = append(fields, [2]string{strings.TrimSpace(name), typ})
-			}
-			if len(fields) > 0 && len(fields) <= 4 {
-				s.structs[m[1]] = fields
-			}
-		}
+	for range 3 { // a struct can come before those it holds
+		s.divideStructs(texts)
 	}
 	for _, text := range texts {
 		for _, m := range arenaPattern.FindAllStringSubmatch(text, -1) {
@@ -76,6 +63,35 @@ func newSplitter(texts []string) *splitter {
 		}
 	}
 	return s
+}
+
+func (s *splitter) divideStructs(texts []string) {
+	for _, text := range texts {
+		for _, m := range structPattern.FindAllStringSubmatch(text, -1) {
+			var fields, numbers [][2]string
+			for _, f := range divide(m[2]) {
+				name, rest, ok := strings.Cut(f, ": ")
+				typ, _, _ := strings.Cut(rest, " ")
+				name = strings.TrimSpace(name)
+				inner := s.structs[typ]
+				if !ok || !scalars[typ] && inner == nil {
+					numbers = nil
+					break
+				}
+				fields = append(fields, [2]string{name, typ})
+				for _, f := range inner {
+					numbers = append(numbers, [2]string{name + "." + f[0], f[1]})
+				}
+				if inner == nil {
+					numbers = append(numbers, fields[len(fields)-1])
+				}
+			}
+			if len(numbers) > 0 && len(numbers) <= 6 {
+				s.structs[m[1]] = numbers
+				s.fields[m[1]] = fields
+			}
+		}
+	}
 }
 
 // returnsStruct says whether a function gives a struct or several values, and returns the text of its body.
@@ -295,9 +311,18 @@ func (s *splitter) keyed(name, key string) {
 func (s *splitter) made() string {
 	var b strings.Builder
 	for i := 0; i < len(s.order); i++ {
-		b.WriteString(s.rewrite(s.extra[s.order[i]]) + "\n")
+		b.WriteString(s.finish(s.extra[s.order[i]]) + "\n")
 	}
 	return b.String()
+}
+
+// finish rewrites a text one function at a time.
+func (s *splitter) finish(text string) string {
+	parts := strings.SplitAfter(text, "\n}\n")
+	for i, p := range parts {
+		parts[i] = flatten(s.rewrite(flatten(p)))
+	}
+	return strings.Join(parts, "")
 }
 
 // find records the functions of a text that take a struct.
@@ -306,13 +331,18 @@ func (s *splitter) find(text string, inlined func(string) bool) {
 		name := text[m[2]:m[3]]
 		if _, twice := s.params[name]; twice {
 			s.params[name] = nil
+			delete(s.results, name)
 			continue
 		}
 		s.params[name] = nil
-		if inlined(name) || strings.Contains(text[m[0]:m[1]], "inline ") {
+		if strings.Contains(text[m[0]:m[1]], "inline ") {
 			continue
 		}
 		end := closing(text, m[1])
+		results := divide(strings.TrimPrefix(strings.TrimSpace(text[end+1:end+strings.IndexByte(text[end:], '{')]), "-> "))
+		if len(results) > 1 && slices.ContainsFunc(results, func(r string) bool { return s.structs[r] != nil }) {
+			s.results[name] = results
+		}
 		var types []string
 		useful := false
 		for _, p := range parameters(text[m[1]+1 : end]) {
@@ -452,6 +482,24 @@ func (s *splitter) rewrite(text string) string {
 				i = end
 				break
 			}
+			fresh := strings.TrimSpace(string(out[line:])) == ""
+			if m := severalLets.FindStringSubmatchIndex(text[i:]); name == "let" && fresh && m != nil && s.results[text[i+m[4]:i+m[5]]] != nil {
+				close := closing(text, i+m[1]-1)
+				names, lets := s.names(strings.Split(text[i+m[2]:i+m[3]], ", "), s.results[text[i+m[4]:i+m[5]]])
+				out = append(out, "let "+names+" = "...)
+				text = text[i+m[4]:close+1] + ";" + lets + strings.TrimPrefix(text[close+1:], ";")
+				i = 0
+				break
+			}
+			if name == "return" && fresh && s.current != nil {
+				stop := statementEnd(text, end)
+				if args := divide(text[end:stop]); len(args) == len(s.current) {
+					early, call := s.call("", s.current, args)
+					out = append(out, early+"return "+call[1:len(call)-1]+";"...)
+					i = stop + 1
+					break
+				}
+			}
 			defined := strings.HasSuffix(string(out[line:]), "fn ")
 			generic := ""
 			if defined {
@@ -475,6 +523,23 @@ func (s *splitter) rewrite(text string) string {
 						out = append(out, value...)
 					}
 					break
+				}
+			}
+			if defined {
+				s.current = s.results[name]
+				if s.current != nil {
+					close := closing(text, end)
+					open := close + strings.IndexByte(text[close:], '{')
+					var list []string
+					for _, r := range s.current {
+						if s.structs[r] == nil {
+							list = append(list, r)
+						}
+						for _, f := range s.structs[r] {
+							list = append(list, f[1])
+						}
+					}
+					text = text[:close+1] + " -> " + strings.Join(list, ", ") + " " + text[open:]
 				}
 			}
 			if text[end] != '(' || types == nil {
@@ -523,7 +588,7 @@ func (s *splitter) header(params string, types []string) string {
 		name, _, _ := strings.Cut(p, ":")
 		if fields := s.structs[types[i]]; fields != nil {
 			for _, f := range fields {
-				list = append(list, name+"_"+f[0]+": "+f[1])
+				list = append(list, name+"_"+flat(f[0])+": "+f[1])
 			}
 			continue
 		}
@@ -547,11 +612,7 @@ func (s *splitter) prologue(body, params string, types []string) string {
 			continue
 		}
 		name, _, _ := strings.Cut(p, ":")
-		var values []string
-		for _, f := range fields {
-			values = append(values, f[0]+": "+name+"_"+f[0])
-		}
-		value := types[i] + " { " + strings.Join(values, ", ") + " }"
+		value := s.literal(types[i], name)
 		if at := strings.Index(body, "\n    var "+name+" = "+name+";\n"); at >= 0 {
 			body = body[:at] + "\n    var " + name + " = " + value + ";" + body[at+len("\n    var  = ;")+2*len(name):]
 			continue
@@ -565,6 +626,62 @@ func (s *splitter) prologue(body, params string, types []string) string {
 		lets += " let " + name + ": " + types[i] + " = " + value + ";"
 	}
 	return lets + body + rest
+}
+
+func flat(path string) string { return strings.ReplaceAll(path, ".", "_") }
+
+// literal joins the numbers of a struct, which are in variables whose names start with name.
+func (s *splitter) literal(typ, name string) string {
+	var values []string
+	for _, f := range s.fields[typ] {
+		value := name + "_" + f[0]
+		if s.fields[f[1]] != nil {
+			value = s.literal(f[1], value)
+		}
+		values = append(values, f[0]+": "+value)
+	}
+	return typ + " { " + strings.Join(values, ", ") + " }"
+}
+
+// names returns the names for the divided results of a call and the statements that join them again.
+func (s *splitter) names(names, types []string) (string, string) {
+	var list []string
+	lets := ""
+	for i, n := range names {
+		numbers := s.structs[types[i]]
+		if numbers == nil {
+			list = append(list, n)
+			continue
+		}
+		for _, f := range numbers {
+			if n == "_" {
+				list = append(list, n)
+			} else {
+				list = append(list, n+"_"+flat(f[0]))
+			}
+		}
+		if n != "_" {
+			lets += " let " + n + ": " + types[i] + " = " + s.literal(types[i], n) + ";"
+		}
+	}
+	return strings.Join(list, ", "), lets
+}
+
+// statementEnd returns the index of the semicolon that ends a statement, or the end of the text.
+func statementEnd(text string, i int) int {
+	for ; i < len(text) && text[i] != ';'; i++ {
+		switch text[i] {
+		case '(', '[', '{':
+			i = closing(text, i)
+		case '"':
+			i = afterString(text, i) - 1
+		case '\'':
+			i = afterChar(text, i) - 1
+		case '/':
+			i = afterComment(text, i) - 1
+		}
+	}
+	return i
 }
 
 // call returns the statements that must run before a call, and the call.
@@ -643,20 +760,40 @@ func (s *splitter) pieces(value, typ string, fields [][2]string) []string {
 		return nil
 	}
 	at := 0
+	fields = s.fields[typ]
 	for _, part := range divide(value[len(typ)+2 : end]) {
 		name, v, _ := strings.Cut(part, ": ")
 		for at < len(fields) && fields[at][0] != name {
-			list = append(list, zeroField(fields[at][1]))
+			list = append(list, s.zeros(fields[at][1])...)
 			at++
 		}
 		if at == len(fields) {
 			return nil
 		}
-		list = append(list, s.rewrite(v))
+		if inner := s.structs[fields[at][1]]; inner != nil {
+			parts := s.pieces(v, fields[at][1], inner)
+			if parts == nil {
+				return nil
+			}
+			list = append(list, parts...)
+		} else {
+			list = append(list, s.rewrite(v))
+		}
 		at++
 	}
 	for ; at < len(fields); at++ {
-		list = append(list, zeroField(fields[at][1]))
+		list = append(list, s.zeros(fields[at][1])...)
+	}
+	return list
+}
+
+func (s *splitter) zeros(typ string) []string {
+	if s.structs[typ] == nil {
+		return []string{zeroField(typ)}
+	}
+	var list []string
+	for _, f := range s.structs[typ] {
+		list = append(list, zeroField(f[1]))
 	}
 	return list
 }
@@ -678,4 +815,68 @@ func isName(text string) bool {
 		}
 	}
 	return text != ""
+}
+
+var blockValue = regexp.MustCompile(`(?m)(?:^ *|[;{}] +)((?:return |(?:let |var )[\w:, ]+ = |[\w.\[\]]+ = )\(?)\(\{ `)
+
+// flatten moves the statements of a block that is the whole value of a statement in front of that statement. The names
+// in such blocks are unique in their function.
+func flatten(text string) string {
+	if len(text) > 200000 { // tables
+		return text
+	}
+	for from := 0; ; {
+		m := blockValue.FindStringSubmatchIndex(text[from:])
+		if m == nil {
+			return text
+		}
+		start, open := from+m[2], from+m[1]-len("({ ")
+		prefix := text[start:open]
+		end := closing(text, open) + 1
+		inner := strings.TrimSpace(text[open+2 : end-2])
+		if bare, ok := strings.CutSuffix(prefix, "("); ok && end < len(text) && text[end] == ')' {
+			prefix = bare
+			end++
+		}
+		last := lastStatement(inner)
+		if end >= len(text) || text[end] != ';' || last == 0 || strings.HasSuffix(prefix, "(") {
+			from = open + 2
+			continue
+		}
+		text = text[:start] + inner[:last] + " " + prefix + strings.TrimSpace(inner[last:]) + text[end:]
+		from = max(0, start-2)
+	}
+}
+
+var control = regexp.MustCompile(`^(?:if|while|for|loop|match)\b|^\{`)
+
+// lastStatement returns where the value of a block starts, after its statements.
+func lastStatement(inner string) int {
+	last := 0
+	for i := 0; ; last = i {
+		for i < len(inner) && (inner[i] == ' ' || inner[i] == '\n') {
+			i++
+		}
+		if !control.MatchString(inner[i:]) {
+			if i = statementEnd(inner, i) + 1; i >= len(inner) {
+				return last
+			}
+			continue
+		}
+		for {
+			for inner[i] != '{' {
+				if inner[i] == '(' || inner[i] == '[' {
+					i = closing(inner, i)
+				}
+				i++
+			}
+			i = closing(inner, i) + 1
+			if !strings.HasPrefix(inner[i:], " else ") {
+				break
+			}
+		}
+		if i >= len(inner) {
+			return last
+		}
+	}
 }

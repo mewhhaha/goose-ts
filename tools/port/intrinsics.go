@@ -94,7 +94,7 @@ func init() {
 		"internal/bytealg.CompareString":       named("compare_text"),
 		"internal/bytealg.Equal":               named("equal_bytes"),
 		"internal/bytealg.MakeNoZero": func(_ *function, _ *ast.CallExpr, a []string, _ []types.Type) string {
-			return "slice_new(HEAP, " + a[0] + ", " + a[0] + ", (0 as u8))"
+			return "slice_new(HEAP, " + a[0] + ", " + a[0] + ")"
 		},
 		"strings.Index":                named("text_index"),
 		"strings.IndexByte":            named("text_index_byte"),
@@ -114,7 +114,7 @@ func init() {
 			return f.t.create(targs[0], f.typed(targs[0], f.t.zero(targs[0])))
 		},
 		"(*github.com/microsoft/TypeScript/tsc/internal/core.Arena[T]).NewSlice": func(f *function, _ *ast.CallExpr, a []string, targs []types.Type) string {
-			return "slice_exact(" + f.t.arena(targs[0]) + ", " + a[1] + ", " + f.typed(targs[0], f.t.zero(targs[0])) + ")"
+			return "slice_exact(" + f.t.arena(targs[0]) + ", " + a[1] + ")"
 		},
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/maphash.String": func(_ *function, _ *ast.CallExpr, a []string, _ []types.Type) string {
 			return "hash_value(" + a[1] + ")"

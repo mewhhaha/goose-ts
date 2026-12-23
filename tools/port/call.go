@@ -423,20 +423,19 @@ func (f *function) builtin(x *ast.CallExpr, name string) string {
 		if len(x.Args) == 1 {
 			return s
 		}
-		zero := f.typed(u.Elem(), f.t.zero(u.Elem()))
 		if x.Ellipsis.IsValid() {
 			rest := f.expr(x.Args[1])
 			if f.t.needsClone(u.Elem()) {
 				l, r := f.temp("s"), f.temp("s")
-				return fmt.Sprintf("({ let %s = %s; let %s = %s; %s(append_all(%s, %s, %s, %s), len_of(%s)) })", l, s, r, rest, f.fresh(u.Elem()), a, l, r, zero, r)
+				return fmt.Sprintf("({ let %s = %s; let %s = %s; %s(append_all(%s, %s, %s), len_of(%s)) })", l, s, r, rest, f.fresh(u.Elem()), a, l, r, r)
 			}
 			if b, ok := arg(1).(*types.Basic); ok && b.Info()&types.IsString != 0 {
 				rest = "slice_of_text(" + rest + ")"
 			}
-			return "append_all(" + a + ", " + s + ", " + rest + ", " + zero + ")"
+			return "append_all(" + a + ", " + s + ", " + rest + ")"
 		}
 		for _, e := range x.Args[1:] {
-			s = "append_one(" + a + ", " + s + ", " + f.typedExpr(e, u.Elem()) + ", " + zero + ")"
+			s = "append_one(" + a + ", " + s + ", " + f.typedExpr(e, u.Elem()) + ")"
 		}
 		return s
 	case "copy":
@@ -459,7 +458,7 @@ func (f *function) builtin(x *ast.CallExpr, name string) string {
 		case *types.Map:
 			return "map_clear(" + f.t.entries(u) + ", " + f.expr(x.Args[0]) + ")"
 		case *types.Slice:
-			return "clear_all(" + f.t.arena(u.Elem()) + ", " + f.expr(x.Args[0]) + ", " + f.typed(u.Elem(), f.t.zero(u.Elem())) + ")"
+			return "clear_all(" + f.t.arena(u.Elem()) + ", " + f.expr(x.Args[0]) + ")"
 		}
 	case "delete":
 		if u, ok := arg(0).(*types.Map); ok {
@@ -473,7 +472,7 @@ func (f *function) builtin(x *ast.CallExpr, name string) string {
 			if len(x.Args) > 2 {
 				c = f.integer(x.Args[2])
 			}
-			return "slice_new(" + f.t.arena(u.Elem()) + ", " + n + ", " + c + ", " + f.typed(u.Elem(), f.t.zero(u.Elem())) + ")"
+			return "slice_new(" + f.t.arena(u.Elem()) + ", " + n + ", " + c + ")"
 		case *types.Map:
 			n := "0"
 			if len(x.Args) > 1 {

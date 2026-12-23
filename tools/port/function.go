@@ -239,7 +239,7 @@ func (f *function) declareNew(v *types.Var, value string, mutable bool) {
 		a := typ.Underlying().(*types.Array)
 		elem := f.t.arena(a.Elem())
 		if facts.late || value == f.t.zero(typ) {
-			f.line("let %s: u32 = array_new(%s, %d, %s);", n, elem, a.Len(), f.typed(a.Elem(), f.t.zero(a.Elem())))
+			f.line("let %s: u32 = array_new(%s, %d);", n, elem, a.Len())
 		} else {
 			f.line("let %s: u32 = slice_of(%s, %s).p;", n, elem, value)
 		}

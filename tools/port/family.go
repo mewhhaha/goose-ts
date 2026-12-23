@@ -199,7 +199,7 @@ func (t *translator) placeRecords() {
 func (f *function) createIn(typ types.Type, slot string, n int64) string {
 	t := f.t
 	if !t.member(typ) {
-		return fmt.Sprintf("array_in(%s, %s, %d, %s)", t.arena(typ), slot, n, f.typed(typ, t.zero(typ)))
+		return fmt.Sprintf("array_in(%s, %s, %d)", t.arena(typ), slot, n)
 	}
 	name := "array_of_" + t.goose(typ)
 	if !t.helper(name) {
