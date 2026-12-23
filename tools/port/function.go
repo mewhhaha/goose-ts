@@ -179,7 +179,7 @@ func (f *function) parameter(v *types.Var, blank string) string {
 		f.line("let %s: u32 = slice_of(%s, %s).p;", n, f.t.arena(a.Elem()), n)
 	} else if f.t.boxed[v] {
 		typ := f.t.apply(f.m, v.Type())
-		f.line("let %s: u32 = new_in(%s, %s);", n, f.t.arena(typ), n)
+		f.line("let %s: u32 = %s;", n, f.t.create(typ, n))
 	} else if facts.assigned > 0 {
 		f.line("var %s = %s;", n, n)
 	}
@@ -238,7 +238,7 @@ func (f *function) declareNew(v *types.Var, value string, mutable bool) {
 			f.line("let %s: u32 = slice_of(%s, %s).p;", n, elem, value)
 		}
 	case f.t.boxed[v]:
-		f.line("let %s: u32 = new_in(%s, %s);", n, f.t.arena(typ), f.typed(typ, value))
+		f.line("let %s: u32 = %s;", n, f.t.create(typ, f.typed(typ, value)))
 	case mutable || facts.assigned > 0:
 		f.line("var %s: %s = %s;", n, g, value)
 	default:
@@ -367,6 +367,10 @@ func (f *function) deref(typ types.Type, id string) place {
 	if f.t.checked {
 		at = "not_nil(" + id + ")"
 	}
+	if f.t.member(typ) {
+		at = f.t.record(typ, at)
+		return place{typ: typ, read: at, write: at, id: id, idWrite: id, root: typ, addressable: true, fam: id}
+	}
 	at = f.t.at(typ, at)
 	return place{typ: typ, read: at, write: at, id: id, idWrite: id, root: typ, addressable: true}
 }
@@ -421,6 +425,9 @@ func (f *function) load(p place) string {
 	if p.base != "" {
 		return f.t.unpack(p.typ, p.base)
 	}
+	if f.t.member(p.typ) {
+		return f.errorf(nil, "value of a %s, which belongs to a family", f.t.goose(p.typ))
+	}
 	if p.addressable && f.t.needsClone(p.typ) {
 		return f.t.clone(p.typ) + "(" + p.read + ")"
 	}
@@ -457,7 +464,7 @@ func (f *function) address(n ast.Node, p place) string {
 		return "0"
 	}
 	if !p.addressable && p.read != "" {
-		return "new_in(" + f.t.arena(p.typ) + ", " + p.read + ")"
+		return f.t.create(p.typ, p.read)
 	}
 	return f.errorf(n, "address of this expression")
 }
@@ -470,6 +477,19 @@ func (f *function) field(p place, i int) place {
 	s := types.Unalias(p.typ).Underlying().(*types.Struct)
 	v := s.Field(i)
 	name := f.t.fieldName(s, i)
+	fam := ""
+	if f.t.member(p.typ) && i == f.t.first(s) {
+		if fam = p.fam; fam == "" {
+			if p.variable == nil {
+				return f.valuePlace(v.Type(), f.errorf(nil, "field of a %s value, which belongs to a family", f.t.goose(p.typ)))
+			}
+			f.t.box(p.variable)
+			fam = "0"
+		}
+		if f.t.split(v) {
+			return f.deref(v.Type(), fam)
+		}
+	}
 	if f.t.backedField(v) {
 		a := v.Type().Underlying().(*types.Array)
 		r := place{typ: v.Type(), base: p.read + "." + name, addressable: p.addressable}
@@ -489,21 +509,18 @@ func (f *function) field(p place, i int) place {
 			r.addressable = false
 			return r
 		}
-		a := f.t.arena(v.Type())
-		if g := f.t.goose(v.Type()); f.t.owned[g] {
-			if p.idWrite == "" && p.variable != nil {
-				f.t.box(p.variable)
-			} else if p.idWrite == "" {
-				f.t.errorf(nil, "%s holds %s outside an arena", f.name, g)
-			}
-			r.idWrite = fmt.Sprintf("own_in(%s, %s, %s.%s, %s, %s)", a, f.t.owners(v.Type()), slot, name, p.idWrite, f.typed(v.Type(), f.t.zero(v.Type())))
-		} else {
-			r.idWrite = fmt.Sprintf("box_in(%s, %s.%s, %s)", a, slot, name, f.typed(v.Type(), f.t.zero(v.Type())))
+		if f.t.member(v.Type()) {
+			id := slot + "." + name
+			r = f.deref(v.Type(), fmt.Sprintf("({ if %s == 0 { %s = %s; } %s })", id, id, f.t.create(v.Type(), f.t.zero(v.Type())), id))
+			r.read = f.t.record(v.Type(), p.read+"."+name)
+			return r
 		}
+		r.idWrite = fmt.Sprintf("box_in(%s, %s.%s, %s)", f.t.arena(v.Type()), slot, name, f.typed(v.Type(), f.t.zero(v.Type())))
 		r.write = f.t.at(v.Type(), r.idWrite)
 		return r
 	}
 	r := p
+	r.fam = fam
 	r.typ = v.Type()
 	r.read = p.read + "." + name
 	if p.write != "" {
@@ -522,6 +539,14 @@ func (f *function) receiver() place {
 	p.read += f.path.suffix
 	p.write += f.path.suffix
 	p.path = f.path.path
+	at := types.Type(f.path.root)
+	for _, v := range p.path {
+		if s, ok := f.t.start(at); !ok || s != v {
+			p.fam = ""
+			break
+		}
+		at = v.Type()
+	}
 	p.suffix = f.path.suffix
 	return p
 }
@@ -591,6 +616,7 @@ func (f *function) element(p place, index string) place {
 		return r
 	}
 	r := p
+	r.fam = ""
 	r.typ = a.Elem()
 	r.read = p.read + "[" + index + "]"
 	if p.write != "" {
@@ -942,7 +968,7 @@ func (f *function) methodValue(x *ast.SelectorExpr) string {
 	read := func(env string) string { return env }
 	if f.t.goose(recv) != "u32" {
 		a := f.t.arena(recv)
-		env = "new_in(" + a + ", " + f.typed(recv, value) + ")"
+		env = f.t.create(recv, f.typed(recv, value))
 		read = func(env string) string { return a + "[" + env + "]" }
 	}
 	tag := f.t.value(signatureOf(f.typ(x)), key, key, func(g *function, env string, a []string) string {
@@ -1032,31 +1058,14 @@ func zeroOf(g string, t *translator) string {
 
 func (f *function) composite(x *ast.CompositeLit, typ types.Type) string {
 	if ptr, ok := types.Unalias(typ).Underlying().(*types.Pointer); ok {
-		return "new_in(" + f.t.arena(ptr.Elem()) + ", " + f.composite(x, ptr.Elem()) + ")"
+		return f.compositePointer(x, ptr.Elem())
 	}
 	switch u := types.Unalias(typ).Underlying().(type) {
 	case *types.Struct:
-		var parts []part
-		ordered, effects := true, 0
-		for i, e := range x.Elts {
-			path, value := []int{i}, e
-			if kv, ok := e.(*ast.KeyValueExpr); ok {
-				value = kv.Value
-				_, path = f.t.lookup(typ, f.pkg, kv.Key.(*ast.Ident).Name)
-			}
-			field := types.Type(u)
-			for _, at := range path {
-				field = types.Unalias(field).Underlying().(*types.Struct).Field(at).Type()
-			}
-			s := f.convert(value, field)
-			if len(parts) > 0 && slices.Compare(parts[len(parts)-1].path, path) > 0 {
-				ordered = false
-			}
-			if impure(s) {
-				effects++
-			}
-			parts = append(parts, part{path, s, f.t.goose(field)})
+		if f.t.member(typ) {
+			return f.errorf(x, "value of a %s, which belongs to a family", f.t.goose(typ))
 		}
+		parts, ordered, effects := f.parts(x, typ)
 		if len(parts) == 0 {
 			return f.t.goose(typ) + " {}"
 		}
@@ -1104,6 +1113,40 @@ type part struct {
 	typ   string
 }
 
+// parts translates the values of a struct literal. It says whether they follow the order of the declaration, and how
+// many of them can have side effects.
+func (f *function) parts(x *ast.CompositeLit, typ types.Type) (parts []part, ordered bool, effects int) {
+	ordered = true
+	for i, e := range x.Elts {
+		path, value := []int{i}, e
+		if kv, ok := e.(*ast.KeyValueExpr); ok {
+			value = kv.Value
+			_, path = f.t.lookup(typ, f.pkg, kv.Key.(*ast.Ident).Name)
+		}
+		field := typ
+		for _, at := range path {
+			field = types.Unalias(field).Underlying().(*types.Struct).Field(at).Type()
+		}
+		s := f.convert(value, field)
+		if len(parts) > 0 && slices.Compare(parts[len(parts)-1].path, path) > 0 {
+			ordered = false
+		}
+		if impure(s) {
+			effects++
+		}
+		parts = append(parts, part{path, s, f.t.goose(field)})
+	}
+	return parts, ordered, effects
+}
+
+func (f *function) compositePointer(x *ast.CompositeLit, typ types.Type) string {
+	if f.t.member(typ) {
+		parts, _, _ := f.parts(x, typ)
+		return f.createWith(x, typ, parts)
+	}
+	return f.t.create(typ, f.composite(x, typ))
+}
+
 func (f *function) structLiteral(x ast.Node, typ types.Type, parts []part) string {
 	u := types.Unalias(typ).Underlying().(*types.Struct)
 	var fields []string
@@ -1123,10 +1166,7 @@ func (f *function) structLiteral(x ast.Node, typ types.Type, parts []part) strin
 		if f.t.backedField(v) {
 			s = "slice_of(" + f.t.arena(v.Type().Underlying().(*types.Array).Elem()) + ", " + s + ").p"
 		} else if f.t.boxedField(v) {
-			if f.t.owned[f.t.goose(v.Type())] {
-				f.errorf(x, "literal sets a field that is reached back through a pointer")
-			}
-			s = "new_in(" + f.t.arena(v.Type()) + ", " + f.typed(v.Type(), s) + ")"
+			s = f.t.create(v.Type(), f.typed(v.Type(), s))
 		}
 		fields = append(fields, f.t.fieldName(u, at)+": "+s)
 	}
@@ -1170,7 +1210,7 @@ func (f *function) unary(x *ast.UnaryExpr) string {
 	case token.AND:
 		if lit, ok := ast.Unparen(x.X).(*ast.CompositeLit); ok {
 			typ := f.typ(lit)
-			return "new_in(" + f.t.arena(typ) + ", " + f.composite(lit, typ) + ")"
+			return f.compositePointer(lit, typ)
 		}
 		return f.address(x, f.place(x.X))
 	}

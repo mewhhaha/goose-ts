@@ -59,19 +59,9 @@ fn box_in<T>(arena: T[>..]&, slot: u32&, zero: T) -> u32 {
     return slot;
 }
 
-fn own_in<T>(arena: T[>..]&, owners: u32[>..]&, slot: u32&, owner: u32, zero: T) -> u32 {
-    if slot == 0 {
-        slot = new_in(arena, zero);
-        while owners.len <= slot { owners.push(0); }
-        owners[slot] = owner;
-    }
-    return slot;
-}
-
-fn owner_of(owners: u32[>..]&, id: u32) -> u32 {
-    if id == 0 { return 0; }
-    if id >= owners.len || owners[id] == 0 { abort("cast to a struct that does not hold this value"); }
-    return owners[id];
+fn index_put(index: u32[>..]&, id: u32, record: u32) {
+    while index.len <= id { index.push(0); }
+    index[id] = record;
 }
 
 // Slices

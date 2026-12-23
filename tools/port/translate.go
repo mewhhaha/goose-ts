@@ -26,6 +26,7 @@ type place struct {
 	path        []*types.Var // fields between the root and this location
 	suffix      string       // the same path as text
 	variable    *types.Var   // local or global variable at the root
+	fam         string       // position in the family, when this is at offset zero of a member
 	base        string       // first element, for an array stored as separate elements
 	baseWrite   string       // the same, creating the elements first
 	addressable bool
@@ -63,10 +64,12 @@ type translator struct {
 	checked     bool
 	boxed       map[*types.Var]bool  // fields and variables that need an address of their own
 	unpathable  map[*types.Func]bool // methods whose receiver escapes
-	owned       map[string]bool      // Goose types reached back to the struct that embeds them
-	bases       map[string]bool      // Goose types that a cast reaches from a struct at their start
-	taken       map[*types.Var]bool  // variables whose address the program takes
-	backed      map[*types.Var]bool  // arrays that are sliced, stored as separate elements
+	families    map[string]bool      // Goose types at the start of structs that pointers are cast to
+	mids        map[string]bool      // members of a family that other members embed
+	familyOf    map[string]types.Type
+	bases       map[string]bool     // Goose types that a cast reaches from a struct at their start
+	taken       map[*types.Var]bool // variables whose address the program takes
+	backed      map[*types.Var]bool // arrays that are sliced, stored as separate elements
 	dirty       bool
 	errors      []string
 	reported    map[string]bool
@@ -76,7 +79,7 @@ type translator struct {
 	named       map[string]string // what it names to generated name
 	structs     map[string]*structDef
 	structOrder []*structDef
-	embedded    map[string]string // files next to the output that the program embeds
+	embedded    map[string]string        // files next to the output that the program embeds
 	layouts     map[*types.Struct]string // name of the first type with a given layout
 	arenas      map[string]bool
 	arenaOrder  []string
@@ -127,7 +130,7 @@ type dispatch struct {
 
 func newTranslator(p *program) *translator {
 	return &translator{program: p, ctx: types.NewContext(), origins: map[*types.Var]*types.Var{},
-		boxed: map[*types.Var]bool{}, unpathable: map[*types.Func]bool{}, owned: map[string]bool{}, backed: map[*types.Var]bool{}, taken: map[*types.Var]bool{}, bases: map[string]bool{},
+		boxed: map[*types.Var]bool{}, unpathable: map[*types.Func]bool{}, families: map[string]bool{}, mids: map[string]bool{}, backed: map[*types.Var]bool{}, taken: map[*types.Var]bool{}, bases: map[string]bool{},
 		lookups: map[lookupKey]lookupResult{}, keys: map[types.Type]string{}}
 }
 
@@ -139,6 +142,7 @@ func (t *translator) reset() {
 	t.named = map[string]string{}
 	t.structs = map[string]*structDef{}
 	t.embedded = map[string]string{}
+	t.familyOf = map[string]types.Type{}
 	t.layouts = map[*types.Struct]string{}
 	t.structOrder = nil
 	t.arenas = map[string]bool{}
@@ -424,7 +428,7 @@ func (t *translator) toIface(typ types.Type, value string) string {
 		}
 		return "Iface { tag: " + tag + ", id: " + value + " }"
 	}
-	return "Iface { tag: " + tag + ", id: new_in(" + t.arena(typ) + ", " + value + ") }"
+	return "Iface { tag: " + tag + ", id: " + t.create(typ, value) + " }"
 }
 
 // fromIface unwraps a value whose tag is known to match.
@@ -668,7 +672,7 @@ func (t *translator) variable(v *types.Var) string {
 	if a, ok := v.Type().Underlying().(*types.Array); ok && t.backed[v] {
 		fmt.Fprintf(b, "let %s: u32 = array_new(%s, %d, %s);\n", n, t.arena(a.Elem()), a.Len(), t.zero(a.Elem()))
 	} else if t.boxed[v] {
-		fmt.Fprintf(b, "let %s: u32 = new_in(%s, %s);\n", n, t.arena(v.Type()), t.zero(v.Type()))
+		fmt.Fprintf(b, "let %s: u32 = %s;\n", n, t.create(v.Type(), t.zero(v.Type())))
 	} else {
 		fmt.Fprintf(b, "var %s: %s = %s;\n", n, t.goose(v.Type()), t.zero(v.Type()))
 	}

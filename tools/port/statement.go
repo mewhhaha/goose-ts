@@ -767,12 +767,12 @@ func (f *function) forStatement(s *ast.ForStmt, label string) {
 	for _, v := range loops {
 		n := f.names[v]
 		a := f.t.arena(f.t.apply(f.m, v.Type()))
-		next = append(next, fmt.Sprintf("%s = new_in(%s, %s[%s]);", n, a, a, n))
+		next = append(next, fmt.Sprintf("%s = %s;", n, f.t.create(f.t.apply(f.m, v.Type()), a+"["+n+"]")))
 	}
 	if len(loops) > 0 {
 		text := f.body.String()
 		for _, v := range loops {
-			i := strings.LastIndex(text, "let "+f.names[v]+": u32 = new_in(")
+			i := strings.LastIndex(text, "let "+f.names[v]+": u32 = ")
 			text = text[:i] + "var" + text[i+3:]
 		}
 		f.body.Reset()
@@ -995,7 +995,7 @@ func (f *function) rangeFunction(s *ast.RangeStmt, sig *types.Signature, label s
 	if ranged.returns {
 		for i, n := range ranged.results {
 			typ := outer.sig.Results().At(i).Type()
-			f.line("let %s: u32 = new_in(%s, %s);", n, f.t.arena(typ), f.typed(typ, f.t.zero(typ)))
+			f.line("let %s: u32 = %s;", n, f.t.create(typ, f.typed(typ, f.t.zero(typ))))
 		}
 	}
 	f.line("%s(%s, %s);", f.callee(f.t.caller(sig)), f.expr(s.X), value)

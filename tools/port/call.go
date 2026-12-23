@@ -319,19 +319,7 @@ func (f *function) unsafeConversion(e ast.Expr, to types.Type) string {
 		if types.Identical(source.Elem(), ptr.Elem()) {
 			return value
 		}
-		if g := f.t.goose(ptr.Elem()); !f.t.bases[g] {
-			f.t.bases[g] = true
-			f.t.dirty = true
-		}
-		if boxes, ok := f.t.startsWith(ptr.Elem(), source.Elem()); ok {
-			for i := len(boxes) - 1; i >= 0; i-- {
-				g := f.t.goose(boxes[i])
-				if !f.t.owned[g] {
-					f.t.owned[g] = true
-					f.t.dirty = true
-				}
-				value = "owner_of(" + f.t.owners(boxes[i]) + ", " + value + ")"
-			}
+		if f.castPointer(e, source.Elem(), ptr.Elem()) {
 			return value
 		}
 		return f.errorf(e, "cast from %s to %s", source, ptr)
@@ -341,36 +329,6 @@ func (f *function) unsafeConversion(e ast.Expr, to types.Type) string {
 		return value
 	}
 	return "(" + value + " as! " + f.t.goose(to) + ")"
-}
-
-// startsWith says whether outer embeds inner at offset zero. It returns the types on the way, from the outside in, that
-// are stored as separate elements, which always include inner.
-func (t *translator) startsWith(outer, inner types.Type) ([]types.Type, bool) {
-	var boxes []types.Type
-	for {
-		s, ok := outer.Underlying().(*types.Struct)
-		if !ok {
-			return nil, false
-		}
-		i := 0
-		for i < s.NumFields() && t.goose(s.Field(i).Type()) == "Unit" {
-			i++
-		}
-		if i == s.NumFields() {
-			return nil, false
-		}
-		v := s.Field(i)
-		outer = v.Type()
-		if t.goose(outer) == t.goose(inner) {
-			if !t.boxedField(v) {
-				t.box(v)
-			}
-			return append(boxes, outer), true
-		}
-		if t.boxedField(v) {
-			boxes = append(boxes, outer)
-		}
-	}
 }
 
 // fresh gives the last n elements of a slice their own copies of the fields that are stored separately.
@@ -471,7 +429,7 @@ func (f *function) builtin(x *ast.CallExpr, name string) string {
 		if !f.info.Types[x.Args[0]].IsType() {
 			value = f.convert(x.Args[0], typ) // new(value)
 		}
-		return "new_in(" + f.t.arena(typ) + ", " + f.typed(typ, value) + ")"
+		return f.t.create(typ, f.typed(typ, value))
 	case "min", "max":
 		typ := f.typ(x)
 		s := f.typedExpr(x.Args[0], typ)

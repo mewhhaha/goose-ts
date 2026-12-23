@@ -327,14 +327,23 @@ func (t *translator) structName(typ types.Type, x *types.Struct) string {
 	t.structs[name] = d
 	t.structOrder = append(t.structOrder, d)
 	t.spelled[typ] = name
-	first := true
+	member, start := t.member(typ), t.first(x)
+	if t.families[name] {
+		d.fields = append(d.fields, "record_: u32 = 0")
+	}
 	for i := range x.NumFields() {
 		f := x.Field(i)
 		fn := t.fieldName(x, i)
-		if g := t.goose(f.Type()); first && g != "Unit" {
-			first = false
-			if t.bases[g] {
+		if i == start && member {
+			if g := t.goose(f.Type()); t.bases[g] {
 				t.box(f)
+			}
+			if t.split(f) {
+				if g := t.goose(f.Type()); !t.families[g] && !t.mids[g] {
+					t.mids[g] = true
+					t.dirty = true
+				}
+				continue
 			}
 		}
 		if t.boxedField(f) || t.backedField(f) {
@@ -420,16 +429,6 @@ func (t *translator) arenaOf(g, zero string) string {
 	if !t.arenas[name] {
 		t.arenas[name] = true
 		t.arenaOrder = append(t.arenaOrder, fmt.Sprintf("var %s: %s[>..] = [%s];", name, g, zero))
-	}
-	return name
-}
-
-// owners names the array that maps an embedded value back to the struct that starts with it.
-func (t *translator) owners(typ types.Type) string {
-	name := t.goose(typ) + "_owner"
-	if !t.arenas[name] {
-		t.arenas[name] = true
-		t.arenaOrder = append(t.arenaOrder, fmt.Sprintf("var %s: u32[>..] = [0];", name))
 	}
 	return name
 }

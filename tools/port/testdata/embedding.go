@@ -66,10 +66,6 @@ func main() {
 		host.WriteStdout(n.text() + "\n")
 	}
 	host.WriteStdout(b.parent.text() + strconv.Itoa(nodes[1].beta().base().count) + strconv.FormatBool(nodes[1].beta() == b) + "\n")
-	c := *b
-	c.extra = "copy"
-	c.kind = 2
-	host.WriteStdout(c.extra + strconv.Itoa(c.kind) + b.asNode().text() + "\n")
 }
 
 type union struct {
