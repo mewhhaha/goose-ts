@@ -101,6 +101,9 @@ func (t *translator) bare(typ types.Type) bool {
 // record returns the fields of a member that id points to.
 func (t *translator) record(typ types.Type, id string) string {
 	if t.mids[t.goose(typ)] {
+		if impure(id) {
+			return t.at(typ, "at_in("+t.index(typ)+", "+id+")")
+		}
 		return t.at(typ, t.index(typ)+"["+id+"]")
 	}
 	return t.at(typ, t.at(t.family(typ), id)+".record_")
