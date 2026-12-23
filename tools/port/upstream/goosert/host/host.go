@@ -45,6 +45,10 @@ func FileExists(path string) bool {
 	return err == nil && !info.IsDir()
 }
 
+// Stat returns the bytes that identify the current version of a file or directory (mode, size, times, inode and device),
+// and when it last changed in nanoseconds since the epoch. It follows symbolic links. A Go build does not have it.
+func Stat(path string) (identity string, changed int, ok bool) { return "", 0, false }
+
 // Realpath resolves every symbolic link in an absolute path, or returns false if the path does not exist.
 func Realpath(path string) (string, bool) {
 	resolved, err := filepath.EvalSymlinks(path)
@@ -73,3 +77,20 @@ func WriteStderr(s string) { _, _ = io.WriteString(os.Stderr, s) }
 func Exit(code int) { os.Exit(code) }
 
 func NowNanos() int64 { return time.Now().UnixNano() }
+
+// Snapshot writes an executable that starts with this program's current memory and calls the main package's Resume
+// function. It reports whether the file was written. A Go build cannot do this.
+func Snapshot(path string) bool { return false }
+
+// Fork makes a copy of this process. It returns 0 in the copy and a handle for it in the original, or a negative number
+// when that is not possible, as always in a Go build. Handle 0 is the way back to the original.
+func Fork() int { return -1 }
+
+// Send passes data to the process on the other side of a handle.
+func Send(handle int, data string) bool { return false }
+
+// Receive returns what one call of Send on the other side passed, or false if that process has ended.
+func Receive(handle int) (string, bool) { return "", false }
+
+// Wait waits for a copy to end and returns its exit code.
+func Wait(handle int) int { return -1 }

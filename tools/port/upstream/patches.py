@@ -598,6 +598,7 @@ func appendStrings(out []byte, values []string) []byte {
     hosts.regex(r"^(?:\t//.*\n)+\t(?:GetContentMappedSourceFiles|ContentMapperProject)\(.*\n", "", 2)
     hosts.regex(r"^\t+contentMapperProject[: ].*\n", "", 4)
     hosts.sub("trace, contentMapperProject)", "trace)")
+    hosts.sub("	text, ok := h.FS().ReadFile(opts.FileName)\n", "	if file := preparedFiles[opts]; file != nil {\n		return file\n	}\n	text, ok := h.FS().ReadFile(opts.FileName)\n")
     # Watch mode and the language service update a program after an edit; the command line does not.
     program.drop("Program.UpdateProgram", "Program.ReuseProgram")
     program.sub("	p.collectContentMapperOptionDiagnostics()\n", "")
@@ -610,6 +611,183 @@ func appendStrings(out []byte, values []string) []byte {
     pool.sub("newCheckerPoolWithTracing(program, nil)", "newCheckerPoolWithAssignment(program, nil)")
     pool.sub("program *Program, tr *tracing.Tracing, assign", "program *Program, assign")
     pool.sub("checker.NewChecker(p.program, tracer)", "checker.NewChecker(p.program)")
+
+    # Checkers belong to processes: see overlay/internal/compiler/workers.go. The assignment of files stays upstream's,
+    # but it is made before the checkers, and a checker that has nothing to check is made only if emit needs it.
+    pool.sub("	fileAssociations   map[*ast.SourceFile]*checker.Checker\n", """	fileAssociations   map[*ast.SourceFile]int
+	active             []bool // the checkers that have files to check
+	owners             []int  // the process of each checker
+	workers            *workers
+	cleanLibrary       bool // the prepared library files are known to have no errors: see prepared.go
+""")
+    pool.sub("""		checkerCount := len(p.checkers)
+		wg := core.NewWorkGroup(core.WorkGroupConcurrency(p.program.SingleThreaded()))
+		for i := range checkerCount {
+			wg.Queue(func() {
+				p.checkers[i], p.locks[i] = checker.NewChecker(p.program)
+			})
+		}
+
+		wg.RunAndWait()
+
+""", "		checkerCount := len(p.checkers)\n")
+    pool.sub("""		p.fileAssociations = make(map[*ast.SourceFile]*checker.Checker, len(p.program.files))
+		for i, file := range p.program.files {
+			p.fileAssociations[file] = p.checkers[associations[i]]
+		}
+	})
+}
+""", """		p.fileAssociations = make(map[*ast.SourceFile]int, len(p.program.files))
+		p.active = make([]bool, checkerCount)
+		p.cleanLibrary = p.program.hasCleanLibrary()
+		weight := 0
+		for i, file := range p.program.files {
+			p.fileAssociations[file] = associations[i]
+			if !p.skips(file) {
+				p.active[associations[i]] = true
+				weight += getCheckerAssociationBaseWeight(file.NodeCount, len(file.Text()))
+			}
+		}
+		activeCount := 0
+		for _, active := range p.active {
+			if active {
+				activeCount++
+			}
+		}
+		if activeCount == 0 {
+			// The first checker still reports missing global types.
+			p.active[0] = true
+			activeCount = 1
+		}
+		// Bind first: the processes share what exists when they are made.
+		p.program.BindSourceFiles()
+		p.workers = startWorkers(activeCount, weight)
+		p.owners = make([]int, checkerCount)
+		next := 0
+		for i, active := range p.active {
+			if active {
+				p.owners[i] = next % p.workers.count
+				next++
+			}
+		}
+	})
+}
+
+// skips reports whether a file needs no checker.
+func (p *checkerPool) skips(file *ast.SourceFile) bool {
+	return p.program.SkipTypeChecking(file, false) || p.cleanLibrary && isPrepared(file)
+}
+
+// owned returns the checker with an index, or nil if it belongs to another process.
+func (p *checkerPool) owned(idx int) *checker.Checker {
+	if p.owners[idx] != p.workers.rank {
+		return nil
+	}
+	return p.checker(idx)
+}
+
+func (p *checkerPool) checker(idx int) *checker.Checker {
+	if p.checkers[idx] == nil {
+		p.checkers[idx], p.locks[idx] = checker.NewChecker(p.program)
+	}
+	return p.checkers[idx]
+}
+""")
+    pool.sub("	c := p.checkers[0]\n", "	c := p.checker(0)\n")
+    pool.sub("	return p.fileAssociations[file], noop\n", "	return p.checker(p.fileAssociations[file]), noop\n")
+    pool.sub("	c := p.fileAssociations[file]\n	idx := slices.Index(p.checkers, c)\n", "	idx := p.fileAssociations[file]\n	c := p.checker(idx)\n")
+    pool.sub("	return p.checkers[0], noop\n", "	return p.checker(0), noop\n")
+    pool.body("checkerPool.forEachCheckerParallel", """
+	p.createCheckers()
+	for idx, active := range p.active {
+		if active {
+			if c := p.owned(idx); c != nil {
+				cb(idx, c)
+			}
+		}
+	}
+""")
+    pool.body("checkerPool.GetGlobalDiagnostics", """
+	p.createCheckers()
+	globalDiagnostics := make([][]*ast.Diagnostic, len(p.checkers))
+	p.forEachCheckerParallel(func(idx int, checker *checker.Checker) {
+		globalDiagnostics[idx] = checker.GetGlobalDiagnostics()
+	})
+	p.program.shareDiagnostics(p.workers, globalDiagnostics)
+	return SortAndDeduplicateDiagnostics(slices.Concat(globalDiagnostics...))
+""")
+    pool.body("checkerPool.forEachCheckerGroupDo", """
+	p.program.bindSourceFiles(ctx)
+	p.createCheckers()
+	for idx, active := range p.active {
+		if !active {
+			continue
+		}
+		if c := p.owned(idx); c != nil {
+			for i, file := range files {
+				if p.fileAssociations[file] == idx && !p.skips(file) {
+					cb(c, i, file)
+				}
+			}
+		}
+	}
+	if p.workers.rank == 0 {
+		// The callback does not use a checker for these.
+		for i, file := range files {
+			if p.skips(file) {
+				cb(nil, i, file)
+			}
+		}
+	}
+""")
+    pool.sub("""	for i, file := range files {
+		idx := slices.Index(p.checkers, p.fileAssociations[file])
+		groups[idx] = append(groups[idx], i)
+	}
+""", """	for i, file := range files {
+		if idx := p.fileAssociations[file]; p.owners[idx] == p.workers.rank {
+			groups[idx] = append(groups[idx], i)
+		}
+	}
+""")
+    pool.sub("// groupFilesByChecker returns the indices of files grouped by the checker each file is associated with.", "// groupFilesByChecker returns the indices of the files that this process owns, grouped by checker.")
+    program.sub("	compilerCheckerPool *checkerPool\n", "	compilerCheckerPool *checkerPool\n	fileIndices         map[*ast.SourceFile]int\n")
+    program.sub("""			diagnostics[fileIndex] = collect(ctx, c, file)
+		})
+""", """			diagnostics[fileIndex] = collect(ctx, c, file)
+		})
+		p.shareDiagnostics(p.compilerCheckerPool.workers, diagnostics)
+""")
+    program.sub("""	compilerOptions := p.Options()
+	if p.SkipTypeChecking(sourceFile, false) {
+		return nil
+	}
+	var previousGlobals""", """	compilerOptions := p.Options()
+	if p.SkipTypeChecking(sourceFile, false) || p.compilerCheckerPool != nil && p.compilerCheckerPool.skips(sourceFile) {
+		return nil
+	}
+	var previousGlobals""")
+    program.body("Program.GetDeclarationDiagnostics", """
+	if pool := p.compilerCheckerPool; sourceFile == nil && pool != nil {
+		pool.createCheckers()
+		diagnostics := p.collectDiagnosticsFromFiles(ctx, p.files, true, func(ctx context.Context, file *ast.SourceFile) []*ast.Diagnostic {
+			if pool.owners[pool.fileAssociations[file]] != pool.workers.rank {
+				return nil
+			}
+			return p.getDeclarationDiagnosticsForFile(ctx, file)
+		})
+		p.shareDiagnostics(pool.workers, diagnostics)
+		return filterAndSortDiagnostics(slices.Concat(diagnostics...))
+	}
+	return p.collectDiagnostics(ctx, sourceFile, true /*concurrent*/, p.getDeclarationDiagnosticsForFile)
+""")
+    program.sub("""	// collect results from emit, preserving input order
+""", """	if p.compilerCheckerPool != nil && !p.SingleThreaded() {
+		p.shareEmitResults(p.compilerCheckerPool.workers, emitters)
+	}
+
+	// collect results from emit, preserving input order
+""")
 
     # goosert/fmt has no reflection, so named integers become plain ones.
     f["packagejson/jsonvalue.go"].sub('"unknown(%d)", t)', '"unknown(%d)", int(t))')

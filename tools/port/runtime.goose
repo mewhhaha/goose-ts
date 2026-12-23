@@ -9,6 +9,12 @@ extern fn bits_of_f32(v: f32) -> u32 = "gs_f32_to_bits";
 extern fn bits_of_f64(v: f64) -> u64 = "gs_f64_to_bits";
 extern fn getcwd(buffer: u8&, size: i64) -> u64 = "getcwd";
 extern fn realpath(path: const u8[:], output: u8[:]) -> i64 = "gs_os_realpath";
+extern fn wt_snapshot(path: const u8[:]) -> i32 = "wt_snapshot";
+extern fn wt_stat(path: const u8[:], out: u8&) -> i32 = "wt_stat"; // out has 48 bytes
+extern fn wt_fork() -> i64 = "wt_fork";
+extern fn wt_fork_send(handle: i64, data: const u8[:]) -> i32 = "wt_fork_send";
+extern fn wt_fork_receive(handle: i64, output: u8[>..]&, size: i64) -> i32 = "wt_fork_receive";
+extern fn wt_fork_wait(handle: i64) -> i64 = "wt_fork_wait";
 
 struct Unit { }
 // Bytes in HEAP. Strings never change, so slices of a string share its bytes.
@@ -642,7 +648,26 @@ fn host_ReadFile(path: Str) -> Str, bool {
 fn host_WriteFile(path: Str, data: Str) -> bool { return write_file(bytes_in(path), bytes_in(data)); }
 fn host_IsDir(path: Str) -> bool { return is_dir(bytes_in(path)); }
 fn host_FileExists(path: Str) -> bool { return file_exists(bytes_in(path)); }
-fn host_MakeDir(path: Str) -> bool { return make_dir(bytes_in(path)); }
+// Makes the missing parents too. A parent outside the granted directories fails, which does not matter if it exists.
+fn host_MakeDir(path: Str) -> bool {
+    let name = bytes_in(path);
+    if make_dir(name) { return true; }
+    for i in 1..name.len {
+        if name[i] == '/' { make_dir(name[..i]); }
+    }
+    return make_dir(name);
+}
+
+fn host_Stat(path: Str) -> Str, i64, bool {
+    var fields: u8[48] = [0; 48];
+    if wt_stat(bytes_in(path), fields[0]) != 1 { return Str {}, 0, false; }
+    var times: i64[2] = [0; 2];
+    for i in 16 { times[i / 8] |= (fields[16 + i] as i64) << (((i % 8) * 8) as! u32); }
+    let p = HEAP.len;
+    HEAP.append(fields[..]);
+    return text_since(p), if times[0] > times[1] { times[0] } else { times[1] }, true;
+}
+
 fn host_DeleteFile(path: Str) -> bool { return delete_file(bytes_in(path)); }
 fn host_WriteStdout(s: Str) { write_stdout(bytes_in(s)); }
 // Writes an integer to stderr for Go's print builtins; signed says how to read the bits.
@@ -715,3 +740,26 @@ fn host_Getwd() -> Str {
     }
     return text_since(p);
 }
+
+fn host_Snapshot(path: Str) -> bool { flush_stdout(); return wt_snapshot(bytes_in(path)) == 1; }
+
+// Flush first: a child would write the parent's pending output again.
+fn host_Fork() -> i64 { flush_stdout(); return wt_fork(); }
+
+fn host_Send(handle: i64, data: Str) -> bool {
+    var size: u8[8] = [0; 8];
+    for i in 8 { size[i] = ((data.n as i64) >> ((i * 8) as! u32)) as! u8; }
+    return wt_fork_send(handle, size) == 1 && wt_fork_send(handle, bytes_in(data)) == 1;
+}
+
+fn host_Receive(handle: i64) -> Str, bool {
+    var p = HEAP.len;
+    if wt_fork_receive(handle, HEAP, 8) != 1 { return Str {}, false; }
+    var size: i64 = 0;
+    for i in 8 { size |= (HEAP[p + i] as i64) << ((i * 8) as! u32); }
+    p = HEAP.len;
+    if wt_fork_receive(handle, HEAP, size) != 1 { return Str {}, false; }
+    return text_since(p), true;
+}
+
+fn host_Wait(handle: i64) -> i64 { return wt_fork_wait(handle); }

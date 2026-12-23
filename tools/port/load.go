@@ -30,6 +30,8 @@ type program struct {
 	std   map[*types.Package]bool
 	vars  map[*types.Var]*varFacts // locals and parameters
 	entry *types.Func
+	// resume is the entry package's Resume function, or nil. A program image made by host.Snapshot starts there.
+	resume *types.Func
 	// Function sizes in syntax nodes.
 	lengths map[*types.Func]int
 }
@@ -111,6 +113,7 @@ func load(dir, pattern string) (*program, error) {
 		return nil, fmt.Errorf("%s has no main function", pattern)
 	}
 	p.entry = main
+	p.resume, _ = main.Pkg().Scope().Lookup("Resume").(*types.Func)
 	for _, pkg := range p.pkgs {
 		for _, file := range pkg.Syntax {
 			p.collect(pkg.TypesInfo, file)

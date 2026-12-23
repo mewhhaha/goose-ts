@@ -1,0 +1,337 @@
+// Package checkcache repeats the result of a check when nothing that it looked at has changed.
+//
+// The file system goes through this package. While a cache is open it records every question that the compiler asks
+// about files and directories, with the answer. The next run with the same compiler, directory and arguments asks the
+// same questions again, without compiling. If every answer is the same, the compiler would do the same, so the recorded
+// output and exit code are the result. Anything else is a full check.
+//
+// All answers are asked for again, but the content of a file is not read again if its size, times, inode and device are
+// the same and it was last changed well before the recorded run began. The kernel sets the change time on every write,
+// and programs cannot set it back. A cache directory belongs to one user, because permissions are not compared.
+package checkcache
+
+import (
+	"strconv"
+	"strings"
+
+	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"
+	"github.com/microsoft/TypeScript/tsc/internal/goosert/xxh3"
+)
+
+type kind int
+
+const (
+	readFile kind = iota
+	isDir
+	fileExists
+	listDir
+	realpath
+)
+
+type question struct {
+	kind kind
+	path string
+}
+
+type record struct {
+	question
+	answer   string
+	identity string // of a file that was read
+}
+
+type Cache struct {
+	file    string
+	key     string
+	started int
+	records []record
+	known   map[question]int
+	forked  int  // the number of records when the checkers started
+	unsafe  bool // the result must not be stored
+}
+
+const (
+	// A file system can round times down, and a file can change again within that step.
+	timeStep = 2_000_000_000
+	format   = "goosetsc check cache 1"
+)
+
+var (
+	compilerIdentity string
+	active           *Cache
+)
+
+// Identify gives this compiler a name that no other build has. The image build calls it.
+func Identify() { compilerIdentity = strconv.Itoa(int(host.NowNanos())) }
+
+// Open returns the cache in a directory for one command line. It is nil, which is never found and never stored, if this
+// executable has no identity.
+func Open(directory string, args []string) *Cache {
+	if compilerIdentity == "" {
+		return nil
+	}
+	cwd := host.Getwd()
+	key := &encoder{}
+	key.text(format)
+	key.text(compilerIdentity)
+	key.text(cwd)
+	for _, arg := range args {
+		key.text(arg)
+	}
+	c := &Cache{key: key.String(), started: int(host.NowNanos()), known: make(map[question]int)}
+	if !strings.HasPrefix(directory, "/") {
+		directory = cwd + "/" + directory
+	}
+	host.MakeDir(directory)
+	c.file = directory + "/" + fingerprint(c.key)
+	if !host.FileExists(c.file) {
+		// The cache can be in a directory that the project lists. Then the first run must see the entry too.
+		host.WriteFile(c.file, "")
+	}
+	active = c
+	return c
+}
+
+// Find returns the output and exit code of an earlier run that this one would repeat.
+func (c *Cache) Find() (output string, code int, ok bool) {
+	if c == nil {
+		return "", 0, false
+	}
+	entry, ok := host.ReadFile(c.file)
+	if !ok || len(entry) < 32 || fingerprint(entry[32:]) != entry[:32] {
+		return "", 0, false
+	}
+	d := &decoder{text: entry[32:]}
+	if d.next() != c.key {
+		return "", 0, false
+	}
+	output = d.next()
+	code = d.number()
+	started := d.number()
+	for len(d.text) > 0 {
+		r := d.record()
+		if r.kind == readFile && r.identity != "" {
+			identity, changed, ok := host.Stat(r.path)
+			if ok && identity == r.identity && changed < started-timeStep {
+				continue
+			}
+		}
+		if answer, _ := ask(r.question); answer != r.answer {
+			return "", 0, false
+		}
+	}
+	return output, code, !d.failed
+}
+
+// Forked marks the point where other processes continue with a copy of the cache.
+func Forked() {
+	if active != nil {
+		active.forked = len(active.records)
+	}
+}
+
+// Added returns what this process recorded since Forked, for Merge in the process that stores the result.
+func (c *Cache) Added() string {
+	e := &encoder{}
+	if c.unsafe {
+		e.number(0)
+	} else {
+		e.number(1)
+	}
+	e.records(c.records[c.forked:])
+	return e.String()
+}
+
+// Merge adds what another process recorded.
+func (c *Cache) Merge(added string) {
+	d := &decoder{text: added}
+	if d.number() == 0 {
+		c.unsafe = true
+	}
+	for len(d.text) > 0 {
+		r := d.record()
+		c.add(r.question, r.answer, r.identity)
+	}
+	c.unsafe = c.unsafe || d.failed
+}
+
+// Store keeps the result of this run.
+func (c *Cache) Store(output string, code int) {
+	if c == nil || c.unsafe {
+		return
+	}
+	e := &encoder{}
+	e.text(c.key)
+	e.text(output)
+	e.number(code)
+	e.number(c.started)
+	e.records(c.records)
+	entry := e.String()
+	// A reader that sees part of the file finds that the hash is wrong.
+	host.WriteFile(c.file, fingerprint(entry)+entry)
+}
+
+// ask returns a text that stands for the answer, and the answer of readFile and realpath.
+func ask(q question) (answer string, result string) {
+	switch q.kind {
+	case readFile:
+		if data, ok := host.ReadFile(q.path); ok {
+			return fingerprint(data), data
+		}
+	case isDir:
+		if host.IsDir(q.path) {
+			return "1", ""
+		}
+	case fileExists:
+		if host.FileExists(q.path) {
+			return "1", ""
+		}
+	case listDir:
+		if names, ok := host.ListDir(q.path); ok {
+			return describe(names), ""
+		}
+	case realpath:
+		if resolved, ok := host.Realpath(q.path); ok {
+			return "=" + resolved, resolved
+		}
+	}
+	return "", ""
+}
+
+func describe(names []string) string {
+	e := &encoder{}
+	for _, name := range names {
+		e.text(name)
+	}
+	return "=" + fingerprint(e.String())
+}
+
+func (c *Cache) add(q question, answer string, identity string) {
+	if i, ok := c.known[q]; ok {
+		if c.records[i].answer != answer {
+			// The file system changes while the compiler runs.
+			c.unsafe = true
+		}
+		return
+	}
+	c.known[q] = len(c.records)
+	c.records = append(c.records, record{question: q, answer: answer, identity: identity})
+}
+
+func ReadFile(path string) (string, bool) {
+	if active == nil {
+		return host.ReadFile(path)
+	}
+	// Before reading: if the file changes in between, the identity is the old one and the next run compares the text.
+	identity, _, _ := host.Stat(path)
+	q := question{kind: readFile, path: path}
+	answer, data := ask(q)
+	active.add(q, answer, identity)
+	return data, answer != ""
+}
+
+func IsDir(path string) bool { return exists(isDir, path) }
+
+func FileExists(path string) bool { return exists(fileExists, path) }
+
+func exists(kind kind, path string) bool {
+	q := question{kind: kind, path: path}
+	answer, _ := ask(q)
+	if active != nil {
+		active.add(q, answer, "")
+	}
+	return answer != ""
+}
+
+func ListDir(path string) ([]string, bool) {
+	names, ok := host.ListDir(path)
+	if active != nil {
+		answer := ""
+		if ok {
+			answer = describe(names)
+		}
+		active.add(question{kind: listDir, path: path}, answer, "")
+	}
+	return names, ok
+}
+
+func Realpath(path string) (string, bool) {
+	q := question{kind: realpath, path: path}
+	answer, resolved := ask(q)
+	if active != nil {
+		active.add(q, answer, "")
+	}
+	return resolved, answer != ""
+}
+
+// WriteFile passes a file on. A run that writes files is not repeated from the cache, because they may be gone by then.
+func WriteFile(path, data string) bool {
+	if active != nil {
+		active.unsafe = true
+	}
+	return host.WriteFile(path, data)
+}
+
+// fingerprint returns 32 characters that depend on every byte and the length.
+func fingerprint(text string) string {
+	h := xxh3.Hash128([]byte(text))
+	var out [32]byte
+	const digits = "0123456789abcdef"
+	for i := range 16 {
+		out[15-i] = digits[h.Hi>>(4*i)&15]
+		out[31-i] = digits[h.Lo>>(4*i)&15]
+	}
+	return string(out[:])
+}
+
+// The entry is a sequence of texts, each after its length.
+
+type encoder struct{ strings.Builder }
+
+func (e *encoder) text(s string) {
+	e.WriteString(strconv.Itoa(len(s)))
+	e.WriteByte(':')
+	e.WriteString(s)
+}
+
+func (e *encoder) number(n int) { e.text(strconv.Itoa(n)) }
+
+func (e *encoder) records(records []record) {
+	for _, r := range records {
+		e.number(int(r.kind))
+		e.text(r.path)
+		e.text(r.answer)
+		e.text(r.identity)
+	}
+}
+
+type decoder struct {
+	text   string
+	failed bool
+}
+
+func (d *decoder) next() string {
+	size, rest, _ := strings.Cut(d.text, ":")
+	n, err := strconv.Atoi(size)
+	if err != nil || n < 0 || n > len(rest) {
+		d.text = ""
+		d.failed = true
+		return ""
+	}
+	d.text = rest[n:]
+	return rest[:n]
+}
+
+func (d *decoder) record() record {
+	r := record{}
+	r.kind = kind(d.number())
+	r.path = d.next()
+	r.answer = d.next()
+	r.identity = d.next()
+	return r
+}
+
+func (d *decoder) number() int {
+	n, err := strconv.Atoi(d.next())
+	d.failed = d.failed || err != nil
+	return n
+}

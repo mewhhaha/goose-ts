@@ -4,13 +4,14 @@
 Goose source. It was written for the tree that `upstream/derive.py` derives from the TypeScript compiler, but
 `testdata/` holds ordinary Go programs.
 
+`build.sh` derives the tree, translates it, compiles it and writes the finished program:
+
 ```sh
-go build -o /tmp/port .
-/tmp/port -C /path/to/derived/tree -o /tmp/out ./cmd/goosetsc
-goosew /tmp/out/main.goose --target wasm-direct -O2 --wasm-memory64 --wasm-sparse-stacks -o /tmp/tsc.wasm
-wtime-aot /tmp/tsc.wasm -o /tmp/tsc --backend x64
-/tmp/tsc --allow-files / -- -p tsconfig.json
+sh build.sh /path/to/typescript/tsc /tmp/build
+/tmp/build/tsc --allow-files / --allow-fork -- -p tsconfig.json
 ```
+
+It needs `goosew` and `wtime-aot` on `PATH`, or named by `GOOSEW` and `WTIME_AOT`.
 
 `-check` makes the program stop when it reads through a nil pointer. Without it such a read returns a zero value. An
 unsupported construct is listed with its position, and the command fails.
@@ -45,3 +46,16 @@ Nothing is freed.
 
 Each array reserves 64 MB of addresses by default, and `wtime-aot` programs can reserve 256 GB. Raise
 `--wasm-stack-reserve` for programs with more data in one array, as far as the number of arrays allows.
+
+## Speed of a run
+
+- **Prepared library.** The last build step runs the program with `--write-image`. It parses and binds every library
+  file, checks the usual library sets, and writes an executable that starts from that memory (`wt_snapshot` in
+  wtime-aot). A project whose own files declare no global that the library has, and no global augmentation, does not
+  check the library again. `overlay/internal/compiler/prepared.go` has the conditions.
+- **Processes.** With `--allow-fork` the program forks after parsing, and each process owns some of upstream's checkers.
+  The number of checkers and the files of each are upstream's. Processes exchange diagnostics wherever upstream waits
+  for all checkers, and the first one prints. Small programs stay in one process. See `workers.go` there.
+- **Repeated checks.** `tsc ... -- --check-cache DIR ARGUMENTS`, with `--check-cache` first, repeats the output of an
+  earlier run if every file, failed lookup, directory listing and symbolic link that it looked at is the same. Runs that
+  write files are never repeated. `check_cache.py BINARY` tests this.

@@ -6,8 +6,8 @@ import (
 
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/bundled"
+	"github.com/microsoft/TypeScript/tsc/internal/checkcache"
 	"github.com/microsoft/TypeScript/tsc/internal/compiler"
-	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/diagnostics"
 	"github.com/microsoft/TypeScript/tsc/internal/diagnosticwriter"
 	"github.com/microsoft/TypeScript/tsc/internal/execute/tsc"
@@ -19,9 +19,43 @@ import (
 )
 
 func main() {
+	if args := host.Args(); len(args) == 2 && args[0] == "--write-image" {
+		// Build time: parse and bind the library, and write an executable that starts from here.
+		checkcache.Identify()
+		compiler.PrepareLibrary(bundled.WrapFS(osvfs.FS()), bundled.LibPath())
+		if !host.Snapshot(args[1]) {
+			host.WriteStderr("cannot write " + args[1] + "\n")
+			host.Exit(1)
+		}
+		return
+	}
+	Resume()
+}
+
+// Resume is the program after initialization. An executable written by host.Snapshot starts here.
+func Resume() {
+	args := host.Args()
+	var cache *checkcache.Cache
+	if len(args) >= 2 && args[0] == "--check-cache" {
+		cache = checkcache.Open(args[1], args[2:])
+		args = args[2:]
+		if output, code, ok := cache.Find(); ok {
+			host.WriteStdout(output)
+			host.Exit(code)
+		}
+	}
 	var output strings.Builder
-	code := run(host.Args(), &output)
+	code := run(args, &output)
+	if compiler.IsWorker() {
+		if cache != nil {
+			host.Send(0, cache.Added())
+		}
+		host.Exit(0)
+	}
 	host.WriteStdout(output.String())
+	if cache != nil && compiler.JoinWorkers(cache) {
+		cache.Store(output.String(), code)
+	}
 	host.Exit(code)
 }
 
@@ -67,7 +101,7 @@ func run(args []string, output *strings.Builder) int {
 		config = parsed
 	}
 	compilerHost := compiler.NewCachedFSCompilerHost(fs, bundled.LibPath(), cache, func(*diagnostics.Message, ...any) {})
-	program, err := compiler.NewProgram(ctx, compiler.ProgramOptions{Config: config, Host: compilerHost, SingleThreaded: core.TSTrue})
+	program, err := compiler.NewProgram(ctx, compiler.ProgramOptions{Config: config, Host: compilerHost})
 	if err != nil {
 		return 6
 	}
