@@ -133,3 +133,15 @@ func main() {
 	arr2[0].x = 8
 	out(n(arr[0].x), n(arr2[0].x))
 }
+
+type options struct {
+	base
+	extra int
+}
+
+func init() {
+	count := 0
+	next := func() int { count++; return count }
+	o := options{extra: next(), name: "promoted", id: next()}
+	out(o.name, n(o.id), n(o.extra))
+}

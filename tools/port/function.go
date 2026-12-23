@@ -7,7 +7,7 @@ import (
 	"go/token"
 	"go/types"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -138,15 +138,15 @@ func (t *translator) function(i *instance) {
 	if recv := sig.Recv(); recv != nil {
 		if i.path != nil {
 			f.recv, f.recvFn, f.path = recv, fn, i.path
-			f.names[recv] = "self"
-			list = append(list, "self: u32")
+			f.names[recv] = "receiver"
+			list = append(list, "receiver: u32")
 			if decl.Recv.List[0].Names != nil && decl.Recv.List[0].Names[0].Name != "_" {
 				// The name stays the same as in Go.
 				f.names[recv] = safeName(recv.Name())
 				list[0] = f.names[recv] + ": u32"
 			}
 		} else {
-			list = append(list, f.parameter(recv, "self"))
+			list = append(list, f.parameter(recv, "receiver"))
 		}
 	}
 	for j := range sig.Params().Len() {
@@ -174,7 +174,10 @@ func (f *function) parameter(v *types.Var, blank string) string {
 	if facts.captured && facts.assigned > 0 {
 		f.t.box(v)
 	}
-	if f.t.boxed[v] {
+	if f.t.backed[v] {
+		a := f.t.apply(f.m, v.Type()).Underlying().(*types.Array)
+		f.line("let %s: u32 = slice_of(%s, %s).p;", n, f.t.arena(a.Elem()), n)
+	} else if f.t.boxed[v] {
 		typ := f.t.apply(f.m, v.Type())
 		f.line("let %s: u32 = new_in(%s, %s);", n, f.t.arena(typ), n)
 	} else if facts.assigned > 0 {
@@ -488,7 +491,9 @@ func (f *function) field(p place, i int) place {
 		}
 		a := f.t.arena(v.Type())
 		if g := f.t.goose(v.Type()); f.t.owned[g] {
-			if p.idWrite == "" {
+			if p.idWrite == "" && p.variable != nil {
+				f.t.box(p.variable)
+			} else if p.idWrite == "" {
 				f.t.errorf(nil, "%s holds %s outside an arena", f.name, g)
 			}
 			r.idWrite = fmt.Sprintf("own_in(%s, %s, %s.%s, %s, %s)", a, f.t.owners(v.Type()), slot, name, p.idWrite, f.typed(v.Type(), f.t.zero(v.Type())))
@@ -836,7 +841,7 @@ func (f *function) value(e ast.Expr) string {
 		if !f.t.isIface(typ) {
 			result = f.t.fromIface(typ, n)
 		}
-		return fmt.Sprintf("{ let %s = %s; if !(%s) { abort(\"interface conversion\"); } %s }", n, f.expr(x.X), ok, result)
+		return fmt.Sprintf("({ let %s = %s; if !(%s) { abort(\"interface conversion\"); } %s })", n, f.expr(x.X), ok, result)
 	}
 	return f.errorf(e, "expression %T", e)
 }
@@ -1031,46 +1036,26 @@ func (f *function) composite(x *ast.CompositeLit, typ types.Type) string {
 	}
 	switch u := types.Unalias(typ).Underlying().(type) {
 	case *types.Struct:
-		type part struct {
-			at    int
-			name  string
-			value string
-			typ   string
-		}
 		var parts []part
 		ordered, effects := true, 0
 		for i, e := range x.Elts {
-			at, value := i, e
+			path, value := []int{i}, e
 			if kv, ok := e.(*ast.KeyValueExpr); ok {
 				value = kv.Value
-				name := kv.Key.(*ast.Ident).Name
-				for j := range u.NumFields() {
-					if u.Field(j).Name() == name {
-						at = j
-					}
-				}
+				_, path = f.t.lookup(typ, f.pkg, kv.Key.(*ast.Ident).Name)
 			}
-			v := u.Field(at)
-			s := f.convert(value, v.Type())
-			if f.t.backedField(v) {
-				s = "slice_of(" + f.t.arena(v.Type().Underlying().(*types.Array).Elem()) + ", " + s + ").p"
-			} else if f.t.boxedField(v) {
-				if f.t.owned[f.t.goose(v.Type())] {
-					f.errorf(value, "literal sets a field that is reached back through a pointer")
-				}
-				s = "new_in(" + f.t.arena(v.Type()) + ", " + f.typed(v.Type(), s) + ")"
+			field := types.Type(u)
+			for _, at := range path {
+				field = types.Unalias(field).Underlying().(*types.Struct).Field(at).Type()
 			}
-			typ := "u32"
-			if !f.t.boxedField(v) && !f.t.backedField(v) {
-				typ = f.t.goose(v.Type())
-			}
-			if len(parts) > 0 && parts[len(parts)-1].at > at {
+			s := f.convert(value, field)
+			if len(parts) > 0 && slices.Compare(parts[len(parts)-1].path, path) > 0 {
 				ordered = false
 			}
 			if impure(s) {
 				effects++
 			}
-			parts = append(parts, part{at, f.t.fieldName(u, at), s, typ})
+			parts = append(parts, part{path, s, f.t.goose(field)})
 		}
 		if len(parts) == 0 {
 			return f.t.goose(typ) + " {}"
@@ -1085,15 +1070,11 @@ func (f *function) composite(x *ast.CompositeLit, typ types.Type) string {
 					parts[i].value = n
 				}
 			}
-			sort.Slice(parts, func(i, j int) bool { return parts[i].at < parts[j].at })
+			slices.SortFunc(parts, func(a, b part) int { return slices.Compare(a.path, b.path) })
 		}
-		var fields []string
-		for _, p := range parts {
-			fields = append(fields, p.name+": "+p.value)
-		}
-		text := f.t.goose(typ) + " { " + strings.Join(fields, ", ") + " }"
+		text := f.structLiteral(x, typ, parts)
 		if early.Len() > 0 {
-			return "{ " + early.String() + text + " }"
+			return "({ " + early.String() + text + " })"
 		}
 		return text
 	case *types.Array:
@@ -1106,14 +1087,50 @@ func (f *function) composite(x *ast.CompositeLit, typ types.Type) string {
 	case *types.Map:
 		m, n := f.t.entries(u), f.temp("m")
 		var b strings.Builder
-		fmt.Fprintf(&b, "{ let %s = map_new(%d); ", n, len(x.Elts))
+		fmt.Fprintf(&b, "({ let %s = map_new(%d); ", n, len(x.Elts))
 		for _, e := range x.Elts {
 			kv := e.(*ast.KeyValueExpr)
 			fmt.Fprintf(&b, "map_put(%s, %s, %s, %s); ", m, n, f.typedExpr(kv.Key, u.Key()), f.typedExpr(kv.Value, u.Elem()))
 		}
-		return b.String() + n + " }"
+		return b.String() + n + " })"
 	}
 	return f.errorf(x, "composite literal of %s", typ)
+}
+
+// part is the value a struct literal gives to a field, which can belong to an embedded struct.
+type part struct {
+	path  []int
+	value string
+	typ   string
+}
+
+func (f *function) structLiteral(x ast.Node, typ types.Type, parts []part) string {
+	u := types.Unalias(typ).Underlying().(*types.Struct)
+	var fields []string
+	for i := 0; i < len(parts); {
+		at := parts[i].path[0]
+		s := parts[i].value
+		v := u.Field(at)
+		if len(parts[i].path) > 1 {
+			var inner []part
+			for ; i < len(parts) && parts[i].path[0] == at; i++ {
+				inner = append(inner, part{parts[i].path[1:], parts[i].value, parts[i].typ})
+			}
+			s = f.structLiteral(x, v.Type(), inner)
+		} else {
+			i++
+		}
+		if f.t.backedField(v) {
+			s = "slice_of(" + f.t.arena(v.Type().Underlying().(*types.Array).Elem()) + ", " + s + ").p"
+		} else if f.t.boxedField(v) {
+			if f.t.owned[f.t.goose(v.Type())] {
+				f.errorf(x, "literal sets a field that is reached back through a pointer")
+			}
+			s = "new_in(" + f.t.arena(v.Type()) + ", " + f.typed(v.Type(), s) + ")"
+		}
+		fields = append(fields, f.t.fieldName(u, at)+": "+s)
+	}
+	return f.t.goose(typ) + " { " + strings.Join(fields, ", ") + " }"
 }
 
 // elements lists array or slice elements in order, filling gaps with zero values.
@@ -1186,7 +1203,7 @@ func (f *function) binary(x *ast.BinaryExpr) string {
 	if strings.Contains(a, "[") && !impure(a) && changes(b) {
 		// Go calls functions on the right before it reads variables on the left.
 		n := f.temp("v")
-		return "{ let " + n + ": " + f.t.goose(typ) + " = " + b + "; " + f.arithmetic(x, x.Op, typ, a, n) + " }"
+		return "({ let " + n + ": " + f.t.goose(typ) + " = " + b + "; " + f.arithmetic(x, x.Op, typ, a, n) + " })"
 	}
 	return f.arithmetic(x, x.Op, typ, a, b)
 }

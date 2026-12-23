@@ -7,7 +7,6 @@ extern fn f32_of_bits(bits: u32) -> f32 = "gs_f32_from_bits";
 extern fn f64_of_bits(bits: u64) -> f64 = "gs_f64_from_bits";
 extern fn bits_of_f32(v: f32) -> u32 = "gs_f32_to_bits";
 extern fn bits_of_f64(v: f64) -> u64 = "gs_f64_to_bits";
-extern fn exit(code: i32) = "exit";
 extern fn getcwd(buffer: u8&, size: i64) -> u64 = "getcwd";
 extern fn realpath(path: const u8[:], output: u8[:]) -> i64 = "gs_os_realpath";
 
@@ -527,7 +526,7 @@ fn host_MakeDir(path: Str) -> bool { return make_dir(bytes_in(path)); }
 fn host_DeleteFile(path: Str) -> bool { return delete_file(bytes_in(path)); }
 fn host_WriteStdout(s: Str) { write_stdout(bytes_in(s)); }
 fn host_WriteStderr(s: Str) { write_stderr(bytes_in(s)); }
-fn host_Exit(code: i64) { flush_stdout(); exit(code as! i32); }
+fn host_Exit(code: i64) { flush_stdout(); exit(code); }
 fn host_NowNanos() -> i64 { return time_ns(); }
 
 fn host_Getenv(name: Str) -> Str, bool {

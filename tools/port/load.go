@@ -59,7 +59,7 @@ func addOverlay(config *packages.Config) error {
 
 func load(dir, pattern string) (*program, error) {
 	config := &packages.Config{
-		Mode: packages.LoadAllSyntax, Dir: dir,
+		Mode: packages.LoadAllSyntax | packages.NeedModule, Dir: dir,
 		// This architecture has the fewest assembly bodies, and matches the 64-bit target.
 		Env: append(os.Environ(), "GOWORK=off", "GOFLAGS=-mod=mod", "CGO_ENABLED=0", "GOOS=linux", "GOARCH=mips64le"),
 	}
@@ -270,12 +270,13 @@ func main() {
 		}
 		fmt.Fprintf(os.Stderr, "%d unsupported constructs\n", len(t.errors))
 	}
-	if err := os.MkdirAll(*out, 0o755); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
 	for name, text := range files {
-		if err := os.WriteFile(filepath.Join(*out, name), []byte(text), 0o644); err != nil {
+		path := filepath.Join(*out, name)
+		err := os.MkdirAll(filepath.Dir(path), 0o755)
+		if err == nil {
+			err = os.WriteFile(path, []byte(text), 0o644)
+		}
+		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

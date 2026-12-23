@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"go/ast"
 	"go/types"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -84,7 +86,43 @@ func (f *function) callFunction(x *ast.CallExpr, fn *types.Func, args []string) 
 		}
 		return "host_" + fn.Name() + "(" + strings.Join(args, ", ") + ")"
 	}
+	if fn.Name() == "Lookup" && strings.HasSuffix(fn.Pkg().Path(), "/goosert/libs") {
+		f.t.library(fn.Pkg())
+		return "libs_Lookup(" + args[0] + ")"
+	}
 	return f.callee(f.t.want(fn.Origin(), targs, nil)) + "(" + strings.Join(args, ", ") + ")"
+}
+
+// library writes the function that returns an embedded declaration file. A file's text joins HEAP when it is first
+// looked up.
+func (t *translator) library(pkg *types.Package) {
+	if t.helper("libs_Lookup") {
+		return
+	}
+	dir := ""
+	for _, p := range t.pkgs {
+		if p.Types == pkg {
+			dir = filepath.Join(filepath.Dir(p.GoFiles[0]), "data")
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.errorf(nil, "%v", err)
+		return
+	}
+	var b strings.Builder
+	b.WriteString("fn libs_add(text: const u8[:]) -> Str, bool {\n    let p = HEAP.len;\n    HEAP.append(text);\n    return text_since(p), true;\n}\n\n")
+	b.WriteString("fn libs_Lookup(name: Str) -> Str, bool {\n    let text = bytes_in(name);\n")
+	for _, e := range entries {
+		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.errorf(nil, "%v", err)
+		}
+		t.embedded["libs/"+e.Name()] = string(data)
+		fmt.Fprintf(&b, "    if text == \"%s\" { return libs_add(embed_file(\"libs/%s\")); }\n", e.Name(), e.Name())
+	}
+	b.WriteString("    return Str {}, false;\n}\n")
+	t.helpers = append(t.helpers, b.String())
 }
 
 // arguments converts call arguments to parameter types and packs variadic ones.
@@ -93,16 +131,25 @@ func (f *function) arguments(x *ast.CallExpr, sig *types.Signature) []string {
 	if len(x.Args) == 1 && params.Len() > 0 {
 		if tuple, ok := f.typ(x.Args[0]).(*types.Tuple); ok {
 			// f(g()) with several results.
-			var names, args []string
+			var names, args, rest []string
 			for i := range tuple.Len() {
 				n := f.temp("r")
 				names = append(names, n)
+				r := result{tuple.At(i).Type(), n}
 				if sig.Variadic() && i >= params.Len()-1 {
-					f.errorf(x, "variadic call with several results")
+					elem := params.At(params.Len() - 1).Type().Underlying().(*types.Slice).Elem()
+					rest = append(rest, f.typed(elem, r.as(f, elem)))
+				} else {
+					args = append(args, r.as(f, params.At(i).Type()))
 				}
-				args = append(args, result{tuple.At(i).Type(), n}.as(f, params.At(min(i, params.Len()-1)).Type()))
 			}
 			f.line("let %s = %s;", strings.Join(names, ", "), f.expr(x.Args[0]))
+			if len(rest) > 0 {
+				elem := params.At(params.Len() - 1).Type().Underlying().(*types.Slice).Elem()
+				args = append(args, "slice_of("+f.t.arena(elem)+", ["+strings.Join(rest, ", ")+"])")
+			} else if sig.Variadic() {
+				args = append(args, "Slice {}")
+			}
 			return args
 		}
 	}
@@ -272,13 +319,20 @@ func (f *function) unsafeConversion(e ast.Expr, to types.Type) string {
 		if types.Identical(source.Elem(), ptr.Elem()) {
 			return value
 		}
-		if f.t.startsWith(ptr.Elem(), source.Elem()) {
-			g := f.t.goose(source.Elem())
-			if !f.t.owned[g] {
-				f.t.owned[g] = true
-				f.t.dirty = true
+		if g := f.t.goose(ptr.Elem()); !f.t.bases[g] {
+			f.t.bases[g] = true
+			f.t.dirty = true
+		}
+		if boxes, ok := f.t.startsWith(ptr.Elem(), source.Elem()); ok {
+			for i := len(boxes) - 1; i >= 0; i-- {
+				g := f.t.goose(boxes[i])
+				if !f.t.owned[g] {
+					f.t.owned[g] = true
+					f.t.dirty = true
+				}
+				value = "owner_of(" + f.t.owners(boxes[i]) + ", " + value + ")"
 			}
-			return "owner_of(" + f.t.owners(source.Elem()) + ", " + value + ")"
+			return value
 		}
 		return f.errorf(e, "cast from %s to %s", source, ptr)
 	}
@@ -289,24 +343,33 @@ func (f *function) unsafeConversion(e ast.Expr, to types.Type) string {
 	return "(" + value + " as! " + f.t.goose(to) + ")"
 }
 
-// startsWith says whether outer embeds inner at offset zero.
-func (t *translator) startsWith(outer, inner types.Type) bool {
+// startsWith says whether outer embeds inner at offset zero. It returns the types on the way, from the outside in, that
+// are stored as separate elements, which always include inner.
+func (t *translator) startsWith(outer, inner types.Type) ([]types.Type, bool) {
+	var boxes []types.Type
 	for {
-		if t.goose(outer) == t.goose(inner) {
-			return true
-		}
 		s, ok := outer.Underlying().(*types.Struct)
 		if !ok {
-			return false
+			return nil, false
 		}
 		i := 0
 		for i < s.NumFields() && t.goose(s.Field(i).Type()) == "Unit" {
 			i++
 		}
 		if i == s.NumFields() {
-			return false
+			return nil, false
 		}
-		outer = s.Field(i).Type()
+		v := s.Field(i)
+		outer = v.Type()
+		if t.goose(outer) == t.goose(inner) {
+			if !t.boxedField(v) {
+				t.box(v)
+			}
+			return append(boxes, outer), true
+		}
+		if t.boxedField(v) {
+			boxes = append(boxes, outer)
+		}
 	}
 }
 
@@ -349,7 +412,7 @@ func (f *function) builtin(x *ast.CallExpr, name string) string {
 			rest := f.expr(x.Args[1])
 			if f.t.needsClone(u.Elem()) {
 				l, r := f.temp("s"), f.temp("s")
-				return fmt.Sprintf("{ let %s = %s; let %s = %s; %s(append_all(%s, %s, %s, %s), len_of(%s)) }", l, s, r, rest, f.fresh(u.Elem()), a, l, r, zero, r)
+				return fmt.Sprintf("({ let %s = %s; let %s = %s; %s(append_all(%s, %s, %s, %s), len_of(%s)) })", l, s, r, rest, f.fresh(u.Elem()), a, l, r, zero, r)
 			}
 			if b, ok := arg(1).(*types.Basic); ok && b.Info()&types.IsString != 0 {
 				rest = "slice_of_text(" + rest + ")"
@@ -367,7 +430,7 @@ func (f *function) builtin(x *ast.CallExpr, name string) string {
 		}
 		if f.t.needsClone(u.Elem()) {
 			d, n := f.temp("s"), f.temp("n")
-			return fmt.Sprintf("{ let %s = %s; let %s = copy_into(%s, %s, %s); let _ = %s(slice_part(%s, 0, %s), %s); %s }",
+			return fmt.Sprintf("({ let %s = %s; let %s = copy_into(%s, %s, %s); let _ = %s(slice_part(%s, 0, %s), %s); %s })",
 				d, f.expr(x.Args[0]), n, f.t.arena(u.Elem()), d, f.expr(x.Args[1]), f.fresh(u.Elem()), d, n, n, n)
 		}
 		from := f.expr(x.Args[1])
@@ -447,5 +510,5 @@ func (f *function) panicText(e ast.Expr) string {
 	if b, ok := types.Unalias(typ).Underlying().(*types.Basic); ok && b.Info()&types.IsString != 0 {
 		return f.convert(e, types.Typ[types.String])
 	}
-	return "{ let _ = " + f.expr(e) + "; " + f.t.literal("panic at "+f.t.fset.Position(e.Pos()).String()) + " }"
+	return "({ let _ = " + f.expr(e) + "; " + f.t.literal("panic at "+f.t.fset.Position(e.Pos()).String()) + " })"
 }

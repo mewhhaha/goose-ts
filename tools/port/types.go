@@ -327,11 +327,16 @@ func (t *translator) structName(typ types.Type, x *types.Struct) string {
 	t.structs[name] = d
 	t.structOrder = append(t.structOrder, d)
 	t.spelled[typ] = name
-	used := map[string]bool{}
+	first := true
 	for i := range x.NumFields() {
 		f := x.Field(i)
 		fn := t.fieldName(x, i)
-		used[fn] = true
+		if g := t.goose(f.Type()); first && g != "Unit" {
+			first = false
+			if t.bases[g] {
+				t.box(f)
+			}
+		}
 		if t.boxedField(f) || t.backedField(f) {
 			d.fields = append(d.fields, fn+": u32 = 0")
 			continue
@@ -355,8 +360,9 @@ func init() {
 	for _, w := range strings.Fields(`fn let var const struct enum match if else for in while loop break continue return
 		guard import namespace root recursive coro yield resume result as take replace linear trusted checkfree extern null
 		true false it abort print format str assert args bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 varint from upto free
-		len cap min max exit sizeof typeof same block self
-		namespace recursive thread_fn`) {
+		len cap min max exit sizeof typeof same block self export defer test inline namespace enum static async await loop match type trait impl dyn
+		thread_fn
+		ident namespace recursive threadfn`) {
 		reserved[w] = true
 	}
 }
