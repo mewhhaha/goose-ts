@@ -37022,6 +37022,34 @@ fn class_function_method(checker: Checker&, source: const u8[:], expressions: co
     return Span { start: first, end: last };
 }
 
+// Report whether another file merges this member into the class or one of its bases.
+fn merged_class_member(checker: Checker&, origin: i64, name: const u8[:]) -> bool {
+    if checker.augmentation_heads.count == 0 { return false; }
+    var class = origin;
+    for _ in 0..64 {
+        let head = get(checker.augmentation_heads, class);
+        if head != null {
+            var index: i64 = head;
+            while index >= 0 {
+                let patch .= checker.interface_augmentations[index];
+                let text = checker.published_sources[patch.source.start..patch.source.end];
+                let nodes = checker.all_type_members[patch.members.start..patch.members.end];
+                var at = patch.fields.start;
+                while at < patch.fields.end {
+                    let field .= nodes[at];
+                    if field.kind == TypeSyntaxKind.ObjectProperty && object_member_name(text, field.token) == name { return true; }
+                    at = max(at + 1, field.end);
+                }
+                index = patch.previous;
+            }
+        }
+        let heritage = get(checker.class_heritage, class);
+        if heritage == null || heritage.base < 0 { return false; }
+        class = heritage.base;
+    }
+    return false;
+}
+
 fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:],
                         expressions: const Expression[:], owner: i64, access: const Expression&, annotation: Span&) {
     let receiver_index = ungroup(expressions, access.left);
@@ -37249,6 +37277,7 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
             return;
         }
     }
+    if !static && merged_class_member(checker, origin, name) { return; }
     if static && !shadowed {
         let inherited = class_function_method(checker, source, expressions, owner, access);
         if inherited.start < inherited.end { return; }
@@ -65658,7 +65687,7 @@ recursive fn collect_augmentation_scope(program: Program&, patch_file: ParsedFil
                         let nested = Span { start: index + 1, end: target.declarations.start + candidate.namespace_end };
                         collect_augmentation_scope(program, patch_file, Span { start: declaration + 1, end: item.end },
                                                    target, nested);
-                    } else if candidate.interface_type && item.kind == TypeSyntaxKind.AmbientInterface {
+                    } else if (candidate.interface_type || candidate.class_declaration) && item.kind == TypeSyntaxKind.AmbientInterface {
                         let last: i64& = get_or_insert(program.augmentation_heads, index, -1);
                         let previous = last;
                         program.interface_augmentations.push(InterfaceAugmentation {
@@ -65675,6 +65704,49 @@ recursive fn collect_augmentation_scope(program: Program&, patch_file: ParsedFil
         }
         declaration = max(declaration + 1, item.end);
     }
+}
+
+struct MergedShape { file: i64, declaration: i64, previous: i64 }
+
+// Interfaces in different scripts merge with each other and with a class of the same name.
+fn collect_script_merges(program: Program&) {
+    if program.parsed.len < 2 { return; }
+    var heads = HashTable<const u8[:], i64> {};
+    var shapes: MergedShape[>..] = [];
+    for file_id in program.parsed.len {
+        let parsed .= program.parsed[file_id];
+        if parsed.is_module { continue; }
+        let source = program.sources[parsed.source.start..parsed.source.end];
+        for index in parsed.declarations.start..parsed.declarations.end {
+            let declaration .= program.declarations[index];
+            if declaration.namespace_owner >= 0 || declaration.global_augmentation || declaration.anonymous ||
+               (!declaration.interface_type && !declaration.class_declaration) { continue; }
+            let head: i64& = get_or_insert(heads, source[declaration.name.start..declaration.name.end], -1);
+            var other: i64 = head;
+            head = shapes.len;
+            shapes.push(MergedShape { file: file_id, declaration: index, previous: other });
+            while other >= 0 {
+                let shape = shapes[other];
+                if shape.file != file_id {
+                    merge_script_shape(program, shape, index);
+                    merge_script_shape(program, MergedShape { file: file_id, declaration: index, previous: -1 }, shape.declaration);
+                }
+                other = shape.previous;
+            }
+        }
+    }
+}
+
+fn merge_script_shape(program: Program&, shape: MergedShape, target: i64) {
+    let declaration .= program.declarations[shape.declaration];
+    if !declaration.interface_type { return; }
+    let parsed .= program.parsed[shape.file];
+    let members = program.members[parsed.members.start..parsed.members.end];
+    let last: i64& = get_or_insert(program.augmentation_heads, target, -1);
+    program.interface_augmentations.push(InterfaceAugmentation {
+        source: parsed.source, members: parsed.members, fields: declaration_type_shape(members, declaration), previous: last,
+    });
+    last = program.interface_augmentations.len - 1;
 }
 
 fn collect_module_augmentations(program: Program&, resolver: PackageResolver&) {
@@ -87353,6 +87425,7 @@ fn main() {
     describe_module_issues(program, resolver);
     apply_ambient_modules(program);
     if program.effect_diagnostics { collect_effect_exports(program, resolver); }
+    collect_script_merges(program);
     collect_module_augmentations(program, resolver);
     for &entry in program.augmentation_heads.slots {
         if entry.tag == 0 { continue; }
