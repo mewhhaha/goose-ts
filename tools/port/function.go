@@ -382,7 +382,7 @@ var calls = regexp.MustCompile(`([A-Za-z_][A-Za-z_0-9]*)\(`)
 var pure = map[string]bool{
 	"elem_at": true, "len_of": true, "cap_of": true, "in_range": true, "array_at": true, "not_nil": true, "at_in": true,
 	"same_value": true, "compare_text": true, "map_find": true, "map_size": true, "hash_value": true, "shift_left": true,
-	"shift_right": true, "rem_of": true, "min_of": true, "max_of": true, "slice_part": true, "slice_from": true,
+	"shift_right": true, "rem_of": true, "min_of": true, "max_of": true, "slice_part": true, "slice_from": true, "slice_limit": true,
 	"text_part": true, "text_from": true, "slice_at": true,
 }
 
@@ -1280,7 +1280,6 @@ func (f *function) slice(x *ast.SliceExpr) string {
 		hi = f.index(x.High)
 	}
 	var base string
-	var elem types.Type
 	if ptr, ok := types.Unalias(typ).Underlying().(*types.Pointer); ok {
 		return f.errorf(x, "slice of a pointer to %s", ptr.Elem())
 	}
@@ -1291,7 +1290,7 @@ func (f *function) slice(x *ast.SliceExpr) string {
 		}
 		return "text_part(" + f.expr(x.X) + ", " + lo + ", " + hi + ")"
 	case *types.Slice:
-		base, elem = f.expr(x.X), u.Elem()
+		base = f.expr(x.X)
 	case *types.Array:
 		p := f.place(x.X)
 		if p.base == "" {
@@ -1306,13 +1305,12 @@ func (f *function) slice(x *ast.SliceExpr) string {
 			return "Slice {}"
 		}
 		base = fmt.Sprintf("Slice { p: %s, n: %d, c: %d }", p.baseWrite, u.Len(), u.Len())
-		elem = u.Elem()
 		if x.Low == nil && x.High == nil {
 			return base
 		}
 	}
 	if x.Max != nil {
-		return fmt.Sprintf("slice_limit(%s, %s, %s, %s, %s, %s)", f.t.arena(elem), base, lo, hi, f.index(x.Max), f.typed(elem, f.t.zero(elem)))
+		return fmt.Sprintf("slice_limit(%s, %s, %s, %s)", base, lo, hi, f.index(x.Max))
 	}
 	if hi == "" {
 		return "slice_from(" + base + ", " + lo + ")"

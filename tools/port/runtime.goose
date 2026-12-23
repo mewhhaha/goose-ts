@@ -14,7 +14,8 @@ extern fn realpath(path: const u8[:], output: u8[:]) -> i64 = "gs_os_realpath";
 struct Unit { }
 // Bytes in HEAP. Strings never change, so slices of a string share its bytes.
 struct Str { p: u32 = 0, n: u32 = 0 }
-// Consecutive elements of the array that holds the element type.
+// Consecutive elements of the array that holds the element type. The top bit of the capacity is set when append chose the
+// capacity. Such a slice may grow in place, but Go promises a copy when an exact capacity is full.
 struct Slice { p: u32 = 0, n: u32 = 0, c: u32 = 0 }
 // A dynamic type and either a small value or the position of a larger one.
 struct Iface { tag: u32 = 0, id: u32 = 0 }
@@ -93,7 +94,10 @@ fn in_range(i: i64, n: i64) -> i64 {
 
 fn len_of(s: Slice) -> i64 { return s.n; }
 fn len_of(s: Str) -> i64 { return s.n; }
-fn cap_of(s: Slice) -> i64 { return s.c; }
+const LOOSE: u32 = 0x80000000;
+
+fn room_of(s: Slice) -> u32 { return s.c & 0x7fffffff; }
+fn cap_of(s: Slice) -> i64 { return room_of(s); }
 
 fn array_new<T>(arena: T[>..]&, n: i64, zero: T) -> u32 {
     let p = arena.len as! u32;
@@ -124,6 +128,11 @@ fn slice_new<T>(arena: T[>..]&, n: i64, room: i64, zero: T) -> Slice {
     return Slice { p: array_new(arena, room, zero), n: n as! u32, c: room as! u32 };
 }
 
+fn slice_exact<T>(arena: T[>..]&, n: i64, zero: T) -> Slice {
+    if n == 0 { return Slice {}; }
+    return slice_new(arena, n, n, zero);
+}
+
 fn slice_of<T>(arena: T[>..]&, values: const T[:]) -> Slice {
     let p = arena.len as! u32;
     arena.append(values);
@@ -139,57 +148,44 @@ fn slice_from(s: Slice, lo: i64) -> Slice {
 }
 
 fn slice_part(s: Slice, lo: i64, hi: i64) -> Slice {
-    if (hi as! u64) > s.c || (lo as! u64) > (hi as! u64) { out_of_range(); }
+    if (hi as! u64) > room_of(s) || (lo as! u64) > (hi as! u64) { out_of_range(); }
     let k = lo as! u32;
     return Slice { p: s.p + k, n: (hi as! u32) - k, c: s.c - k };
 }
 
-// Appending to the result must copy, so it cannot end at the end of the array.
-fn slice_limit<T>(arena: T[>..]&, s: Slice, lo: i64, hi: i64, limit: i64, zero: T) -> Slice {
-    if (limit as! u64) > s.c || (hi as! u64) > (limit as! u64) || (lo as! u64) > (hi as! u64) { out_of_range(); }
+fn slice_limit(s: Slice, lo: i64, hi: i64, limit: i64) -> Slice {
+    if (limit as! u64) > room_of(s) || (hi as! u64) > (limit as! u64) || (lo as! u64) > (hi as! u64) { out_of_range(); }
     let k = lo as! u32;
-    if s.p + (limit as! u32) == arena.len { arena.push(zero); }
     return Slice { p: s.p + k, n: (hi as! u32) - k, c: (limit as! u32) - k };
 }
 
+// Make room for more elements after a full slice.
 fn grow_slice<T>(arena: T[>..]&, s: Slice, need: u32, zero: T) -> Slice {
-    let room = max(s.c * 2, need);
+    let old = room_of(s);
+    if s.c >= LOOSE && s.p + old == arena.len {
+        // Nothing follows the slice, so it can grow where it is.
+        for i in old..need { arena.push(zero); }
+        return Slice { p: s.p, n: s.n, c: need | LOOSE };
+    }
+    let room = max(old * 2, need);
     let p = arena.len as! u32;
     for i in 0..s.n { arena.push(arena[s.p + i]); }
     for i in s.n..room { arena.push(zero); }
-    return Slice { p: p, n: s.n, c: room };
+    return Slice { p: p, n: s.n, c: room | LOOSE };
 }
 
 fn append_one<T>(arena: T[>..]&, s: Slice, value: T, zero: T) -> Slice {
-    if s.n == s.c {
-        if s.p != 0 && s.p + s.c == arena.len {
-            // Nothing follows the slice, so it can grow where it is.
-            arena.push(value);
-            return Slice { p: s.p, n: s.n + 1, c: s.c + 1 };
-        }
-        let g = grow_slice(arena, s, s.n + 1, zero);
-        arena[g.p + g.n] = value;
-        return Slice { p: g.p, n: g.n + 1, c: g.c };
-    }
-    arena[s.p + s.n] = value;
-    return Slice { p: s.p, n: s.n + 1, c: s.c };
+    let to = if s.n == room_of(s) { grow_slice(arena, s, s.n + 1, zero) } else { s };
+    arena[to.p + to.n] = value;
+    return Slice { p: to.p, n: to.n + 1, c: to.c };
 }
 
 fn append_all<T>(arena: T[>..]&, s: Slice, more: Slice, zero: T) -> Slice {
     if more.n == 0 { return s; }
     let n = s.n + more.n;
-    if n > s.c {
-        if s.p != 0 && s.p + s.c == arena.len {
-            for i in s.c..n { arena.push(zero); }
-            copy_into(arena, Slice { p: s.p + s.n, n: more.n, c: more.n }, more);
-            return Slice { p: s.p, n: n, c: n };
-        }
-        let g = grow_slice(arena, s, n, zero);
-        copy_into(arena, Slice { p: g.p + g.n, n: more.n, c: more.n }, more);
-        return Slice { p: g.p, n: n, c: g.c };
-    }
-    copy_into(arena, Slice { p: s.p + s.n, n: more.n, c: more.n }, more);
-    return Slice { p: s.p, n: n, c: s.c };
+    let to = if n > room_of(s) { grow_slice(arena, s, n, zero) } else { s };
+    copy_into(arena, Slice { p: to.p + to.n, n: more.n, c: more.n }, more);
+    return Slice { p: to.p, n: n, c: to.c };
 }
 
 fn copy_into<T>(arena: T[>..]&, to: Slice, from: Slice) -> i64 {

@@ -109,6 +109,13 @@ func init() {
 		"sort.SliceStable":             generic("portSliceStable"),
 		"sort.SliceIsSorted":           generic("portSliceIsSorted"),
 		"errors.As":                    generic("portAs"),
+		// Upstream allocates nodes in chunks to help its collector. The arrays do that already.
+		"(*github.com/microsoft/TypeScript/tsc/internal/core.Arena[T]).New": func(f *function, _ *ast.CallExpr, a []string, targs []types.Type) string {
+			return "new_in(" + f.t.arena(targs[0]) + ", " + f.typed(targs[0], f.t.zero(targs[0])) + ")"
+		},
+		"(*github.com/microsoft/TypeScript/tsc/internal/core.Arena[T]).NewSlice": func(f *function, _ *ast.CallExpr, a []string, targs []types.Type) string {
+			return "slice_exact(" + f.t.arena(targs[0]) + ", " + a[1] + ", " + f.typed(targs[0], f.t.zero(targs[0])) + ")"
+		},
 		"maps.Clone": func(f *function, _ *ast.CallExpr, a []string, targs []types.Type) string {
 			return "map_clone(" + f.t.entries(types.Unalias(targs[0]).Underlying().(*types.Map)) + ", " + a[0] + ")"
 		},
