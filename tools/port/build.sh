@@ -22,7 +22,7 @@ python3 -B "$here/upstream/derive.py" --source "$source" --output "$out/tree"
 (cd "$here" && go build -o "$out/port" .)
 "$out/port" -C "$out/tree" -o "$out/goose" ./cmd/goosetsc
 "${GOOSEW:-goosew}" "$out/goose/main.goose" --target wasm-direct -O2 --wasm-memory64 --wasm-sparse-stacks \
-  --wasm-stack-reserve "${STACK_RESERVE:-2G}" $indexes --cache-dir "$out/cache" --jobs auto -o "$out/tsc.wasm"
+  --wasm-stack-reserve "${STACK_RESERVE:-2G}" --wasm-bundled-host $indexes --cache-dir "$out/cache" --jobs auto -o "$out/tsc.wasm"
 "${WTIME_AOT:-wtime-aot}" "$out/tsc.wasm" -o "$out/tsc-plain" --backend x64 --whole-program \
   --native-stack-mib 4096 $memory
 "$out/tsc-plain" --allow-files / --allow-fork -- --write-image "$out/tsc"
