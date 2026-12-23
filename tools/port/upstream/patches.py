@@ -270,6 +270,11 @@ func asExportsOrImports(value JSONValue) ExportsOrImports { return ExportsOrImpo
 	var typeScript Expected[Expected[ContentMapperFields]]
 	for _, member := range root.Members {
 		value := member.Value
+		if member.Name == "typesVersions" && clashes(fields.TypesVersions, value) ||
+			member.Name == "imports" && clashes(fields.Imports.JSONValue, value) ||
+			member.Name == "exports" && clashes(fields.Exports.JSONValue, value) {
+			return Fields{}, errors.New("a repeated member has another type")
+		}
 		switch member.Name {
 		case "name":
 			fields.Name.read(value, decodeString)
@@ -307,17 +312,33 @@ func asExportsOrImports(value JSONValue) ExportsOrImports { return ExportsOrImpo
 	return fields, nil
 ''')
     fields.text += '''
+// clashes reports whether value cannot be decoded over previous, an earlier member of the same name. Decoding a string,
+// number or boolean reuses the type that is there.
+func clashes(previous JSONValue, value *json.Value) bool {
+	switch value.Kind {
+	case json.String:
+		return previous.Value != nil && previous.Type != JSONValueTypeString
+	case json.Boolean:
+		return previous.Value != nil && previous.Type != JSONValueTypeBoolean
+	case json.Number:
+		return previous.Value != nil && previous.Type != JSONValueTypeNumber
+	}
+	return false
+}
+
 func decodeTypeScript(value *json.Value, target *Expected[ContentMapperFields]) bool {
-	for _, member := range value.Members {
+	members := value.UniqueMembers()
+	for _, member := range members {
 		if member.Name == "contentMapper" {
 			target.read(member.Value, decodeContentMapper)
 		}
 	}
-	return value.Kind == json.Object
+	return value.Kind == json.Object && len(members) == len(value.Members)
 }
 
 func decodeContentMapper(value *json.Value, target *ContentMapperFields) bool {
-	for _, member := range value.Members {
+	members := value.UniqueMembers()
+	for _, member := range members {
 		switch member.Name {
 		case "extensions":
 			target.Extensions.read(member.Value, decodeStrings)
@@ -331,7 +352,7 @@ func decodeContentMapper(value *json.Value, target *ContentMapperFields) bool {
 			target.OutputExtensions.read(member.Value, decodeStringMap)
 		}
 	}
-	return value.Kind == json.Object
+	return value.Kind == json.Object && len(members) == len(value.Members)
 }
 '''
     fields.sub("import (\n", 'import (\n\t"errors"\n')
@@ -492,6 +513,23 @@ func appendStrings(out []byte, values []string) []byte {
     pool.sub("newCheckerPoolWithTracing(program, nil)", "newCheckerPoolWithAssignment(program, nil)")
     pool.sub("program *Program, tr *tracing.Tracing, assign", "program *Program, assign")
     pool.sub("checker.NewChecker(p.program, tracer)", "checker.NewChecker(p.program)")
+
+    # goosert/fmt has no reflection, so named integers become plain ones.
+    f["packagejson/jsonvalue.go"].sub('"unknown(%d)", t)', '"unknown(%d)", int(t))')
+    f["printer/namegenerator.go"].sub('"_%d", count-26)', '"_%d", int(count-26))')
+    f["printer/factory.go"].sub('"(auto@%d)", id)', '"(auto@%d)", int(id))', 2)
+    f["printer/factory.go"].regex(
+        r'"\(generated@%v\)", (ast\.GetNodeId\(.*\))\)$', r'"(generated@%v)", uint64(\1))', 2)
+    f["ast/utilities.go"].sub("modifier replaced: %d\", node.Kind)", "modifier replaced: %d\", int(node.Kind))")
+    f["module/resolver.go"].sub('moduleResolution: %d", moduleResolution)', 'moduleResolution: %d", int(moduleResolution))')
+    f["compiler/fileInclude.go"].sub('"unknown reason: %v", r.kind)', '"unknown reason: %v", int(r.kind))', 5)
+    printer = f["printer/printer.go"]
+    printer.sub('kind: %v", snippetElement.Kind)', 'kind: %v", int(snippetElement.Kind))')
+    printer.sub('precedence: %v", precedence)', 'precedence: %v", int(precedence))')
+    printer.sub('WriteKind: %v", writeKind)', 'WriteKind: %v", int(writeKind))')
+    printer.sub('bracket: %v", format&LFBracketsMask)', 'bracket: %v", int(format&LFBracketsMask))', 2)
+    f["spanmap/spanmap.go"].regex(r"(?<=, )p\.(?:Virtual|Original)Pos(?=[,)])", r"int(\g<0>)", 6)
+    f["transformers/estransforms/esdecorator.go"].regex(r"(?<=, )tx\.top(?:\.next)?\.kind(?=, )", r"int(\g<0>)", 7)
 
 
 def untrace(file):

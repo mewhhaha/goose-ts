@@ -102,7 +102,8 @@ func decodeStringMap(value *json.Value, target *map[string]string) bool {
 	if *target == nil {
 		*target = make(map[string]string, len(value.Members))
 	}
-	for _, member := range value.Members {
+	members := value.UniqueMembers()
+	for _, member := range members {
 		text := (*target)[member.Name]
 		ok := decodeString(member.Value, &text)
 		(*target)[member.Name] = text
@@ -110,5 +111,5 @@ func decodeStringMap(value *json.Value, target *map[string]string) bool {
 			return false
 		}
 	}
-	return true
+	return len(members) == len(value.Members)
 }

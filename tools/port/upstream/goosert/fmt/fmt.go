@@ -1,5 +1,5 @@
 // Package fmt formats the values and verbs that reachable compiler code uses, without reflection. A named type must have
-// a String or Error method to be formatted; other values print as "?".
+// a String or Error method to be formatted, and a named integer must be converted for %d; other values print as "?".
 package fmt
 
 import (
@@ -113,7 +113,7 @@ func Sprintf(format string, args ...any) string {
 			if isInteger {
 				piece = strconv.FormatInt(n, 10)
 			} else {
-				piece = text(arg)
+				piece = "?"
 			}
 		default:
 			piece = text(arg)

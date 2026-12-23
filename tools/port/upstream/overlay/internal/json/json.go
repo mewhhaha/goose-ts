@@ -1,5 +1,6 @@
 // Package json reads and writes the little JSON the compiler needs outside its own parser: package.json files, source
-// maps and quoted values in diagnostics. It follows the rules of encoding/json/v2 with invalid UTF-8 allowed.
+// maps and quoted values in diagnostics. It follows the rules of encoding/json/v2: reading
+// rejects invalid UTF-8 and lone surrogates, writing replaces them.
 package json
 
 import (
@@ -33,6 +34,27 @@ type Value struct {
 type Member struct {
 	Name  string
 	Value *Value
+}
+
+// UniqueMembers returns the members before the first that repeats a name or holds an object that does.
+func (v *Value) UniqueMembers() []Member {
+	seen := make(map[string]bool, len(v.Members))
+	for i, member := range v.Members {
+		if seen[member.Name] || !member.Value.unique() {
+			return v.Members[:i]
+		}
+		seen[member.Name] = true
+	}
+	return v.Members
+}
+
+func (v *Value) unique() bool {
+	for _, element := range v.Elements {
+		if !element.unique() {
+			return false
+		}
+	}
+	return len(v.UniqueMembers()) == len(v.Members)
 }
 
 var errSyntax = errors.New("invalid JSON")
@@ -189,10 +211,7 @@ func (r *reader) number() *Value {
 			return nil
 		}
 	}
-	number, err := strconv.ParseFloat(r.text[start:r.pos], 64)
-	if err != nil {
-		return nil
-	}
+	number, _ := strconv.ParseFloat(r.text[start:r.pos], 64) // Too large a number reads as infinity.
 	return &Value{Kind: Number, Number: number}
 }
 
@@ -221,6 +240,9 @@ func (r *reader) string() (string, bool) {
 			return "", false
 		case c >= utf8.RuneSelf:
 			char, size := utf8.DecodeRuneInString(r.text[r.pos:])
+			if char == utf8.RuneError && size == 1 {
+				return "", false
+			}
 			out = utf8.AppendRune(out, char)
 			r.pos += size
 		case c != '\\':
@@ -250,19 +272,15 @@ func (r *reader) string() (string, bool) {
 				if !ok {
 					return "", false
 				}
-				if 0xD800 <= unit && unit < 0xDC00 {
-					after := r.pos
-					if r.word("\\u") {
-						low, ok := r.hex()
-						if !ok {
-							return "", false
-						}
-						if 0xDC00 <= low && low < 0xE000 {
-							unit = (unit-0xD800)<<10 + (low - 0xDC00) + 0x10000
-						} else {
-							r.pos = after
-						}
+				if 0xD800 <= unit && unit < 0xE000 {
+					if unit >= 0xDC00 || !r.word("\\u") {
+						return "", false
 					}
+					low, ok := r.hex()
+					if !ok || low < 0xDC00 || low >= 0xE000 {
+						return "", false
+					}
+					unit = (unit-0xD800)<<10 + (low - 0xDC00) + 0x10000
 				}
 				out = utf8.AppendRune(out, unit)
 			default:

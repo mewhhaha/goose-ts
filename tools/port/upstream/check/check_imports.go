@@ -69,6 +69,9 @@ func main() {
 				if pointer := reinterpreted(n, in); pointer != nil {
 					fine[pointer] = true
 				}
+				for _, argument := range unprintable(n, in) {
+					report("value that goosert/fmt cannot print", argument)
+				}
 				if id, ok := ast.Unparen(n.Fun).(*ast.Ident); ok {
 					if b, ok := in.Uses[id].(*types.Builtin); ok && b.Name() == "recover" {
 						report("recover", n)
@@ -158,6 +161,54 @@ func main() {
 	if len(kinds) > 0 {
 		os.Exit(1)
 	}
+}
+
+// unprintable returns the arguments of a ...any parameter that goosert/fmt would print wrong: named types without a String
+// or Error method, and named integers that have one but are formatted with %d.
+func unprintable(call *ast.CallExpr, in *types.Info) (found []ast.Node) {
+	signature, ok := in.TypeOf(call.Fun).(*types.Signature)
+	if !ok || !signature.Variadic() || call.Ellipsis.IsValid() {
+		return nil
+	}
+	first := signature.Params().Len() - 1
+	list, ok := signature.Params().At(first).Type().(*types.Slice)
+	if !ok {
+		return nil
+	}
+	if element, ok := list.Elem().Underlying().(*types.Interface); !ok || !element.Empty() {
+		return nil
+	}
+	if _, ok := list.Elem().(*types.TypeParam); ok {
+		return nil
+	}
+	decimal := false
+	if first > 0 {
+		if format := in.Types[call.Args[first-1]].Value; format != nil {
+			decimal = strings.Contains(format.ExactString(), "%d")
+		}
+	}
+	for _, argument := range call.Args[min(first, len(call.Args)):] {
+		t := in.TypeOf(argument)
+		switch t.Underlying().(type) {
+		case *types.Interface:
+			continue
+		}
+		if basic, ok := t.(*types.Basic); ok {
+			switch basic.Kind() {
+			case types.String, types.Bool, types.Int, types.Int32, types.Int64, types.Uint8, types.Uint32, types.Uint64,
+				types.Float64, types.UntypedNil, types.UntypedRune:
+				continue
+			}
+			found = append(found, argument)
+			continue
+		}
+		_, text := t.Underlying().(*types.Basic)
+		methods := types.NewMethodSet(t)
+		if methods.Lookup(nil, "String") == nil && methods.Lookup(nil, "Error") == nil || decimal && text {
+			found = append(found, argument)
+		}
+	}
+	return found
 }
 
 // reinterpreted returns the Pointer identifier of (*T)(unsafe.Pointer(p)) when one of *p and T starts with the other, so
