@@ -16622,10 +16622,222 @@ fn check_object_assign_result(checker: Checker&, source: const u8[:], path: cons
     return true;
 }
 
+struct PrimitiveProperty {
+    name: Token,
+    types: u8,
+    optional: bool = false,
+}
+
+fn primitive_property_index(source: const u8[:], fields: const PrimitiveProperty[:], token: Token) -> i64 {
+    for &field, index in fields {
+        if spells(source, field.name, object_member_name(source, token)) { return index; }
+    }
+    return -1;
+}
+
+// A required spread property replaces the earlier value, including any
+// explicit undefined. An optional write may instead leave that value intact.
+fn collect_primitive_properties(checker: Checker&, source: const u8[:], owner: i64, context: Span,
+                                fields: PrimitiveProperty[>..<]&, spread: bool) -> bool {
+    if context.start >= context.end { return false; }
+    let record = annotated_record(checker, source, owner, context.start, context.end);
+    if record.fields.start >= record.fields.end || record.parameters.start < record.parameters.end ||
+       merged_assignment_record(checker, source, record) { return false; }
+    let nodes = checker.type_members;
+    var at = record.fields.start;
+    while at < record.fields.end {
+        let field .= nodes[at];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.object_accessor != 0 ||
+           field.token.kind != TokenKind.Identifier || (!spread && field.readonly_property) { return false; }
+        let types = assignment_primitive_domain(source, nodes, Span { start: at + 1, end: field.end }, true);
+        if types == TYPE_UNKNOWN { return false; }
+        let index = primitive_property_index(source, fields, field.token);
+        if index < 0 {
+            fields.push(PrimitiveProperty { name: field.token, types: types, optional: field.optional });
+        } else if !spread { return false; }
+        else if field.optional { fields[index].types |= types & ~TYPE_UNDEFINED; }
+        else { fields[index] = PrimitiveProperty { name: field.token, types: types }; }
+        at = field.end;
+    }
+    return true;
+}
+
+fn append_primitive_properties(source: const u8[:], fields: const PrimitiveProperty[:], display: Diagnostics&) {
+    display.text.push('{');
+    for &field in fields {
+        display.text.push(' ');
+        append_token(source, field.name, display.text);
+        display.text.append(if field.optional { "?: " } else { ": " });
+        append_type(display, if field.optional { field.types | TYPE_UNDEFINED } else { field.types });
+        display.text.push(';');
+    }
+    display.text.append(" }");
+}
+
+fn check_spread_record(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                       context: Span, value: i64, offset: i64) -> bool {
+    if value < 0 || !checker.strict_null_checks || checker.exact_optional_property_types { return false; }
+    let expressions = checker.expressions;
+    let object .= expressions[ungroup(expressions, value)];
+    if object.kind != ExpressionKind.Object || !object.object_spread { return false; }
+    var parts: Span[16] = default<Span[16]>();
+    var count = 0;
+    var at = object.left;
+    while at >= 0 {
+        let item .= expressions[at];
+        if !spells(source, item.token, "...") || item.left < 0 ||
+           expressions[ungroup(expressions, item.left)].kind != ExpressionKind.Leaf { return false; }
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, item.left);
+        if count == parts.len || first >= last { return false; }
+        parts[count] = Span { start: first, end: last };
+        count += 1;
+        at = item.right;
+    }
+    var wanted: PrimitiveProperty[>..<] = [];
+    if !collect_primitive_properties(checker, source, owner, context, wanted, false) { return false; }
+    var given: PrimitiveProperty[>..<] = [];
+    for i in count {
+        if !collect_primitive_properties(checker, source, owner, parts[i], given, true) { return false; }
+    }
+    for &field in wanted {
+        let index = primitive_property_index(source, given, field.name);
+        if index < 0 || given[index].optional { return false; }
+    }
+    for &field in wanted {
+        let index = primitive_property_index(source, given, field.name);
+        let actual = given[index].types;
+        if field.optional || (actual & ~field.types) == 0 { continue; }
+        if (actual & ~field.types) != TYPE_UNDEFINED || (actual & field.types) == 0 { return false; }
+        var input = Diagnostics {};
+        var target = Diagnostics {};
+        append_primitive_properties(source, given, input);
+        if checker.type_members[context.start].kind == TypeSyntaxKind.Name {
+            append_token(source, checker.type_members[context.start].token, target.text);
+        } else { append_primitive_properties(source, wanted, target); }
+        report_assignment_difference(checker, source, path, offset, input.text, target.text, false);
+        var supplied = Diagnostics {};
+        var expected = Diagnostics {};
+        append_type(supplied, actual);
+        append_type(expected, field.types);
+        append_assignment_property_detail(checker, object_member_name(source, field.name), supplied.text, expected.text);
+        checker.diagnostics.text.append("      Type 'undefined' is not assignable to type '");
+        checker.diagnostics.text.append(expected.text);
+        checker.diagnostics.text.append("'.\n");
+        return true;
+    }
+    return false;
+}
+
+// Compare the entire literal against each alternative when a property
+// has a union type. Elaborate the closest branch, taking the last on ties.
+fn check_primitive_property_union(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                  context: Span, value: i64, offset: i64) -> bool {
+    if value < 0 || !checker.strict_null_checks || checker.exact_optional_property_types { return false; }
+    let nodes = checker.type_members;
+    let first .= nodes[context.start];
+    if first.kind != TypeSyntaxKind.Object || first.end >= context.end ||
+       nodes[first.end].kind != TypeSyntaxKind.Object || nodes[first.end].intersection ||
+       nodes[first.end].end != context.end { return false; }
+    let expressions = checker.expressions;
+    let object .= expressions[ungroup(expressions, value)];
+    if object.kind != ExpressionKind.Object || object.object_spread { return false; }
+    var values: PrimitiveProperty[16] = default<PrimitiveProperty[16]>();
+    var count = 0;
+    var shared = -1;
+    var at = object.left;
+    while at >= 0 {
+        let item .= expressions[at];
+        if item.alternate >= 0 || item.left < 0 || item.token.kind != TokenKind.Identifier ||
+           count == values.len || primitive_property_index(source, values[..count], item.token) >= 0 { return false; }
+        let child .= expressions[ungroup(expressions, item.left)];
+        if child.kind != ExpressionKind.Leaf || child.token.kind != TokenKind.Identifier { return false; }
+        let types = check_expression(checker, source, path, checker.declarations, expressions, owner, item.left, false);
+        if types == TYPE_UNKNOWN || (types & ~(TYPE_STRING | TYPE_NUMBER | TYPE_BIGINT | TYPE_BOOLEAN)) != 0 { return false; }
+        if (types & (types - 1)) != 0 {
+            if shared >= 0 { return false; }
+            shared = count;
+        }
+        values[count] = PrimitiveProperty { name: item.token, types: types };
+        count += 1;
+        at = item.right;
+    }
+    if shared < 0 { return false; }
+    let given = values[..count];
+    let property = given[shared];
+    var best = -1;
+    var selected = TYPE_UNKNOWN;
+    var allowed = TYPE_UNKNOWN;
+    var branch = Diagnostics {};
+    var start = context.start;
+    while start < context.end {
+        var fields: PrimitiveProperty[>..<] = [];
+        let part = Span { start: start, end: nodes[start].end };
+        if !collect_primitive_properties(checker, source, owner, part, fields, false) { return false; }
+        let key = primitive_property_index(source, fields, property.name);
+        if key < 0 || (property.types & ~fields[key].types) == 0 { return false; }
+        allowed |= fields[key].types;
+        var score = 0;
+        var complete = true;
+        for &field in fields {
+            let index = primitive_property_index(source, given, field.name);
+            if index < 0 {
+                if !field.optional { complete = false; }
+            } else {
+                if index != shared && (given[index].types & ~field.types) != 0 { return false; }
+                score += 1;
+            }
+        }
+        if complete && score >= best {
+            best = score;
+            selected = fields[key].types;
+            if fields[key].optional { selected |= TYPE_UNDEFINED; }
+            branch.text.clear();
+            append_primitive_properties(source, fields, branch);
+        }
+        start = part.end;
+    }
+    if best < 0 || (property.types & ~allowed) != 0 { return false; }
+    for &field in given {
+        let name = object_member_name(source, field.name);
+        let a, b = own_property_annotation(checker, source, name, context.start + 1, first.end);
+        let c, d = own_property_annotation(checker, source, name, first.end + 1, context.end);
+        if a >= b && c >= d { return false; }
+    }
+    var input = Diagnostics {};
+    append_primitive_properties(source, given, input);
+    if !report_union_assignment(checker, source, path, offset, input.text, context, false) { return false; }
+    checker.diagnostics.text.append("  Type '");
+    checker.diagnostics.text.append(input.text);
+    checker.diagnostics.text.append("' is not assignable to type '");
+    checker.diagnostics.text.append(branch.text);
+    checker.diagnostics.text.append("'.\n");
+    var actual = Diagnostics {};
+    var expected = Diagnostics {};
+    append_type(actual, property.types);
+    append_type(expected, selected);
+    append_assignment_property_detail(checker, object_member_name(source, property.name), actual.text, expected.text, "  ");
+    let members: u8[4] = [TYPE_STRING, TYPE_NUMBER, TYPE_BIGINT, TYPE_BOOLEAN];
+    for kind in members {
+        if (kind & property.types & ~selected) == 0 { continue; }
+        checker.diagnostics.text.append("        Type '");
+        append_type(checker.diagnostics, kind);
+        checker.diagnostics.text.append("' is not assignable to type '");
+        checker.diagnostics.text.append(expected.text);
+        checker.diagnostics.text.append("'.\n");
+        break;
+    }
+    return true;
+}
+
 fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               first: i64, last: i64, value: i64, actual: u8, offset: i64, constant: bool = false) -> bool {
     if first < 0 || last <= first { return false; }
     if check_private_intersection_literal(checker, source, path, Span { start: first, end: last }, value, offset) { return true; }
+    if owner >= 0 && actual == TYPE_UNKNOWN {
+        let context = Span { start: first, end: last };
+        if check_spread_record(checker, source, path, owner, context, value, offset) ||
+           check_primitive_property_union(checker, source, path, owner, context, value, offset) { return true; }
+    }
     if owner >= 0 && value >= 0 && checker.expressions[ungroup(checker.expressions, value)].kind == ExpressionKind.TypeAssertion &&
        checker.type_members[first].end < last && checker.type_members[checker.type_members[first].end].intersection {
         let span = Span { start: first, end: last };

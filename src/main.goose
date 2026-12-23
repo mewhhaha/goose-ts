@@ -51238,6 +51238,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
             let context = Span { start: start, end: end };
             annotation_error = check_class_primitive_target(checker, source, path, owner, statement.expression,
                                                             target, target_expression.token.start) ||
+                check_spread_record(checker, source, path, owner, context, statement.expression, target_expression.token.start) ||
                 check_wrapper_union(checker, source, path, owner, context, statement.expression, target_expression.token.start) ||
                 check_literal_target(checker, source, path, owner, context, statement.expression,
                                                      assigned, target_expression.token.start) ||
