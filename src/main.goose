@@ -54,6 +54,7 @@ import effect_directives;
 import enum_constants;
 import namespaces;
 import resources;
+import emit_helpers;
 import ambient_callbacks;
 import hash_table;
 import project;
@@ -65153,6 +65154,14 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
             missing_jsx_runtime_at = first_jsx_offset(parser.expressions, source.len);
         }
     }
+    if program.import_helpers && syntax.is_module && !declaration_source(path) {
+        var resolved: u8[>..] = [];
+        let found, external = resolve_package_path(resolver, path, "tslib", ResolutionKind.Source, resolved);
+        if found {
+            let helpers = enqueue_file(program, resolved, file.external || external);
+            program.import_types.push(ImportTypeReference { dependency: helpers });
+        }
+    }
     let directive_start = program.directives.len;
     sort(parser.directives) { a, b => a.offset < b.offset }
     for directive in parser.directives {
@@ -81232,31 +81241,6 @@ fn ambient_path_specifier(source: const u8[:], token: Token) -> bool {
            ((name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z'));
 }
 
-fn check_resource_helper(program: Program&, resolver: PackageResolver&, checker: Checker&,
-                         source: const u8[:], path: const u8[:]) {
-    // Downlevel resource management needs tslib once per module. Its first use
-    // can be in a nested statement before a top-level resource declaration.
-    var first = source.len;
-    for &declaration in checker.declarations {
-        if !declaration.ambient && declaration.resource != ResourceKind.None && declaration.starts_statement {
-            first = min(first, declaration.statement_start);
-        }
-    }
-    for &statement in checker.statements {
-        if statement.resource != ResourceKind.None { first = min(first, statement.token.start); }
-    }
-    if first == source.len || ambient_module_dependency(program, "tslib") != -1 { return; }
-    var resolved: u8[>..] = [];
-    let found, _ = resolve_package_path(resolver, path, "tslib", ResolutionKind.Source, resolved);
-    if found { return; }
-    let javascript, _ = resolve_package_path(resolver, path, "tslib", ResolutionKind.JavaScript, resolved);
-    if javascript { return; }
-    seek_diagnostic(checker, source, first);
-    append_diagnostic_position(checker.diagnostics, path, checker.position);
-    checker.diagnostics.text.append("TS2354: This syntax requires an imported helper but module 'tslib' cannot be found.\n");
-    checker.failed = true;
-}
-
 fn check_module_augmentation(program: Program&, resolver: PackageResolver&, checker: Checker&,
                              source: const u8[:], path: const u8[:], token: Token) {
     let raw = source[token.start + 1..token.end - 1];
@@ -82292,7 +82276,8 @@ fn bind_inline_import_types(program: Program&, checker: Checker&, source: const 
                             references: const ImportTypeReference[:]) {
     let type_members = checker.type_members;
     for reference in references {
-        if reference.runtime_offset >= 0 { continue; }
+        // A runtime import or an implied tslib import has no type syntax.
+        if reference.syntax < 0 { continue; }
         let syntax = type_members[reference.syntax];
         let specifier = type_members[reference.syntax + 1].token;
         if reference.dependency == -1 {
@@ -83107,9 +83092,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         }
     }
     var is_module = parsed.is_module;
-    if !publish_only && parsed.check_diagnostics && is_module && program.import_helpers &&
-       parsed.has_resource_syntax && program.target_year != 9999 {
-        check_resource_helper(program, resolver, checker, source, input_path);
+    if !publish_only && parsed.check_diagnostics && is_module && program.import_helpers && !declaration_source(input_path) {
+        check_emit_helpers(program, resolver, checker, export_specifiers, source, input_path);
     }
     var has_runtime_export = false;
     var has_runtime_import = false;
