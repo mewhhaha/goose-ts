@@ -261,7 +261,7 @@ fn append_assignment_record(checker: Checker&, source: const u8[:], record: Assi
             append_token(source, checker.type_members[syntax.end - 1].token, display.text);
             return true;
         }
-        append_token(source, syntax.token, display.text);
+        display.text.append(type_name_text(checker, source, syntax.token));
         return syntax.kind == TypeSyntaxKind.Name || syntax.kind == TypeSyntaxKind.AmbientInterface ||
                append_jsx_type_arguments(checker, source, checker.declarations, record.site + 1, syntax.end, display, 8);
     }

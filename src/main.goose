@@ -2612,7 +2612,7 @@ fn resolve_contextual_aliases(checker: Checker&, source: const u8[:], annotation
         }
         if syntax.kind != TypeSyntaxKind.Name || syntax.token.kind != TokenKind.Identifier || aliases_left == 0 ||
            (checker.aliases.count == 0 && checker.local_type_aliases.len == 0) { break; }
-        let name = source[syntax.token.start..syntax.token.end];
+        let name = type_name_text(checker, source, syntax.token);
         let local = local_type_alias(checker, name, syntax.token.start);
         let entry = get(checker.aliases, name);
         var target = span;
@@ -7780,7 +7780,7 @@ fn object_member_span(checker: Checker&, source: const u8[:], declarations: cons
     var last = span.end;
     if object.kind == TypeSyntaxKind.Name || (allow_generic && object.kind == TypeSyntaxKind.Generic) {
         let token = object.token;
-        let alias = source[token.start..token.end];
+        let alias = type_name_text(checker, source, token);
         let binding = type_view_target(checker, source, if scoped { annotation_scope(checker, token) } else { -1 }, alias);
         if binding < 0 { return 0, 0; }
         if declared_type_parameter(checker, source, alias) ||
@@ -9708,13 +9708,18 @@ fn imported_type_reference(checker: Checker&, source: const u8[:], span: Span, a
 }
 
 // Callers handle lexical shadowing. Token offsets identify a spelling within this module.
+inline fn type_name_text(checker: Checker&, source: const u8[:], token: Token) -> const u8[:] {
+    return if token.escaped && token.kind == TokenKind.Identifier { module_export_name(checker, source, token) }
+           else { source[token.start..token.end] };
+}
+
 inline fn module_type_binding(checker: Checker&, source: const u8[:], token: Token) -> ModuleTypeBinding {
     let index = token.start & (checker.module_type_cache.len - 1);
     if checker.module_type_cache.len > 0 {
         let entry .= checker.module_type_cache[index];
         if entry.start == token.start && entry.end == token.end { return entry; }
     }
-    let name = source[token.start..token.end];
+    let name = type_name_text(checker, source, token);
     let imported = get(checker.imports, name);
     var entry = ModuleTypeBinding { start: token.start, end: token.end };
     if imported != null { entry.member .= imported.member; }
@@ -22099,7 +22104,7 @@ fn check_concat_reduction(checker: Checker&, source: const u8[:], path: const u8
     while at >= 0 {
         let item .= expressions[at];
         if item.left < 0 || spells(source, item.token, "...") { return; }
-        let kind = array_item_primitive(checker, source, owner, item.left);
+        let kind = primitive_argument_candidate(checker, source, owner, item.left);
         if kind != TYPE_BOOLEAN && kind != TYPE_NUMBER && kind != TYPE_STRING { return; }
         if element != TYPE_UNKNOWN && element != kind { return; }
         element = kind;
@@ -22121,7 +22126,7 @@ fn check_concat_reduction(checker: Checker&, source: const u8[:], path: const u8
         while at >= 0 {
             let item .= expressions[at];
             if item.left < 0 || spells(source, item.token, "...") ||
-               array_item_primitive(checker, source, owner, item.left) != element { return; }
+               primitive_argument_candidate(checker, source, owner, item.left) != element { return; }
             if length > 0 { wanted.text.append(", "); }
             append_type(wanted, element);
             length += 1;
@@ -22155,7 +22160,7 @@ fn check_concat_reduction(checker: Checker&, source: const u8[:], path: const u8
     }
 }
 
-fn array_item_primitive(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> u8 {
+fn primitive_argument_candidate(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> u8 {
     if input < 0 { return TYPE_UNKNOWN; }
     let expressions = checker.expressions;
     let index = ungroup(expressions, input);
@@ -22194,14 +22199,14 @@ fn constructed_array_element(checker: Checker&, source: const u8[:], owner: i64,
     var at = call.right;
     while at >= 0 {
         let input = expressions[at].left;
-        var kind = array_item_primitive(checker, source, owner, input);
+        var kind = primitive_argument_candidate(checker, source, owner, input);
         if kind == TYPE_UNKNOWN {
             if input < 0 { return TYPE_UNKNOWN; }
             let value = ungroup(expressions, input);
             let init = prior_variable_initializer(checker, source, expressions, owner, value, expressions[value].token.start,
                                                   true, false, false, true);
             if init < 0 { return TYPE_UNKNOWN; }
-            kind = array_item_primitive(checker, source, owner, init);
+            kind = primitive_argument_candidate(checker, source, owner, init);
             // An untyped or unknown candidate can absorb all other items.
             // A plain object cannot change an already inferred primitive.
             if kind == TYPE_UNKNOWN && ((element & ~TYPE_NULLISH) == 0 ||
@@ -22230,7 +22235,7 @@ fn check_array_item_arguments(checker: Checker&, source: const u8[:], path: cons
     var at = call.right;
     while at >= 0 {
         let argument .= expressions[at];
-        let value = array_item_primitive(checker, source, owner, argument.left);
+        let value = primitive_argument_candidate(checker, source, owner, argument.left);
         if value == TYPE_UNKNOWN { return; }
         if (value & expected) == 0 {
             var display = Diagnostics {};
@@ -25147,6 +25152,84 @@ fn unique_instance_method(checker: Checker&, source: const u8[:], shape: Iterato
         found = index;
     }
     return found;
+}
+
+// For a method like set<K extends keyof T, V extends T[K]>(k: K, v: V),
+// infer the string keys first and use them to instantiate the final bound.
+// Each additional indexed access consumes one more key argument.
+fn check_indexed_method_value(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                              callee: const Expression&, call: const Expression&) {
+    let expressions = checker.expressions;
+    if owner < 0 || call.right < 0 || checker.javascript || call.optional { return; }
+    let first = expressions[call.right].left;
+    if first < 0 || expressions[first].token.kind != TokenKind.String { return; }
+    let root = ungroup(expressions, callee.left);
+    let shape = class_property_receiver(checker, source, expressions, owner, root);
+    if shape.arguments.start >= shape.arguments.end { return; }
+    let index = unique_instance_method(checker, source, shape, object_member_name(source, callee.token));
+    if index < 0 { return; }
+    let class .= checker.all_declarations[shape.origin];
+    let method .= checker.all_declarations[index];
+    if class.generic_count != 1 || method.generic_count != call.alternate || method.minimum_arguments != call.alternate ||
+       method.parameter_end - method.parameter_start != call.alternate || method.rest_parameter { return; }
+    let nodes = checker.type_members;
+    let receiver = nodes[class.generic_start].token;
+    let generic = Span { start: method.generic_start, end: method.generic_end };
+    var parameter = generic.start;
+    for position in call.alternate {
+        let formal .= checker.parameters[method.parameter_start + position];
+        if formal.binding >= 0 || parameter >= generic.end ||
+           type_parameter_index(source, nodes, generic, Span { start: formal.type_start, end: formal.type_end }) != position ||
+           spells(source, nodes[parameter].token, object_member_name(source, receiver)) { return; }
+        if position + 1 < call.alternate { parameter = nodes[parameter].end; }
+    }
+    let bound = parameter_constraint(checker, parameter);
+    if bound.end - bound.start != 1 + 2 * (call.alternate - 1) { return; }
+    let base .= nodes[bound.start];
+    if base.kind != TypeSyntaxKind.Name || base.keyof || base.end != bound.end ||
+       !spells(source, base.token, object_member_name(source, receiver)) { return; }
+    var selected = shape.arguments;
+    var at = call.right;
+    for position in call.alternate - 1 {
+        let suffix = bound.start + 1 + 2 * position;
+        if nodes[suffix].kind != TypeSyntaxKind.IndexSuffix || nodes[suffix].end != suffix + 2 ||
+           type_parameter_index(source, nodes, generic, Span { start: suffix + 1, end: suffix + 2 }) != position { return; }
+        let item .= expressions[at];
+        if item.left < 0 || item.right < 0 { return; }
+        let key .= expressions[ungroup(expressions, item.left)];
+        if key.kind != ExpressionKind.Leaf || key.token.kind != TokenKind.String || !plain_discriminant_literal(source, key.token) {
+            return;
+        }
+        let record = annotated_record(checker, source, owner, selected.start, selected.end);
+        if record.parameters.start < record.parameters.end || merged_assignment_record(checker, source, record) { return; }
+        let start, end = own_property_annotation(checker, source, object_member_name(source, key.token),
+                                                 record.fields.start, record.fields.end);
+        if start >= end || nodes[start - 1].optional || nodes[start - 1].object_accessor != 0 { return; }
+        selected = Span { start: start, end: end };
+        at = item.right;
+    }
+    let argument .= expressions[at];
+    if argument.left < 0 || selected.start + 1 != selected.end { return; }
+    let target .= nodes[selected.start];
+    let child .= expressions[ungroup(expressions, argument.left)];
+    if child.kind != ExpressionKind.Leaf || target.kind != TypeSyntaxKind.Name || target.keyof { return; }
+    let actual = primitive_argument_candidate(checker, source, owner, argument.left);
+    if actual == TYPE_UNKNOWN || (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) { return; }
+    let expected = primitive_type(source, target.token);
+    if expected != TYPE_UNKNOWN && expected != TYPE_NEVER && expected != TYPE_VOID {
+        if (expected & actual) != 0 { return; }
+        seek_diagnostic(checker, source, argument.token.start);
+        report_argument_type(checker.diagnostics, path, checker.position, actual, expected);
+        checker.failed = true;
+        return;
+    }
+    if !discriminant_literals(checker, source, selected) || literal_target_accepts(checker, source, selected, child.token) { return; }
+    var given = Diagnostics {};
+    var wanted = Diagnostics {};
+    if actual == TYPE_UNDEFINED { given.text.append("undefined"); }
+    else if !append_assignment_literal(source, child.token, given) { return; }
+    if !append_assignment_literal(source, target.token, wanted) { return; }
+    report_assignment_difference(checker, source, path, argument.token.start, given.text, wanted.text, true);
 }
 
 fn check_method_type_constraints(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -29479,6 +29562,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     }
     if report && callee.kind == ExpressionKind.Property && !callee.optional && !call.construct &&
        !call.spread_arguments && call.type_arguments == 0 {
+        if call.alternate >= 2 && checker.has_class_binding {
+            check_indexed_method_value(checker, source, path, owner, callee, call);
+        }
         if call.alternate == 2 {
             check_array_identity_callback(checker, source, path, owner, callee, call);
             if spells(source, callee.token, "reduce") || spells(source, callee.token, "reduceRight") {
@@ -39535,6 +39621,19 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                     }
                     if simple && first == last && value.kind == ExpressionKind.Leaf {
                         first, last = common_optional_property(checker, source, object_annotation, name);
+                        // A required field typed by a bare type parameter takes
+                        // its contextual type from the corresponding argument.
+                        if first == last && object_annotation.start < object_annotation.end &&
+                           checker.type_members[object_annotation.start].kind == TypeSyntaxKind.Generic &&
+                           (context.start < checker.asserted_context.start || context.start >= checker.asserted_context.end) {
+                            let field = instantiated_field(checker, source, object_annotation, name);
+                            if field.start < field.end &&
+                               (assignment_primitive_domain(source, checker.type_members, field, checker.strict_null_checks) != TYPE_UNKNOWN ||
+                                discriminant_literals(checker, source, field)) {
+                                first = field.start;
+                                last = field.end;
+                            }
+                        }
                     }
                     property_context = Span { start: first, end: last };
                     if first == last {
@@ -40467,7 +40566,7 @@ fn jsx_type_reference(checker: Checker&, source: const u8[:], annotation: Span,
     if syntax.kind != TypeSyntaxKind.Name || syntax.keyof || syntax.base_end != annotation.end ||
        (!allow_suffix && syntax.end != annotation.end) { return empty; }
     let token = syntax.token;
-    let name = source[token.start..token.end];
+    let name = type_name_text(checker, source, token);
     if declared_type_parameter(checker, source, name) || local_type_alias(checker, name, token.start) >= 0 { return empty; }
     let imported = get(checker.imports, name);
     if imported != null {
@@ -40879,7 +40978,7 @@ recursive fn append_jsx_prop_annotation(checker: Checker&, source: const u8[:], 
             display.text.append("any");
             return true;
         }
-        append_token(source, reference.name, display.text);
+        display.text.append(type_name_text(checker, source, reference.name));
         if add_undefined { display.text.append(" | undefined"); }
         return true;
     }
@@ -41006,13 +41105,13 @@ recursive fn append_jsx_array_base(checker: Checker&, source: const u8[:], decla
     }
     if syntax.kind == TypeSyntaxKind.Name && syntax.base_end == base.end && !syntax.keyof {
         let token = syntax.token;
-        let name = source[token.start..token.end];
+        let name = type_name_text(checker, source, token);
         let reference = jsx_type_reference(checker, source, base, true);
         let target = if reference.name.kind == TokenKind.End && checker.namespace_declarations.count > 0 {
             lexical_namespace_member(checker, source, name, true)
         } else { -1 };
         if reference.name.kind != TokenKind.End {
-            append_token(source, reference.name, display.text);
+            display.text.append(type_name_text(checker, source, reference.name));
         } else if token.kind == TokenKind.Identifier && (declared_type_parameter(checker, source, name) ||
                   (target >= 0 && (declarations[target].interface_type || declarations[target].class_declaration))) {
             append_token(source, token, display.text);
@@ -52872,7 +52971,8 @@ fn jump_frame(checker: Checker&, source: const u8[:], label_start: i64, repeat: 
         while entry > 0 {
             entry -= 1;
             let named = checker.jump_labels[entry];
-            if !spells(source, named.name, name) { continue; }
+            if !spells(source, named.name, name) &&
+               !(label.escaped && escaped_member_match(source[named.name.start..named.name.end], name)) { continue; }
             while target >= boundary && checker.loop_frames[target].statement != named.statement { target -= 1; }
             if target < boundary { return -1; }
             checker.jump_labels[entry].used = true;
@@ -60829,7 +60929,7 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
         let token = syntax.token;
         if annotation_member_type(source, token) != TYPE_UNKNOWN { continue; }
         if namespace_imports.len > 0 && check_nested_import_type(checker, source, path, namespace_imports, index, token) { continue; }
-        let name = source[token.start..token.end];
+        let name = type_name_text(checker, source, token);
         if name == "this" {
             if !member_this_type(checker, source, start, start + index) {
                 seek_diagnostic(checker, source, token.start);
@@ -60972,7 +61072,7 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
         } else if standard_value(checker.libraries, name) {
             report_value_as_type(checker.diagnostics, path, checker.position, name);
         } else {
-            unresolved_name(checker, source, path, checker.type_owner, name, true);
+            unresolved_name(checker, source, path, checker.type_owner, name, true, false, source[token.start..token.end]);
         }
         checker.failed = true;
     }
@@ -61306,7 +61406,7 @@ fn check_type_arguments(checker: Checker&, source: const u8[:], path: const u8[:
     if count < required || count > maximum {
         let token = usage.token;
         var label: u8[>..] = [];
-        append_token(source, token, label);
+        label.append(type_name_text(checker, source, token));
         if maximum > 0 && named_parameters {
             label.push('<');
             while index < end {
@@ -82145,6 +82245,11 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         for &item in declarations { remember_export_name(source, item.name, escaped_export_names, export_name_bytes); }
         for &item in locals { remember_export_name(source, item.name, escaped_export_names, export_name_bytes); }
         for &item in parameters { remember_export_name(source, item.name, escaped_export_names, export_name_bytes); }
+        for &item in type_members {
+            if item.token.escaped && (item.kind == TypeSyntaxKind.Name || item.kind == TypeSyntaxKind.Generic) {
+                remember_export_name(source, item.token, escaped_export_names, export_name_bytes);
+            }
+        }
         for &item in expressions {
             if item.token.kind == TokenKind.Identifier {
                 remember_export_name(source, item.token, escaped_export_names, export_name_bytes);

@@ -119,7 +119,7 @@ fn report_unknown_export(checker: Checker&, path: const u8[:], name: const u8[:]
 }
 
 fn unresolved_name(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                   name: const u8[:], type_name: bool, shorthand: bool = false) {
+                   name: const u8[:], type_name: bool, shorthand: bool = false, spelling: const u8[:] = "") {
     if resolve_namespace_import(checker, source, path, owner, name) { return; }
     if !type_name && type_only_name(checker, source, owner, name) {
         if name == "Promise" || name == "Symbol" || name == "Map" || name == "Set" ||
@@ -133,6 +133,7 @@ fn unresolved_name(checker: Checker&, source: const u8[:], path: const u8[:], ow
         }
         return;
     }
+    let display = if spelling.len > 0 { spelling } else { name };
     var search = NameSuggestion { name: name, distance: (name.len * 2 / 5 + 1) * 10 };
     if !type_name {
         var depth = checker.arrow_scopes.len;
@@ -172,7 +173,7 @@ fn unresolved_name(checker: Checker&, source: const u8[:], path: const u8[:], ow
         suggest_namespace_names(checker, source, search, checker.declarations[owner].namespace_owner, type_name);
     }
     if search.best.len > 0 {
-        report_unknown_name(checker.diagnostics, path, checker.position, name, search.best, shorthand);
+        report_unknown_name(checker.diagnostics, path, checker.position, display, search.best, shorthand);
         return;
     }
     // Script globals share a scope with the earlier library declarations.
@@ -213,5 +214,5 @@ fn unresolved_name(checker: Checker&, source: const u8[:], path: const u8[:], ow
         }
     }
     if checker.is_module && search.best.len == 0 { suggest_library_name(search, checker.libraries, type_name); }
-    report_unknown_name(checker.diagnostics, path, checker.position, name, search.best, shorthand);
+    report_unknown_name(checker.diagnostics, path, checker.position, display, search.best, shorthand);
 }

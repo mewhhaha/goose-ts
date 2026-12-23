@@ -3872,6 +3872,9 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
                 qualified = true;
             }
             if qualified { parser.type_members[index].kind = TypeSyntaxKind.Qualified; }
+            else if member.escaped && keyword_type(source, member) {
+                parser.recovered.push(ParseIssue { start: member.start, message: "TS1260: Keywords cannot contain escape characters." });
+            }
             // A new line can separate a property type and a generic call signature.
             if member.kind == TokenKind.Identifier && spells(source, parser.current, "<") &&
                !(context == TypeContext.Property && parser.current.line_break) {
