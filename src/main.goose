@@ -22918,6 +22918,36 @@ fn rejects_fresh_argument(checker: Checker&, source: const u8[:], owner: i64, ta
     return missing || count > 0;
 }
 
+// A primitive enum member cannot satisfy a non-primitive object
+// parameter. Keep the ordinary fallback for calls with no matching
+// enum overload so their argument errors still use the full candidate set.
+fn prefer_enum_overload(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                        owner: i64, item: i64, actual: u8, target: Span,
+                        declarations: const Declaration[:], index: i64, end: i64) -> bool {
+    if (actual != TYPE_NUMBER && actual != TYPE_STRING) || target.start >= target.end ||
+       (expressions[item].kind != ExpressionKind.Property && expressions[item].kind != ExpressionKind.Element) { return false; }
+    let member = enum_member_reference(checker, source, expressions, owner, item);
+    if !member.found || member.reverse { return false; }
+    let standard = standard_signature_input(checker, source, -1, -1, target);
+    let boxed = boxed_primitive(standard);
+    let shape = inference_projection(checker, source, checker.type_members, target.start, target.end);
+    if standard != "object" && standard != "Date" && standard != "RegExp" && standard != "Error" &&
+       standard != "Function" && (boxed.len == 0 || boxed == primitive_name(actual)) &&
+       shape.kind != InferenceShapeKind.Array && shape.kind != InferenceShapeKind.ReadonlyArray { return false; }
+    let signature .= declarations[index];
+    let name = object_member_name(source, signature.name);
+    for at in index + 1..end {
+        let next .= declarations[at];
+        if !next.function_declaration || next.namespace_owner != signature.namespace_owner || next.rest_parameter ||
+           next.generic_count != 0 || next.parameter_start + 1 != next.parameter_end || !spells(source, next.name, name) { continue; }
+        let parameter .= checker.parameters[next.parameter_start];
+        let span = Span { start: parameter.type_start, end: parameter.type_end };
+        let reference = enum_annotation_reference(checker, source, span);
+        if reference.origin == member.origin && !reference.found { return true; }
+    }
+    return false;
+}
+
 recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                     expressions: const Expression[:], owner: i64, call: const Expression&,
                                     implementation: i64, constructors: Span = Span { start: -1, end: -1 },
@@ -23081,6 +23111,9 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
                    (actual != TYPE_UNDEFINED || (!param.optional && param.default_value < 0)) &&
                    (checker.strict_null_checks || (actual & ~TYPE_NULLISH) != 0) {
                     if index + 1 < end {
+                        if !construct && call.alternate == 1 && checker.has_enum_bindings && generics.start == generics.end &&
+                           prefer_enum_overload(checker, source, expressions, owner, item, actual, target,
+                                                declarations, index, end) { break; }
                         let first, last = object_member_span(checker, source, declarations, target.start, target.end, true);
                         if first < last {
                             let rejected, _ = incompatible_primitive_fields(checker, source, Span { start: first, end: last }, actual);
@@ -57377,9 +57410,15 @@ recursive fn infer_value(checker: Checker&, source: const u8[:],
         }
         inferred = check_expression(checker, source, "", declarations, expressions,
                                     owner, declaration.initializer, false, context);
-        if declaration.type_start == declaration.type_end && module_variable_declaration(source, declaration) &&
-           circular_callback(checker, source, owner, declaration.initializer) >= 0 {
-            mark_inference_cycle(checker, checker.values[owner].stack_index);
+        if declaration.type_start == declaration.type_end && module_variable_declaration(source, declaration) {
+            // The assignment target also needs its inferred type. A write to
+            // this very binding closes the cycle even with a constant RHS.
+            let initial .= expressions[ungroup(expressions, declaration.initializer)];
+            if (initial.kind == ExpressionKind.Assignment && spells(source, declaration.keyword, "var") &&
+                declaration.namespace_owner < 0 && module_value_reference(checker, source, expressions, owner, initial.left) == owner) ||
+               circular_callback(checker, source, owner, declaration.initializer) >= 0 {
+                mark_inference_cycle(checker, checker.values[owner].stack_index);
+            }
         }
     }
     checker.value_stack.pop();
@@ -81734,6 +81773,35 @@ fn optional_property_result(checker: Checker&, source: const u8[:], owner: i64, 
     return "";
 }
 
+// The return annotation selected for an enum argument can be more
+// specific than its primitive mask, even for two numeric results.
+fn enum_overload_result(checker: Checker&, source: const u8[:], owner: i64, initial: i64) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let expressions = checker.expressions;
+    let call .= expressions[ungroup(expressions, initial)];
+    if call.kind != ExpressionKind.Call || call.construct || call.optional || call.type_arguments > 0 ||
+       call.spread_arguments || call.alternate != 1 || expressions[call.left].kind != ExpressionKind.Leaf { return empty; }
+    let item = ungroup(expressions, expressions[call.right].left);
+    if expressions[item].kind != ExpressionKind.Property && expressions[item].kind != ExpressionKind.Element { return empty; }
+    let member = enum_member_reference(checker, source, expressions, owner, item);
+    if !member.found || member.reverse { return empty; }
+    let symbol = module_value_reference(checker, source, expressions, owner, call.left);
+    if symbol < 0 || checker.values[symbol].first_overload < 0 { return empty; }
+    let selected, mismatch = resolve_local_overload(checker, source, checker.declarations, expressions, owner, call, symbol);
+    if selected < 0 || mismatch.offset >= 0 { return empty; }
+    let signature .= checker.declarations[selected];
+    let span = Span { start: signature.type_start, end: signature.type_end };
+    if signature.generic_count != 0 || span.start + 1 != span.end { return empty; }
+    if signature_atom(checker, span) {
+        if enum_annotation_reference(checker, source, span).origin >= 0 ||
+           primitive_type(source, checker.type_members[span.start].token) != TYPE_UNKNOWN ||
+           untyped_annotation(checker, source, span.start, span.end, false) ||
+           annotation_is_unknown(checker, source, span) ||
+           standard_signature_input(checker, source, -1, -1, span).len > 0 { return span; }
+    } else if checker.type_members[span.start].kind == TypeSyntaxKind.Object { return span; }
+    return empty;
+}
+
 fn check_redeclared_variable_type(checker: Checker&, source: const u8[:], path: const u8[:],
                                   index: i64, first: i64, token: Token, name: const u8[:]) {
     let before, label_before = declared_variable_primitive(checker, source, first);
@@ -81741,6 +81809,30 @@ fn check_redeclared_variable_type(checker: Checker&, source: const u8[:], path: 
     let initial = if checker.declarations[first].binding_leaf { -1 } else { checker.declarations[first].initializer };
     let current = if checker.declarations[index].binding_leaf { -1 } else { checker.declarations[index].initializer };
     let annotation = redeclared_type_view(checker, index).syntax;
+    if initial >= 0 && checker.declarations[first].type_start == checker.declarations[first].type_end {
+        if current < 0 && annotation.start < annotation.end && checker.values[first].circular {
+            // Inference falls back to any for a circular initializer.
+            if untyped_annotation(checker, source, annotation.start, annotation.end, false) { return; }
+            var display = Diagnostics {};
+            if append_jsx_prop_annotation(checker, source, checker.declarations, annotation, false, display) {
+                report_redeclared_variable_type(checker, source, path, token, name, TYPE_UNKNOWN, after, "any", display.text);
+                return;
+            }
+        }
+        if current >= 0 && annotation.start == annotation.end && checker.has_enum_bindings {
+            let a = enum_overload_result(checker, source, first, initial);
+            if a.start < a.end {
+                let b = enum_overload_result(checker, source, index, current);
+                if b.start < b.end && (enum_annotation_reference(checker, source, a).origin >= 0 ||
+                                       enum_annotation_reference(checker, source, b).origin >= 0) {
+                    let x = if signature_atom(checker, a) { object_member_name(source, checker.type_members[a.start].token) } else { "{}" };
+                    let y = if signature_atom(checker, b) { object_member_name(source, checker.type_members[b.start].token) } else { "{}" };
+                    if x != y { report_redeclared_variable_type(checker, source, path, token, name, before, after, x, y); }
+                    return;
+                }
+            }
+        }
+    }
     if current < 0 && initial >= 0 && checker.declarations[first].type_start == checker.declarations[first].type_end &&
        annotation.start >= 0 && annotation.start + 1 == annotation.end &&
        checker.type_members[annotation.start].kind == TypeSyntaxKind.Object {
