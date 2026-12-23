@@ -45073,6 +45073,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
     }
     if expression.kind == ExpressionKind.Property || expression.kind == ExpressionKind.Element {
         let receiver .= expressions[ungroup(expressions, expression.left)];
+        if report && checker.commonjs_javascript { check_commonjs_member(checker, source, path, index); }
         if receiver.kind == ExpressionKind.Leaf && expression.kind == ExpressionKind.Property {
             if checker.arrow_scopes.len > 0 && spells(source, receiver.token, "this") {
                 let scope = this_function_scope(checker, source, expressions, owner);

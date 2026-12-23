@@ -57,6 +57,8 @@ fn aliases_entity(expressions: const Expression[:], index: i64) -> bool {
 
 fn declares_commonjs_name(parser: Parser&, source: const u8[:], declarations: const Declaration[:]) -> bool {
     for &declaration in declarations {
+        // A top-level expression statement is an unnamed declaration at its first token.
+        if declaration.name.start == declaration.statement_start { continue; }
         if spells(source, declaration.name, "module") || spells(source, declaration.name, "exports") { return true; }
     }
     for &local in parser.locals {
@@ -100,24 +102,89 @@ fn bind_commonjs_exports(parser: Parser&, source: const u8[:], declarations: con
     jsdoc_issue(parser, assigned, "TS2309: An export assignment cannot be used in a module with other exported elements.");
     if several || declares_commonjs_name(parser, source, declarations) { return; }
     // Members are not added to the exported value itself.
-    let exported = parser.expressions[value].token;
-    if parser.expressions[value].kind != ExpressionKind.Leaf || exported.kind != TokenKind.Identifier { return; }
-    var known = false;
-    for &declaration in declarations {
-        known = known || (declaration.namespace_owner < 0 && (declaration.function_declaration || declaration.class_declaration) &&
-                          spells(source, declaration.name, source[exported.start..exported.end]));
-    }
-    if !known { return; }
     let count = parser.expressions.len;
     for index in count {
         let member = parser.expressions[index];
         if !static_member_access(parser.expressions, index) || !exports_object(source, parser.expressions, member.left) { continue; }
         let start = parser.type_members.len;
+        let receiver = parser.expressions[member.left];
+        let token = if receiver.kind == ExpressionKind.Leaf { receiver.token } else { parser.expressions[receiver.left].token };
         parser.type_members.push(TypeSyntax {
-            kind: TypeSyntaxKind.Query, token: exported, base_end: start + 1, end: start + 1,
+            kind: TypeSyntaxKind.ImplicitAny, token: token,
+            base_end: start + 1, end: start + 1,
         });
         parser.expressions[index].left = add_expression(parser, Expression {
-            kind: ExpressionKind.TypeAssertion, token: exported, left: member.left, type_start: start, type_end: start + 1,
+            kind: ExpressionKind.TypeAssertion, token: token, left: member.left, binding: value,
+            type_start: start, type_end: start + 1,
         });
     }
+}
+
+fn append_closed_class(source: const u8[:], key: const u8[:], class: const Declaration&, members: const Declaration[:],
+                       display: Diagnostics&) -> bool {
+    if class.initializer >= 0 || function_object_property(key) { return false; }
+    for &member in members {
+        if member.static_member && (member.static_block || member.computed_key >= 0 ||
+            object_member_name(source, member.name) == key) { return false; }
+    }
+    display.text.append("typeof ");
+    if class.anonymous { display.text.append("exports"); } else { append_token(source, class.name, display.text); }
+    return true;
+}
+
+// Displays a function or an object literal that no assignment extends.
+fn append_closed_value(checker: Checker&, source: const u8[:], key: const u8[:], value: i64, display: Diagnostics&) -> bool {
+    let expressions = checker.expressions;
+    var index = ungroup(expressions, value);
+    var node .= expressions[index];
+    if node.kind == ExpressionKind.Leaf && node.token.kind == TokenKind.Identifier {
+        let name = object_member_name(source, node.token);
+        let origin = get(checker.symbols, name);
+        if origin == null || contains(checker.namespace_declarations, name) { return false; }
+        let item .= checker.declarations[origin];
+        if item.namespace_owner >= 0 || checker.values[origin].first_overload >= 0 { return false; }
+        var fields = Diagnostics {};
+        if !function_write_fields(checker, source, -1, name, key, fields) || fields.text.len > 0 { return false; }
+        if item.function_declaration {
+            return !function_object_property(key) && append_local_function_signature(checker, source, item, false, display, true);
+        }
+        if item.class_declaration {
+            return append_closed_class(source, key, item, checker.declarations[origin + 1..origin + 1 + item.class_member_count], display);
+        }
+        if item.initializer < 0 || item.type_start < item.type_end || item.binding_pattern >= 0 ||
+           !(spells(source, item.keyword, "const") || spells(source, item.keyword, "let") || spells(source, item.keyword, "var")) { return false; }
+        index = ungroup(expressions, item.initializer);
+        node .= expressions[index];
+    }
+    if node.kind == ExpressionKind.Arrow { return !function_object_property(key) && append_function_value(checker, source, -1, index, display); }
+    if node.kind == ExpressionKind.Class {
+        return append_closed_class(source, key, checker.local_classes[node.alternate], local_class_members(checker, node.alternate), display);
+    }
+    if node.kind != ExpressionKind.Object { return false; }
+    var next = node.left;
+    while next >= 0 {
+        let field .= expressions[next];
+        if field.alternate >= 0 || spells(source, field.token, "...") || object_member_name(source, field.token) == key { return false; }
+        next = field.right;
+    }
+    return append_assignment_record(checker, source, AssignmentRecord { literal: node.left, empty_literal: node.left < 0 }, display);
+}
+
+// 'exports.name' where 'module.exports' was assigned a value without that member.
+fn check_commonjs_member(checker: Checker&, source: const u8[:], path: const u8[:], index: i64) {
+    let access .= checker.expressions[index];
+    let receiver .= checker.expressions[access.left];
+    if receiver.kind != ExpressionKind.TypeAssertion || receiver.binding < 0 { return; }
+    let token = if access.kind == ExpressionKind.Element { checker.expressions[access.right].token } else { access.token };
+    let key = object_member_name(source, token);
+    if object_prototype_property(key) || global_binding(checker, "Function").has_type || global_binding(checker, "Object").has_type ||
+       contains(checker.interface_heads, "Function") || contains(checker.interface_heads, "Object") { return; }
+    var display = Diagnostics {};
+    if !append_closed_value(checker, source, key, receiver.binding, display) { return; }
+    if access.kind == ExpressionKind.Element {
+        if !checker.no_implicit_any || token.kind == TokenKind.Number { return; }
+        seek_diagnostic(checker, source, expression_start(checker.expressions, access.left));
+        report_missing_object_index(checker.diagnostics, path, checker.position, display.text, key, key, true, "");
+        checker.failed = true;
+    } else { missing_binding_member(checker, source, path, access.token, display.text); }
 }
