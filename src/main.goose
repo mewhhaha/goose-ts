@@ -22067,6 +22067,184 @@ fn check_iterator_concat(checker: Checker&, source: const u8[:], path: const u8[
     append_concat_mismatch(checker.diagnostics, actual.text, wanted.text, union, bottom);
 }
 
+// A destructuring initializer supplies a tuple context to reduce's
+// accumulator. Concatenation produces an array of unbounded length.
+fn check_concat_reduction(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                          method: const Expression&, call: const Expression&) {
+    if owner < 0 || !checker.strict_null_checks || checker.javascript || augmented_array(checker) ||
+       (checker.libraries & LIB_ES5) == 0 || call.right < 0 { return; }
+    let expressions = checker.expressions;
+    let receiver .= expressions[ungroup(expressions, method.left)];
+    let second = expressions[call.right].right;
+    if receiver.kind != ExpressionKind.Array || receiver.left < 0 || second < 0 { return; }
+    let seed .= expressions[ungroup(expressions, expressions[second].left)];
+    let callback .= expressions[ungroup(expressions, expressions[call.right].left)];
+    if seed.kind != ExpressionKind.Array || callback.kind != ExpressionKind.Arrow || callback.right < 0 ||
+       callback.body >= 0 || callback.left < 0 || callback.async_function || callback.type_start < callback.type_end { return; }
+    let accumulator .= expressions[callback.right];
+    if accumulator.right < 0 || accumulator.left != accumulator.alternate || accumulator.binding >= 0 ||
+       accumulator.default_value >= 0 || accumulator.rest { return; }
+    let current .= expressions[accumulator.right];
+    if current.right >= 0 || current.left != current.alternate || current.binding >= 0 ||
+       current.default_value >= 0 || current.rest { return; }
+    let body .= expressions[ungroup(expressions, callback.left)];
+    if body.kind != ExpressionKind.Call || body.alternate != 1 || body.construct || body.type_arguments != 0 ||
+       body.spread_arguments || body.optional || body.right < 0 { return; }
+    let concat .= expressions[ungroup(expressions, body.left)];
+    if concat.kind != ExpressionKind.Property || concat.optional || !spells(source, concat.token, "concat") { return; }
+    let array .= expressions[ungroup(expressions, concat.left)];
+    if array.kind != ExpressionKind.Leaf || !spells(source, array.token, object_member_name(source, accumulator.token)) { return; }
+    var element = TYPE_UNKNOWN;
+    var at = receiver.left;
+    while at >= 0 {
+        let item .= expressions[at];
+        if item.left < 0 || spells(source, item.token, "...") { return; }
+        let kind = array_item_primitive(checker, source, owner, item.left);
+        if kind != TYPE_BOOLEAN && kind != TYPE_NUMBER && kind != TYPE_STRING { return; }
+        if element != TYPE_UNKNOWN && element != kind { return; }
+        element = kind;
+        at = item.right;
+    }
+    let arg .= expressions[body.right];
+    if arg.left < 0 { return; }
+    let child .= expressions[ungroup(expressions, arg.left)];
+    if child.kind != ExpressionKind.Leaf || (literal_type(source, child.token) != element &&
+       !spells(source, child.token, object_member_name(source, current.token))) { return; }
+    let decl .= checker.declarations[owner];
+    let pattern = decl.binding_pattern;
+    if pattern >= 0 && decl.initializer >= 0 && expressions[ungroup(expressions, decl.initializer)].token.start == call.token.start &&
+       decl.type_start == decl.type_end && expressions[pattern].kind == ExpressionKind.Array {
+        var length = 0;
+        var wanted = Diagnostics {};
+        wanted.text.push('[');
+        at = seed.left;
+        while at >= 0 {
+            let item .= expressions[at];
+            if item.left < 0 || spells(source, item.token, "...") ||
+               array_item_primitive(checker, source, owner, item.left) != element { return; }
+            if length > 0 { wanted.text.append(", "); }
+            append_type(wanted, element);
+            length += 1;
+            at = item.right;
+        }
+        wanted.text.push(']');
+        let legacy = (checker.libraries & (LIB_ITERABLE | LIB_DOM | LIB_WORKER)) == 0;
+        if legacy || element != TYPE_STRING {
+            seek_diagnostic(checker, source, expressions[pattern].token.start);
+            report_non_iterable(checker.diagnostics, path, checker.position, primitive_name(element), false,
+                                if legacy { 2461 } else { 0 });
+            checker.failed = true;
+        }
+        var detail = Diagnostics {};
+        if tuple_assignment_difference(checker, source, AssignmentTuple { unbounded: true },
+                                       AssignmentTuple { fixed: length, required: length }, detail) {
+            begin_last_overload_error(checker, source, path, array.token.start);
+            checker.diagnostics.text.append("Type '");
+            checker.diagnostics.text.append(if length == 0 { "never" } else { primitive_name(element) });
+            checker.diagnostics.text.append("[]' is not assignable to type '");
+            checker.diagnostics.text.append(wanted.text);
+            checker.diagnostics.text.append("'.\n    ");
+            checker.diagnostics.text.append(detail.text);
+        }
+    }
+    if seed.left < 0 {
+        begin_last_overload_error(checker, source, path, arg.token.start);
+        checker.diagnostics.text.append("Argument of type '");
+        checker.diagnostics.text.append(primitive_name(element));
+        checker.diagnostics.text.append("' is not assignable to parameter of type 'ConcatArray<never>'.\n");
+    }
+}
+
+fn array_item_primitive(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> u8 {
+    if input < 0 { return TYPE_UNKNOWN; }
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, input);
+    let value .= expressions[index];
+    if value.kind == ExpressionKind.Leaf {
+        if spells(source, value.token, "undefined") && local_reference(checker, index) < 0 &&
+           module_value_reference(checker, source, expressions, owner, index) < 0 &&
+           find_parameter(checker, source, checker.declarations[owner], "undefined") < 0 &&
+           arrow_parameter(checker, source, expressions, owner, "undefined") < 0 { return TYPE_UNDEFINED; }
+        return literal_type(source, value.token);
+    }
+    let atom = if value.kind == ExpressionKind.Unary &&
+                  (spells(source, value.token, "-") || spells(source, value.token, "+")) {
+        ungroup(expressions, value.left)
+    } else { index };
+    let operand .= expressions[atom];
+    if operand.kind == ExpressionKind.Leaf && operand.token.kind == TokenKind.Number { return TYPE_NUMBER; }
+    if operand.kind == ExpressionKind.Binary && contains_sorted_name("% * ** + - /", object_member_name(source, operand.token)) &&
+       expressions[operand.left].token.kind == TokenKind.Number && expressions[operand.right].token.kind == TokenKind.Number {
+        return TYPE_NUMBER;
+    }
+    return TYPE_UNKNOWN;
+}
+
+// The multi-item Array overload infers one element type. Widen the first
+// primitive candidate and retain nullish constituents under strict checks.
+fn constructed_array_element(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&) -> u8 {
+    let expressions = checker.expressions;
+    if call.kind != ExpressionKind.Call || !call.construct || call.alternate < 2 || call.type_arguments != 0 ||
+       call.spread_arguments || checker.javascript || !checker.strict_null_checks || augmented_array(checker) ||
+       contains(checker.interface_heads, "ArrayConstructor") ||
+       !unshadowed_standard_value(checker, source, checker.declarations[owner], expressions, owner, call.left, "Array") {
+        return TYPE_UNKNOWN;
+    }
+    var element = TYPE_UNKNOWN;
+    var at = call.right;
+    while at >= 0 {
+        let input = expressions[at].left;
+        var kind = array_item_primitive(checker, source, owner, input);
+        if kind == TYPE_UNKNOWN {
+            if input < 0 { return TYPE_UNKNOWN; }
+            let value = ungroup(expressions, input);
+            let init = prior_variable_initializer(checker, source, expressions, owner, value, expressions[value].token.start,
+                                                  true, false, false, true);
+            if init < 0 { return TYPE_UNKNOWN; }
+            kind = array_item_primitive(checker, source, owner, init);
+            // An untyped or unknown candidate can absorb all other items.
+            // A plain object cannot change an already inferred primitive.
+            if kind == TYPE_UNKNOWN && ((element & ~TYPE_NULLISH) == 0 ||
+               expressions[ungroup(expressions, init)].kind != ExpressionKind.Object) { return TYPE_UNKNOWN; }
+        }
+        if (kind & TYPE_NULLISH) != 0 || (element & ~TYPE_NULLISH) == 0 { element |= kind; }
+        at = expressions[at].right;
+    }
+    return if (element & ~TYPE_NULLISH) != 0 { element } else { TYPE_UNKNOWN };
+}
+
+fn check_array_item_arguments(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                             call: const Expression&, search: bool) {
+    if owner < 0 || call.right < 0 { return; }
+    let expressions = checker.expressions;
+    var expected = TYPE_UNKNOWN;
+    if search {
+        if call.alternate > 2 { return; }
+        let receiver = ungroup(expressions, expressions[ungroup(expressions, call.left)].left);
+        let init = prior_variable_initializer(checker, source, expressions, owner, receiver, call.token.start, true,
+                                              false, true, true);
+        if init < 0 { return; }
+        expected = constructed_array_element(checker, source, owner, expressions[ungroup(expressions, init)]);
+    } else { expected = constructed_array_element(checker, source, owner, call); }
+    if expected == TYPE_UNKNOWN { return; }
+    var at = call.right;
+    while at >= 0 {
+        let argument .= expressions[at];
+        let value = array_item_primitive(checker, source, owner, argument.left);
+        if value == TYPE_UNKNOWN { return; }
+        if (value & expected) == 0 {
+            var display = Diagnostics {};
+            let fallback = argument_literal_display(checker, source, owner, argument.left, value, expected, display);
+            seek_diagnostic(checker, source, argument.token.start);
+            report_argument_type(checker.diagnostics, path, checker.position, value, expected, display.text, false, fallback);
+            checker.failed = true;
+            return;
+        }
+        if search { expected = TYPE_NUMBER | TYPE_UNDEFINED; }
+        at = argument.right;
+    }
+}
+
 // Array.concat elaborates the first failing array argument against the
 // receiver's element type, pointing at each incompatible element.
 recursive fn check_literal_concat(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -29296,9 +29474,20 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             method_receiver = DeclaredType {};
         }
     }
+    if report && call.construct && callee.kind == ExpressionKind.Leaf && spells(source, callee.token, "Array") {
+        check_array_item_arguments(checker, source, path, owner, call, false);
+    }
     if report && callee.kind == ExpressionKind.Property && !callee.optional && !call.construct &&
        !call.spread_arguments && call.type_arguments == 0 {
-        if call.alternate == 2 { check_array_identity_callback(checker, source, path, owner, callee, call); }
+        if call.alternate == 2 {
+            check_array_identity_callback(checker, source, path, owner, callee, call);
+            if spells(source, callee.token, "reduce") || spells(source, callee.token, "reduceRight") {
+                check_concat_reduction(checker, source, path, owner, callee, call);
+            }
+        }
+        if spells(source, callee.token, "indexOf") || spells(source, callee.token, "lastIndexOf") {
+            check_array_item_arguments(checker, source, path, owner, call, true);
+        }
         if spells(source, callee.token, "concat") { check_literal_concat(checker, source, path, owner, callee, call); }
         if spells(source, callee.token, "assign") {
             let parameter = object_assign_rejected_target(checker, source, owner, call);

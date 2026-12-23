@@ -12010,6 +12010,89 @@ export {}; function make() { return { self() { return this; } }; }
     "context_call_property": declaration_check_project("""\
 function make() { return { n: 1, getValue() { return this.n; } }; }
 """),
+    **{
+        f"array_seed_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true,"lib":["es5"]},"files":["main.ts"]}',
+                "main.ts": source,
+            },
+        )
+        for name, source in (
+            ("array0", 'function f(){\n const a=new Array(false,undefined,null,"x");\n a.indexOf(1);\n a.indexOf(false);\n a.indexOf(\'x\');\n}\n'),
+            ("array1", 'function f(){\n const a=new Array(true,"x");\n a.indexOf(1);\n a.indexOf(false);\n a.indexOf(\'x\');\n}\n'),
+            ("array2", "function f(){\n const a=new Array(true,null,0);\n a.indexOf(1);\n a.indexOf(false);\n a.indexOf('x');\n}\n"),
+            ("array3", "function f(){\n const a=new Array(true,null,undefined);\n a.indexOf(1);\n a.indexOf(false);\n a.indexOf('x');\n}\n"),
+            ("array4", "function f(){\n const a=new Array(true,false);\n a.indexOf(1);\n a.indexOf(false);\n a.indexOf('x');\n}\n"),
+            ("array5", 'function f(){\n const a=new Array(0,1,"x");\n a.indexOf(1);\n a.indexOf(false);\n a.indexOf(\'x\');\n}\n'),
+            ("array6", 'function f(){\n const a=new Array("x","y",false);\n a.indexOf(1);\n a.indexOf(false);\n a.indexOf(\'x\');\n}\n'),
+            ("array7", "function f(){\n const a=new Array(true,1,undefined,null);\n a.indexOf(1);\n a.indexOf(false);\n a.indexOf('x');\n}\n"),
+            ("array8", 'function f(){\n const a=new Array(null,"x",false);\n a.indexOf(1);\n a.indexOf(false);\n a.indexOf(\'x\');\n}\n'),
+            ("array9", "function f(){\n const a=new Array(undefined,null,3,4);\n a.indexOf(1);\n a.indexOf(false);\n a.indexOf('x');\n}\n"),
+            ("array10", 'function f(){\n const a=new Array(true,false,1,2,"x");\n a.indexOf(1);\n a.indexOf(false);\n a.indexOf(\'x\');\n}\n'),
+            ("method0", "const a=new Array(true,undefined,null,'x');a.indexOf(-1);\n"),
+            ("method1", "const a=new Array(true,undefined,null,'x');a.lastIndexOf(1);\n"),
+            ("method2", "const a=new Array(true,undefined,null,'x');a.indexOf(1+2);\n"),
+            ("method3", "const a=new Array(true,undefined,null,'x');a.indexOf(3,1);\n"),
+            ("method4", "const a=new Array(true,undefined,null,'x');a.indexOf(undefined);\n"),
+            ("method5", "const a=new Array(true,undefined,null,'x');a.indexOf(null);\n"),
+            ("method6", "const a=new Array(true,undefined,null,'x');a.indexOf(true);\n"),
+            ("method7", 'const a=new Array(true,undefined,null,\'x\');a.indexOf(null, "x");\n'),
+            ("reduce0", 'const [x]=[1,2,3].reduce((a,b)=>a.concat(b),[]);\n'),
+            ("reduce1", 'const [x]=[1,2,3].reduce((a:number[],b)=>a.concat(b),[]);\n'),
+            ("reduce2", 'const [x]=[1,2,3].reduce((a,b)=>a.concat(b),[0]);\n'),
+            ("reduce3", 'const [x]=[1,2,3].reduce((a,b)=>a.concat(b),[] as number[]);\n'),
+            ("reduce5", 'const [x]=[1,2,3].reduce((a,b)=>a.concat(2),[]);\n'),
+            ("reduce6", 'const [x]=[1,2,3].reduce((a,b)=>a.concat(b),[] as any[]);\n'),
+            ("seed0", 'const x=[1,2,3].reduce((a,b)=>a.concat(b),[]);\n'),
+            ("seed1", 'const x=[1,2,3].reduce((a,b)=>a.concat(b),[1]);\n'),
+            ("seed2", 'const x=[1,2,3].reduce((a,b)=>a,[]);\n'),
+            ("seed3", 'const x=[1,2,3].reduce((a,b)=>a.concat(b),[] as number[]);\n'),
+            ("other0", 'const [x]=[""].reduce((a,b)=>a.concat(b),[]);\n'),
+            ("other1", 'const [x]=[true,false].reduce((a,b)=>a.concat(b),[]);\n'),
+            ("other2", 'const [x]=[1].reduceRight((a,b)=>a.concat(b),[]);\n'),
+            ("other3", 'const [x]=[1].reduce<number[]>((a,b)=>a.concat(b),[]);\n'),
+        )
+    },
+    **{
+        f"array_seed_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"es2015","strict":true,"lib":["es2015"]},"files":["main.ts"]}',
+                "main.ts": source,
+            },
+        )
+        for name, source in (
+            ("arrguard0", 'declare let v:any;const a=new Array(true,v);a.indexOf(1);\n'),
+            ("arrguard1", 'declare let v:unknown;const a=new Array(true,v);a.indexOf(1);\n'),
+            ("arrguard2", 'declare let v:any;const a=new Array(true,1,v);a.indexOf(1);\n'),
+            ("arrguard3", 'const a:(boolean|number)[]=new Array(true,false);a.indexOf(1);\n'),
+            ("arrguard4", 'const a=new Array<number|boolean>(true,1);a.indexOf(1);\n'),
+            ("arrguard5", 'function f(Array:any){const a=new Array(true,1);a.indexOf(1);}\n'),
+            ("arrguard6", 'function f(undefined:any){const a=new Array(true,undefined);a.indexOf(1);}\n'),
+            ("arrguard7", 'const a=new Array(true,false);a.indexOf(true,undefined);\n'),
+            ("arrguard8", 'const a=new Array(true,false);a.indexOf(false,"x");\n'),
+            ("arrguard9", 'var a=new Array(1,2);a.indexOf(false);\n'),
+            ("arrguard10", 'const a=new Array(1);a.indexOf(false);\n'),
+            ("arrguard11", 'const a=new Array(true,false);a.indexOf(false,1);\n'),
+            ("arrguard12", 'const a=new Array(true,null);a.indexOf(0);\n'),
+            ("arrguard13", 'const a=new Array("a","b");a.indexOf(1);\n'),
+            ("arrguard14", 'const a=new Array(1,2);a.indexOf("a");\n'),
+            ("concatguard0", 'const [x]=[1,2].reduce((a,b)=>a.concat(b),[]);\n'),
+            ("concatguard1", 'const [x]=[1,2].reduce((a:number[],b)=>a.concat(b),[]);\n'),
+            ("concatguard2", 'const [x]=[1,2].reduce<number[]>((a,b)=>a.concat(b),[]);\n'),
+            ("concatguard3", 'const [x]=[1,2].reduce((a,b)=>a.concat(b),[] as number[]);\n'),
+            ("concatguard4", 'const [x]=[1,2].reduceRight((a,b)=>a.concat(b),[]);\n'),
+            ("concatguard5", 'const [x]=[1,2].reduce((a,b)=>a.concat(b),[1,2]);\n'),
+            ("concatguard6", 'const [x]=["x","y"].reduce((a,b)=>a.concat(b),[]);\n'),
+            ("concatguard7", 'const [x]=[true,false].reduce((a,b)=>a.concat(b),[]);\n'),
+            ("concatguard8", 'const x=[1,2].reduce((a,b)=>a.concat(b),[]);\n'),
+            ("concatguard9", 'const [x]=[1,2].reduce((a,b)=>a.concat(3),[]);\n'),
+            ("concatguard11", 'const x:number[]=[1,2].reduce((a,b)=>a.concat(b),[]);\n'),
+        )
+    },
     "record_input_ctor0": strict_project("""\
 class Bar { x!:string; }
 declare function consume(arg:{v:Bar}):void;
