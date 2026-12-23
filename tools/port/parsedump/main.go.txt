@@ -1,0 +1,82 @@
+// Command parsedump parses the files it is given and prints their syntax trees. It compares the translated parser with
+// the original. With -time as the first argument it prints only how long parsing took.
+package main
+
+import (
+	"strconv"
+	"strings"
+
+	"github.com/microsoft/TypeScript/tsc/internal/ast"
+	"github.com/microsoft/TypeScript/tsc/internal/core"
+	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"
+	"github.com/microsoft/TypeScript/tsc/internal/parser"
+	"github.com/microsoft/TypeScript/tsc/internal/tspath"
+)
+
+func main() {
+	args := host.Args()
+	timed := len(args) > 0 && args[0] == "-time"
+	if timed {
+		args = args[1:]
+	}
+	var read, parse int64
+	nodes := 0
+	for _, path := range args {
+		start := host.NowNanos()
+		text, ok := host.ReadFile(path)
+		read += host.NowNanos() - start
+		if !ok {
+			host.WriteStdout("cannot read " + path + "\n")
+			continue
+		}
+		name := tspath.RootedFilePathFromAbsolute(path)
+		start = host.NowNanos()
+		file := parser.ParseSourceFile(ast.SourceFileParseOptions{FileName: name}, text, core.EnsureScriptKindFromFileName(name))
+		parse += host.NowNanos() - start
+		if timed {
+			nodes += file.NodeCount
+			continue
+		}
+		var out strings.Builder
+		out.WriteString("== " + path + " nodes " + strconv.Itoa(file.NodeCount) + " identifiers " + strconv.Itoa(file.IdentifierCount) + "\n")
+		dump(&out, file.AsNode(), 0)
+		diagnostics(&out, "error", file.Diagnostics())
+		diagnostics(&out, "js", file.JSDiagnostics())
+		diagnostics(&out, "jsdoc", file.JSDocDiagnostics())
+		host.WriteStdout(out.String())
+	}
+	if timed {
+		host.WriteStdout("read " + strconv.FormatInt(read/1000, 10) + " us, parse " + strconv.FormatInt(parse/1000, 10) + " us, nodes " + strconv.Itoa(nodes) + "\n")
+	}
+}
+
+func dump(out *strings.Builder, node *ast.Node, depth int) {
+	for range depth {
+		out.WriteByte(' ')
+	}
+	out.WriteString(node.Kind.String())
+	out.WriteByte(' ')
+	out.WriteString(strconv.Itoa(node.Pos()))
+	out.WriteByte('-')
+	out.WriteString(strconv.Itoa(node.End()))
+	if node.Flags != 0 {
+		out.WriteString(" flags ")
+		out.WriteString(strconv.FormatUint(uint64(node.Flags), 16))
+	}
+	switch node.Kind {
+	case ast.KindIdentifier, ast.KindStringLiteral, ast.KindNumericLiteral, ast.KindTemplateHead, ast.KindPrivateIdentifier:
+		out.WriteByte(' ')
+		out.WriteString(strconv.Quote(node.Text()))
+	}
+	out.WriteByte('\n')
+	node.ForEachChild(func(child *ast.Node) bool {
+		dump(out, child, depth+1)
+		return false
+	})
+}
+
+func diagnostics(out *strings.Builder, kind string, list []*ast.Diagnostic) {
+	for _, d := range list {
+		out.WriteString(kind + " " + strconv.Itoa(d.Pos()) + "-" + strconv.Itoa(d.End()) + " TS" + strconv.Itoa(int(d.Code())) + " " + d.String() + "\n")
+	}
+}

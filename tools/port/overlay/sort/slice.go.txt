@@ -1,0 +1,30 @@
+package sort
+
+import "math/bits"
+
+// The functions on slices of any type are translated as calls of the generic ones below.
+
+func Slice(x any, less func(i, j int) bool)               { panic("sort.Slice needs a known type") }
+func SliceStable(x any, less func(i, j int) bool)         { panic("sort.SliceStable needs a known type") }
+func SliceIsSorted(x any, less func(i, j int) bool) bool { panic("sort.SliceIsSorted needs a known type") }
+
+func portSwap[E any](x []E, less func(i, j int) bool) lessSwap {
+	return lessSwap{less, func(i, j int) { x[i], x[j] = x[j], x[i] }}
+}
+
+func portSlice[E any](x []E, less func(i, j int) bool) {
+	pdqsort_func(portSwap(x, less), 0, len(x), bits.Len(uint(len(x))))
+}
+
+func portSliceStable[E any](x []E, less func(i, j int) bool) {
+	stable_func(portSwap(x, less), len(x))
+}
+
+func portSliceIsSorted[E any](x []E, less func(i, j int) bool) bool {
+	for i := len(x) - 1; i > 0; i-- {
+		if less(i, i-1) {
+			return false
+		}
+	}
+	return true
+}
