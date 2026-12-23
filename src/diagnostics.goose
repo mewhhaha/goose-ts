@@ -17,6 +17,8 @@ root struct Diagnostics {
     text: u8[>..] = [],
     entries: DiagnosticEntry[>..] = [],
     track_entries: bool = false,
+    // With `types: ["*"]`, installing a type package is enough to use it.
+    wildcard_types: bool = false,
 }
 
 struct DiagnosticPosition {
@@ -323,12 +325,22 @@ fn append_diagnostic_position(message: Diagnostics&, path: const u8[:], position
     if message.track_entries { message.entries[message.entries.len - 1].code_start = message.text.len; }
 }
 
+fn append_types_field(message: Diagnostics&, packages: const u8[:]) {
+    if !message.wildcard_types {
+        message.text.append(" and then add ");
+        message.text.append(packages);
+        message.text.append(" to the types field in your tsconfig");
+    }
+    message.text.append(".\n");
+}
+
 fn report_missing_node_types(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                              name: const u8[:]) {
     append_diagnostic_position(message, path, position);
-    message.text.append("TS2591: Cannot find name '");
+    message.text.append(if message.wildcard_types { "TS2580: Cannot find name '" } else { "TS2591: Cannot find name '" });
     message.text.append(name);
-    message.text.append("'. Do you need to install type definitions for node? Try `npm i --save-dev @types/node` and then add 'node' to the types field in your tsconfig.\n");
+    message.text.append("'. Do you need to install type definitions for node? Try `npm i --save-dev @types/node`");
+    append_types_field(message, "'node'");
 }
 
 fn spelling_lower(byte: u8) -> u8 {
@@ -1014,16 +1026,25 @@ fn report_unknown_name(message: Diagnostics&, path: const u8[:], position: Diagn
         return;
     }
     if name == "$" {
-        message.text.append("TS2592: Cannot find name '$'. Do you need to install type definitions for jQuery? ");
-        message.text.append("Try `npm i --save-dev @types/jquery` and then add 'jquery' to the types field in your tsconfig.\n");
+        message.text.append(if message.wildcard_types { "TS2581" } else { "TS2592" });
+        message.text.append(": Cannot find name '$'. Do you need to install type definitions for jQuery? ");
+        message.text.append("Try `npm i --save-dev @types/jquery`");
+        append_types_field(message, "'jquery'");
+        return;
+    }
+    if name == "Bun" {
+        message.text.append(if message.wildcard_types { "TS2867" } else { "TS2868" });
+        message.text.append(": Cannot find name 'Bun'. Do you need to install type definitions for Bun? ");
+        message.text.append("Try `npm i --save-dev @types/bun`");
+        append_types_field(message, "'bun'");
         return;
     }
     if name == "describe" || name == "it" || name == "suite" || name == "test" || name == "beforeEach" {
-        message.text.append("TS2593: Cannot find name '");
+        message.text.append(if message.wildcard_types { "TS2582: Cannot find name '" } else { "TS2593: Cannot find name '" });
         message.text.append(name);
         message.text.append("'. Do you need to install type definitions for a test runner? ");
-        message.text.append("Try `npm i --save-dev @types/jest` or `npm i --save-dev @types/mocha` ");
-        message.text.append("and then add 'jest' or 'mocha' to the types field in your tsconfig.\n");
+        message.text.append("Try `npm i --save-dev @types/jest` or `npm i --save-dev @types/mocha`");
+        append_types_field(message, "'jest' or 'mocha'");
         return;
     }
     if shorthand {

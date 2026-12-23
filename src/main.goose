@@ -63982,6 +63982,7 @@ root struct Program {
     enum_definitions: HashTable<i64, EnumDefinition>&,
     enum_values: EnumMemberValue[>..] = [],
     enum_text: u8[>..] = [],
+    wildcard_types: bool = false,
     preserve_const_enums: bool = false,
     isolated_declarations: bool = false,
     isolated_modules: bool = false,
@@ -83949,7 +83950,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     var binding_literals = HashTable<i64, Token> {};
     // Checks can visit the right operand or a declaration body before the
     // earlier site that receives the enclosing assignment's diagnostic.
-    var diagnostics = Diagnostics { track_entries: true };
+    var diagnostics = Diagnostics { track_entries: true, wildcard_types: program.wildcard_types };
     var checker_dynamic_namespaces = HashTable<i64, DynamicNamespace> {};
     var checker_enum_sites = HashTable<i64, EnumConstant> {};
     var checker_enum_constants = HashTable<i64, EnumConstant> {};
@@ -87617,6 +87618,54 @@ fn configure_type_roots(resolver: PackageResolver&, config: ProjectConfig&) {
     }
 }
 
+// "*" in `types` stands for every package directly inside a type root.
+fn collect_automatic_types(resolver: PackageResolver&, base: const u8[:], text: u8[>..]&, names: Span[>..]&) {
+    var roots: Span[>..] = [];
+    var directories: u8[>..] = [];
+    if resolver.has_type_roots {
+        for span in resolver.type_root_paths {
+            let start = directories.len;
+            directories.append(resolver.type_root_text[span.start..span.end]);
+            roots.push(Span { start: start, end: directories.len });
+        }
+    } else {
+        var root = nearest_module_root(resolver, base);
+        while root >= 0 {
+            let start = directories.len;
+            let path = resolver.module_roots[root].path;
+            append_relative_path(resolver.directory_keys[path.start..path.end], "@types", directories);
+            roots.push(Span { start: start, end: directories.len });
+            root = resolver.module_roots[root].parent;
+        }
+    }
+    var listing: u8[>..] = [];
+    var directory: u8[>..] = [];
+    for root in roots {
+        listing.resize(0, 0);
+        if !list_dir(directories[root.start..root.end], listing) { continue; }
+        let first = names.len;
+        var start = 0;
+        while start < listing.len {
+            var end = start;
+            while end < listing.len && listing[end] != '\n' { end += 1; }
+            let name = listing[start..end];
+            start = end + 1;
+            if name.len == 0 || name[0] == '.' { continue; }
+            directory.resize(0, 0);
+            append_relative_path(directories[root.start..root.end], name, directory);
+            if !is_dir(directory) { continue; }
+            // Placeholder packages declare that the library ships its own types.
+            let typings = package_field(resolver, package_info(resolver, directory), "typings");
+            if typings != null && typings.val == json::Value.Null { continue; }
+            let from = text.len;
+            text.append(name);
+            names.push(Span { start: from, end: text.len });
+        }
+        let all = text[..];
+        sort(names[first..]) { a, b => compare(all[a.start..a.end], all[b.start..b.end]) < 0 }
+    }
+}
+
 fn enqueue_config_types(program: Program&, resolver: PackageResolver&, config: ProjectConfig&) {
     let types = config.options.types;
     if types.start < 0 || types.start == types.end { return; }
@@ -87628,10 +87677,24 @@ fn enqueue_config_types(program: Program&, resolver: PackageResolver&, config: P
     append_relative_path(if absolute { "" } else { resolver.cwd[..] }, directory, base);
 
     var missing: Span[>..] = [];
-    let text = config.text[..];
+    var text: u8[>..] = [];
+    var names: Span[>..] = [];
     for span in config.paths[types.start..types.end] {
+        let name = config.text[span.start..span.end];
+        if name == "*" {
+            program.wildcard_types = true;
+            collect_automatic_types(resolver, base, text, names);
+            continue;
+        }
+        let start = text.len;
+        text.append(name);
+        names.push(Span { start: start, end: text.len });
+    }
+    var seen = HashTable<const u8[:], bool> {};
+    for span in names {
         let name = text[span.start..span.end];
-        if name.len == 0 { continue; }
+        if name.len == 0 || contains(seen, name) { continue; }
+        insert(seen, name, true);
         var resolved: u8[>..] = [];
         let resolution = resolve_module(resolver, str(base, "/"), name, ResolutionKind.TypeReference, true);
         let found = resolution.found;
@@ -87647,16 +87710,18 @@ fn enqueue_config_types(program: Program&, resolver: PackageResolver&, config: P
         }
     }
     if missing.len == 0 { return; }
-    sort(missing) { a, b => compare(text[a.start..a.end], text[b.start..b.end]) < 0 }
+    let all = text[..];
+    sort(missing) { a, b => compare(all[a.start..a.end], all[b.start..b.end]) < 0 }
     var previous = Span { start: 0, end: 0 };
     for span in missing {
         let name = text[span.start..span.end];
         if name == text[previous.start..previous.end] { continue; }
         write_stdout("error TS2688: Cannot find type definition file for '");
         write_stdout(name);
-        write_stdout("'.\n  The file is in the program because:\n    Entry point of type library '");
+        write_stdout("'.\n  The file is in the program because:\n    Entry point ");
+        write_stdout(if program.wildcard_types { "for implicit type library '" } else { "of type library '" });
         write_stdout(name);
-        write_stdout("' specified in compilerOptions\n");
+        write_stdout(if program.wildcard_types { "'\n" } else { "' specified in compilerOptions\n" });
         previous = span;
     }
     exit(2);
