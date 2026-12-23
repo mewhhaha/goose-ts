@@ -4,13 +4,15 @@ import (
 	"fmt"
 	"go/ast"
 	"go/types"
+	"slices"
 	"strings"
 )
 
 // A family is a struct B and every struct that starts with it, directly or through other embedded structs, when the
 // program casts pointers between them. A pointer to any member is the position of its B, so those casts and the address
 // of an embedded member cost nothing. The other fields of a member S are a record in the array of S. The index of the
-// record is in B when nothing else embeds S, and in the array S_at otherwise.
+// record is in B when nothing else embeds S. Otherwise it is in a field of B when many members embed S, and in the array
+// S_at when few do.
 
 // first returns the index of the field at offset zero, or -1.
 func (t *translator) first(x *types.Struct) int {
@@ -100,7 +102,10 @@ func (t *translator) bare(typ types.Type) bool {
 
 // record returns the fields of a member that id points to.
 func (t *translator) record(typ types.Type, id string) string {
-	if t.mids[t.goose(typ)] {
+	if g := t.goose(typ); t.mids[g] {
+		if base := t.family(typ); slices.Contains(t.close[t.goose(base)], g) {
+			return t.at(typ, t.at(base, id)+"."+g+"_at")
+		}
 		if impure(id) {
 			return t.at(typ, "at_in("+t.index(typ)+", "+id+")")
 		}
@@ -138,11 +143,21 @@ func (t *translator) create(typ types.Type, value string) string {
 	if !t.mids[g] && !t.bare(typ) {
 		record = t.records(typ) + ".len as! u32"
 	}
-	fmt.Fprintf(&b, "fn %s() -> u32 {\n    let id = new_in(%s, %s { record_: %s });\n", name, t.arena(base), t.goose(base), record)
+	made := t.made[t.goose(base)]
+	if made == nil {
+		made = map[string]int{}
+		t.made[t.goose(base)] = made
+	}
+	made[""]++
+	head := "record_: " + record
 	for typ := typ; ; {
 		if !t.bare(typ) {
 			a := t.records(typ)
-			if t.mids[t.goose(typ)] {
+			if m := t.goose(typ); slices.Contains(t.close[t.goose(base)], m) {
+				made[m]++
+				head += ", " + m + "_at: " + a + ".len as! u32"
+			} else if t.mids[m] {
+				made[m]++
 				fmt.Fprintf(&b, "    index_put(%s, id, %s.len as! u32);\n", t.index(typ), a)
 			}
 			fmt.Fprintf(&b, "    %s.push(%s);\n", a, t.zero(typ))
@@ -158,9 +173,26 @@ func (t *translator) create(typ types.Type, value string) string {
 			break
 		}
 	}
-	b.WriteString("    return id;\n}\n")
-	t.helpers = append(t.helpers, b.String())
+	t.helpers = append(t.helpers, fmt.Sprintf("fn %s() -> u32 {\n    let id = new_in(%s, %s { %s });\n%s    return id;\n}\n",
+		name, t.arena(base), t.goose(base), head, b.String()))
 	return name + "()"
+}
+
+// placeRecords puts the records that at least a third of a family's members have within reach of its base.
+func (t *translator) placeRecords() {
+	for base, made := range t.made {
+		var close []string
+		for m, n := range made {
+			if m != "" && n*3 >= made[""] {
+				close = append(close, m)
+			}
+		}
+		slices.Sort(close)
+		if len(close) != len(t.close[base]) {
+			t.close[base] = close
+			t.dirty = true
+		}
+	}
 }
 
 // createIn returns the position of n elements of an array or boxed field, which are made when slot is first used.

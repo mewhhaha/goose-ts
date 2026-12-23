@@ -330,6 +330,9 @@ func (t *translator) structName(typ types.Type, x *types.Struct) string {
 	member, start := t.member(typ), t.first(x)
 	if t.families[name] {
 		d.fields = append(d.fields, "record_: u32 = 0")
+		for _, m := range t.close[name] {
+			d.fields = append(d.fields, m+"_at: u32 = 0")
+		}
 	}
 	for i := range x.NumFields() {
 		f := x.Field(i)

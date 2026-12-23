@@ -119,6 +119,13 @@ func appendJson(out []byte, input any) ([]byte, error) {
     f["binder/binder.go"].sub("b.symbolWithDataArena.New().Initialize()", "ast.NewSymbol()")
     # Compare a stored hash first: a name is three reads away from the table.
     symbols = f["ast/symbol.go"]
+    # Every lookup by name compares it, so keep the name in the symbol. Nothing renames a symbol that shares its data.
+    symbols.sub("	data       *symbolData\n", "	data       *symbolData\n	name       string\n")
+    symbols.sub("	name             string\n	declarations ", "	declarations ")
+    symbols.sub("return s.data.name }", "return s.name }")
+    symbols.sub("s.data.name = value", "s.name = value")
+    symbols.sub("	s.data = other.data\n", "	s.data = other.data\n	s.name = other.name\n")
+    symbols.sub("proxy.data.name = key", "proxy.name = key")
     symbols.sub("	entries []*Symbol\n", "	entries []*Symbol\n	hashes  []uint32 // of the keys of entries\n")
     symbols.sub("		m.entries = make([]*Symbol, 0, capacity)\n",
                 "		m.entries = make([]*Symbol, 0, capacity)\n		m.hashes = make([]uint32, 0, capacity)\n")

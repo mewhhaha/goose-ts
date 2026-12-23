@@ -68,6 +68,8 @@ type translator struct {
 	unpathable  map[*types.Func]bool // methods whose receiver escapes
 	families    map[string]bool      // Goose types at the start of structs that pointers are cast to
 	mids        map[string]bool      // members of a family that other members embed
+	close       map[string][]string  // members of a family that others embed and whose record the base names
+	made        map[string]map[string]int
 	familyOf    map[string]types.Type
 	bases       map[string]bool     // Goose types that a cast reaches from a struct at their start
 	taken       map[*types.Var]bool // variables whose address the program takes
@@ -135,7 +137,7 @@ type dispatch struct {
 
 func newTranslator(p *program) *translator {
 	return &translator{program: p, escapes: map[*types.Var]bool{}, ctx: types.NewContext(), origins: map[*types.Var]*types.Var{},
-		boxed: map[*types.Var]bool{}, unpathable: map[*types.Func]bool{}, families: map[string]bool{}, mids: map[string]bool{}, backed: map[*types.Var]bool{}, taken: map[*types.Var]bool{}, bases: map[string]bool{},
+		boxed: map[*types.Var]bool{}, unpathable: map[*types.Func]bool{}, families: map[string]bool{}, mids: map[string]bool{}, close: map[string][]string{}, backed: map[*types.Var]bool{}, taken: map[*types.Var]bool{}, bases: map[string]bool{},
 		lookups: map[lookupKey]lookupResult{}, keys: map[types.Type]string{}}
 }
 
@@ -149,6 +151,7 @@ func (t *translator) reset() {
 	t.structs = map[string]*structDef{}
 	t.embedded = map[string]string{}
 	t.familyOf = map[string]types.Type{}
+	t.made = map[string]map[string]int{}
 	t.layouts = map[*types.Struct]string{}
 	t.structOrder = nil
 	t.arenas = map[string]bool{}
@@ -252,6 +255,9 @@ func (t *translator) translate() map[string]string {
 		t.reset()
 		t.dirty = false
 		t.run()
+		if !t.dirty {
+			t.placeRecords()
+		}
 		if !t.dirty {
 			break
 		}
