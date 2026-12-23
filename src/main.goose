@@ -5,6 +5,7 @@ import diagnostics;
 import annotation_cycles;
 import regexp;
 import jsdoc;
+import commonjs;
 import dynamic_imports;
 import comparisons;
 import index_keys;
@@ -51495,6 +51496,8 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         enum_reverse_update(checker, source, expressions, owner, target_index)
     } else { -1 };
     if reverse_update >= 0 { code = 2542; }
+    if code == 2304 && checker.commonjs_javascript && target_expression.kind == ExpressionKind.Leaf &&
+       (spells(source, target_expression.token, "exports") || spells(source, target_expression.token, "module")) { code = 0; }
     if code == 2304 && !projected && !update && operator == '=' &&
        unshadowed_standard_value(checker, source, declarations[owner], expressions, owner, target_index, "Array") &&
        check_array_constructor_assignment(checker, source, path, owner, target_expression.token.start, statement.expression) {
@@ -65121,6 +65124,7 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
             }
         }
     }
+    if javascript && !is_module { bind_commonjs_exports(parser, source, program.declarations[declaration_start..]); }
     let source_start = program.sources.len;
     if !is_module {
         for declaration in program.declarations[declaration_start..] {
