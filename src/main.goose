@@ -483,6 +483,7 @@ struct ValueState {
     module_flow_slot: i32 = -1,
     paired_class_function: i32 = -1,
     invalid_inferred_promise: bool = false,
+    reported_await_cycle: bool = false,
     guarded_receiver: bool = false,
     has_member_write: bool = false,
     object_rest_source: bool = false,
@@ -2114,6 +2115,7 @@ root struct Checker {
     immediate_function_expression: i64 = -1,
     immediate_result: Span = Span { start: 0, end: 0 },
     delegated_operand: i64 = -1,
+    yield_inference: u8 = 0,
     discarded_result: i64 = -1,
     contextual_result: i64 = -1,
     diagnostics: Diagnostics&,
@@ -18050,7 +18052,8 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
             let constructor = ungroup(expressions, expression.right);
             let key = expressions[constructor].token;
             if truthy { narrow_optional_chain(checker, source, function, expressions, expression.left); }
-            else if !spells(source, key, "ArrayBuffer") && !spells(source, key, "SharedArrayBuffer") {
+            else if !spells(source, key, "ArrayBuffer") && !spells(source, key, "SharedArrayBuffer") &&
+                    !(spells(source, key, "Promise") && unshadowed_standard_type(checker, source, key)) {
                 let slot = flow_slot(checker, source, function, expressions, ungroup(expressions, expression.left));
                 if slot < 0 { return; }
                 if !is_module_flow_slot(checker, slot) {
@@ -18123,7 +18126,8 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
                 if other.kind == ExpressionKind.Leaf || (other.kind == ExpressionKind.Template && other.left < 0) {
                     mask = typeof_mask(source, other.token);
                     if other.token.kind == TokenKind.String && plain_discriminant_literal(source, other.token) &&
-                       typeof_class_union(checker, source, function, expressions, operand.left) {
+                       ((mask == TYPE_NULL && equal != truthy) ||
+                        typeof_class_union(checker, source, function, expressions, operand.left)) {
                         typeof_guard = (if equal == truthy { compared } else { -2 - compared }) as i32;
                     }
                     if equal == truthy && other.token.kind == TokenKind.String {
@@ -35350,6 +35354,83 @@ fn invalid_then_signature(checker: Checker&, source: const u8[:], method: const 
             spells(source, node.token, "unknown"));
 }
 
+// A recursive union is safe to await when recursion occurs under an
+// array, function or record. Only follow the fulfillment type itself.
+fn recursive_await_union(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> bool {
+    if input < 0 || owner < 0 { return false; }
+    let expressions = checker.expressions;
+    let root = ungroup(expressions, input);
+    if expressions[root].kind != ExpressionKind.Leaf { return false; }
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, root);
+    let nodes = checker.type_members;
+    if start < 0 || start + 1 != end || nodes[start].kind != TypeSyntaxKind.Name ||
+       nodes[start].keyof || declared_type_parameter(checker, source, object_member_name(source, nodes[start].token)) {
+        return false;
+    }
+    let alias = local_record_declaration(checker, source, Span { start: start, end: end }, owner);
+    if alias < 0 { return false; }
+    let declaration .= checker.declarations[alias];
+    if !declaration.alias || declaration.interface_type || declaration.generic_count != 0 { return false; }
+    let span = declaration_type_shape(nodes, declaration);
+    if span.start >= span.end || nodes[span.start].end >= span.end { return false; }
+    var native = false;
+    var structural = false;
+    var member = span.start;
+    while member < span.end {
+        let head .= nodes[member];
+        if head.end <= member || head.end > span.end || head.intersection { return false; }
+        if head.kind == TypeSyntaxKind.Name && head.end == member + 1 &&
+           (spells(source, head.token, "any") || spells(source, head.token, "unknown")) { return false; }
+        var index = member;
+        while index < head.end {
+            let item .= nodes[index];
+            if item.keyof || item.end != head.end || item.base_end != head.end { break; }
+            if item.kind == TypeSyntaxKind.Name && index > member && index + 1 == head.end {
+                if local_record_declaration(checker, source, Span { start: index, end: head.end }, alias) == alias {
+                    if spells(source, head.token, "Promise") { native = true; }
+                    else { structural = true; }
+                }
+                break;
+            }
+            if item.kind != TypeSyntaxKind.Generic || item.arguments != 1 ||
+               (!spells(source, item.token, "Promise") && !spells(source, item.token, "PromiseLike")) ||
+               !unshadowed_standard_type(checker, source, item.token) { break; }
+            index += 1;
+        }
+        member = head.end;
+    }
+    if (!native && !structural) || checker.values[alias].reported_await_cycle { return false; }
+    if checker.flow_facts.len > 0 {
+        let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, root);
+        if slot >= 0 {
+            let current = flow_at(checker, slot, root);
+            if current.boolean_values == BOOLEAN_FALSE { return false; }
+            var flow = current.value;
+            while flow >= 0 {
+                let fact .= checker.flow_values[flow];
+                if fact.kind == FlowValueKind.Assignment {
+                    if fact.left >= 0 && expressions[fact.left].kind == ExpressionKind.Leaf &&
+                       literal_type(source, expressions[fact.left].token) != TYPE_UNKNOWN { return false; }
+                    break;
+                }
+                if fact.kind != FlowValueKind.Narrow { break; }
+                if fact.instance_constructor < -1 && !structural &&
+                   spells(source, expressions[-2 - fact.instance_constructor].token, "Promise") { return false; }
+                if fact.instance_constructor >= 0 && !native &&
+                   spells(source, expressions[fact.instance_constructor].token, "Promise") { return false; }
+                if fact.function_guard || fact.mask == TYPE_NEVER || fact.mask == TYPE_STRING ||
+                   fact.mask == TYPE_BOOLEAN || fact.mask == TYPE_NUMBER || fact.mask == TYPE_BIGINT ||
+                   (fact.typeof_guard < -1 && typeof_mask(source, expressions[-2 - fact.typeof_guard].token) == TYPE_NULL) ||
+                   (!fact.structural && (fact.mask & ~(TYPE_NULLISH | TYPE_VOID)) == 0) { return false; }
+                flow = fact.left;
+            }
+        }
+    }
+    // Resolving the same cyclic alias again reuses its failed Awaited type.
+    checker.values[alias].reported_await_cycle = true;
+    return true;
+}
+
 fn invalid_then_operand(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> bool {
     if input < 0 || !checker.has_class_binding { return false; }
     let index = ungroup(checker.expressions, input);
@@ -35539,6 +35620,52 @@ fn check_class_yield(checker: Checker&, source: const u8[:], path: const u8[:], 
     }
 }
 
+// In non-strict null mode, widening a yield type made up entirely of
+// fresh nullish values produces implicit any. An explicit any or a
+// concrete yield supplies a type for the generator instead.
+fn record_yield_inference(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                          expression: const Expression&) {
+    if checker.yield_inference == 2 { return; }
+    var implicit = expression.left < 0;
+    if expression.left >= 0 {
+        let input .= expressions[ungroup(expressions, expression.left)];
+        if expression.delegated_yield {
+            if input.kind == ExpressionKind.Array {
+                implicit = true;
+                var item = input.left;
+                while item >= 0 {
+                    let element .= expressions[item];
+                    if element.left < 0 { implicit = false; break; }
+                    let value .= expressions[ungroup(expressions, element.left)];
+                    if value.kind != ExpressionKind.Leaf || (literal_type(source, value.token) & TYPE_NULLISH) == 0 {
+                        implicit = false;
+                        break;
+                    }
+                    item = element.right;
+                }
+            }
+        } else if input.kind == ExpressionKind.Leaf {
+            implicit = spells(source, input.token, "null") ||
+                       (spells(source, input.token, "undefined") && !contains(checker.symbols, "undefined") &&
+                        local_reference(checker, ungroup(expressions, expression.left)) < 0);
+        }
+    }
+    checker.yield_inference = if implicit { 1 } else { 2 };
+}
+
+fn report_implicit_yield(checker: Checker&, source: const u8[:], path: const u8[:], token: Token, named: bool) {
+    seek_diagnostic(checker, source, token.start);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    if named {
+        checker.diagnostics.text.append("TS7055: '");
+        append_token(source, token, checker.diagnostics.text);
+        checker.diagnostics.text.append("', which lacks return-type annotation, implicitly has an 'any' yield type.\n");
+    } else {
+        checker.diagnostics.text.append("TS7025: Generator implicitly has yield type 'any'. Consider supplying a return type annotation.\n");
+    }
+    checker.failed = true;
+}
+
 recursive fn check_yield_expression(checker: Checker&, source: const u8[:], path: const u8[:],
                                     declarations: const Declaration[:], expressions: const Expression[:],
                                     owner: i64, expression: const Expression&, report: bool) -> u8 {
@@ -35589,6 +35716,10 @@ recursive fn check_yield_expression(checker: Checker&, source: const u8[:], path
         } else {
             yielded = check_expression(checker, source, path, declarations, expressions, owner, operand, report, channels.yielded);
         }
+    }
+    if report && generator && checker.no_implicit_any && !checker.strict_null_checks &&
+       annotation.start == annotation.end {
+        record_yield_inference(checker, source, expressions, expression);
     }
     // Unannotated generators contribute inferred yield types to their caller.
     // Only explicit annotations constrain individual yield expressions.
@@ -45252,7 +45383,18 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             }
             check_return_end(checker, source, path, location, result.start, result.end, expected, flow,
                              if paired { checker.object_getter.offset } else { -1 });
+            let saved_yield = checker.yield_inference;
+            checker.yield_inference = 0;
             check_statement(checker, source, path, declarations, expressions, owner, expression.body, report);
+            if report && expression.generator && checker.yield_inference == 1 {
+                let named = expression.alternate >= 0;
+                let local = declarations[owner].initializer;
+                let site = if named { expressions[expression.alternate].token }
+                           else if local >= 0 && ungroup(expressions, local) == index { declarations[owner].name }
+                           else { expression.token };
+                report_implicit_yield(checker, source, path, site, named || expression.generator_method);
+            }
+            checker.yield_inference = saved_yield;
         } else {
             save_expression_flow(checker, source, declarations[owner], expressions, expression.left);
             restore_flow(checker, body_start);
@@ -45409,6 +45551,11 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         if report && invalid_then_operand(checker, source, owner, expression.left) {
             seek_diagnostic(checker, source, token.start);
             report_invalid_then(checker.diagnostics, path, checker.position, true);
+            checker.failed = true;
+        } else if report && recursive_await_union(checker, source, owner, expression.left) {
+            seek_diagnostic(checker, source, token.start);
+            append_diagnostic_position(checker.diagnostics, path, checker.position);
+            checker.diagnostics.text.append("TS1062: Type is referenced directly or indirectly in the fulfillment callback of its own 'then' method.\n");
             checker.failed = true;
         }
         return check_awaited_expression(checker, source, path, declarations, expressions,
@@ -84974,8 +85121,12 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
             checker.first_super_call = -1;
             checker.first_receiver_use = -1;
+            checker.yield_inference = 0;
             check_statement(checker, source, input_path, declarations, expressions,
                             index, declaration.body, true);
+            if declaration.generator && checker.yield_inference == 1 {
+                report_implicit_yield(checker, source, input_path, declaration.name, true);
+            }
             if declaration.body >= 0 && is_constructor(source, declaration) && current_class >= 0 &&
                declarations[current_class].initializer >= 0 &&
                !null_heritage(source, expressions, declarations[current_class].initializer) {

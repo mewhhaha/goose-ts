@@ -3293,12 +3293,77 @@ fn callback_arity_scope(checker: Checker&, source: const u8[:], generic: Span,
     return generic.start, inferred;
 }
 
+// The caller chooses a generic factory's result type. A fixed value
+// captured by the factory cannot supply an arbitrary type parameter.
+fn check_factory_result(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                        index: i64, expected: CallableAnnotation) {
+    let nodes = checker.type_members;
+    let expressions = checker.expressions;
+    let arrow .= expressions[index];
+    if owner < 0 || arrow.body >= 0 || arrow.left < 0 || arrow.right >= 0 || arrow.async_function ||
+       arrow.type_start != arrow.type_end || expected.parameters.start != expected.parameters.end ||
+       expected.returns.start + 1 != expected.returns.end || nodes[expected.returns.start].kind != TypeSyntaxKind.Name ||
+       nodes[expected.returns.start].keyof { return; }
+    let parameter = object_member_name(source, nodes[expected.returns.start].token);
+    var generic = expected.generics.start;
+    while generic < expected.generics.end && !spells(source, nodes[generic].token, parameter) {
+        generic = nodes[generic].end;
+    }
+    if generic >= expected.generics.end || nodes[generic].end != generic + 1 { return; }
+    let body = ungroup(expressions, arrow.left);
+    if expressions[body].kind != ExpressionKind.Leaf || expressions[body].token.kind != TokenKind.Identifier { return; }
+    let binding = module_value_reference(checker, source, expressions, owner, body);
+    if binding < 0 { return; }
+    let value .= checker.declarations[binding];
+    if value.type_start + 1 != value.type_end || value.initializer >= 0 ||
+       !spells(source, value.keyword, "const") || nodes[value.type_start].kind != TypeSyntaxKind.Name { return; }
+    let span = contextual_type_span(checker, source, value.type_start, value.type_end);
+    if span.start >= span.end { return; }
+    var display = nodes[value.type_start].token;
+    var widen = TYPE_UNKNOWN;
+    var at = span.start;
+    var count = 0;
+    var sole = at;
+    while at < span.end {
+        let item .= nodes[at];
+        if item.end <= at || item.end > span.end || item.intersection { return; }
+        if item.end == at + 1 && item.kind == TypeSyntaxKind.Name {
+            if spells(source, item.token, "any") { return; }
+            if spells(source, item.token, "unknown") { sole = at; count = 1; break; }
+            if spells(source, item.token, "never") { at = item.end; continue; }
+        }
+        count += 1;
+        sole = at;
+        at = item.end;
+    }
+    if count == 0 { return; }
+    if count == 1 {
+        let item .= nodes[sole];
+        if item.kind == TypeSyntaxKind.Name && item.end == sole + 1 && keyword_type(source, item.token) {
+            display = item.token;
+        } else if plain_discriminant_literal(source, item.token) {
+            widen = literal_type(source, item.token);
+        } else if item.kind != TypeSyntaxKind.Object { return; }
+    }
+    let name = if widen != TYPE_UNKNOWN { primitive_name(widen) } else { object_member_name(source, display) };
+    if !checker.strict_null_checks && (name == "undefined" || name == "null") { return; }
+    seek_diagnostic(checker, source, expressions[body].token.start);
+    report_parameter_assignment(checker.diagnostics, path, checker.position, name, parameter, "");
+    checker.failed = true;
+}
+
 // A concise callback with inferred parameters reports a bad result on the
 // expression. Explicitly typed callbacks compare signatures at the assignment.
 fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           index: i64, target: Span, expected: CallableAnnotation, context: const ContextualTypeArguments&,
                           arity: bool, inferred: u8, property_offset: i64 = -1) {
-    if expected.generic_count != 0 || expected.returns.start >= expected.returns.end { return; }
+    if expected.generic_count != 0 {
+        if !arity && context.callback_argument != index {
+            check_factory_result(checker, source, path, owner, index, expected);
+        }
+        return;
+    }
+    if expected.returns.start >= expected.returns.end { return; }
     let nodes = checker.type_members;
     let expressions = checker.expressions;
     let arrow .= expressions[index];
