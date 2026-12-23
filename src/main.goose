@@ -86876,7 +86876,7 @@ fn main() {
     while discovered < program.files.len {
         let before = program.syntax_errors.len;
         parse_file(program, resolver, program.files[discovered], parse_cache, cache_identity, source_buffer);
-        if program.reports.len > 0 && program.syntax_errors.len > before {
+        if program.syntax_errors.len > before {
             let start = program.diagnostics.len;
             program.diagnostics.append(program.syntax_errors[before..]);
             program.reports.push(FileReport { path: program.files[discovered], start: start, end: program.diagnostics.len });
@@ -86889,8 +86889,7 @@ fn main() {
                           program.syntax_errors.len == 0 && report_missing_global_types(program);
     let early_errors = program.syntax_errors.len > 0 || program.option_errors.len > 0 || missing_globals;
     if early_errors {
-        if program.syntax_errors.len > 0 && program.reports.len > 0 { write_file_reports(program); }
-        else if program.syntax_errors.len > 0 { write_stdout(program.syntax_errors); }
+        if program.syntax_errors.len > 0 { write_file_reports(program); }
         else { write_stdout(program.option_errors); }
         if no_emit { exit(2); }
         if !emit_errors { exit(1); }
