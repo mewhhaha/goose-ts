@@ -80,7 +80,12 @@ func (f *function) statement(s ast.Stmt, label string) {
 		f.line("}")
 	case *ast.ExprStmt:
 		if call, ok := ast.Unparen(s.X).(*ast.CallExpr); ok {
-			f.line("%s;", f.call(call))
+			text := f.call(call)
+			if sig := signatureOf(f.typ(call.Fun)); strings.HasPrefix(text, "({") && sig != nil && sig.Results().Len() == 1 {
+				// Goose takes a block at the end of a branch for the value of the branch.
+				text = "let _ = " + text
+			}
+			f.line("%s;", text)
 			return
 		}
 		f.line("%s;", f.expr(s.X))

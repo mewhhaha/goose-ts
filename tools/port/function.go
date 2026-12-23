@@ -379,9 +379,9 @@ func (f *function) deref(typ types.Type, id string) place {
 // index that can add elements goes through a function.
 func (t *translator) at(typ types.Type, id string) string {
 	if impure(id) {
-		return "at_in(" + t.arena(typ) + ", " + id + ")"
+		return "at_in(" + t.records(typ) + ", " + id + ")"
 	}
-	return t.arena(typ) + "[" + id + "]"
+	return t.records(typ) + "[" + id + "]"
 }
 
 var calls = regexp.MustCompile(`([A-Za-z_][A-Za-z_0-9]*)\(`)
@@ -494,7 +494,7 @@ func (f *function) field(p place, i int) place {
 		a := v.Type().Underlying().(*types.Array)
 		r := place{typ: v.Type(), base: p.read + "." + name, addressable: p.addressable}
 		if p.write != "" {
-			r.baseWrite = fmt.Sprintf("array_in(%s, %s.%s, %d, %s)", f.t.arena(a.Elem()), p.write, name, a.Len(), f.typed(a.Elem(), f.t.zero(a.Elem())))
+			r.baseWrite = f.createIn(a.Elem(), p.write+"."+name, a.Len())
 		}
 		return r
 	}
@@ -612,8 +612,23 @@ func (f *function) element(p place, index string) place {
 		n := strconv.FormatInt(a.Len(), 10)
 		r := f.deref(a.Elem(), "array_at("+p.base+", "+index+", "+n+")")
 		r.idWrite = "array_at(" + p.baseWrite + ", " + index + ", " + n + ")"
-		r.write = f.t.at(a.Elem(), r.idWrite)
+		w := f.deref(a.Elem(), r.idWrite)
+		r.write = w.write
+		if f.t.member(a.Elem()) {
+			r.fam = r.idWrite
+		}
 		return r
+	}
+	if f.t.member(a.Elem()) {
+		// Elements of a family need positions of their own.
+		switch {
+		case len(p.path) > 0 && p.path[len(p.path)-1] != nil:
+			f.t.back(p.path[len(p.path)-1])
+			return f.deref(a.Elem(), "0")
+		case len(p.path) == 0 && p.variable != nil:
+			f.t.back(p.variable)
+			return f.deref(a.Elem(), "0")
+		}
 	}
 	r := p
 	r.fam = ""

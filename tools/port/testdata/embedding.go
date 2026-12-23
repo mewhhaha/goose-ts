@@ -88,3 +88,17 @@ func init() {
 	n.union().types++
 	host.WriteStdout(strconv.Itoa(n.reduced().types) + n.reduced().origin + strconv.FormatBool(n.union().asNode() == n) + "\n")
 }
+
+type owner struct {
+	pair [2]alpha
+}
+
+func init() {
+	o := &owner{}
+	first, second := o.pair[0].asNode(), o.pair[1].asNode()
+	other := &beta{}
+	other.kind = 5
+	first.kind, second.kind = 3, 4
+	host.WriteStdout(strconv.Itoa(int(first.kind)) + strconv.Itoa(int(second.kind)) + strconv.Itoa(int(other.kind)) +
+		strconv.FormatBool(first == o.pair[0].asNode()) + strconv.FormatBool(first == second) + "\n")
+}

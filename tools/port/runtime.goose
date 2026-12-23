@@ -515,6 +515,22 @@ fn host_FileExists(path: Str) -> bool { return file_exists(bytes_in(path)); }
 fn host_MakeDir(path: Str) -> bool { return make_dir(bytes_in(path)); }
 fn host_DeleteFile(path: Str) -> bool { return delete_file(bytes_in(path)); }
 fn host_WriteStdout(s: Str) { write_stdout(bytes_in(s)); }
+// Writes an integer to stderr for Go's print builtins; signed says how to read the bits.
+fn print_integer(bits: u64, signed: bool) {
+    var digits: u8[20] = [48 as u8; 20];
+    let negative = signed && (bits >> 63) != 0;
+    var rest = if negative { ~bits + 1 } else { bits };
+    var at: i64 = 20;
+    loop {
+        at -= 1;
+        digits[at] = (48 + rest % 10) as! u8;
+        rest = rest / 10;
+        if rest == 0 { break; }
+    }
+    if negative { write_stderr("-"); }
+    write_stderr(digits[at..20]);
+}
+
 fn host_WriteStderr(s: Str) { write_stderr(bytes_in(s)); }
 fn host_Exit(code: i64) { flush_stdout(); exit(code); }
 fn host_NowNanos() -> i64 { return time_ns(); }

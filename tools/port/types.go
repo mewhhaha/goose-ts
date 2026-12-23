@@ -417,8 +417,15 @@ func (t *translator) zero(typ types.Type) string {
 
 // arena names the global array that holds every addressable value of a type.
 func (t *translator) arena(typ types.Type) string {
-	g := t.goose(typ)
-	return t.arenaOf(g, t.zero(typ))
+	if t.member(typ) {
+		t.errorf(nil, "a %s value, which belongs to a family", t.goose(typ))
+	}
+	return t.records(typ)
+}
+
+// records names the array of a type, which for a member of a family holds only the fields after its base.
+func (t *translator) records(typ types.Type) string {
+	return t.arenaOf(t.goose(typ), t.zero(typ))
 }
 
 func (t *translator) arenaOf(g, zero string) string {

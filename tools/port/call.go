@@ -481,7 +481,7 @@ func (f *function) builtin(x *ast.CallExpr, name string) string {
 	case "recover":
 		return "Iface {}"
 	case "print", "println":
-		return "()"
+		return f.printCall(x, name == "println")
 	case "Sizeof":
 		return fmt.Sprint(types.SizesFor("gc", "amd64").Sizeof(f.typ(x.Args[0])))
 	case "String":
@@ -495,6 +495,33 @@ func (f *function) builtin(x *ast.CallExpr, name string) string {
 		return "slice_at(" + f.expr(x.Args[0]) + ", " + n + ")"
 	}
 	return f.errorf(x, "builtin %s", name)
+}
+
+// printCall writes the arguments of the print and println builtins to stderr.
+func (f *function) printCall(x *ast.CallExpr, line bool) string {
+	out := "({ "
+	for i, e := range x.Args {
+		if line && i > 0 {
+			out += `write_stderr(" "); `
+		}
+		b, ok := types.Default(types.Unalias(f.typ(e)).Underlying()).(*types.Basic)
+		switch {
+		case ok && b.Info()&types.IsString != 0:
+			out += "write_stderr(bytes_in(" + f.convert(e, types.Typ[types.String]) + ")); "
+		case ok && b.Info()&types.IsBoolean != 0:
+			out += "write_stderr(if " + f.expr(e) + ` { "true" } else { "false" }); `
+		case ok && b.Info()&types.IsUnsigned != 0:
+			out += "print_integer((" + f.typedExpr(e, b) + ") as u64, false); "
+		case ok && b.Info()&types.IsInteger != 0:
+			out += "print_integer(((" + f.typedExpr(e, b) + ") as i64) as! u64, true); "
+		default:
+			return f.errorf(e, "print of %s", f.typ(e))
+		}
+	}
+	if line {
+		out += `write_stderr("\n"); `
+	}
+	return out + "})"
 }
 
 func (f *function) unsafeText(x *ast.CallExpr) string {

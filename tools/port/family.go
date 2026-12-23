@@ -136,12 +136,12 @@ func (t *translator) create(typ types.Type, value string) string {
 	var b strings.Builder
 	record := "0"
 	if !t.mids[g] && !t.bare(typ) {
-		record = t.arena(typ) + ".len as! u32"
+		record = t.records(typ) + ".len as! u32"
 	}
 	fmt.Fprintf(&b, "fn %s() -> u32 {\n    let id = new_in(%s, %s { record_: %s });\n", name, t.arena(base), t.goose(base), record)
 	for typ := typ; ; {
 		if !t.bare(typ) {
-			a := t.arena(typ)
+			a := t.records(typ)
 			if t.mids[t.goose(typ)] {
 				fmt.Fprintf(&b, "    index_put(%s, id, %s.len as! u32);\n", t.index(typ), a)
 			}
@@ -161,6 +161,28 @@ func (t *translator) create(typ types.Type, value string) string {
 	b.WriteString("    return id;\n}\n")
 	t.helpers = append(t.helpers, b.String())
 	return name + "()"
+}
+
+// createIn returns the position of n elements of an array or boxed field, which are made when slot is first used.
+func (f *function) createIn(typ types.Type, slot string, n int64) string {
+	t := f.t
+	if !t.member(typ) {
+		return fmt.Sprintf("array_in(%s, %s, %d, %s)", t.arena(typ), slot, n, f.typed(typ, t.zero(typ)))
+	}
+	name := "array_of_" + t.goose(typ)
+	if !t.helper(name) {
+		create := t.create(typ, t.zero(typ))
+		t.helpers = append(t.helpers, fmt.Sprintf(`fn %s(slot: u32&, n: i64) -> u32 {
+    if slot == 0 {
+        let first = %s;
+        for _ in 1..n { let _ = %s; }
+        slot = first;
+    }
+    return slot;
+}
+`, name, create, create))
+	}
+	return fmt.Sprintf("%s(%s, %d)", name, slot, n)
 }
 
 // createWith returns a pointer to a new member with some fields set.
