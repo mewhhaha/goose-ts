@@ -32,6 +32,8 @@ type program struct {
 	entry *types.Func
 	// resume is the entry package's Resume function, or nil. A program image made by host.Snapshot starts there.
 	resume *types.Func
+	// Function sizes in syntax nodes.
+	lengths map[*types.Func]int
 }
 
 // varFacts says how a function uses one of its variables.
@@ -77,7 +79,7 @@ func load(dir, pattern string) (*program, error) {
 	}
 	p := &program{
 		info: map[*types.Package]*types.Info{}, decls: map[*types.Func]*ast.FuncDecl{},
-		inits: map[*types.Package][]*ast.FuncDecl{}, std: map[*types.Package]bool{}, vars: map[*types.Var]*varFacts{},
+		inits: map[*types.Package][]*ast.FuncDecl{}, std: map[*types.Package]bool{}, vars: map[*types.Var]*varFacts{}, lengths: map[*types.Func]int{},
 	}
 	var failures []string
 	packages.Visit(roots, nil, func(pkg *packages.Package) {

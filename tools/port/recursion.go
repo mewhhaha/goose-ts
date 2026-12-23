@@ -3,6 +3,7 @@ package main
 import (
 	"regexp"
 	"sort"
+	"strings"
 )
 
 // callGraph finds the functions Goose needs marked recursive.
@@ -79,10 +80,50 @@ func recursiveMark(name string) string { return "\x01" + name + "\x01" }
 
 var markPattern = regexp.MustCompile("\x01([^\x01]*)\x01")
 
-func resolveMarks(text string, cyclic map[string]bool) string {
+var (
+	comments = regexp.MustCompile(`/\*[^*]*\*/|"[^"]*"`)
+	words    = regexp.MustCompile(`[A-Za-z_0-9]+`)
+)
+
+// weight estimates the size of a function body.
+func weight(text string) int {
+	return len(words.FindAllString(comments.ReplaceAllString(text, ""), -1))
+}
+
+// inlined chooses the functions that are copied into their callers. Goose copies nothing but the simplest functions into
+// recursive ones unless told to, and most of a translated program is recursive because of its calls through values.
+func (t *translator) inlined(cyclic map[string]bool) map[string]bool {
+	uses := map[string]int{}
+	count := func(text string) {
+		for _, m := range calls.FindAllStringSubmatch(text, -1) {
+			if t.sizes[m[1]] > 0 {
+				uses[m[1]]++
+			}
+		}
+	}
+	for _, b := range t.files {
+		count(b.String())
+	}
+	for _, h := range t.helpers {
+		count(h)
+	}
+	chosen := map[string]bool{}
+	for name, size := range t.sizes {
+		n := uses[name] - 1 // the definition
+		if !cyclic[name] && !strings.HasPrefix(name, "init_") && (size <= 45 || n <= 1 && size <= 150 || size*n <= 400) {
+			chosen[name] = true
+		}
+	}
+	return chosen
+}
+
+func resolveMarks(text string, cyclic, inlined map[string]bool) string {
 	return markPattern.ReplaceAllStringFunc(text, func(m string) string {
-		if cyclic[m[1:len(m)-1]] {
+		switch name := m[1 : len(m)-1]; {
+		case cyclic[name]:
 			return "recursive "
+		case inlined[name]:
+			return "inline "
 		}
 		return ""
 	})

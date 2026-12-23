@@ -36,7 +36,10 @@ type function struct {
 	named      []*types.Var // named results
 	ranged     *rangedBody  // set for the body of a range over a function
 	rangeLabel string
-	loose      []*function // finished function literals, written after this function
+	known      map[*types.Var]*knownFunc
+	directs    map[ast.Node]*knownFunc // arguments whose callee is translated for them
+	holder     *types.Var              // variable that gets the next function literal
+	loose      []*function             // finished function literals, written after this function
 }
 
 // capture is a value a function literal takes from the function around it.
@@ -71,7 +74,7 @@ type rangedBody struct {
 
 func (t *translator) newFunction(name string, pkg *types.Package, m subst, sig *types.Signature) *function {
 	t.recursion.node(name)
-	return &function{t: t, name: name, pkg: pkg, info: t.info[pkg], m: m, sig: sig,
+	return &function{known: map[*types.Var]*knownFunc{}, t: t, name: name, pkg: pkg, info: t.info[pkg], m: m, sig: sig,
 		names: map[*types.Var]string{}, lits: new(int), held: map[string]bool{}}
 }
 
@@ -151,6 +154,9 @@ func (t *translator) function(i *instance) {
 	}
 	for j := range sig.Params().Len() {
 		list = append(list, f.parameter(sig.Params().At(j), fmt.Sprintf("unused%d", j+1)))
+		if k := i.known[j]; k != nil {
+			f.known[sig.Params().At(j)] = k
+		}
 	}
 	f.results(sig)
 	f.block(decl.Body.List)
@@ -251,6 +257,7 @@ func (f *function) declareNew(v *types.Var, value string, mutable bool) {
 func (f *function) finish(params string, body *ast.BlockStmt) {
 	text := f.body.String()
 	f.body.Reset()
+	f.t.sizes[f.name] = weight(text)
 	header := recursiveMark(f.name) + "fn " + f.name + "(" + params + ")" + f.t.results(f.sig) + " {\n"
 	var defers strings.Builder
 	for i := len(f.defers) - 1; i >= 0; i-- {
@@ -562,6 +569,7 @@ func (f *function) place(e ast.Expr) place {
 		return f.place(x.X)
 	case *ast.Ident:
 		if v, ok := f.info.Uses[x].(*types.Var); ok && !f.isPathReceiver(x) {
+			f.leaves(v)
 			return f.variablePlace(v)
 		}
 	case *ast.StarExpr:
@@ -787,7 +795,12 @@ func (f *function) expr(e ast.Expr) string {
 			}
 			return "0"
 		}
-		if _, ok := f.info.Uses[x].(*types.Var); ok {
+		if v, ok := f.info.Uses[x].(*types.Var); ok {
+			if to := f.directs[x]; to != nil {
+				from := f.knownVar(v)
+				to.key, to.name, to.call = from.key, from.name, from.call
+				return f.load(f.variablePlace(v))
+			}
 			return f.load(f.place(x))
 		}
 	case *ast.StarExpr, *ast.IndexExpr:
@@ -937,11 +950,11 @@ func (f *function) instantiated(e ast.Expr, fun ast.Expr) string {
 func (f *function) functionValue(e ast.Node, fn *types.Func, args []types.Type, typ types.Type) string {
 	s := signatureOf(typ)
 	if native := intrinsics[fn.Origin().FullName()]; native != nil {
-		tag := f.t.value(s, fn.FullName(), fn.FullName(), func(g *function, env string, a []string) string { return native(g, nil, a, args) })
+		tag := f.register(e, s, fn.FullName(), fn.FullName(), func(g *function, env string, a []string) string { return native(g, nil, a, args) })
 		return fmt.Sprintf("Func { tag: %d }", tag)
 	}
 	name := f.t.want(fn.Origin(), args, nil)
-	tag := f.t.value(s, name, name, func(g *function, env string, a []string) string {
+	tag := f.register(e, s, name, name, func(g *function, env string, a []string) string {
 		return g.callee(name) + "(" + strings.Join(a, ", ") + ")"
 	})
 	return fmt.Sprintf("Func { tag: %d } /*%s*/", tag, name)
@@ -990,7 +1003,7 @@ func (f *function) methodValue(x *ast.SelectorExpr) string {
 		env = f.t.create(recv, f.typed(recv, value))
 		read = func(env string) string { return a + "[" + env + "]" }
 	}
-	tag := f.t.value(signatureOf(f.typ(x)), key, key, func(g *function, env string, a []string) string {
+	tag := f.register(x, signatureOf(f.typ(x)), key, key, func(g *function, env string, a []string) string {
 		return g.callMethod(targs, g.valuePlace(recv, read(env)), pkg, name, a)
 	})
 	return fmt.Sprintf("Func { tag: %d, env: %s } /*%s.%s*/", tag, env, f.t.shortName(recv), name)
@@ -1000,6 +1013,14 @@ func (f *function) methodValue(x *ast.SelectorExpr) string {
 func (f *function) literal(x *ast.FuncLit) string {
 	sig := signatureOf(f.typ(x))
 	g := f.nested(sig)
+	if v := f.holder; v != nil {
+		// The body can call itself through the variable.
+		f.holder = nil
+		name := g.name
+		f.known[v] = &knownFunc{key: "literal " + name, name: name, call: func(h *function, env string, a []string) string {
+			return h.callee(name) + "(" + strings.Join(append([]string{env}, a...), ", ") + ")"
+		}}
+	}
 	var list []string
 	raw := f.info.TypeOf(x).(*types.Signature)
 	for i := range raw.Params().Len() {
@@ -1007,7 +1028,7 @@ func (f *function) literal(x *ast.FuncLit) string {
 	}
 	g.results(raw)
 	g.block(x.Body.List)
-	return f.closure(g, list, x.Body)
+	return f.closure(x, g, list, x.Body)
 }
 
 func (f *function) nested(sig *types.Signature) *function {
@@ -1022,7 +1043,7 @@ func (f *function) nested(sig *types.Signature) *function {
 	return g
 }
 
-func (f *function) closure(g *function, params []string, body *ast.BlockStmt) string {
+func (f *function) closure(node ast.Node, g *function, params []string, body *ast.BlockStmt) string {
 	f.t.unique(g.name, "literal "+g.name)
 	text := g.body.String()
 	g.body.Reset()
@@ -1050,7 +1071,7 @@ func (f *function) closure(g *function, params []string, body *ast.BlockStmt) st
 	}
 	root.loose = append(root.loose, g)
 	name := g.name
-	tag := f.t.value(g.sig, "literal "+name, name, func(h *function, env string, a []string) string {
+	tag := f.register(node, g.sig, "literal "+name, name, func(h *function, env string, a []string) string {
 		return h.callee(name) + "(" + strings.Join(append([]string{env}, a...), ", ") + ")"
 	})
 	return fmt.Sprintf("Func { tag: %d, env: %s } /*%s*/", tag, env, name)
@@ -1243,6 +1264,11 @@ func (f *function) binary(x *ast.BinaryExpr) string {
 	case token.LOR:
 		return "(" + f.expr(x.X) + " || " + f.expr(x.Y) + ")"
 	case token.EQL, token.NEQ:
+		if v := f.variableOf(x.X); v != nil && f.info.Types[x.Y].IsNil() {
+			if k := f.knownVar(v); k != nil && k.param {
+				return strconv.FormatBool(x.Op == token.NEQ)
+			}
+		}
 		s := f.equals(x)
 		if !strings.Contains(s, "\x03") {
 			if x.Op == token.NEQ {

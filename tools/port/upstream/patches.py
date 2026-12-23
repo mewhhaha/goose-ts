@@ -83,6 +83,93 @@ func appendJson(out []byte, input any) ([]byte, error) {
 }
 '''
     core.sub('import (\n', 'import (\n\t"errors"\n\t"github.com/microsoft/TypeScript/tsc/internal/collections"\n')
+    # An iterator costs a call through a value for each element.
+    core.sub("	for _, value := range slices.Backward(slice) {\n", """	for i := len(slice) - 1; i >= 0; i-- {
+		value := slice[i]
+""")
+    core.sub("	for i, value := range slices.Backward(slice) {\n", """	for i := len(slice) - 1; i >= 0; i-- {
+		value := slice[i]
+""")
+    # These took the address of the field, which would give it a place of its own.
+    utilities = f["ast/utilities.go"]
+    utilities.drop("GetSymbolTable")
+    for name, owner, field in (("GetMembers", "symbol.ensureExtra(arena)", "members"),
+                               ("GetExports", "symbol.ensureExtra(arena)", "exports"),
+                               ("GetLocals", "container.LocalsContainerData()", "Locals")):
+        utilities.body(name, f"""
+	owner := {owner}
+	if owner.{field} == nil {{
+		owner.{field} = NewSymbolTable()
+	}}
+	return owner.{field}
+""")
+    for name, count in (("checker/checker.go", 4), ("binder/binder.go", 1)):
+        f[name].regex(r"^(\t+)(.*)ast\.GetSymbolTable\(&([\w.]+)\)(.*)\n",
+                      r"\1if \3 == nil {\n\1\t\3 = ast.NewSymbolTable()\n\1}\n\1\2\3\4\n", count)
+    modules = f["transformers/moduletransforms/commonjsmodule.go"]
+    modules.regex(r"&(node|decl|exportSpecifier\.Name\(\))\.Loc\b", r"copyLoc(\1.Loc)", 5)
+    modules.text += "\nfunc copyLoc(loc core.TextRange) *core.TextRange { return &loc }\n"
+    grammar = f["checker/grammarchecks.go"]
+    grammar.sub("var commonProp *ast.NamedMemberBase", "var postfixToken *ast.Node")
+    grammar.regex(r"commonProp = &(prop\.As\w+\(\))\.NamedMemberBase", r"postfixToken = \1.PostfixToken", 2)
+    grammar.regex(r"commonProp\.PostfixToken", "postfixToken", 2)
+    # The two parts live in separate arrays, so a struct that joins them only costs time.
+    f["ast/symbol.go"].body("NewSymbol", "\tsymbol := &Symbol{}\n\tsymbol.data = &symbolData{}\n\treturn symbol")
+    f["checker/checker.go"].sub("c.symbolWithDataArena.New().Initialize()", "ast.NewSymbol()")
+    f["binder/binder.go"].sub("b.symbolWithDataArena.New().Initialize()", "ast.NewSymbol()")
+    # Compare a stored hash first: a name is three reads away from the table.
+    symbols = f["ast/symbol.go"]
+    symbols.sub("	entries []*Symbol\n", "	entries []*Symbol\n	hashes  []uint32 // of the keys of entries\n")
+    symbols.sub("		m.entries = make([]*Symbol, 0, capacity)\n",
+                "		m.entries = make([]*Symbol, 0, capacity)\n		m.hashes = make([]uint32, 0, capacity)\n")
+    symbols.body("SymbolMap.Find", "	if m == nil {\n		return -1\n	}\n	return m.findHash(key, hashKey(key))")
+    symbols.text += '''
+func hashKey(key string) uint32 { return uint32(maphash.String(symbolTableSeed, key)) }
+
+func (m *SymbolMap) findHash(key string, hash uint32) int {
+	if len(m.index) != 0 {
+		mask := uint32(len(m.index) - 1)
+		for slot := hash & mask; ; slot = (slot + 1) & mask {
+			p := m.index[slot]
+			if p == 0 {
+				return -1
+			}
+			if i := int(p - 1); m.hashes[i] == hash && m.KeyAt(i) == key {
+				return i
+			}
+		}
+	}
+	for i, h := range m.hashes {
+		if h == hash && m.KeyAt(i) == key {
+			return i
+		}
+	}
+	return -1
+}
+'''
+    symbols.sub("	if i := m.Find(key); i >= 0 {\n		if replace {", "	hash := hashKey(key)\n	if i := m.findHash(key, hash); i >= 0 {\n		if replace {")
+    symbols.sub("		m.entries = make([]*Symbol, 0, 2)\n", "		m.entries = make([]*Symbol, 0, 2)\n		m.hashes = make([]uint32, 0, 2)\n")
+    symbols.sub("	m.entries = append(m.entries, makeEntry(key, symbol))\n",
+                "	m.entries = append(m.entries, makeEntry(key, symbol))\n	m.hashes = append(m.hashes, hash)\n")
+    symbols.sub("		m.insertIndex(key, i)\n", "		m.insertIndex(hash, i)\n")
+    symbols.sub("		m.insertIndex(m.KeyAt(i), i)\n", "		m.insertIndex(m.hashes[i], i)\n")
+    symbols.sub("insertIndex(key string, i int)", "insertIndex(hash uint32, i int)")
+    symbols.sub("	mask := uint64(len(m.index) - 1)\n	slot := maphash.String(symbolTableSeed, key) & mask\n	for",
+                "	mask := uint32(len(m.index) - 1)\n	slot := hash & mask\n	for")
+    symbols.sub("	m.entries = slices.Delete(m.entries, d, d+1)\n",
+                "	m.entries = slices.Delete(m.entries, d, d+1)\n	m.hashes = slices.Delete(m.hashes, d, d+1)\n")
+    symbols.sub("	clone.entries = slices.Clone(m.entries)\n",
+                "	clone.entries = slices.Clone(m.entries)\n	clone.hashes = slices.Clone(m.hashes)\n")
+    symbols.sub("		m.entries = m.entries[:0]\n", "		m.entries = m.entries[:0]\n		m.hashes = m.hashes[:0]\n")
+    # Mix each value into the key as it comes, without a buffer. Only the identity of a key matters.
+    checker = f["checker/checker.go"]
+    checker.sub("	inlineLength   int\n	overflowBuffer []byte\n	inlineBuffer   [192]byte\n", "	h1, h2 uint64\n")
+    checker.drop("keyBuilder.spill", "keyBuilder.reserve")
+    checker.regex(r"^\tb\.reserve\(.*\n", "", 2)
+    checker.body("keyBuilder.hash", "	return CacheHashKey(xxh3.Finish(b.h1, b.h2))")
+    for name, value in (("writeByte", "1<<40 | uint64(c)"), ("writeUint32", "1<<41 | uint64(v)"), ("writeUint64", "v")):
+        checker.body("keyBuilder." + name, "	b.h1, b.h2 = xxh3.Add(b.h1, b.h2, " + value + ")")
+    checker.body("keyBuilder.writeString", "	h := xxh3.HashString128(s)\n	b.writeUint64(h.Hi)\n	b.writeUint64(h.Lo)")
     f["core/arena.go"].body("nextArenaSize", '''
 	// Upstream also limits a chunk to 512 bytes; the size of T is not available here.
 	return min(max(size, 1)*2, 32)
@@ -444,13 +531,6 @@ func appendStrings(out []byte, values []string) []byte {
     checker.sub("	c.tracer = tracer\n", "")
     checker.drop_blocks("if tr := c.tracer; tr != nil {", 8)
     checker.drop_blocks("if c.tracer != nil {", 1)
-    checker.sub("	binary.LittleEndian.PutUint32(b.inlineBuffer[b.inlineLength:], v)\n", '''	p := b.inlineBuffer[b.inlineLength : b.inlineLength+4]
-	p[0], p[1], p[2], p[3] = byte(v), byte(v>>8), byte(v>>16), byte(v>>24)
-''')
-    checker.sub("	binary.LittleEndian.PutUint64(b.inlineBuffer[b.inlineLength:], v)\n", '''	p := b.inlineBuffer[b.inlineLength : b.inlineLength+8]
-	p[0], p[1], p[2], p[3] = byte(v), byte(v>>8), byte(v>>16), byte(v>>24)
-	p[4], p[5], p[6], p[7] = byte(v>>32), byte(v>>40), byte(v>>48), byte(v>>56)
-''')
     f["checker/flow.go"].drop_blocks("if tr := c.tracer; tr != nil {", 1)
     relater = f["checker/relater.go"]
     relater.drop_blocks("if tr := c.tracer; tr != nil {", 2)

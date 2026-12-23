@@ -367,6 +367,7 @@ func (f *function) assignOne(l ast.Expr, tok token.Token, e ast.Expr) {
 		f.line("let _ = %s;", f.typed(target, f.convert(e, target)))
 		return
 	}
+	f.holding(l, e)
 	value := f.convert(e, target)
 	if id, ok := ast.Unparen(l).(*ast.Ident); ok && tok == token.DEFINE {
 		if v, ok := f.info.Defs[id].(*types.Var); ok {
@@ -1000,7 +1001,7 @@ func (f *function) rangeFunction(s *ast.RangeStmt, sig *types.Signature, label s
 	fr := &frame{label: label, loop: true}
 	g.rangeFrame(fr, s.Body.List)
 	g.line("return true;")
-	value := f.closure(g, list, nil)
+	value := f.closure(nil, g, list, nil)
 	if ranged.returns {
 		for i, n := range ranged.results {
 			typ := outer.sig.Results().At(i).Type()
@@ -1396,7 +1397,7 @@ func (f *function) deferStatement(s *ast.DeferStmt) {
 		call = g.callee(f.t.caller(sig)) + "(" + strings.Join(append([]string{n}, args...), ", ") + ")"
 	}
 	g.line("%s;", call)
-	f.line("%s_call = %s;", flag, f.closure(g, nil, nil))
+	f.line("%s_call = %s;", flag, f.closure(nil, g, nil, nil))
 	f.line("%s = true;", flag)
 	d.call = f.callee(f.t.caller(none)) + "(" + flag + "_call)"
 	f.defers = append(f.defers, d)
