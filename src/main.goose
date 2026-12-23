@@ -1796,6 +1796,10 @@ root struct Checker {
     jsx_runtime: const u8[:] = "",
     jsx_mode: i64 = -1,
     jsx_factory: const u8[:] = "",
+    jsx_factory_option: bool = false,
+    jsx_factory_pragma: bool = false,
+    // The factory root for files that carry no pragma.
+    jsx_namespace: const u8[:] = "React",
     jsx_fragment_factory: const u8[:] = "",
     missing_jsx_runtime_at: i64 = -1,
     missing_jsx_intrinsics: bool = false,
@@ -43244,14 +43248,14 @@ fn check_jsx_factory(checker: Checker&, source: const u8[:], path: const u8[:], 
     }
     let fragment = byte_at(source, opening + 1) == '>';
     let factory = if checker.jsx_factory.len == 0 { "React" } else { checker.jsx_factory };
-    let fragment_name = if checker.jsx_fragment_factory.len == 0 { factory } else { checker.jsx_fragment_factory };
+    let fragment_name = if checker.jsx_fragment_factory.len == 0 { checker.jsx_namespace } else { checker.jsx_fragment_factory };
     let space = get(checker.namespace_declarations, factory);
     let type_only = space != null && !declared_namespace_has_value(checker, source, space) &&
                     !contains(checker.symbols, factory);
     let missing = space == null && !jsx_factory_in_scope(checker, source, owner, factory);
     let missing_fragment = fragment && fragment_name != "null" && !contains(checker.namespace_declarations, fragment_name) &&
                            !jsx_factory_in_scope(checker, source, owner, fragment_name);
-    let needs_option = fragment && checker.jsx_factory.len > 0 && checker.jsx_fragment_factory.len == 0;
+    let needs_option = fragment && (checker.jsx_factory_option || checker.jsx_factory_pragma) && checker.jsx_fragment_factory.len == 0;
     if !missing && !missing_fragment && !needs_option && !type_only { return; }
     seek_diagnostic(checker, source, if fragment { opening } else { jsx_name_start(source, opening + 1) });
     if type_only {
@@ -43268,6 +43272,11 @@ fn check_jsx_factory(checker: Checker&, source: const u8[:], path: const u8[:], 
     }
     if needs_option {
         append_diagnostic_position(checker.diagnostics, path, checker.position);
+        if !checker.jsx_factory_option {
+            checker.diagnostics.text.append("TS17017: An @jsxFrag pragma is required when using an @jsx pragma with JSX fragments.\n");
+            checker.failed = true;
+            return;
+        }
         checker.diagnostics.text.append("TS17016: The 'jsxFragmentFactory' compiler option must be provided to use JSX fragments with the 'jsxFactory' compiler option.\n");
         checker.failed = true;
     }
@@ -63768,6 +63777,8 @@ struct ParsedFile {
     has_decorator_syntax: bool = false,
     has_resource_syntax: bool = false,
     has_jsx: bool,
+    jsx_factory: Span = Span { start: -1, end: -1 },
+    jsx_fragment: Span = Span { start: -1, end: -1 },
     missing_jsx_runtime_at: i64 = -1,
     jsx_runtime_file: i64 = -1,
     jsx_runtime: Span = Span { start: 0, end: 0 },
@@ -64072,7 +64083,9 @@ root struct Program {
     synthetic_default_imports: bool = true,
     jsx_preserve: bool = false,
     jsx_mode: i64 = -1,
+    // The root of the jsxFactory option, or else the reactNamespace option.
     jsx_factory: u8[>..] = [],
+    jsx_factory_option: bool = false,
     jsx_fragment_factory: u8[>..] = [],
     jsx_runtime: u8[>..] = [],
     default_jsx_runtime_end: i64 = 0,
@@ -65255,7 +65268,7 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
         has_decorator_syntax: parser.has_decorator_syntax,
         has_resource_syntax: parser.has_resource_syntax,
         has_jsx: parser.has_jsx,
-        missing_jsx_runtime_at: missing_jsx_runtime_at,
+        missing_jsx_runtime_at: missing_jsx_runtime_at, jsx_factory: jsx.factory, jsx_fragment: jsx.fragment,
         jsx_runtime_file: jsx_runtime_file,
         jsx_runtime: runtime,
         global_jsx_intrinsics: syntax.global_jsx_intrinsics || (!is_module && !commonjs_javascript && syntax.script_jsx_intrinsics),
@@ -82825,7 +82838,13 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         source_paths: program.paths[..], source_files: program.files[..], cwd: resolver.cwd,
         javascript: javascript_source(input_path), commonjs_javascript: parsed.commonjs_javascript,
         jsx_runtime: program.jsx_runtime[parsed.jsx_runtime.start..parsed.jsx_runtime.end],
-        jsx_mode: program.jsx_mode, jsx_factory: program.jsx_factory[..], jsx_fragment_factory: program.jsx_fragment_factory[..],
+        jsx_mode: program.jsx_mode,
+        jsx_factory: if parsed.jsx_factory.start >= 0 { source[parsed.jsx_factory.start..parsed.jsx_factory.end] }
+                     else { program.jsx_factory[..] },
+        jsx_factory_option: program.jsx_factory_option, jsx_factory_pragma: parsed.jsx_factory.start >= 0,
+        jsx_namespace: if program.jsx_factory.len == 0 { "React" } else { program.jsx_factory[..] },
+        jsx_fragment_factory: if parsed.jsx_fragment.start >= 0 { source[parsed.jsx_fragment.start..parsed.jsx_fragment.end] }
+                              else { program.jsx_fragment_factory[..] },
         missing_jsx_runtime_at: parsed.missing_jsx_runtime_at,
         missing_jsx_intrinsics: program.no_implicit_any && !global_jsx_intrinsics && !runtime_intrinsics,
         local_jsx_intrinsics: local_intrinsics,
@@ -84401,7 +84420,13 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 continue;
             }
             seek_diagnostic(checker, source, issue.start);
-            report_grammar_issue(checker.diagnostics, input_path, checker.position, source, issue);
+            if checker.javascript && (issue.code == 1232 || issue.code == 1233) {
+                // JavaScript has no namespaces to mention.
+                append_diagnostic_position(checker.diagnostics, input_path, checker.position);
+                checker.diagnostics.text.append(if issue.code == 1232 {
+                    "TS1473: An import declaration can only be used at the top level of a module.\n"
+                } else { "TS1474: An export declaration can only be used at the top level of a module.\n" });
+            } else { report_grammar_issue(checker.diagnostics, input_path, checker.position, source, issue); }
             if (issue.code == 1232 || issue.code == 1233) && issue.first_name >= 0 {
                 let binding = get(checker.import_types, issue.first_name);
                 if binding != null && binding.missing_module {
@@ -84642,7 +84667,10 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             let nested = declaration.namespace_owner >= 0;
             if nested {
                 grammar_error_at(checker, source, input_path, declaration.statement_start, 1063);
-            } else if !declaration.ambient && !declaration_file && !preserve_assignments && !commonjs_assignments {
+            } else if (!declaration.ambient && !declaration_file && !preserve_assignments && !commonjs_assignments) ||
+                      (parsed.check_diagnostics && declaration_file && assignment_mode != ModuleAssignmentMode.Preserve &&
+                       assignment_mode != ModuleAssignmentMode.CommonJS && node_esm_source(resolver, input_path) &&
+                       (assignment_mode == ModuleAssignmentMode.Node || has_suffix(input_path, ".mts"))) {
                 seek_diagnostic(checker, source, declaration.statement_start);
                 report_module_assignment(checker.diagnostics, input_path, checker.position, false);
                 checker.failed = true;
@@ -84704,6 +84732,10 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             check_file_reference(program, checker, source, input_path, file_id, index, declaration,
                          export_specifiers[declaration.export_start..declaration.export_end], resolver.resolve_json_module);
             if parsed.check_diagnostics { check_required_module(program, resolver, checker, source, input_path, declaration); }
+            if parsed.check_diagnostics {
+                check_json_import(program, resolver, checker, source, input_path, declaration,
+                                  export_specifiers[declaration.export_start..declaration.export_end]);
+            }
             if parsed.check_diagnostics { check_deferred_import(checker, source, input_path, declaration); }
             if declaration.import_attributes >= 0 {
                 let keyword = scan(source, declaration.import_attributes);
@@ -85441,7 +85473,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     }
     if track_reads {
         check_unused_bindings(program, checker, source, input_path, export_specifiers, program.no_unused_locals, program.no_unused_parameters,
-                              if !parsed.has_jsx { "" } else if checker.jsx_factory.len == 0 { "React" } else { checker.jsx_factory });
+                              if !parsed.has_jsx { "" } else if checker.jsx_factory.len == 0 { "React" } else { checker.jsx_factory },
+                              if checker.jsx_fragment_factory.len == 0 { checker.jsx_namespace } else { checker.jsx_fragment_factory });
     }
     if checker.missing_jsx_runtime_at >= 0 { check_jsx_runtime(checker, source, input_path); }
     if program.generator_libraries != 0 && !publish_only {
@@ -86595,6 +86628,10 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
         if factory.start >= 0 {
             let token = scan(config.text[..factory.end], factory.start);
             append_escaped_export_name(config.text[token.start..token.end], program.jsx_factory);
+            program.jsx_factory_option = true;
+        } else if config.options.react_namespace.start >= 0 {
+            let name = config.options.react_namespace;
+            program.jsx_factory.append(config.text[name.start..name.end]);
         }
         if fragment.start >= 0 {
             let token = scan(config.text[..fragment.end], fragment.start);

@@ -267,7 +267,9 @@ fn check_required_types(program: Program&, resolver: PackageResolver&, checker: 
     if checker.module_kind != MODULE_NODE16 && checker.module_kind != MODULE_NODE18 { return; }
     for index in references.start..references.end {
         let reference = program.import_types[index];
-        if reference.syntax < 0 || checker.type_members[reference.syntax].kind != TypeSyntaxKind.ImportType { continue; }
+        if reference.syntax < 0 { continue; }
+        let kind = checker.type_members[reference.syntax].kind;
+        if kind != TypeSyntaxKind.ImportType && kind != TypeSyntaxKind.ImportTypeQuery { continue; }
         let specifier = checker.type_members[reference.syntax + 1].token;
         if scan_spells(source, specifier.end, ",") || !requires_esm(program, resolver, checker, reference.dependency) ||
            node_esm_source(resolver, path) { continue; }
@@ -404,4 +406,36 @@ fn reparsed_await(checker: Checker&, source: const u8[:], offset: i64) -> bool {
            operand.kind != TokenKind.BigInt && operand.kind != TokenKind.String) { return true; }
     }
     return false;
+}
+
+// Node loads a JSON file into an ECMAScript module only as a default export.
+fn check_json_import(program: Program&, resolver: PackageResolver&, checker: Checker&, source: const u8[:],
+                     path: const u8[:], declaration: const Declaration&, specifiers: const ExportSpecifier[:]) {
+    if checker.module_kind < MODULE_NODE16 || checker.module_kind > MODULE_NODENEXT || declaration.dependency < 0 ||
+       declaration.import_equals || specifiers.len == 0 || !node_esm_source(resolver, path) { return; }
+    let file = program.files[declaration.dependency];
+    if !has_suffix(program.paths[file.start..file.end], ".json") { return; }
+    let kind = module_name(checker.module_kind);
+    var typed = declaration.type_only_reference || declaration.reexport || checker.module_kind == MODULE_NODE16;
+    if declaration.import_attributes >= 0 {
+        let keyword = scan(source, declaration.import_attributes);
+        var token = scan(source, scan(source, keyword.end).end);
+        while token.kind != TokenKind.End && !spells(source, token, "}") {
+            let value = scan(source, scan(source, token.end).end);
+            if (spells(source, token, "type") || quoted_text(source, token) == "type") && quoted_text(source, value) == "json" { typed = true; }
+            token = scan(source, value.end);
+            if spells(source, token, ",") { token = scan(source, token.end); }
+        }
+    }
+    if !typed {
+        report_named_format(checker, source, path, declaration.name.start,
+            "TS1543: Importing a JSON file into an ECMAScript module requires a 'type: \"json\"' import attribute when 'module' is set to '",
+            kind, "'.\n");
+    }
+    for specifier in specifiers {
+        if specifier.default_import || specifier.namespace_specifier || spells(source, specifier.local, "default") { continue; }
+        report_named_format(checker, source, path, specifier.local.start,
+            "TS1544: Named imports from a JSON file into an ECMAScript module are not allowed when 'module' is set to '",
+            kind, "'.\n");
+    }
 }

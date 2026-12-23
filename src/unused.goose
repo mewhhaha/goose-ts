@@ -381,11 +381,21 @@ fn identifier_byte(byte: u8) -> bool {
 
 // Any other mention of an imported name counts as a use, even in a comment, so
 // a shadowed or commented name can hide an unused import but never invent one.
+// Comments ahead of the first statement use no names, unless they link one.
+fn unlinked_header(checker: Checker&, source: const u8[:]) -> i64 {
+    if checker.javascript { return 0; }
+    let end = scan(source, 0).start;
+    for at in end {
+        if source[at] == '@' && ((at > 0 && source[at - 1] == '{') || source[at..min(at + 4, end)] == "@see") { return 0; }
+    }
+    return end;
+}
+
 fn import_mentioned(checker: Checker&, source: const u8[:], name: const u8[:]) -> bool {
     var next = 0;
     var skip_start = -1;
     var skip_end = -1;
-    var at = 0;
+    var at = unlinked_header(checker, source);
     while at + name.len <= source.len {
         if at > skip_end {
             skip_start = source.len;
@@ -411,7 +421,11 @@ fn import_mentioned(checker: Checker&, source: const u8[:], name: const u8[:]) -
 }
 
 fn check_unused_imports(checker: Checker&, source: const u8[:], path: const u8[:], specifiers: const ExportSpecifier[:],
-                        jsx_name: const u8[:]) {
+                        jsx_name: const u8[:], fragment_name: const u8[:]) {
+    var has_fragment = false;
+    for &expression in checker.expressions {
+        if expression.kind == ExpressionKind.Jsx && byte_at(source, expression.token.start + 1) == '>' { has_fragment = true; break; }
+    }
     for &decl in checker.declarations {
         if !decl.module_import || decl.qualified_import || !decl.named_import || decl.ambient || decl.exported ||
            decl.reexport || decl.namespace_owner >= 0 { continue; }
@@ -419,7 +433,8 @@ fn check_unused_imports(checker: Checker&, source: const u8[:], path: const u8[:
         for index in decl.export_start..decl.export_end {
             let local = specifiers[index].public_name;
             let name = source[local.start..local.end];
-            if name.len == 0 || name == jsx_name || (name[0] == '_' && !decl.import_equals) { continue; }
+            if name.len == 0 || name == jsx_name || (has_fragment && name == fragment_name) ||
+               (name[0] == '_' && !decl.import_equals) { continue; }
             if !import_mentioned(checker, source, name) { unused.push(index); }
         }
         if unused.len > 1 && unused.len == decl.export_end - decl.export_start {
@@ -450,8 +465,9 @@ fn merged_across_files(program: Program&, checker: Checker&, source: const u8[:]
 }
 
 fn check_unused_bindings(program: Program&, checker: Checker&, source: const u8[:], path: const u8[:], exports: const ExportSpecifier[:],
-                         locals: bool, parameters: bool, jsx_name: const u8[:]) {
-    if locals { check_unused_imports(checker, source, path, exports, jsx_name); }
+                         locals: bool, parameters: bool, jsx_name: const u8[:],
+                         fragment_name: const u8[:]) {
+    if locals { check_unused_imports(checker, source, path, exports, jsx_name, fragment_name); }
     if parameters {
         check_signature_generics(checker, source, path);
         merge_generic_reads(checker, source);
