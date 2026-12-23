@@ -948,7 +948,7 @@ func (f *function) rangeStatement(s *ast.RangeStmt, label string) {
 		body(fmt.Sprintf("while %s < Map_heads[%s].used {", i, x), func() {
 			f.line("let %s = Map_heads[%s].p + %s;", at, x, i)
 			f.line("%s += 1;", i)
-			f.line("if !%s[%s].live { continue; }", m, at)
+			f.line("if %s[%s].hash == 0 { continue; }", m, at)
 			// Both values are read before the body can change the map.
 			f.bind(s, s.Key, u.Key(), f.load(place{typ: u.Key(), read: m + "[" + at + "].k", addressable: true}))
 			if !blank(s.Value) {

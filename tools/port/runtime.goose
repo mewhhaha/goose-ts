@@ -21,7 +21,8 @@ struct Iface { tag: u32 = 0, id: u32 = 0 }
 // A function and the position of its captured variables.
 struct Func { tag: u32 = 0, env: u32 = 0 }
 
-struct Entry<K, V> { k: K, v: V, hash: u32 = 0, live: bool = false }
+// The hash is 0 in a deleted entry and never in a live one.
+struct Entry<K, V> { k: K, v: V, hash: u32 = 0 }
 struct MapHead { count: i64 = 0, used: u32 = 0, room: u32 = 0, p: u32 = 0, index: u32 = 0, mask: u32 = 0 }
 var Map_heads: MapHead[>..] = [MapHead {}];
 var Map_index: u32[>..] = [0];
@@ -164,25 +165,29 @@ fn slice_limit(s: Slice, lo: i64, hi: i64, limit: i64) -> Slice {
     return Slice { p: s.p + k, n: (hi as! u32) - k, c: (limit as! u32) - k };
 }
 
-// Make room for more elements after a full slice.
-fn grow_slice<T>(arena: T[>..]&, s: Slice, need: u32, zero: T) -> Slice {
-    let old = room_of(s);
-    if s.c >= LOOSE && s.p + old == arena.len {
-        // Nothing follows the slice, so it can grow where it is.
-        add_copies(arena, need - old, zero);
-        return Slice { p: s.p, n: s.n, c: need | LOOSE };
-    }
-    let room = max(old * 2, need);
-    let p = arena.len as! u32;
-    arena.append(arena[s.p..s.p + s.n]);
-    add_copies(arena, room - s.n, zero);
-    return Slice { p: p, n: s.n, c: room | LOOSE };
+fn append_one<T>(arena: T[>..]&, s: Slice, value: T, zero: T) -> Slice {
+    if s.n == room_of(s) { return append_grown(arena, s, value, zero); }
+    arena[s.p + s.n] = value;
+    return Slice { p: s.p, n: s.n + 1, c: s.c };
 }
 
-fn append_one<T>(arena: T[>..]&, s: Slice, value: T, zero: T) -> Slice {
-    let to = if s.n == room_of(s) { grow_slice(arena, s, s.n + 1, zero) } else { s };
-    arena[to.p + to.n] = value;
-    return Slice { p: to.p, n: to.n + 1, c: to.c };
+// Append to a full slice.
+fn append_grown<T>(arena: T[>..]&, s: Slice, value: T, zero: T) -> Slice {
+    let n = s.n;
+    if s.c >= LOOSE && s.p + n == arena.len {
+        // Nothing follows the slice, so it can grow where it is.
+        arena.push(value);
+        return Slice { p: s.p, n: n + 1, c: (n + 1) | LOOSE };
+    }
+    let p = arena.len as! u32;
+    if n == 0 {
+        arena.push(value);
+        return Slice { p: p, n: 1, c: 1 | LOOSE };
+    }
+    arena.append(arena[s.p..s.p + n]);
+    arena.push(value);
+    if n > 1 { add_copies(arena, n - 1, zero); }
+    return Slice { p: p, n: n + 1, c: (n * 2) | LOOSE };
 }
 
 fn append_all<T>(arena: T[>..]&, s: Slice, more: Slice, zero: T) -> Slice {
@@ -485,23 +490,31 @@ fn map_new(room: i64) -> u32 {
 
 inline fn map_size(m: u32) -> i64 { return Map_heads[m].count; }
 
+// The low bits of a hash choose the slot and the others are kept in the slot, above the number of the entry.
+inline fn map_hash<K>(k: K) -> u32 { return (hash_value(k) as! u32) | 0x80000000; }
+
 fn map_find<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K) -> u32 {
     let head .= Map_heads[m];
-    if head.mask == 0 {
-        for i in 0..head.used {
-            let at = head.p + i;
-            if entries[at].live && same_value(entries[at].k, k) { return at as! u32; }
+    let p = head.p;
+    let mask = head.mask;
+    if mask == 0 {
+        for at in p..p + head.used {
+            if entries[at].hash != 0 && same_value(entries[at].k, k) { return at; }
         }
         return 0;
     }
-    let h = hash_value(k) as! u32;
-    var slot = h & head.mask;
+    return map_find_hash(entries, p, head.index, mask, map_hash(k), k);
+}
+
+fn map_find_hash<K, V>(entries: Entry<K, V>[>..]&, p: u32, index: u32, mask: u32, h: u32, k: K) -> u32 {
+    var slot = h & mask;
     loop {
-        let i = Map_index[head.index + slot];
-        if i == 0 { return 0; }
-        let at = head.p + i - 1;
-        if entries[at].hash == h && entries[at].live && same_value(entries[at].k, k) { return at; }
-        slot = (slot + 1) & head.mask;
+        let i = Map_index[index + slot];
+        if ((i ^ h) & ~mask) == 0 {
+            let at = p + (i & mask) - 1;
+            if entries[at].hash == h && same_value(entries[at].k, k) { return at; }
+        } else if i == 0 { return 0; }
+        slot = (slot + 1) & mask;
     }
     return 0;
 }
@@ -510,7 +523,7 @@ fn map_index_entry(m: u32, h: u32, i: u32) {
     let head .= Map_heads[m];
     var slot = h & head.mask;
     while Map_index[head.index + slot] != 0 { slot = (slot + 1) & head.mask; }
-    Map_index[head.index + slot] = i + 1;
+    Map_index[head.index + slot] = (i + 1) | (h & ~head.mask);
 }
 
 fn map_grow<K, V>(entries: Entry<K, V>[>..]&, m: u32) {
@@ -524,7 +537,7 @@ fn map_grow<K, V>(entries: Entry<K, V>[>..]&, m: u32) {
         head.used = 0;
         for i in 0..old.used {
             // Keep the positions of deleted entries unless most are gone, so a range over the map can go on.
-            if entries[old.p + i].live || old.count * 2 >= old.used {
+            if entries[old.p + i].hash != 0 || old.count * 2 >= old.used {
                 entries.push(entries[old.p + i]);
                 head.used += 1;
             }
@@ -538,20 +551,30 @@ fn map_grow<K, V>(entries: Entry<K, V>[>..]&, m: u32) {
         head.mask = size - 1;
         for i in 0..size { Map_index.push(0); }
         for i in 0..head.used {
-            if old.mask == 0 { entries[head.p + i].hash = hash_value(entries[head.p + i].k) as! u32; }
-            map_index_entry(m, entries[head.p + i].hash, i as! u32);
+            var h = entries[head.p + i].hash;
+            if h == 0 { continue; }
+            if old.mask == 0 {
+                h = map_hash(entries[head.p + i].k);
+                entries[head.p + i].hash = h;
+            }
+            map_index_entry(m, h, i as! u32);
         }
     }
 }
 
 fn map_put<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K, v: V) {
-    let at = map_find(entries, m, k);
-    if at != 0 { entries[at].v = v; return; }
     if m == 0 { abort("assignment to entry in nil map"); }
-    if Map_heads[m].used == Map_heads[m].room { map_grow(entries, m); }
+    var h: u32 = 1;
+    let mask = Map_heads[m].mask;
+    if mask != 0 { h = map_hash(k); }
+    let at = if mask != 0 { map_find_hash(entries, Map_heads[m].p, Map_heads[m].index, mask, h, k) } else { map_find(entries, m, k) };
+    if at != 0 { entries[at].v = v; return; }
+    if Map_heads[m].used == Map_heads[m].room {
+        map_grow(entries, m);
+        if mask == 0 && Map_heads[m].mask != 0 { h = map_hash(k); }
+    }
     let head .= Map_heads[m];
-    let h = if head.mask != 0 { hash_value(k) as! u32 } else { 0 as u32 };
-    entries[head.p + head.used] = Entry<K, V> { k: k, v: v, hash: h, live: true };
+    entries[head.p + head.used] = Entry<K, V> { k: k, v: v, hash: h };
     if head.mask != 0 { map_index_entry(m, h, head.used); }
     head.used += 1;
     head.count += 1;
@@ -560,7 +583,7 @@ fn map_put<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K, v: V) {
 fn map_delete<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K) {
     let at = map_find(entries, m, k);
     if at == 0 { return; }
-    entries[at].live = false;
+    entries[at].hash = 0;
     entries[at].v = entries[0].v;
     Map_heads[m].count -= 1;
 }
@@ -572,7 +595,7 @@ fn map_clone<K, V>(entries: Entry<K, V>[>..]&, m: u32) -> u32 {
     let r = map_new(0);
     for i in 0..Map_heads[m].used {
         let at = Map_heads[m].p + i;
-        if entries[at].live { map_put(entries, r, entries[at].k, entries[at].v); }
+        if entries[at].hash != 0 { map_put(entries, r, entries[at].k, entries[at].v); }
     }
     return r;
 }

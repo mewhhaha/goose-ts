@@ -130,12 +130,14 @@ func (m *SymbolMap) findHash(key string, hash uint32) int {
 	if len(m.index) != 0 {
 		mask := uint32(len(m.index) - 1)
 		for slot := hash & mask; ; slot = (slot + 1) & mask {
-			p := m.index[slot]
+			p := uint32(m.index[slot])
 			if p == 0 {
 				return -1
 			}
-			if i := int(p - 1); m.hashes[i] == hash && m.KeyAt(i) == key {
-				return i
+			if (p^hash)&^mask == 0 {
+				if i := int(p&mask - 1); m.KeyAt(i) == key {
+					return i
+				}
 			}
 		}
 	}
@@ -153,6 +155,8 @@ func (m *SymbolMap) findHash(key string, hash uint32) int {
                 "	m.entries = append(m.entries, makeEntry(key, symbol))\n	m.hashes = append(m.hashes, hash)\n")
     symbols.sub("		m.insertIndex(key, i)\n", "		m.insertIndex(hash, i)\n")
     symbols.sub("		m.insertIndex(m.KeyAt(i), i)\n", "		m.insertIndex(m.hashes[i], i)\n")
+    # A slot also keeps the bits of the hash that did not choose it, above the number of the entry.
+    symbols.sub("	m.index[slot] = int32(i + 1)\n", "	m.index[slot] = int32(uint32(i+1) | hash&^mask)\n")
     symbols.sub("insertIndex(key string, i int)", "insertIndex(hash uint32, i int)")
     symbols.sub("	mask := uint64(len(m.index) - 1)\n	slot := maphash.String(symbolTableSeed, key) & mask\n	for",
                 "	mask := uint32(len(m.index) - 1)\n	slot := hash & mask\n	for")
