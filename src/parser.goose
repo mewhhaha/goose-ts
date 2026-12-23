@@ -454,12 +454,24 @@ struct ParseIssue {
     typescript_syntax: const u8[:] = "",
 }
 
+// An error inside a JSDoc comment. The checker reports it with the file's
+// other semantic errors. The named source text goes between message and suffix.
+struct JsdocIssue {
+    start: i64,
+    message: const u8[:],
+    name: Span = Span { start: 0, end: 0 },
+    suffix: const u8[:] = "",
+    // The missing leading parameter of a qualified name.
+    parent: Span = Span { start: 0, end: 0 },
+}
+
 root struct Parser {
     typescript: bool = false,
     // JavaScript files reject type syntax outside their JSDoc comments.
     javascript: bool = false,
     jsdoc_comment: bool = false,
     javascript_issues: ParseIssue[>..] = [],
+    jsdoc_issues: JsdocIssue[>..] = [],
     recovered: ParseIssue[>..] = [],
     module_await_issues: ParseIssue[>..] = [],
     grammar: GrammarIssue[>..] = [],

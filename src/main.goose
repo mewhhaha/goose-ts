@@ -45750,7 +45750,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         TYPE_UNKNOWN
     } else if expression.kind == ExpressionKind.NonNullAssertion && expressions[expression.left].kind == ExpressionKind.Leaf {
         check_leaf_expression(checker, source, path, declarations, expressions, owner, expression.left, report, false, true)
-    } else if report && expression.kind == ExpressionKind.TypeAssertion &&
+    } else if report && expression.kind == ExpressionKind.TypeAssertion && !expression.optional &&
               expressions[ungroup(expressions, expression.left)].kind == ExpressionKind.Object &&
               check_record_assertion(checker, source, path, owner, expressions[ungroup(expressions, expression.left)], asserted_context,
                                      if spells(source, token, "as") { expression_start(expressions, expression.left) } else { token.start }) {
@@ -45806,6 +45806,19 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                                           expression.type_start, expression.type_end);
         if report {
             check_type_names(checker, source, path, expression.type_start, expression.type_end);
+            if expression.optional {
+                // A JSDoc type on an object member annotates it instead of converting its value.
+                if expressions[ungroup(expressions, expression.left)].kind == ExpressionKind.Object {
+                    check_record_assignment(checker, source, path, owner, -1, expression.left, token.start,
+                                            expression.type_start, expression.type_end);
+                } else if expected != TYPE_UNKNOWN && left != TYPE_UNKNOWN &&
+                          !assignable(left, expected, checker.strict_null_checks) {
+                    seek_diagnostic(checker, source, token.start);
+                    report_type_mismatch(checker.diagnostics, path, checker.position, left, expected);
+                    checker.failed = true;
+                }
+                return expected;
+            }
             if invalid_local_type_arity(checker, source, expression.type_start, expression.type_end) { return TYPE_UNKNOWN; }
             let offset = if spells(source, token, "as") { expression_start(expressions, expression.left) } else { token.start };
             let operand .= expressions[ungroup(expressions, expression.left)];
@@ -63720,7 +63733,11 @@ struct FileReport {
 
 enum JsxIntrinsics { Unresolved, Missing, Present }
 
+// An error in a JSDoc comment, with its text in the program's message buffer.
+struct JsdocReport { start: i64, message: Span }
+
 struct ParsedFile {
+    jsdoc_issues: Span = Span { start: 0, end: 0 },
     grammar: Span = Span { start: 0, end: 0 },
     nested_method_calls: Span = Span { start: 0, end: 0 },
     arrow_method_calls: Span = Span { start: 0, end: 0 },
@@ -64084,6 +64101,8 @@ root struct Program {
     check_js: bool = false,
     has_javascript_input: bool = false,
     grammar: GrammarIssue[>..] = [],
+    jsdoc_issues: JsdocReport[>..] = [],
+    jsdoc_messages: u8[>..] = [],
     syntax_errors: u8[>..] = [],
     option_errors: u8[>..] = [],
     failed: bool = false,
@@ -65231,7 +65250,24 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
     }
     let grammar_start = program.grammar.len;
     program.grammar.append(parser.grammar);
+    let jsdoc_issue_start = program.jsdoc_issues.len;
+    for issue in parser.jsdoc_issues {
+        let message_start = program.jsdoc_messages.len;
+        program.jsdoc_messages.append(issue.message);
+        program.jsdoc_messages.append(source[issue.name.start..issue.name.end]);
+        program.jsdoc_messages.append(issue.suffix);
+        if issue.parent.start < issue.parent.end {
+            program.jsdoc_messages.append("' is not allowed without a leading '@param {object} ");
+            program.jsdoc_messages.append(source[issue.parent.start..issue.parent.end]);
+            program.jsdoc_messages.append("'.");
+        }
+        program.jsdoc_messages.push(10);
+        program.jsdoc_issues.push(JsdocReport {
+            start: issue.start, message: Span { start: message_start, end: program.jsdoc_messages.len },
+        });
+    }
     program.parsed.push(ParsedFile {
+        jsdoc_issues: Span { start: jsdoc_issue_start, end: program.jsdoc_issues.len },
         grammar: Span { start: grammar_start, end: program.grammar.len },
         parameter_queries: Span { start: query_start, end: program.parameter_queries.len },
         source: Span { start: source_start, end: program.sources.len },
@@ -84368,6 +84404,12 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     var expression_base: i64 = -1;
     var class_without_base = false;
     if parsed.check_diagnostics {
+        for issue in program.jsdoc_issues[parsed.jsdoc_issues.start..parsed.jsdoc_issues.end] {
+            seek_diagnostic(checker, source, issue.start);
+            append_diagnostic_position(checker.diagnostics, input_path, checker.position);
+            checker.diagnostics.text.append(program.jsdoc_messages[issue.message.start..issue.message.end]);
+            checker.failed = true;
+        }
         let issues = program.grammar[parsed.grammar.start..parsed.grammar.end];
         for issue in issues {
             if issue.strict_null_only && !checker.strict_null_checks { continue; }

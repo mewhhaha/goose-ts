@@ -170,7 +170,8 @@ fn read_jsdoc_tags(source: const u8[:], comment: JsdocComment, tags: JsdocTag[>.
                 tag.type_close = close;
                 at = close + 1;
             }
-        } else if at < end && (jsdoc_label(source, tag, "type") || jsdoc_label(source, tag, "this")) {
+        } else if at < end && (jsdoc_label(source, tag, "type") || jsdoc_label(source, tag, "this") ||
+                               jsdoc_label(source, tag, "satisfies")) {
             tag.type_open = at;
         }
         if parameter || alias || jsdoc_label(source, tag, "callback") {
@@ -180,6 +181,8 @@ fn read_jsdoc_tags(source: const u8[:], comment: JsdocComment, tags: JsdocTag[>.
                 at = skip_jsdoc(source, at + 1, end);
             }
             if at < end && source[at] == '`' { at += 1; }
+            tag.name.start = at;
+            tag.name.end = at;
             if at < end { at = read_jsdoc_name(source, tag, at, end); }
             if tag.bracketed {
                 var depth = 0;
@@ -227,8 +230,9 @@ fn mark_jsdoc_children(source: const u8[:], comment: JsdocComment, tags: JsdocTa
             continue;
         }
         let result = jsdoc_label(source, tag, "returns") || jsdoc_label(source, tag, "return");
-        if definition { definition = jsdoc_property_tag(source, tag) || jsdoc_label(source, tag, "type"); }
-        if signature { signature = result || jsdoc_parameter_tag(source, tag) || jsdoc_label(source, tag, "this"); }
+        let template = jsdoc_label(source, tag, "template");
+        if definition { definition = template || jsdoc_property_tag(source, tag) || jsdoc_label(source, tag, "type"); }
+        if signature { signature = template || result || jsdoc_parameter_tag(source, tag) || jsdoc_label(source, tag, "this"); }
         tag.child = definition || signature;
         if result { signature = false; }
     }
@@ -293,6 +297,7 @@ fn clear_jsdoc_margin(source: u8[:], start: i64, end: i64) {
 fn normalize_jsdoc_names(parser: Parser&, source: u8[:], first: i64, implicit_any: bool) {
     for index in first..parser.type_members.len {
         let node .= parser.type_members[index];
+        if node.kind == TypeSyntaxKind.Name && spells(source, node.token, "*") { node.kind = TypeSyntaxKind.ImplicitAny; }
         if node.token.kind != TokenKind.Identifier { continue; }
         let name = source[node.token.start..node.token.end];
         if node.kind == TypeSyntaxKind.Generic {
@@ -344,8 +349,15 @@ fn parse_jsdoc_type(parser: Parser&, source: u8[:], tag: const JsdocTag&, implic
         result.optional = true;
         advance(parser, source);
     }
-    if tag.type_close >= 0 && parser.current.start != tag.type_close { valid = false; }
     if parser.error_start >= 0 || parser.recovered.len > recovered { valid = false; }
+    for issue in parser.recovered[recovered..] {
+        if issue.message.len > 0 { jsdoc_issue(parser, issue.start, issue.message); }
+    }
+    if parser.error_start >= 0 { jsdoc_issue(parser, parser.error_start, parser.error_message); }
+    if valid && tag.type_close >= 0 && parser.current.start != tag.type_close {
+        // The type ends here, as in a Closure function type.
+        jsdoc_issue(parser, parser.current.start, "TS1005: '}' expected.");
+    }
     if valid && group {
         let end = parser.type_members.len;
         parser.type_members[first].base_end = end;
@@ -365,6 +377,13 @@ fn parse_jsdoc_type(parser: Parser&, source: u8[:], tag: const JsdocTag&, implic
     }
     result.end = parser.type_members.len;
     return result;
+}
+
+fn jsdoc_issue(parser: Parser&, start: i64, message: const u8[:],
+               name: Span = Span { start: 0, end: 0 }, suffix: const u8[:] = "") {
+    // One type can serve several declarations, but is only wrong once.
+    for issue in parser.jsdoc_issues { if issue.start == start { return; } }
+    parser.jsdoc_issues.push(JsdocIssue { start: start, message: message, name: name, suffix: suffix });
 }
 
 fn push_any_type(parser: Parser&, token: Token, code: i64) {
@@ -404,7 +423,7 @@ recursive fn parse_jsdoc_members(parser: Parser&, source: u8[:], tags: const Jsd
         if parent >= 0 && (!(jsdoc_parameter_tag(source, tag) || jsdoc_property_tag(source, tag)) ||
                            !jsdoc_path_matches(source, tags[parent], tag)) { break; }
         if parent < 0 {
-            if jsdoc_label(source, tag, "type") { index += 1; continue; }
+            if jsdoc_label(source, tag, "type") || jsdoc_label(source, tag, "template") { index += 1; continue; }
             if !jsdoc_property_tag(source, tag) { break; }
         }
         let property = parser.type_members.len;
@@ -455,7 +474,7 @@ fn parse_jsdoc_templates(parser: Parser&, source: u8[:], tags: const JsdocTag[:]
         }
     }
     for tag in tags {
-        if tag.comment != comment || !jsdoc_label(source, tag, "template") { continue; }
+        if tag.comment != comment || tag.child || !jsdoc_label(source, tag, "template") { continue; }
         let end = rfind_comment_end(source, tag.at);
         var at = if tag.type_close >= 0 { tag.type_close + 1 } else { tag.label.end };
         var first = true;
@@ -542,8 +561,16 @@ fn add_jsdoc_aliases(parser: Parser&, source: u8[:], file: JsdocFile&, comment: 
             if scope_start < 0 { add_jsdoc_import(parser, source, file, tag, comment.end); }
             continue;
         }
-        // Namespace-qualified and unnamed definitions declare nothing here.
-        if tag.name.start == tag.name.end || tag.path_end > tag.path_start { continue; }
+        if tag.name.start == tag.name.end {
+            if callback || tag.type_open < 0 { jsdoc_issue(parser, tag.name.start, "TS1003: Identifier expected."); }
+            else {
+                // The definition's missing name is a syntax error of the file.
+                parser.recovered.push(ParseIssue { start: tag.type_close, message: "TS1003: Identifier expected." });
+            }
+            continue;
+        }
+        // A namespace-qualified definition declares nothing here.
+        if  tag.path_end > tag.path_start { continue; }
         let generic_start = parser.type_members.len;
         let count = parse_jsdoc_templates(parser, source, tags, comment.start, true, file.implicit_any);
         let generic_end = parser.type_members.len;
@@ -551,15 +578,27 @@ fn add_jsdoc_aliases(parser: Parser&, source: u8[:], file: JsdocFile&, comment: 
         else {
             var child = -1;
             var nested = -1;
+            var first_type = true;
             let object, array = jsdoc_object_type(source, tag);
             if tag.type_open < 0 || object {
                 var next = index + 1;
                 while next < tags.len && tags[next].comment == comment.start &&
-                      (jsdoc_property_tag(source, tags[next]) || jsdoc_label(source, tags[next], "type")) {
+                      tags[next].child {
                     if jsdoc_label(source, tags[next], "type") {
                         let plain, _ = jsdoc_object_type(source, tags[next]);
-                        if nested < 0 && !plain { nested = next; }
-                    } else if child < 0 { child = next; }
+                        if first_type { if !plain { nested = next; } }
+                        else {
+                            jsdoc_issue(parser, tags[next].type_close + 1,
+                                        "TS8033: A JSDoc '@typedef' comment may not contain multiple '@type' tags.");
+                        }
+                        first_type = false;
+                        if child < 0 { child = next; }
+                    } else if jsdoc_property_tag(source, tags[next]) {
+                        if tags[next].name.start == tags[next].name.end {
+                            jsdoc_issue(parser, tags[next].name.start, "TS1003: Identifier expected.");
+                        }
+                        if child < 0 { child = next; }
+                    }
                     next += 1;
                 }
             }
@@ -610,6 +649,7 @@ fn add_jsdoc_import(parser: Parser&, source: u8[:], file: JsdocFile&, tag: const
        parser.recovered.len == recovered {
         file.aliases.push(declaration);
     } else {
+        jsdoc_issue(parser, parser.previous_end, "TS1109: Expression expected.");
         while parser.export_specifiers.len > specifiers { parser.export_specifiers.pop(); }
     }
     parser.error_start = -1;
@@ -733,6 +773,9 @@ fn document_function(parser: Parser&, source: u8[:], file: JsdocFile&, function:
                    else { parser.expressions[function.expression].type_start < parser.expressions[function.expression].type_end };
     let constructor = has_declaration && declaration.class_member && spells(source, declaration.name, "constructor");
     var full = false;
+    var has_this = jsdoc_this_parameter(source, parameters);
+    var receiver = JsdocType { start: 0, end: 0 };
+    var receiver_name = declaration.name;
     var ordinal = 0;
     for index in tags.len {
         let tag = tags[index];
@@ -776,6 +819,12 @@ fn document_function(parser: Parser&, source: u8[:], file: JsdocFile&, function:
             let parsed = parse_jsdoc_type(parser, source, tag, file.implicit_any, true);
             returned = true;
             set_jsdoc_return(parser, function, declaration, parsed.start, parsed.end);
+        } else if jsdoc_label(source, tag, "type") && has_declaration && declaration.accessor != 0 {
+            // An accessor's type is its getter's return type.
+            if tag.type_open < 0 || returned || declaration.accessor != 'g' { continue; }
+            let parsed = parse_jsdoc_type(parser, source, tag, file.implicit_any);
+            returned = true;
+            set_jsdoc_return(parser, function, declaration, parsed.start, parsed.end);
         } else if jsdoc_label(source, tag, "type") && !variable && tag.type_open >= 0 && !generic && !returned && !full {
             var typed = false;
             for parameter in parameters { typed = typed || jsdoc_parameter_typed(parser, parameter); }
@@ -784,8 +833,21 @@ fn document_function(parser: Parser&, source: u8[:], file: JsdocFile&, function:
             let parsed = parse_jsdoc_type(parser, source, tag, file.implicit_any);
             if !parsed.valid { restore_types(parser, start); continue; }
             full = true;
-            apply_jsdoc_signature(parser, source, file, function, declaration, start, parsed.end);
+            if !apply_jsdoc_signature(parser, source, file, function, declaration, start, parsed.end) {
+                jsdoc_issue(parser, scan(source, tag.type_open).start,
+                    "TS8030: A JSDoc '@type' tag on a function must have a signature with the correct number of arguments.");
+            }
+        } else if jsdoc_label(source, tag, "this") && tag.type_open >= 0 && !has_this {
+            receiver = parse_jsdoc_type(parser, source, tag, file.implicit_any);
+            receiver_name = tag.label;
+            has_this = true;
         }
+    }
+    let body = if has_declaration { declaration.body } else { parser.expressions[function.expression].body };
+    check_jsdoc_parameters(parser, source, file, body, comment);
+    // The new parameter moves the others, so it comes last.
+    if receiver.start < receiver.end {
+        add_jsdoc_this(parser, function, declaration, receiver_name, receiver.start, receiver.end);
     }
 }
 
@@ -800,31 +862,80 @@ fn set_jsdoc_return(parser: Parser&, function: JsdocFunction, declaration: Decla
     }
 }
 
-// Spread one function type, or an alias of one, over the function it documents.
-fn apply_jsdoc_signature(parser: Parser&, source: const u8[:], file: JsdocFile&, function: JsdocFunction,
-                         declaration: Declaration&, start: i64, end: i64) {
-    var head = start;
-    let reference = parser.type_members[start];
-    if reference.kind == TypeSyntaxKind.Name && reference.end == end && !reference.keyof {
-        for &alias in file.aliases {
-            if alias.alias && alias.generic_count == 0 &&
-               source[alias.name.start..alias.name.end] == source[reference.token.start..reference.token.end] {
-                head = alias.type_start;
-                break;
-            }
+// The type nodes of an annotation, following a reference to a definition in
+// this file.
+fn resolve_jsdoc_type(parser: Parser&, source: const u8[:], file: JsdocFile&, start: i64, end: i64) -> i64, i64 {
+    let reference .= parser.type_members[start];
+    if reference.kind != TypeSyntaxKind.Name || reference.end != end || reference.keyof { return start, end; }
+    for &alias in file.aliases {
+        if alias.alias && alias.generic_count == 0 &&
+           source[alias.name.start..alias.name.end] == source[reference.token.start..reference.token.end] {
+            return alias.type_start, alias.type_end;
         }
     }
+    return start, end;
+}
+
+// Spread one function type, or an alias of one, over the function it documents.
+// Returns false when the type cannot describe the function.
+fn apply_jsdoc_signature(parser: Parser&, source: const u8[:], file: JsdocFile&, function: JsdocFunction,
+                         declaration: Declaration&, start: i64, end: i64) -> bool {
+    var head, last = resolve_jsdoc_type(parser, source, file, start, end);
+    if head == last || parser.type_members[head].end != last { return true; }
+    if parser.type_members[head].kind == TypeSyntaxKind.Object && parser.type_members[head].base_end == last {
+        var member = head + 1;
+        var call = -1;
+        var calls = 0;
+        while member < last {
+            let kind = parser.type_members[member].kind;
+            if (kind == TypeSyntaxKind.Function || kind == TypeSyntaxKind.GenericFunction) &&
+               !spells(source, parser.type_members[member].token, "new") { call = member; calls += 1; }
+            member = parser.type_members[member].end;
+        }
+        if calls != 1 { return calls > 0; }
+        head = call;
+    }
     let signature = parser.type_members[head];
-    if signature.kind != TypeSyntaxKind.Function || spells(source, signature.token, "new") { return; }
+    if signature.kind == TypeSyntaxKind.Name && !signature.keyof {
+        let name = source[signature.token.start..signature.token.end];
+        return annotation_member_type(source, signature.token) == TYPE_UNKNOWN && name != "any" && name != "unknown" &&
+               name != "object" && name != "Function";
+    }
+    if signature.kind != TypeSyntaxKind.Function || spells(source, signature.token, "new") { return true; }
     var next = head + 1;
+    var count = 0;
+    var rest = false;
+    while next < signature.end && parser.type_members[next].kind == TypeSyntaxKind.SignatureParameter {
+        rest = rest || parser.type_members[next].rest;
+        if !spells(source, parser.type_members[next].token, "this") { count += 1; }
+        next = parser.type_members[next].end;
+    }
+    for parameter, position in file.parameters {
+        if position < count || rest { continue; }
+        let required = if parameter.parameter >= 0 {
+            let item .= parser.parameters[parameter.parameter];
+            !item.optional && !item.rest && item.default_value < 0
+        } else {
+            let item .= parser.expressions[parameter.expression];
+            !item.optional && !item.rest && item.default_value < 0
+        };
+        if required { return false; }
+    }
+    next = head + 1;
+    var receiver = -1;
     var position = 0;
     while next < signature.end && parser.type_members[next].kind == TypeSyntaxKind.SignatureParameter {
         let parameter = parser.type_members[next];
+        if spells(source, parameter.token, "this") {
+            receiver = next;
+            next = parameter.end;
+            continue;
+        }
         if position < file.parameters.len {
             let target = file.parameters[position];
-            let rest = if target.parameter >= 0 { parser.parameters[target.parameter].rest }
-                       else { parser.expressions[target.expression].rest };
-            if rest == parameter.rest {
+            let spread = if target.parameter >= 0 { parser.parameters[target.parameter].rest }
+                         else { parser.expressions[target.expression].rest };
+            if spread == parameter.rest {
                 set_jsdoc_parameter(parser, declaration, target, next + 1, parameter.end, parameter.optional);
             }
         }
@@ -832,6 +943,106 @@ fn apply_jsdoc_signature(parser: Parser&, source: const u8[:], file: JsdocFile&,
         next = parameter.end;
     }
     set_jsdoc_return(parser, function, declaration, next, signature.end);
+    if receiver >= 0 {
+        let parameter = parser.type_members[receiver];
+        add_jsdoc_this(parser, function, declaration, parameter.token, receiver + 1, parameter.end);
+    }
+    return true;
+}
+
+// Declare the type of 'this' with a leading parameter.
+fn add_jsdoc_this(parser: Parser&, function: JsdocFunction, declaration: Declaration&, name: Token, start: i64, end: i64) {
+    if function.declaration >= 0 {
+        let first = parser.parameters.len;
+        parser.parameters.push(Parameter { name: name, type_start: start, type_end: end });
+        for index in declaration.parameter_start..declaration.parameter_end {
+            let parameter = parser.parameters[index];
+            parser.parameters.push(parameter);
+        }
+        if declaration.minimum_arguments > 0 { declaration.minimum_arguments += 1; }
+        declaration.parameter_start = first;
+        declaration.parameter_end = parser.parameters.len;
+    }
+    if function.expression >= 0 {
+        let head = parser.expressions[function.expression].right;
+        let parameter = add_expression(parser, Expression {
+            kind: ExpressionKind.ArrowParameter, token: name, left: start, right: head, alternate: end,
+            parameter_start: name.start,
+        });
+        parser.expressions[function.expression].right = parameter;
+    }
+}
+
+fn jsdoc_this_parameter(source: const u8[:], parameters: const JsdocParameter[:]) -> bool {
+    return parameters.len > 0 && spells(source, parameters[0].name, "this");
+}
+
+// Report @param tags that name no parameter.
+fn check_jsdoc_parameters(parser: Parser&, source: const u8[:], file: JsdocFile&, body: i64, comment: i64) {
+    let tags = file.tags[..];
+    var last = -1;
+    var ordinal = 0;
+    var uses_arguments = false;
+    if body >= 0 {
+        let scope .= parser.statements[body];
+        var at = scope.token.start;
+        while !uses_arguments && at < scope.scope_end {
+            let next = find(source[at..scope.scope_end], "arguments");
+            if next < 0 { break; }
+            at += next;
+            uses_arguments = source[at - 1] != '.' && !identifier_start(source[at - 1]) && scan(source, at).end == at + 9;
+            at += 9;
+        }
+    }
+    var index = 0;
+    while index < tags.len {
+        let tag = tags[index];
+        index += 1;
+        if tag.comment != comment || tag.child || !jsdoc_parameter_tag(source, tag) || tag.name.start == tag.name.end { continue; }
+        let position = ordinal;
+        ordinal += 1;
+        let object, _ = jsdoc_object_type(source, tag);
+        while object && index < tags.len && tags[index].comment == comment && jsdoc_parameter_tag(source, tags[index]) &&
+              nested_jsdoc_path(source, tag, tags[index]) { index += 1; }
+        last = index - 1;
+        var known = false;
+        for parameter, slot in file.parameters {
+            let pattern = spells(source, parameter.name, "{") || spells(source, parameter.name, "[");
+            known = known || (if pattern { slot == position }
+                              else { tag.path_end == tag.path_start &&
+                                     source[parameter.name.start..parameter.name.end] == source[tag.name.start..tag.name.end] });
+        }
+        if known { last = -1; continue; }
+        if uses_arguments {
+            if tag.path_end > tag.path_start || tag.type_open < 0 || scan_spells(source, tag.type_open, "...") ||
+               (tag.type_close >= 1 && source[tag.type_close - 1] == ']') || scan_spells(source, tag.type_open, "Array") { last = -1; }
+            else { last = index; }
+            continue;
+        }
+        let name = Span { start: tag.path_start, end: tag.name.end };
+        if tag.path_end > tag.path_start {
+            // The leading tag's name is the qualified name up to its last period.
+            jsdoc_issue(parser, tag.path_start, "TS8032: Qualified name '", name, "");
+            parser.jsdoc_issues[parser.jsdoc_issues.len - 1].parent = Span { start: tag.path_start, end: tag.path_end };
+        } else if tag.type_open >= 0 && tag.type_open < tag.name.start {
+            jsdoc_issue(parser, tag.name.start, "TS8024: JSDoc '@param' tag has name '", name,
+                        "', but there is no parameter with that name.");
+        }
+        last = -1;
+    }
+    if !uses_arguments || last < 0 { return; }
+    var end = tags.len;
+    while end > 0 && !(tags[end - 1].comment == comment && jsdoc_parameter_tag(source, tags[end - 1])) { end -= 1; }
+    if end == 0 { return; }
+    let tag = tags[end - 1];
+    jsdoc_issue(parser, tag.name.start, "TS8029: JSDoc '@param' tag has name '", Span { start: tag.name.start, end: tag.name.end },
+                "', but there is no parameter with that name. It would match 'arguments' if it had an array type.");
+}
+
+fn nested_jsdoc_path(source: const u8[:], parent: const JsdocTag&, child: const JsdocTag&) -> bool {
+    let name = source[parent.path_start..parent.name.end];
+    let path = source[child.path_start..child.path_end];
+    return starts_with(path, name) && (path.len == name.len || path[name.len] == '.');
 }
 
 // Load the comments before a node. Declarations and statements only take
@@ -847,6 +1058,14 @@ fn load_jsdoc(parser: Parser&, source: u8[:], file: JsdocFile&, position: i64, e
         last = comment.start;
     }
     if file.tags.len == 0 { return -1; }
+    for tag in file.tags {
+        if tag.child && jsdoc_label(source, tag, "template") {
+            jsdoc_issue(parser, tag.label.start,
+                        "TS8039: A JSDoc '@template' tag may not follow a '@typedef', '@callback', or '@overload' tag");
+        } else if jsdoc_label(source, tag, "satisfies") && tag.type_close < 0 && tag.type_open >= 0 {
+            jsdoc_issue(parser, tag.type_open, "TS1005: '{' expected.");
+        }
+    }
     for index in file.comments.len {
         let comment = file.comments[index];
         if expression || comment.fresh_line { add_jsdoc_aliases(parser, source, file, comment); }
@@ -939,16 +1158,23 @@ fn document_declaration(parser: Parser&, source: u8[:], file: JsdocFile&, declar
         declaration.type_end = parsed.end;
         declaration.bare_variable = false;
     }
-    if declaration.initializer >= 0 { document_expression(parser, source, file, declaration.initializer, comment, true); }
+    if declaration.initializer >= 0 {
+        document_expression(parser, source, file, declaration.initializer, comment, true);
+        if jsdoc_type_tag(source, file.tags[..], comment, "satisfies") >= 0 {
+            declaration.initializer = wrap_jsdoc_cast(parser, source, file, declaration.initializer, comment, true);
+        }
+    }
 }
 
-fn wrap_jsdoc_cast(parser: Parser&, source: u8[:], file: JsdocFile&, expression: i64, comment: i64) -> i64 {
+fn wrap_jsdoc_cast(parser: Parser&, source: u8[:], file: JsdocFile&, expression: i64, comment: i64,
+                    satisfies_only: bool = false) -> i64 {
     var result = expression;
     for index in file.tags.len {
         let tag = file.tags[index];
         let satisfies = jsdoc_label(source, tag, "satisfies");
-        if tag.comment != comment || tag.child || tag.type_open < 0 || (!satisfies && !jsdoc_label(source, tag, "type")) { continue; }
-        let token = parser.expressions[expression].token;
+        if tag.comment != comment || tag.child || tag.type_open < 0 || (!satisfies && (satisfies_only || !jsdoc_label(source, tag, "type"))) { continue; }
+        // The assertion starts at its type, inside the comment.
+        let token = scan(source, tag.type_open);
         let constant = !satisfies && scan_spells(source, tag.type_open, "const");
         let start = parser.type_members.len;
         if !constant {
@@ -982,7 +1208,12 @@ fn document_statement(parser: Parser&, source: u8[:], file: JsdocFile&, index: i
             local.type_end = parsed.end;
             local.bare_variable = false;
         }
-        if local.initializer >= 0 { document_expression(parser, source, file, local.initializer, comment, true); }
+        if local.initializer >= 0 {
+            document_expression(parser, source, file, local.initializer, comment, true);
+            if jsdoc_type_tag(source, file.tags[..], comment, "satisfies") >= 0 {
+                local.initializer = wrap_jsdoc_cast(parser, source, file, local.initializer, comment, true);
+            }
+        }
         return;
     }
     var value = statement.expression;
@@ -1015,8 +1246,6 @@ fn document_nested(parser: Parser&, source: u8[:], file: JsdocFile&, index: i64)
         if comment < 0 { return; }
         let inner = wrap_jsdoc_cast(parser, source, file, node.left, comment);
         if inner == node.left { return; }
-        // The assertion starts at the parenthesis that its comment precedes.
-        parser.expressions[inner].token = node.token;
         parser.expressions[index].left = inner;
     } else if node.kind == ExpressionKind.ObjectMember {
         let value = node.left;
@@ -1035,7 +1264,12 @@ fn document_nested(parser: Parser&, source: u8[:], file: JsdocFile&, index: i64)
         if value == index || parser.expressions[value].token.start == node.token.start { return; }
         if jsdoc_type_tag(source, file.tags[..], comment, "type") >= 0 ||
            jsdoc_type_tag(source, file.tags[..], comment, "satisfies") >= 0 {
-            parser.expressions[index].left = wrap_jsdoc_cast(parser, source, file, value, comment);
+            let annotated = wrap_jsdoc_cast(parser, source, file, value, comment);
+            if annotated != value && parser.expressions[annotated].kind == ExpressionKind.TypeAssertion {
+                parser.expressions[annotated].optional = true;
+                parser.expressions[annotated].token = node.token;
+            }
+            parser.expressions[index].left = annotated;
         }
         document_expression(parser, source, file, value, comment, true);
     }
