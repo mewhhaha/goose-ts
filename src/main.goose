@@ -65924,7 +65924,8 @@ fn collect_global_bindings(program: Program&) {
         let parsed = program.parsed[index];
         let file = program.files[index];
         let declaration_file = declaration_source(program.paths[file.start..file.end]);
-        let global_script = !parsed.is_module && declaration_file;
+        // The checker finds a lone script's own names without a global scope.
+        let global_script = !parsed.is_module && (declaration_file || program.parsed.len > 1);
         let source = program.sources[parsed.source.start..parsed.source.end];
         if parsed.is_module && declaration_file && parsed.has_namespace_global_export {
             collect_umd_namespace_aliases(program, index, source, parsed);
@@ -65955,7 +65956,8 @@ fn collect_global_bindings(program: Program&) {
             if declaration.class_member || declaration.namespace_owner >= 0 || declaration.namespace_declaration ||
                declaration.global_augmentation_marker || declaration.export_list ||
                !(declaration.global_augmentation || (global_script && !declaration.ambient_module &&
-                 (declaration.alias || declaration.ambient || declaration.function_declaration))) { continue; }
+                 !declaration.executable_statement && !declaration.module_import && !declaration.export_assignment &&
+                 !declaration.anonymous && (declaration.binding_pattern < 0 || declaration.binding_leaf))) { continue; }
             var types = TYPE_UNKNOWN;
             if !declaration.function_declaration && !declaration.interface_type && !declaration.class_declaration {
                 for index in declaration.type_start..declaration.type_end {
