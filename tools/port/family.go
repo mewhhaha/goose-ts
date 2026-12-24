@@ -11,8 +11,8 @@ import (
 // A family is a struct B and every struct that starts with it, directly or through other embedded structs, when the
 // program casts pointers between them. A pointer to any member is the position of its B, so those casts and the address
 // of an embedded member cost nothing. The other fields of a member S are a record in the array of S. The index of the
-// record is in B when nothing else embeds S. Otherwise it is in a field of B when many members embed S, and in the array
-// S_at when few do.
+// record is in B when nothing else embeds S. It is also there when what embeds S has no other fields. Otherwise it is in a
+// field of B when many members embed S, and in the array S_at when few do.
 
 // first returns the index of the field at offset zero, or -1.
 func (t *translator) first(x *types.Struct) int {
@@ -102,7 +102,7 @@ func (t *translator) bare(typ types.Type) bool {
 
 // record returns the fields of a member that id points to.
 func (t *translator) record(typ types.Type, id string) string {
-	if g := t.goose(typ); t.mids[g] {
+	if g := t.goose(typ); t.mids[g] && !t.alone[g] {
 		if base := t.family(typ); slices.Contains(t.close[t.goose(base)], g) {
 			return t.at(typ, t.at(base, id)+"."+g+"_at")
 		}
@@ -149,15 +149,21 @@ func (t *translator) create(typ types.Type, value string) string {
 		t.made[t.goose(base)] = made
 	}
 	made[""]++
-	head := "record_: " + record
+	head := ""
+	var others []string // embedded members that B has no field for
 	for typ := typ; ; {
 		if !t.bare(typ) {
 			a := t.records(typ)
 			if m := t.goose(typ); slices.Contains(t.close[t.goose(base)], m) {
 				made[m]++
 				head += ", " + m + "_at: " + a + ".len as! u32"
+			} else if t.mids[m] && t.alone[m] {
+				made[m]++
+				others = append(others, m)
+				record = a + ".len as! u32"
 			} else if t.mids[m] {
 				made[m]++
+				others = append(others, m)
 				fmt.Fprintf(&b, "    index_put(%s, id, %s.len as! u32);\n", t.index(typ), a)
 			}
 			fmt.Fprintf(&b, "    %s.push(%s);\n", a, t.zero(typ))
@@ -173,6 +179,12 @@ func (t *translator) create(typ types.Type, value string) string {
 			break
 		}
 	}
+	if len(others) > 1 || !t.mids[g] && !t.bare(typ) {
+		for _, m := range others {
+			t.shared[m] = true
+		}
+	}
+	head = "record_: " + record + head
 	t.helpers = append(t.helpers, fmt.Sprintf("fn %s() -> u32 {\n    let id = new_in(%s, %s { %s });\n%s    return id;\n}\n",
 		name, t.arena(base), t.goose(base), head, b.String()))
 	return name + "()"
@@ -191,6 +203,12 @@ func (t *translator) placeRecords() {
 		if len(close) != len(t.close[base]) {
 			t.close[base] = close
 			t.dirty = true
+		}
+		for m := range made {
+			if m != "" && !slices.Contains(close, m) && !t.shared[m] != t.alone[m] {
+				t.alone[m] = !t.shared[m]
+				t.dirty = true
+			}
 		}
 	}
 }

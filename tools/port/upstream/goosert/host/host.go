@@ -98,5 +98,30 @@ func Send(handle int, data string) bool { return false }
 // Receive returns what one call of Send on the other side passed, or false if that process has ended.
 func Receive(handle int) (string, bool) { return "", false }
 
+// Poll returns the handle of a copy from which Receive has something or fails, or 0. With wait, it waits for one if there
+// are copies.
+func Poll(wait bool) int { return 0 }
+
 // Wait waits for a copy to end and returns its exit code.
 func Wait(handle int) int { return -1 }
+
+// Detach lets a copy go on after the original ended. It cannot write to the original's output from then on.
+func Detach() bool { return false }
+
+// OpenLanes prepares memory that copies of this process fill and that it can read. Each copy takes a lane, and what it
+// makes from then on exists in both processes at the same place. A copy's changes to what was there before stay its own.
+// This works once in a program, and not in every build. It reports whether it does.
+func OpenLanes(count int) bool { return false }
+
+func EnterLane(lane int) bool { return false }
+
+// SaveLane keeps what the copy has made so far.
+func SaveLane(lane int) bool { return false }
+
+// CloseLanes makes what was saved this process's own. No copy may change it any more.
+func CloseLanes() bool { return false }
+
+// Share returns a number for a pointer that Shared turns back into the pointer in a process that has its memory.
+func Share(pointer any) int { return 0 }
+
+func Shared(number int) any { return nil }

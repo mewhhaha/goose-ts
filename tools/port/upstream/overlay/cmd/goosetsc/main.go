@@ -17,6 +17,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"
 	"github.com/microsoft/TypeScript/tsc/internal/tsoptions"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
+	"github.com/microsoft/TypeScript/tsc/internal/vfs"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs/osvfs"
 )
 
@@ -34,41 +35,95 @@ func main() {
 	Resume()
 }
 
+// An executable with a program in its memory was asked for something else. The launcher runs the compiler instead.
+const exitOther = 125
+
+// latestSuffix names the file for compiler.Recall after the image.
+const latestSuffix = ".latest"
+
+// imageKey says what the program in this executable's memory was made for.
+var imageKey string
+
 // Resume is the program after initialization. An executable written by host.Snapshot starts here.
 func Resume() {
 	args := host.Args()
 	var cache *checkcache.Cache
+	directory, image := "", ""
 	if len(args) >= 2 && args[0] == "--check-cache" {
-		directory := args[1]
+		directory = args[1]
 		args = args[2:]
+		if len(args) >= 2 && args[0] == "--check-image" {
+			image = args[1]
+			args = args[2:]
+		}
+	}
+	if compiler.HasBaseline() {
+		if image == "" || checkcache.ImageKey(args) != imageKey || !compiler.CanUseBaseline() {
+			host.Exit(exitOther)
+		}
+		cache = checkcache.Active()
+		compiler.Recall(image + latestSuffix)
+	} else if directory != "" {
 		// Colors depend on the terminal, so they are part of what a run asks for.
 		key := []string{strconv.FormatBool(defaultIsPretty())}
 		cache = checkcache.Open(directory, append(key, args...))
+		if image != "" && !host.FileExists(image+latestSuffix) {
+			// Like the entry of the cache, this can be in a directory that the project lists.
+			host.WriteFile(image+latestSuffix, "")
+		}
 		if output, code, ok := cache.Find(); ok {
 			host.WriteStdout(output)
 			host.Exit(code)
 		}
 	}
-	var output strings.Builder
-	code := run(args, &output)
+	t := &task{args: args, image: image}
+	code := t.run()
 	if compiler.IsWorker() {
 		if cache != nil {
-			host.Send(0, cache.Added())
+			host.Send(0, checkcache.Active().Added())
 		}
 		host.Exit(0)
 	}
-	host.WriteStdout(output.String())
-	if cache != nil && compiler.JoinWorkers(cache) {
-		cache.Store(output.String(), code)
+	host.WriteStdout(t.output.String())
+	if cache = checkcache.Active(); cache != nil && compiler.JoinWorkers(cache) {
+		kept := t.increment != nil && t.increment.Finish(t.all, cache)
+		if !kept && !compiler.HasBaseline() {
+			// Not every program can be kept, but its result can.
+			cache.Store(t.output.String(), code)
+		}
 	}
 	host.Exit(code)
 }
 
-func run(args []string, output *strings.Builder) int {
+// task is one run of the compiler.
+type task struct {
+	args      []string
+	image     string // where to keep the program for the next run, if anywhere
+	output    strings.Builder
+	all       []*ast.Diagnostic
+	increment *compiler.Increment
+}
+
+func (t *task) run() int {
 	ctx := context.Background()
+	output := &t.output
+	var changed []string
+	var program *compiler.Program
+	everything := false
+	if compiler.HasBaseline() {
+		files, other, configuration := checkcache.Changes()
+		changed = files
+		if !other {
+			program = compiler.ReplaceFiles(changed, nil)
+		}
+		if program == nil {
+			everything = !compiler.KeepFiles(changed) || configuration
+			checkcache.Restart()
+		}
+	}
 	cwd := tspath.RootedDirectoryPathFromAbsolute(host.Getwd())
 	fs := bundled.WrapFS(osvfs.FS())
-	command := tsoptions.ParseCommandLine(args, fs, cwd)
+	command := tsoptions.ParseCommandLine(t.args, fs, cwd)
 	format := &diagnosticwriter.FormattingOptions{NewLine: "\n", CurrentDirectory: cwd, CaseSensitivity: fs.CaseSensitivity(), Locale: command.Locale()}
 	pretty := command.CompilerOptions().Pretty.IsTrue() || command.CompilerOptions().Pretty.IsUnknown() && defaultIsPretty()
 	report := func(d *ast.Diagnostic) {
@@ -82,7 +137,7 @@ func run(args []string, output *strings.Builder) int {
 			diagnosticwriter.WriteFormatDiagnostic(output, diagnosticwriter.WrapASTDiagnostic(d), format)
 		}
 	}
-	if option := unsupported(args, command.CompilerOptions()); option != "" {
+	if option := unsupported(t.args, command.CompilerOptions()); option != "" {
 		note("ts-goose does not support " + option)
 		return 1
 	}
@@ -96,25 +151,93 @@ func run(args []string, output *strings.Builder) int {
 		output.WriteString(diagnostics.Version_0.Localize(command.Locale(), core.Version()) + "\n")
 		return 0
 	}
+	if program == nil {
+		loaded, code := load(ctx, fs, cwd, command, report)
+		if loaded == nil {
+			return code
+		}
+		program = loaded
+		if compiler.HasBaseline() && !compiler.CanKeep(program) {
+			host.Exit(exitOther)
+		}
+	}
+	options := program.Options()
+	getSemanticDiagnostics := program.GetSemanticDiagnostics
+	getBindDiagnostics := program.GetBindDiagnostics
+	if t.image != "" {
+		// Upstream asks for these in this order, and for the second only if there are no syntax errors.
+		getBindDiagnostics = func(ctx context.Context, file *ast.SourceFile) []*ast.Diagnostic {
+			t.increment = compiler.StartIncrement(program, everything, t.keep)
+			return program.GetBindDiagnostics(ctx, file)
+		}
+		getSemanticDiagnostics = func(ctx context.Context, file *ast.SourceFile) []*ast.Diagnostic {
+			return t.increment.GetSemanticDiagnostics(ctx)
+		}
+	}
+	all := compiler.GetDiagnosticsOfAnyProgram(ctx, program, nil, false, getBindDiagnostics, getSemanticDiagnostics)
+	var emit *compiler.EmitResult
+	if !options.ListFilesOnly.IsTrue() {
+		emit = program.Emit(ctx, compiler.EmitOptions{})
+	}
+	if emit != nil {
+		all = append(all, emit.Diagnostics...)
+	}
+	all = compiler.SortAndDeduplicateDiagnostics(all)
+	t.all = all
+	for _, d := range all {
+		report(d)
+	}
+	if emit != nil && options.ListEmittedFiles.IsTrue() {
+		for _, file := range emit.EmittedFiles {
+			output.WriteString("TSFILE: " + file.AsString() + "\n")
+		}
+	}
+	if options.ListFiles.IsTrue() || options.ListFilesOnly.IsTrue() {
+		for _, file := range program.GetSourceFiles() {
+			output.WriteString(file.FileName().AsString() + "\n")
+		}
+	}
+	if summary := options.Pretty; summary.IsTrue() || summary.IsUnknown() && defaultIsPretty() {
+		diagnosticwriter.WriteErrorSummaryText(output, diagnosticwriter.FromASTDiagnostics(all), format)
+	}
+	if len(all) == 0 {
+		return 0
+	}
+	if emit != nil && emit.EmitSkipped {
+		return 1
+	}
+	return 2
+}
+
+// keep writes the image, in the process that has the finished program in its memory.
+func (t *task) keep(records string) {
+	checkcache.Import(records)
+	checkcache.Settle()
+	imageKey = checkcache.ImageKey(t.args)
+	host.Snapshot(t.image)
+}
+
+// load returns the program that a command line asks for, or the exit code after an error.
+func load(ctx context.Context, fs vfs.FS, cwd tspath.RootedDirectoryPath, command *tsoptions.ParsedCommandLine, report func(*ast.Diagnostic)) (*compiler.Program, int) {
 	config := command
 	cache := &tsc.ExtendedConfigCache{}
 	var name tspath.RootedFilePath
 	if project := command.CompilerOptions().Project; project != "" {
 		if len(command.FileNames()) != 0 {
 			report(ast.NewCompilerDiagnostic(diagnostics.Option_project_cannot_be_mixed_with_source_files_on_a_command_line))
-			return 1
+			return nil, 1
 		}
 		if directory := tspath.RootedDirectoryPathFromPath(project); fs.DirectoryExists(directory) {
 			name = directory.ResolveFile("tsconfig.json")
 			if !fs.FileExists(name) {
 				report(ast.NewCompilerDiagnostic(diagnostics.Cannot_find_a_tsconfig_json_file_at_the_current_directory_Colon_0, name))
-				return 1
+				return nil, 1
 			}
 		} else {
 			name = tspath.RootedFilePathFromPath(project)
 			if !fs.FileExists(name) {
 				report(ast.NewCompilerDiagnostic(diagnostics.The_specified_path_does_not_exist_Colon_0, project))
-				return 1
+				return nil, 1
 			}
 		}
 	} else if !command.CompilerOptions().IgnoreConfig.IsTrue() || len(command.FileNames()) == 0 {
@@ -125,11 +248,11 @@ func run(args []string, output *strings.Builder) int {
 		if len(command.FileNames()) != 0 {
 			if ok {
 				report(ast.NewCompilerDiagnostic(diagnostics.X_tsconfig_json_is_present_but_will_not_be_loaded_if_files_are_specified_on_commandline_Use_ignoreConfig_to_skip_this_error))
-				return 1
+				return nil, 1
 			}
 		} else if !ok {
 			note("ts-goose found no tsconfig.json here or in a parent directory, and no files were named")
-			return 1
+			return nil, 1
 		} else {
 			name = found
 		}
@@ -140,12 +263,12 @@ func run(args []string, output *strings.Builder) int {
 			for _, d := range errors {
 				report(d)
 			}
-			return 2
+			return nil, 2
 		}
 		config = parsed
 		if option := unsupported(nil, config.CompilerOptions()); option != "" {
 			note("ts-goose does not support " + strings.TrimPrefix(option, "--") + ", which " + name.AsString() + " asks for")
-			return 1
+			return nil, 1
 		}
 	}
 	if options := config.CompilerOptions(); (options.Incremental.IsTrue() || options.Composite.IsTrue()) && !options.NoEmit.IsTrue() && !compiler.IsWorker() {
@@ -154,40 +277,9 @@ func run(args []string, output *strings.Builder) int {
 	compilerHost := compiler.NewCachedFSCompilerHost(fs, bundled.LibPath(), cache, func(*diagnostics.Message, ...any) {})
 	program, err := compiler.NewProgram(ctx, compiler.ProgramOptions{Config: config, Host: compilerHost})
 	if err != nil {
-		return 6
+		return nil, 6
 	}
-	all := compiler.GetDiagnosticsOfAnyProgram(ctx, program, nil, false, program.GetBindDiagnostics, program.GetSemanticDiagnostics)
-	var emit *compiler.EmitResult
-	if !config.CompilerOptions().ListFilesOnly.IsTrue() {
-		emit = program.Emit(ctx, compiler.EmitOptions{})
-	}
-	if emit != nil {
-		all = append(all, emit.Diagnostics...)
-	}
-	all = compiler.SortAndDeduplicateDiagnostics(all)
-	for _, d := range all {
-		report(d)
-	}
-	if emit != nil && config.CompilerOptions().ListEmittedFiles.IsTrue() {
-		for _, file := range emit.EmittedFiles {
-			output.WriteString("TSFILE: " + file.AsString() + "\n")
-		}
-	}
-	if config.CompilerOptions().ListFiles.IsTrue() || config.CompilerOptions().ListFilesOnly.IsTrue() {
-		for _, file := range program.GetSourceFiles() {
-			output.WriteString(file.FileName().AsString() + "\n")
-		}
-	}
-	if summary := config.CompilerOptions().Pretty; summary.IsTrue() || summary.IsUnknown() && defaultIsPretty() {
-		diagnosticwriter.WriteErrorSummaryText(output, diagnosticwriter.FromASTDiagnostics(all), format)
-	}
-	if len(all) == 0 {
-		return 0
-	}
-	if emit != nil && emit.EmitSkipped {
-		return 1
-	}
-	return 2
+	return program, 0
 }
 
 // note says something that upstream does not. The cache holds only standard output, so it must not repeat this run.

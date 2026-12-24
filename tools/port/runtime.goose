@@ -16,6 +16,12 @@ extern fn wt_fork() -> i64 = "wt_fork";
 extern fn wt_fork_send(handle: i64, data: const u8[:]) -> i32 = "wt_fork_send";
 extern fn wt_fork_receive(handle: i64, output: u8[>..]&, size: i64) -> i32 = "wt_fork_receive";
 extern fn wt_fork_wait(handle: i64) -> i64 = "wt_fork_wait";
+extern fn wt_fork_detach() -> i32 = "wt_fork_detach";
+extern fn wt_fork_poll(timeout: i64) -> i64 = "wt_fork_poll";
+extern fn wt_lanes_open(count: i64) -> i32 = "wt_lanes_open";
+extern fn wt_lanes_enter(lane: i64) -> i32 = "wt_lanes_enter";
+extern fn wt_lanes_save(lane: i64) -> i32 = "wt_lanes_save";
+extern fn wt_lanes_close() -> i32 = "wt_lanes_close";
 
 struct Unit { }
 // Bytes in HEAP. Strings never change, so slices of a string share its bytes.
@@ -774,7 +780,11 @@ fn host_Fork() -> i64 { flush_stdout(); return wt_fork(); }
 fn host_Send(handle: i64, data: Str) -> bool {
     var size: u8[8] = [0; 8];
     for i in 8 { size[i] = ((data.n as i64) >> ((i * 8) as! u32)) as! u8; }
-    return wt_fork_send(handle, size) == 1 && wt_fork_send(handle, bytes_in(data)) == 1;
+    if data.n > 4096 { return wt_fork_send(handle, size) == 1 && wt_fork_send(handle, bytes_in(data)) == 1; }
+    let p = HEAP.len;
+    HEAP.append(size);
+    HEAP.append(HEAP[data.p..data.p + data.n]);
+    return wt_fork_send(handle, HEAP[p..HEAP.len]) == 1;
 }
 
 fn host_Receive(handle: i64) -> Str, bool {
@@ -788,3 +798,13 @@ fn host_Receive(handle: i64) -> Str, bool {
 }
 
 fn host_Wait(handle: i64) -> i64 { return wt_fork_wait(handle); }
+
+fn host_Detach() -> bool { return wt_fork_detach() == 1; }
+
+fn host_Poll(wait: bool) -> i64 { return wt_fork_poll(if wait { -1 } else { 0 }); }
+fn host_OpenLanes(count: i64) -> bool { return wt_lanes_open(count) == 1; }
+fn host_EnterLane(lane: i64) -> bool { return wt_lanes_enter(lane) == 1; }
+fn host_SaveLane(lane: i64) -> bool { return wt_lanes_save(lane) == 1; }
+fn host_CloseLanes() -> bool { return wt_lanes_close() == 1; }
+fn host_Share(pointer: Iface) -> i64 { return ((pointer.tag as i64) << 32) | pointer.id; }
+fn host_Shared(number: i64) -> Iface { return Iface { tag: (number >> 32) as! u32, id: (number & 0xffffffff) as! u32 }; }

@@ -1,0 +1,643 @@
+package compiler
+
+import (
+	"slices"
+
+	"github.com/microsoft/TypeScript/tsc/internal/ast"
+	"github.com/microsoft/TypeScript/tsc/internal/binder"
+	"github.com/microsoft/TypeScript/tsc/internal/checkcache"
+	"github.com/microsoft/TypeScript/tsc/internal/checker"
+	"github.com/microsoft/TypeScript/tsc/internal/core"
+	"github.com/microsoft/TypeScript/tsc/internal/goosert/context"
+	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"
+	"github.com/microsoft/TypeScript/tsc/internal/module"
+	"github.com/microsoft/TypeScript/tsc/internal/parser"
+	"github.com/microsoft/TypeScript/tsc/internal/tspath"
+)
+
+// After a check, an executable can keep the whole program in its memory: every file parsed and bound, and the errors of
+// each. It is written by a process that was forked before the first checker was made, so it holds no types. When that
+// executable runs, it parses the files that changed since and checks the files that the change can affect. The other
+// errors are still right.
+//
+// A file's errors depend on the files that it imports, directly or not, and on the global scope. If the declarations
+// that a changed file shows to others are the same as before, only that file is affected. Otherwise it is also every file
+// that reaches it through imports. Anything that can change the global scope or a module from outside it affects all.
+
+// baseline is the program in this executable's memory.
+var baseline struct {
+	program    *Program
+	errors     map[*ast.SourceFile][]*ast.Diagnostic
+	id         string
+	generation int // the number of images in a row that were made from another one
+}
+
+// maxGenerations limits what images keep of replaced programs and files.
+const maxGenerations = 40
+
+// singleCheckerWeight is the estimate of nodes to check up to which one checker does better than several, because each
+// would resolve the same imported types.
+const singleCheckerWeight = 60000
+
+// HasBaseline reports whether this executable holds a program.
+func HasBaseline() bool { return baseline.program != nil }
+
+// CanUseBaseline reports whether an image can still be made from this one.
+func CanUseBaseline() bool { return baseline.generation < maxGenerations }
+
+// CanKeep reports whether the options of a program let an image have it. Written files and errors about declarations are
+// not in an image.
+func CanKeep(program *Program) bool {
+	options := program.Options()
+	return options.NoEmit.IsTrue() && !options.GetEmitDeclarations()
+}
+
+// keptFiles are the files of the baseline that are the same on disk.
+var keptFiles map[ast.SourceFileParseOptions]*ast.SourceFile
+
+func keptFile(opts ast.SourceFileParseOptions) *ast.SourceFile {
+	if file := keptFiles[opts]; file != nil && checkcache.Keep(opts.FileName.AsString()) {
+		return file
+	}
+	return nil
+}
+
+// KeepFiles lets the next program use the parsed files of the baseline, besides those named. It reports whether all of
+// these are source files of the baseline. If not, options or packages can have changed.
+func KeepFiles(changed []string) bool {
+	keptFiles = make(map[ast.SourceFileParseOptions]*ast.SourceFile, len(baseline.program.files))
+	names := make(map[string]*ast.SourceFile, len(baseline.program.files))
+	for _, file := range baseline.program.files {
+		names[file.FileName().AsString()] = file
+		keptFiles[file.ParseOptions()] = file
+	}
+	known := true
+	for _, name := range changed {
+		file := names[name]
+		if file == nil || ast.IsJsonSourceFile(file) {
+			known = false
+		}
+		if file != nil {
+			delete(keptFiles, file.ParseOptions())
+		}
+	}
+	return known
+}
+
+// ReplaceFiles returns the baseline with new versions of the named files, or nil if that needs a new program. It follows
+// upstream's Program.ReuseProgram. The files are read unless texts has them.
+func ReplaceFiles(changed []string, texts map[string]string) *Program {
+	p := baseline.program
+	if len(changed) == 0 {
+		return p
+	}
+	if p.moduleResolutionError != nil {
+		return nil
+	}
+	result := &Program{
+		opts:                        p.opts,
+		hosts:                       p.hosts,
+		resolutionData:              p.resolutionData,
+		caseSensitivity:             p.caseSensitivity,
+		processedFiles:              p.processedFiles,
+		usesUriStyleNodeCoreModules: p.usesUriStyleNodeCoreModules,
+		programDiagnostics:          p.programDiagnostics,
+		hasEmitBlockingDiagnostics:  p.hasEmitBlockingDiagnostics,
+	}
+	result.files = slices.Clone(p.files)
+	result.filesByPath = make(map[tspath.PathKey]*ast.SourceFile, len(p.filesByPath))
+	for path, file := range p.filesByPath {
+		result.filesByPath[path] = file
+	}
+	for _, name := range changed {
+		index := slices.IndexFunc(p.files, func(file *ast.SourceFile) bool { return file.FileName().AsString() == name })
+		if index < 0 {
+			return nil
+		}
+		oldFile := p.files[index]
+		path := oldFile.PathKey()
+		_, isRedirect := p.redirectFilesByPath[path]
+		_, isRedirectTarget := p.redirectTargetsMap[path]
+		if isRedirect || isRedirectTarget || oldFile.ContentMapper() != "" || ast.IsJsonSourceFile(oldFile) {
+			return nil
+		}
+		var newFile *ast.SourceFile
+		if text, ok := texts[name]; ok {
+			newFile = parser.ParseSourceFile(oldFile.ParseOptions(), text, core.EnsureScriptKindFromFileName(oldFile.FileName()))
+		} else {
+			newFile = p.Host().GetSourceFile(oldFile.ParseOptions())
+		}
+		if !p.canReplaceFileInProgram(oldFile, newFile) || !p.hasSameSyntheticImports(oldFile, newFile) {
+			return nil
+		}
+		result.files[index] = newFile
+		result.filesByPath[path] = newFile
+		result.replaceSyntheticImports(newFile, nil)
+	}
+	result.initCheckerPool(nil, nil)
+	for _, name := range changed {
+		if !slices.Contains(latest.replaced, name) {
+			latest.replaced = append(latest.replaced, name)
+		}
+	}
+	latest.program = result
+	return result
+}
+
+// Increment is the check of one program that leaves out what the baseline knows and can become the next baseline.
+type Increment struct {
+	program  *Program
+	affected map[*ast.SourceFile]bool // nil: all files
+	// statements has the statements to check of affected files where the others are known to have no errors.
+	statements map[*ast.SourceFile]map[*ast.Node]bool
+	results    [][]*ast.Diagnostic
+	keeper     int
+	started    int64
+}
+
+// StartIncrement prepares the check of a program. Call it before anything makes a checker. With everything, no error of
+// the baseline is used again. keep runs in another process, with the memory of the finished image.
+func StartIncrement(program *Program, everything bool, keep func(records string)) *Increment {
+	c := &Increment{program: program, started: host.NowNanos(), keeper: -1}
+	program.BindSourceFiles()
+	if baseline.program != program {
+		c.keeper = host.Fork()
+		if c.keeper == 0 {
+			records, ok := host.Receive(0)
+			errors, ok2 := host.Receive(0)
+			// The original waits for the answer only. The rest takes longer than some checks.
+			if ok && ok2 && host.Detach() && host.Send(0, "") {
+				if baseline.program != nil {
+					baseline.generation++
+				}
+				baseline.program = program
+				baseline.id = newImageId()
+				latest.replaced = nil
+				latest.program = nil
+				baseline.errors = make(map[*ast.SourceFile][]*ast.Diagnostic)
+				d := ast.NewDecoder(errors)
+				for !d.Done() {
+					file := program.files[d.Int()]
+					baseline.errors[file] = d.Diagnostics(program.files)
+				}
+				keptFiles = nil
+				keep(records)
+			}
+			host.Exit(0)
+		}
+	}
+	if baseline.program != nil && !everything {
+		c.affected = c.findAffected()
+		if c.affected == nil {
+			// The search can have left a limit.
+			program.initCheckerPool(nil, nil)
+		}
+	}
+	if c.affected != nil {
+		if limitedWeight(c.affected, c.statements) >= singleCheckerWeight {
+			// Several processes check, and none could go back to a whole file.
+			c.statements = nil
+		}
+		program.checkOnly(c.affected, c.statements)
+	}
+	return c
+}
+
+// checkOnly limits the program's checkers to some files, and in some of those to some statements.
+func (p *Program) checkOnly(files map[*ast.SourceFile]bool, statements map[*ast.SourceFile]map[*ast.Node]bool) {
+	pool := p.compilerCheckerPool
+	if pool.only != nil && pool.checkers[0] != nil && limitedWeight(pool.only, pool.statements) < singleCheckerWeight &&
+		limitedWeight(files, statements) < singleCheckerWeight {
+		// The one checker already knows types that these files use.
+		pool.active[0] = true
+	} else {
+		p.initCheckerPool(nil, nil)
+		pool = p.compilerCheckerPool
+	}
+	pool.only = files
+	pool.statements = statements
+	if pool.checkers[0] != nil {
+		pool.checkers[0].Statements = statements
+	}
+}
+
+// limitedWeight estimates the work that checkOnly leaves.
+func limitedWeight(files map[*ast.SourceFile]bool, statements map[*ast.SourceFile]map[*ast.Node]bool) int {
+	weight := 0
+	for file := range files {
+		weight += checkedWeight(file, statements[file])
+	}
+	return weight
+}
+
+// checkedWeight estimates the work to check a file or, if set, only some of its statements.
+func checkedWeight(file *ast.SourceFile, statements map[*ast.Node]bool) int {
+	weight := getCheckerAssociationBaseWeight(file.NodeCount, len(file.Text()))
+	if statements == nil {
+		return weight
+	}
+	length := 0
+	for node := range statements {
+		length += node.End() - node.Pos()
+	}
+	return weight * length / max(len(file.Text()), 1)
+}
+
+// GetSemanticDiagnostics is the program's method of that name, with the errors that are known.
+func (c *Increment) GetSemanticDiagnostics(ctx context.Context) []*ast.Diagnostic {
+	p := c.program
+	c.results = p.collectCheckerDiagnosticsFromFiles(ctx, p.files, p.getSemanticDiagnosticsWithChecker)
+	again := make(map[*ast.SourceFile]bool)
+	// With more to check there are several processes, and the checkers were new.
+	single := c.affected != nil && limitedWeight(c.affected, c.statements) < singleCheckerWeight
+	for i, file := range p.files {
+		if single && c.affected[file] && slices.ContainsFunc(c.results[i], dependsOnOrder) {
+			again[file] = true
+		}
+	}
+	if len(again) > 0 {
+		// These must not see what the checker did before.
+		p.initCheckerPool(nil, nil)
+		p.checkOnly(again, nil)
+		for i, errors := range p.collectCheckerDiagnosticsFromFiles(ctx, p.files, p.getSemanticDiagnosticsWithChecker) {
+			if again[p.files[i]] {
+				c.results[i] = errors
+			}
+		}
+	}
+	if c.affected != nil {
+		for i, file := range p.files {
+			if !c.affected[file] {
+				c.results[i] = baseline.errors[file]
+			}
+		}
+	}
+	return filterAndSortDiagnostics(slices.Concat(c.results...))
+}
+
+// Finish makes an image if this check took long enough to be worth it, or else a file for Recall. Only the first process calls it, with all
+// diagnostics of the run and the cache that has what the run looked at. It reports whether there will be an image.
+func (c *Increment) Finish(all []*ast.Diagnostic, cache *checkcache.Cache) bool {
+	const worthwhile = 300_000_000
+	if c.keeper <= 0 || c.results == nil || !cache.Safe() || !CanKeep(c.program) {
+		return false
+	}
+	for _, d := range all {
+		if d.File() == nil {
+			// Not found in one file.
+			return false
+		}
+	}
+	for _, file := range c.program.files {
+		if len(c.program.GetIncludeProcessorDiagnostics(file)) > 0 {
+			return false
+		}
+	}
+	inside := true
+	index := func(file *ast.SourceFile) int {
+		if c.program.filesByPath[file.PathKey()] != file {
+			inside = false
+			return -1
+		}
+		return c.program.fileIndex(file)
+	}
+	e := &ast.Encoder{}
+	for i, errors := range c.results {
+		if len(errors) > 0 {
+			e.Int(i)
+			e.Diagnostics(errors, index)
+		}
+	}
+	if inside && baseline.program != nil && host.NowNanos()-c.started+latest.spent < worthwhile {
+		c.remember(e.String())
+		return false
+	}
+	if inside && host.Send(c.keeper, cache.Export()) && host.Send(c.keeper, e.String()) {
+		// Until then, it ends with this process.
+		_, ok := host.Receive(c.keeper)
+		return ok
+	}
+	return false
+}
+
+// findAffected returns the files whose errors can differ from the baseline's, or nil if all can.
+func (c *Increment) findAffected() map[*ast.SourceFile]bool {
+	p, old := c.program, baseline.program
+	affected := make(map[*ast.SourceFile]bool)
+	if p == old {
+		return affected
+	}
+	if !slices.Equal(p.globalFiles(), old.globalFiles()) {
+		return nil
+	}
+	inOld := make(map[*ast.SourceFile]bool, len(old.files))
+	for _, file := range old.files {
+		inOld[file] = true
+	}
+	inNew := make(map[*ast.SourceFile]bool, len(p.files))
+	for _, file := range p.files {
+		inNew[file] = true
+	}
+	for _, file := range old.files {
+		if !inNew[file] && augmentsModules(file) {
+			return nil
+		}
+	}
+
+	// A file with new contents shows others what its text says, or if that is a lot to check, what its types say.
+	importers := p.importers()
+	jsx := p.jsxNames()
+	var changed []*ast.SourceFile
+	for _, file := range p.files {
+		if inOld[file] && p.resolvesAs(old, file, false) {
+			continue
+		}
+		changed = append(changed, file)
+	}
+	reached, bounded := c.follow(changed, nil, importers, jsx)
+	if bounded && c.callsDecideFlow(reached) {
+		argumentsDecideFlow = true
+		reached, bounded = c.follow(changed, nil, importers, jsx)
+	}
+	weight := 0
+	for file, r := range reached {
+		if !slices.Contains(changed, file) {
+			weight += r.weight(p, file)
+		}
+	}
+	if weight > compareWeight || !bounded {
+		same := make(map[*ast.SourceFile]bool)
+		for _, file := range changed {
+			before := old.filesByPath[file.PathKey()]
+			if r := reached[file]; !inOld[file] && before != nil && !r.global && r.passesOn() && p.resolvesAs(old, file, false) && sameDeclarations(old, before, p, file) {
+				same[file] = true
+			}
+		}
+		if len(same) > 0 {
+			reached, bounded = c.follow(changed, same, importers, jsx)
+		}
+	}
+	if !bounded {
+		return nil
+	}
+	c.statements = make(map[*ast.SourceFile]map[*ast.Node]bool)
+	for file, r := range reached {
+		affected[file] = true
+		if before := old.filesByPath[file.PathKey()]; before != nil && len(baseline.errors[before]) == 0 {
+			if statements := r.statements(p, file); statements != nil {
+				c.statements[file] = statements
+			}
+		}
+	}
+	// An error can point to a place in another file, which may have moved.
+	for file, errors := range baseline.errors {
+		if inNew[file] && !affected[file] && !slices.ContainsFunc(errors, func(d *ast.Diagnostic) bool { return !refersTo(d, inNew) }) {
+			continue
+		}
+		if inNew[file] {
+			affected[file] = true
+			delete(c.statements, file)
+		}
+	}
+	return affected
+}
+
+// callsDecideFlow reports whether any call to check could let what is passed to it matter to other statements.
+func (c *Increment) callsDecideFlow(reached map[*ast.SourceFile]*reach) bool {
+	var calls []*ast.Node
+	for file, r := range reached {
+		if c.program.SkipTypeChecking(file, false) {
+			continue
+		}
+		for i := range r.calls {
+			calls = append(calls, r.info[i].node.Expression())
+		}
+	}
+	if len(calls) == 0 {
+		return false
+	}
+	c.program.checkOnly(map[*ast.SourceFile]bool{ast.GetSourceFileOfNode(calls[0]): true}, nil)
+	pool := c.program.compilerCheckerPool
+	pool.createCheckers()
+	return slices.ContainsFunc(calls, pool.checker(0).ArgumentsDecideFlow)
+}
+
+// compareWeight is the estimate of nodes to check in files that import a changed one from which it pays to compare the
+// declarations first.
+const compareWeight = 3000
+
+// follow finds what changed files reach. Those in same show others the same as before. It also reports whether that
+// is all: a change of the global scope or of a module from outside it can reach files without an import.
+func (c *Increment) follow(changed []*ast.SourceFile, same map[*ast.SourceFile]bool, importers map[*ast.SourceFile][]*ast.SourceFile, jsx []string) (map[*ast.SourceFile]*reach, bool) {
+	p, old := c.program, baseline.program
+	reached := make(map[*ast.SourceFile]*reach)
+	bounded := true
+	var queue []*ast.SourceFile
+	for _, file := range changed {
+		r := newReach(p, file, jsx)
+		reached[file] = r
+		before := old.filesByPath[file.PathKey()]
+		if before == nil || before == file || r.opaque || !p.resolvesAs(old, file, true) || !samePragmas(before, file) {
+			r.everything = true
+		} else {
+			r.whole = old.SkipTypeChecking(before, false) || len(before.CommentDirectives) > 0
+			r.compare(p, before, file, jsx)
+		}
+		if same[file] {
+			r.spread(file)
+			r.forget()
+		}
+		queue = append(queue, file)
+	}
+	isChanged := make(map[*ast.SourceFile]bool)
+	for _, file := range changed {
+		isChanged[file] = true
+	}
+	for len(queue) > 0 {
+		file := queue[len(queue)-1]
+		queue = queue[:len(queue)-1]
+		r := reached[file]
+		r.spread(file)
+		passes := r.passesOn()
+		if r.global || passes && (r.everything && augmentsModules(file) || !ast.IsExternalOrCommonJSModule(file) || addsGlobals(file.GlobalExports)) {
+			bounded = false
+			continue
+		}
+		for _, importer := range importers[file] {
+			// An error about a missing export can also name what is there instead.
+			missing := len(baseline.errors[importer]) > 0 && (passes || isChanged[file])
+			if !passes && !missing {
+				continue
+			}
+			next := reached[importer]
+			if next == nil {
+				next = newReach(p, importer, jsx)
+				next.whole = missing
+				before := next.size()
+				if passes {
+					next.enter(p, importer, file, r)
+				}
+				if next.size() == before && !next.whole && !next.everything {
+					continue
+				}
+				reached[importer] = next
+				queue = append(queue, importer)
+				continue
+			}
+			next.whole = next.whole || missing
+			if passes && next.enter(p, importer, file, r) {
+				queue = append(queue, importer)
+			}
+		}
+	}
+	return reached, bounded
+}
+
+func refersTo(d *ast.Diagnostic, files map[*ast.SourceFile]bool) bool {
+	if d.File() != nil && !files[d.File()] {
+		return false
+	}
+	for _, next := range d.MessageChain() {
+		if !refersTo(next, files) {
+			return false
+		}
+	}
+	for _, next := range d.RelatedInformation() {
+		if !refersTo(next, files) {
+			return false
+		}
+	}
+	return true
+}
+
+// augmentsModules reports whether a file can change what others see of a module without being imported by them.
+func augmentsModules(file *ast.SourceFile) bool {
+	return len(file.ModuleAugmentations) > 0 || len(file.AmbientModuleNames) > 0
+}
+
+// globalFiles returns the files that add to the global scope, in order.
+func (p *Program) globalFiles() []*ast.SourceFile {
+	return core.Filter(p.files, func(file *ast.SourceFile) bool {
+		return !ast.IsExternalOrCommonJSModule(file) && !ast.IsJsonSourceFile(file) || addsGlobals(file.GlobalExports) ||
+			slices.ContainsFunc(file.ModuleAugmentations, func(name *ast.ModuleName) bool {
+				return ast.IsGlobalScopeAugmentation(name.Parent)
+			})
+	})
+}
+
+// importers returns, for each file, the files that name it in an import or a reference.
+func (p *Program) importers() map[*ast.SourceFile][]*ast.SourceFile {
+	result := make(map[*ast.SourceFile][]*ast.SourceFile, len(p.files))
+	add := func(target *ast.SourceFile, file *ast.SourceFile) {
+		if target != nil && target != file {
+			result[target] = append(result[target], file)
+		}
+	}
+	for _, file := range p.files {
+		for _, resolved := range p.resolvedModules[file.PathKey()] {
+			if resolved.IsResolved() {
+				add(p.GetSourceFileForResolvedModule(resolved), file)
+			}
+		}
+		for _, resolved := range p.typeResolutionsInFile[file.PathKey()] {
+			if resolved.IsResolved() {
+				add(p.getSourceFileWithRedirect(resolved.ResolvedFileName, resolved.ResolvedPath), file)
+			}
+		}
+		for _, reference := range file.ReferencedFiles {
+			add(p.GetSourceFile(tspath.ToRootedFilePath(reference.FileName, file.FileName().Directory())), file)
+		}
+	}
+	return result
+}
+
+// resolvesAs reports whether the imports of a file lead to the same places in both programs.
+// If the file was edited, only those that both versions have count.
+func (p *Program) resolvesAs(old *Program, file *ast.SourceFile, edited bool) bool {
+	path := file.PathKey()
+	if p.sourceFileMetaDatas[path] != old.sourceFileMetaDatas[path] {
+		return false
+	}
+	modules, oldModules := p.resolvedModules[path], old.resolvedModules[path]
+	types, oldTypes := p.typeResolutionsInFile[path], old.typeResolutionsInFile[path]
+	if !edited && len(modules) != len(oldModules) || len(types) != len(oldTypes) {
+		return false
+	}
+	for key, a := range modules {
+		b, ok := oldModules[key]
+		if !ok && edited {
+			continue
+		}
+		if !ok || a != b && !sameModule(a, b) {
+			return false
+		}
+		if a.IsResolved() && (p.GetSourceFileForResolvedModule(a) == nil) != (old.GetSourceFileForResolvedModule(b) == nil) {
+			return false
+		}
+	}
+	for key, a := range types {
+		b, ok := oldTypes[key]
+		if !ok || a != b && (a.ResolvedFileName != b.ResolvedFileName || a.Primary != b.Primary || a.IsExternalLibraryImport != b.IsExternalLibraryImport) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameModule(a, b *module.ResolvedModule) bool {
+	return a != nil && b != nil && a.ResolvedFileName == b.ResolvedFileName && a.OriginalPath == b.OriginalPath && a.Extension == b.Extension &&
+		a.ResolvedUsingTsExtension == b.ResolvedUsingTsExtension && a.ResolvedUsingExtraExtensions == b.ResolvedUsingExtraExtensions &&
+		a.IsExternalLibraryImport == b.IsExternalLibraryImport && a.PackageId == b.PackageId && a.AlternateResult == b.AlternateResult &&
+		len(a.ResolutionDiagnostics) == 0 && len(b.ResolutionDiagnostics) == 0
+}
+
+// sameDeclarations reports whether two versions of a file show the same declarations to files that import them.
+func sameDeclarations(old *Program, before *ast.SourceFile, p *Program, after *ast.SourceFile) bool {
+	if before.IsDeclarationFile || after.IsDeclarationFile || ast.IsSourceFileJS(after) || ast.IsJsonSourceFile(after) ||
+		hidesVariance(before.AsNode(), false) || hidesVariance(after.AsNode(), false) {
+		return false
+	}
+	a, ok := old.declarations(before)
+	if !ok {
+		return false
+	}
+	b, ok := p.declarations(after)
+	return ok && a == b
+}
+
+// hidesVariance reports whether a class with type parameters has a member with a #name. Declarations never say its type,
+// which can decide whether two instances are compatible.
+func hidesVariance(node *ast.Node, generic bool) bool {
+	generic = generic || (ast.IsClassLike(node) || ast.IsFunctionLike(node)) && len(node.TypeParameters()) > 0
+	return node.ForEachChild(func(child *ast.Node) bool {
+		return generic && ast.IsClassElement(child) && child.Name() != nil && ast.IsPrivateIdentifier(child.Name()) || hidesVariance(child, generic)
+	})
+}
+
+// declarations returns the text of a file's declarations as upstream's incremental builds compare them. It fails if they
+// cannot be written, because then the text does not say everything.
+func (p *Program) declarations(file *ast.SourceFile) (string, bool) {
+	binder.BindSourceFile(file)
+	// Upstream leaves out the types of private members, but they decide whether two instances of a class are compatible,
+	// and obj["name"] has them.
+	checker.ShowPrivateMembers = true
+	defer func() { checker.ShowPrivateMembers = false }()
+	p.checkOnly(map[*ast.SourceFile]bool{file: true}, nil)
+	result, ok := "", false
+	p.Emit(context.Background(), EmitOptions{
+		TargetSourceFiles: []*ast.SourceFile{file},
+		EmitOnly:          EmitOnlyBuilderSignature,
+		WriteFile: func(_ tspath.RootedFilePath, text string, data *WriteFileData) error {
+			result, ok = text, len(data.Diagnostics) == 0
+			return nil
+		},
+	})
+	return result, ok
+}
+
+func addsGlobals(symbols ast.SymbolTable) bool {
+	for range symbols.All() {
+		return true
+	}
+	return false
+}

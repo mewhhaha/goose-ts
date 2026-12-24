@@ -98,6 +98,9 @@ func appendJson(out []byte, input any) ([]byte, error) {
 """)
     # These took the address of the field, which would give it a place of its own.
     utilities = f["ast/utilities.go"]
+    # Upstream compares each exported name with every statement: see overlay/internal/ast/statementnames.go.
+    utilities.sub("			for _, statement := range p.Statements() {\n				if NodeHasName(statement, name) {\n",
+                  "			for _, statement := range statementsNamed(p, name) {\n				{\n")
     utilities.drop("GetSymbolTable")
     for name, owner, field in (("GetMembers", "symbol.ensureExtra(arena)", "members"),
                                ("GetExports", "symbol.ensureExtra(arena)", "exports"),
@@ -179,6 +182,14 @@ func (m *SymbolMap) findHash(key string, hash uint32) int {
                 "	clone.entries = slices.Clone(m.entries)\n	clone.hashes = slices.Clone(m.hashes)\n")
     symbols.sub("		m.entries = m.entries[:0]\n", "		m.entries = m.entries[:0]\n		m.hashes = m.hashes[:0]\n")
     # Mix each value into the key as it comes, without a buffer. Only the identity of a key matters.
+    # The comparison of declarations after an edit needs all types.
+    resolver = f["checker/emitresolver.go"]
+    resolver.sub("	return r.checker.GetEffectiveDeclarationFlags(node, flags)\n",
+                 "	if ShowPrivateMembers {\n		flags &^= ast.ModifierFlagsPrivate\n	}\n	return r.checker.GetEffectiveDeclarationFlags(node, flags)\n")
+    resolver.sub("func (r *EmitResolver) GetEffectiveDeclarationFlags(", """// ShowPrivateMembers makes declarations say the types of private members, for comparison.
+var ShowPrivateMembers bool
+
+func (r *EmitResolver) GetEffectiveDeclarationFlags(""")
     checker = f["checker/checker.go"]
     checker.sub("	inlineLength   int\n	overflowBuffer []byte\n	inlineBuffer   [192]byte\n", "	h1, h2 uint64\n")
     checker.drop("keyBuilder.spill", "keyBuilder.reserve")
@@ -543,6 +554,16 @@ func appendStrings(out []byte, values []string) []byte {
 '''
 
     checker = f["checker/checker.go"]
+    # After an edit, only some statements need a check: see overlay/internal/compiler/reach.go.
+    checker.sub("type Checker struct {\n", """type Checker struct {
+	Statements                                  map[*ast.SourceFile]map[*ast.Node]bool // if a file is in it, only these are checked
+""")
+    checker.sub("		c.checkSourceElements(sourceFile.Statements.Nodes)\n", """		if only := c.Statements[sourceFile]; only != nil {
+			c.checkSourceElements(core.Filter(sourceFile.Statements.Nodes, func(node *ast.Node) bool { return only[node] }))
+		} else {
+			c.checkSourceElements(sourceFile.Statements.Nodes)
+		}
+""")
     checker.regex(r"^\ttracer \*Tracer.*\n", "")
     checker.sub("func NewChecker(program Program, tracer *Tracer)", "func NewChecker(program Program)")
     checker.sub("	c.tracer = tracer\n", "")
@@ -598,7 +619,67 @@ func appendStrings(out []byte, values []string) []byte {
     hosts.regex(r"^(?:\t//.*\n)+\t(?:GetContentMappedSourceFiles|ContentMapperProject)\(.*\n", "", 2)
     hosts.regex(r"^\t+contentMapperProject[: ].*\n", "", 4)
     hosts.sub("trace, contentMapperProject)", "trace)")
-    hosts.sub("	text, ok := h.FS().ReadFile(opts.FileName)\n", "	if file := preparedFiles[opts]; file != nil {\n		return file\n	}\n	text, ok := h.FS().ReadFile(opts.FileName)\n")
+    hosts.sub("	text, ok := h.FS().ReadFile(opts.FileName)\n", "	if file := preparedFiles[opts]; file != nil {\n		return file\n	}\n	if file := keptFile(opts); file != nil {\n		return file\n	}\n	if file, ok := activeParsers.take(opts); ok {\n		return file\n	}\n	text, ok := h.FS().ReadFile(opts.FileName)\n")
+
+    # Other processes parse files ahead of time: see overlay/internal/compiler/parsers.go.
+    files = f["compiler/filesparser.go"]
+    files.sub("		t.metadata = loader.loadSourceFileMetaData(t.normalizedFilePath)\n", "		t.loadMetaData(loader)\n")
+    files.sub("func (t *parseTask) redirect(", """func (t *parseTask) loadMetaData(loader *fileLoader) {
+	if t.libFile == nil && !t.hasMetaData {
+		t.hasMetaData = true
+		t.metadata = loader.loadSourceFileMetaData(t.normalizedFilePath)
+	} else if t.libFile != nil {
+		t.metadata = ast.SourceFileMetaData{ImpliedNodeFormat: core.ResolutionModeCommonJS}
+	}
+}
+
+func (t *parseTask) redirect(""")
+    files.sub("	metadata                     ast.SourceFileMetaData\n", "	metadata                     ast.SourceFileMetaData\n	hasMetaData                  bool\n")
+    files.sub("""			putParseTaskData(candidate)
+		}
+""", """			putParseTaskData(candidate)
+		} else {
+			activeParsers.ahead(loader, task)
+		}
+""")
+    files.sub("""				}
+			}
+		})
+	}
+}
+""", """				}
+			}
+		})
+	}
+	activeParsers.send()
+}
+""")
+    loader.sub("""	options := p.projectReferences.getCompilerOptionsForFile(t)
+	parseOptions := ast""", """	parseOptions := p.parseOptions(t)
+	config := p.projectReferences.getContentMapperConfigForSource(t.path)
+	if mapper := config.GetContentMapperForFileName(t.normalizedFilePath); mapper != nil {
+		return p.parseContentMappedFile(parseOptions, config, mapper)
+	}
+	return p.host.GetSourceFile(parseOptions)
+}
+
+func (p *fileLoader) parseOptions(t *parseTask) ast.SourceFileParseOptions {
+	options := p.projectReferences.getCompilerOptionsForFile(t)
+	return ast""")
+    loader.sub("""		ExternalModuleIndicatorOptions: ast.GetExternalModuleIndicatorOptions(t.normalizedFilePath, options, t.metadata),
+	}
+	config := p.projectReferences.getContentMapperConfigForSource(t.path)
+	if mapper := config.GetContentMapperForFileName(t.normalizedFilePath); mapper != nil {
+		return p.parseContentMappedFile(parseOptions, config, mapper)
+	}
+	return p.host.GetSourceFile(parseOptions)
+}
+""", """		ExternalModuleIndicatorOptions: ast.GetExternalModuleIndicatorOptions(t.normalizedFilePath, options, t.metadata),
+	}
+}
+""")
+    loader.sub("wg:       core.NewWorkGroup(core.WorkGroupConcurrency(singleThreaded)),", "wg:       core.NewWorkQueue(),")
+    loader.sub("	loader.filesParser.parse(ctx, &loader, loader.rootTasks)\n", "	startParsers(opts.Host.FS(), singleThreaded)\n	loader.filesParser.parse(ctx, &loader, loader.rootTasks)\n	activeParsers.finish()\n")
     # Watch mode and the language service update a program after an edit; the command line does not.
     program.drop("Program.UpdateProgram", "Program.ReuseProgram")
     program.sub("	p.collectContentMapperOptionDiagnostics()\n", "")
@@ -618,6 +699,8 @@ func appendStrings(out []byte, values []string) []byte {
 	active             []bool // the checkers that have files to check
 	owners             []int  // the process of each checker
 	workers            *workers
+	only               map[*ast.SourceFile]bool // if set, other files need no check: see incremental.go
+	statements         map[*ast.SourceFile]map[*ast.Node]bool // likewise the other statements of these files
 	cleanLibrary       bool // the prepared library files are known to have no errors: see prepared.go
 """)
     pool.sub("""		checkerCount := len(p.checkers)
@@ -630,7 +713,13 @@ func appendStrings(out []byte, values []string) []byte {
 
 		wg.RunAndWait()
 
-""", "		checkerCount := len(p.checkers)\n")
+""", """		checkerCount := len(p.checkers)
+		if p.only != nil && p.associations == nil {
+			if limitedWeight(p.only, p.statements) < singleCheckerWeight {
+				p.associations = make([]int, len(p.program.files))
+			}
+		}
+""")
     pool.sub("""		p.fileAssociations = make(map[*ast.SourceFile]*checker.Checker, len(p.program.files))
 		for i, file := range p.program.files {
 			p.fileAssociations[file] = p.checkers[associations[i]]
@@ -654,7 +743,7 @@ func appendStrings(out []byte, values []string) []byte {
 				activeCount++
 			}
 		}
-		if activeCount == 0 {
+		if activeCount == 0 && p.only == nil {
 			// The first checker still reports missing global types.
 			p.active[0] = true
 			activeCount = 1
@@ -675,7 +764,7 @@ func appendStrings(out []byte, values []string) []byte {
 
 // skips reports whether a file needs no checker.
 func (p *checkerPool) skips(file *ast.SourceFile) bool {
-	return p.program.SkipTypeChecking(file, false) || p.cleanLibrary && isPrepared(file)
+	return p.only != nil && !p.only[file] || p.program.SkipTypeChecking(file, false) || p.cleanLibrary && isPrepared(file)
 }
 
 // owned returns the checker with an index, or nil if it belongs to another process.
@@ -689,6 +778,7 @@ func (p *checkerPool) owned(idx int) *checker.Checker {
 func (p *checkerPool) checker(idx int) *checker.Checker {
 	if p.checkers[idx] == nil {
 		p.checkers[idx], p.locks[idx] = checker.NewChecker(p.program)
+		p.checkers[idx].Statements = p.statements
 	}
 	return p.checkers[idx]
 }

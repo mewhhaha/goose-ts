@@ -37,7 +37,22 @@ type record struct {
 	question
 	answer   string
 	identity string // of a file that was read
+	parent   int    // if this is still true while a directory has the same entries: its place in Cache.directories, from 1
+	implied  bool   // by another record
 }
+
+// directory is one whose entries were compared with the records.
+type directory struct {
+	path     string
+	identity string
+	state    int
+}
+
+const (
+	notAsked = iota
+	sameEntries
+	otherEntries
+)
 
 type Cache struct {
 	file    string
@@ -47,6 +62,8 @@ type Cache struct {
 	known   map[question]int
 	forked  int  // the number of records when the checkers started
 	unsafe  bool // the result must not be stored
+
+	directories []directory
 }
 
 const (
@@ -91,16 +108,200 @@ func Open(directory string, args []string) *Cache {
 	return c
 }
 
+// Image names the executable that holds this run's program, and what it must be asked for again. Colors are not part of
+// that, because they do not change the program.
+func ImageKey(args []string) string {
+	key := &encoder{}
+	key.text(host.Getwd())
+	for _, arg := range args {
+		key.text(arg)
+	}
+	return key.String()
+}
+
+// Safe reports whether the records are all that the result depends on.
+func (c *Cache) Safe() bool { return c != nil && !c.unsafe }
+
+// Export returns everything that this process recorded, or "" if it must not be used. Import makes another process
+// continue with it.
+func (c *Cache) Export() string {
+	if !c.Safe() {
+		return ""
+	}
+	e := &encoder{}
+	e.number(c.started)
+	e.records(c.records)
+	return e.String()
+}
+
+func Import(text string) {
+	c := &Cache{known: make(map[question]int)}
+	d := &decoder{text: text}
+	c.started = d.number()
+	for len(d.text) > 0 {
+		r := d.record()
+		c.add(r.question, r.answer, r.identity)
+	}
+	active = c
+}
+
+// Settle finds the records that need no question of their own while a directory is the same. Most are files that
+// module resolution did not find. A directory that is the same has the same entries, because adding and removing them
+// sets its times. Call this before the records become part of an image.
+func Settle() {
+	c := active
+	places := make(map[string]int)
+	entries := make(map[string]bool)
+	c.directories = nil
+	for i := range c.records {
+		r := &c.records[i]
+		r.parent = 0
+		path := r.path
+		if r.kind == readFile || r.kind == fileExists || r.kind == isDir && r.answer == "" {
+			if r.answer != "" {
+				continue
+			}
+			end := strings.LastIndexByte(path, '/')
+			if end <= 0 {
+				continue
+			}
+			path = path[:end]
+		} else if r.kind == realpath || r.answer == "" {
+			continue
+		}
+		place, ok := places[path]
+		if !ok {
+			identity, changed, exists := host.Stat(path)
+			names, listed := host.ListDir(path)
+			if exists && listed && changed < c.started-timeStep {
+				c.directories = append(c.directories, directory{path: path, identity: identity})
+				place = len(c.directories)
+				for _, name := range names {
+					entries[path+"/"+name] = true
+				}
+			}
+			places[path] = place
+		}
+		// A link to nothing is an entry, and what it names can appear.
+		if path == r.path || !entries[r.path] {
+			r.parent = place
+		}
+	}
+	for i := range c.records {
+		r := &c.records[i]
+		if r.kind == isDir && r.answer != "" {
+			r.parent = places[r.path]
+		} else if r.kind == fileExists && r.answer != "" {
+			read, ok := c.known[question{kind: readFile, path: r.path}]
+			r.implied = ok && c.records[read].answer != ""
+		}
+	}
+}
+
+// holds reports whether the directory of a record still has the entries that it had for Settle.
+func (c *Cache) holds(r *record) bool {
+	if r.parent == 0 {
+		return false
+	}
+	d := &c.directories[r.parent-1]
+	if d.state == notAsked {
+		d.state = otherEntries
+		if identity, _, ok := host.Stat(d.path); ok && identity == d.identity {
+			d.state = sameEntries
+		}
+	}
+	return d.state == sameEntries
+}
+
+// Changes asks every question of the imported records again and records the new answers. It returns the files whose text
+// changed, whether any other answer did, and whether a configuration or package file came or went.
+func Changes() (files []string, other, configuration bool) {
+	c := active
+	started := int(host.NowNanos())
+	for i := range c.records {
+		r := &c.records[i]
+		if r.implied || c.holds(r) {
+			continue
+		}
+		if r.kind == readFile && r.identity != "" {
+			identity, changed, ok := host.Stat(r.path)
+			if ok && identity == r.identity && changed < c.started-timeStep {
+				continue
+			}
+			r.identity = identity
+		}
+		answer, _ := ask(r.question)
+		if answer == r.answer {
+			continue
+		}
+		if r.kind == readFile && answer != "" && r.answer != "" {
+			files = append(files, r.path)
+		} else {
+			other = true
+			configuration = configuration || r.kind != listDir && strings.HasSuffix(r.path, ".json")
+		}
+		r.answer = answer
+	}
+	c.started = started
+	return files, other, configuration
+}
+
+// Recorded returns what the records say about the content of a file. Assume changes that.
+func Recorded(path string) (answer, identity string) {
+	if i, ok := active.known[question{kind: readFile, path: path}]; ok {
+		return active.records[i].answer, active.records[i].identity
+	}
+	return "", ""
+}
+
+func Assume(path, answer, identity string) {
+	if i, ok := active.known[question{kind: readFile, path: path}]; ok {
+		active.records[i].answer = answer
+		active.records[i].identity = identity
+	}
+}
+
+// previous has the records of the program that a new one takes files from.
+var previous *Cache
+
+// Restart records the questions of a new program. Keep copies the record of a file that it takes from the old one.
+func Restart() *Cache {
+	previous = active
+	active = &Cache{started: previous.started, known: make(map[question]int)}
+	return active
+}
+
+func Keep(path string) bool {
+	if previous == nil {
+		return false
+	}
+	q := question{kind: readFile, path: path}
+	i, ok := previous.known[q]
+	if !ok || previous.records[i].answer == "" {
+		// Not read before, or gone since.
+		return false
+	}
+	active.add(q, previous.records[i].answer, previous.records[i].identity)
+	return true
+}
+
+// Active returns the cache that this process records in.
+func Active() *Cache { return active }
+
 // Find returns the output and exit code of an earlier run that this one would repeat.
 func (c *Cache) Find() (output string, code int, ok bool) {
 	if c == nil {
 		return "", 0, false
 	}
 	entry, ok := host.ReadFile(c.file)
-	if !ok || len(entry) < 32 || fingerprint(entry[32:]) != entry[:32] {
+	if !ok {
 		return "", 0, false
 	}
-	d := &decoder{text: entry[32:]}
+	entry, ok = Unseal(entry)
+	if !ok {
+		return "", 0, false
+	}
+	d := &decoder{text: entry}
 	if d.next() != c.key {
 		return "", 0, false
 	}
@@ -167,7 +368,7 @@ func (c *Cache) Store(output string, code int) {
 	e.records(c.records)
 	entry := e.String()
 	// A reader that sees part of the file finds that the hash is wrong.
-	host.WriteFile(c.file, fingerprint(entry)+entry)
+	host.WriteFile(c.file, Seal(entry))
 }
 
 // ask returns a text that stands for the answer, and the answer of readFile and realpath.
@@ -274,6 +475,16 @@ func Forget() {
 func WriteFile(path, data string) bool {
 	Forget()
 	return host.WriteFile(path, data)
+}
+
+// Seal adds a hash, so that Unseal can tell a whole file from part of one.
+func Seal(text string) string { return fingerprint(text) + text }
+
+func Unseal(text string) (string, bool) {
+	if len(text) < 32 || fingerprint(text[32:]) != text[:32] {
+		return "", false
+	}
+	return text[32:], true
 }
 
 // fingerprint returns 32 characters that depend on every byte and the length.

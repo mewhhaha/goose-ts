@@ -38,3 +38,22 @@ func (w *singleThreadedWorkGroup) RunAndWait() {
 	}
 	w.done = true
 }
+
+// NewWorkQueue returns a group that runs functions in the order in which they were queued.
+func NewWorkQueue() WorkGroup { return &workQueue{} }
+
+type workQueue struct {
+	fns  []func()
+	next int
+}
+
+func (w *workQueue) Queue(fn func()) { w.fns = append(w.fns, fn) }
+
+func (w *workQueue) RunAndWait() {
+	for w.next < len(w.fns) {
+		fn := w.fns[w.next]
+		w.fns[w.next] = nil
+		w.next++
+		fn()
+	}
+}

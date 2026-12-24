@@ -1,0 +1,98 @@
+"""Times compilers on a project: a full check, a repeat without a change, and checks after edits inside functions.
+
+python3 -B tools/port/bench.py PROJECT --compiler tsc=.../tsc --compiler tsc-rs=".../tsc-rs --fast" --goose build/port
+
+Each edit adds a declaration after a random line of a random file and stays for the next one. The compilers take turns.
+They keep what they know of the last run in a .tsbuildinfo file, and ts-goose in its cache. The project's files are
+restored at the end. Use an idle machine.
+"""
+
+import argparse
+import random
+import re
+import shlex
+import statistics
+import subprocess
+import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+PLACE = re.compile(r"\n( +)(?:return |const )[^\n]*;\r?\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("project", type=Path)
+    parser.add_argument("--compiler", action="append", default=[], help="NAME=COMMAND")
+    parser.add_argument("--goose", type=Path, required=True, help="the directory with ts-goose")
+    parser.add_argument("--edits", type=int, default=20)
+    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--seed", type=int, default=1)
+    args = parser.parse_args()
+    project = args.project.resolve()
+    config = project / "tsconfig.bench.tmp.json"
+    # Editor plugins make some compilers report more than others.
+    config.write_text('{ "extends": "./tsconfig.json", "compilerOptions": { "plugins": [] } }\n')
+    shared = ["-p", config.name, "--noEmit", "--pretty", "false", "--composite", "false"]
+    names = [item.partition("=")[0] for item in args.compiler]
+    undo = {}
+
+    def run(command):
+        start = time.perf_counter()
+        result = subprocess.run(command, cwd=project, capture_output=True, text=True)
+        return time.perf_counter() - start, result
+
+    try:
+        with TemporaryDirectory(prefix="bench") as scratch:
+            goose = str(args.goose.resolve() / "ts-goose")
+            full = {"ts-goose": [goose, *shared, "--incremental", "false"]}
+            kept = {"ts-goose": [goose, "--check-cache", scratch + "/cache", *shared, "--incremental", "false"]}
+            for item in args.compiler:
+                name, _, command = item.partition("=")
+                full[name] = [*shlex.split(command), *shared, "--incremental", "false"]
+                kept[name] = [*shlex.split(command), *shared, "--incremental", "--tsBuildInfoFile", f"{scratch}/{name}.tsbuildinfo"]
+            times = {name: {"full": [], "same": [], "edit": []} for name in full}
+            for _ in range(args.runs):
+                for name, command in full.items():
+                    seconds, result = run(command)
+                    times[name]["full"].append(seconds)
+                    errors = result.stdout.count(": error ")
+                    if errors:
+                        times[name]["errors"] = errors
+            for command in kept.values():
+                run(command)
+            time.sleep(3)  # ts-goose writes its image after it ended.
+            for _ in range(args.runs):
+                for name, command in kept.items():
+                    times[name]["same"].append(run(command)[0])
+
+            chance = random.Random(args.seed)
+            files = [path for path in sorted((project / "src").rglob("*.ts*")) if not re.search(r"\.(test|d)\.tsx?$", path.name)]
+            for number in range(args.edits):
+                places = []
+                while not places:
+                    path = chance.choice(files)
+                    text = path.read_bytes().decode()
+                    places = list(PLACE.finditer(text))
+                place = chance.choice(places)
+                undo.setdefault(path, text)
+                path.write_bytes((text[:place.start() + 1] + place[1] + f"const added{number} = 1;\n" + text[place.start() + 1:]).encode())
+                results = {}
+                for name, command in kept.items():
+                    seconds, results[name] = run(command)
+                    times[name]["edit"].append(seconds)
+                if any(result.returncode > 2 for result in results.values()):
+                    print("a compiler failed", path)
+            print(project.name)
+            for name in [*names, "ts-goose"]:
+                row = times[name]
+                print(f"  {name:12} full {statistics.median(row['full']):.2f}  same {statistics.median(row['same']):.3f}  "
+                      f"edit {statistics.median(row['edit']):.3f}  slowest edit {max(row['edit']):.2f}  errors {row.get('errors', 0)}")
+    finally:
+        config.unlink()
+        for path, text in undo.items():
+            path.write_bytes(text.encode())
+
+
+if __name__ == "__main__":
+    main()
