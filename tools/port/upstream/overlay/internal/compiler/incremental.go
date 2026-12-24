@@ -259,7 +259,7 @@ func (c *Increment) GetSemanticDiagnostics(ctx context.Context) []*ast.Diagnosti
 		single = false
 	}
 	for i, file := range p.files {
-		if single && c.affected[file] && slices.ContainsFunc(c.results[i], dependsOnOrder) {
+		if single && c.affected[file] && slices.ContainsFunc(c.results[i], checker.DependsOnOrder) {
 			again[file] = true
 		}
 	}

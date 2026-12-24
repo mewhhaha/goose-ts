@@ -64,6 +64,11 @@ pages in use take memory.
 - **Processes.** With `--allow-fork` the program forks after parsing, and each process owns some of upstream's checkers.
   The number of checkers and the files of each are upstream's. Processes exchange diagnostics wherever upstream waits
   for all checkers, and the first one prints. Small programs stay in one process. See `workers.go` there.
+- **Taking files over.** With `--noEmit`, a checker that is done early checks files of the one that has most left, from the
+  end of its list. Errors can depend on what a checker did before, so the result only counts if the file has no errors
+  and both checkers met the same circles. Otherwise the file's own checker checks it, as upstream does. To test a change
+  here, let every process take files over before its own, set `minForkWeight` to 0, give files to checkers in turn, and
+  run the conformance cases. See `collectTakingOver` in `workers.go`.
 - **Types from other processes.** A checker that has inferred the type of a module's variable describes it in memory
   that all processes share (`wt_memory_share`), and the other checkers build the type from that instead of checking the
   initializer again. The checker that owns the file always does its own work, so it reports the same errors. A type that
