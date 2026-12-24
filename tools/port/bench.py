@@ -68,7 +68,7 @@ def main():
 
             chance = random.Random(args.seed)
             files = [path for path in sorted((project / "src").rglob("*.ts*")) if not re.search(r"\.(test|d)\.tsx?$", path.name)]
-            for _ in range(args.edits):
+            for number in range(args.edits):
                 places = []
                 while not places:
                     path = chance.choice(files)
@@ -76,7 +76,7 @@ def main():
                     places = list(PLACE.finditer(text))
                 place = chance.choice(places)
                 undo.setdefault(path, text)
-                path.write_bytes((text[:place.start() + 1] + place[1] + "const added = 1;\n" + text[place.start() + 1:]).encode())
+                path.write_bytes((text[:place.start() + 1] + place[1] + f"const added{number} = 1;\n" + text[place.start() + 1:]).encode())
                 results = {}
                 for name, command in kept.items():
                     seconds, results[name] = run(command)

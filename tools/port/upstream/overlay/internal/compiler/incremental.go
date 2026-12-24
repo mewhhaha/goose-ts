@@ -335,6 +335,10 @@ func (c *Increment) findAffected() map[*ast.SourceFile]bool {
 		changed = append(changed, file)
 	}
 	reached, bounded := c.follow(changed, nil, importers, jsx)
+	if bounded && c.callsDecideFlow(reached) {
+		argumentsDecideFlow = true
+		reached, bounded = c.follow(changed, nil, importers, jsx)
+	}
 	weight := 0
 	for file, r := range reached {
 		if !slices.Contains(changed, file) {
@@ -376,6 +380,26 @@ func (c *Increment) findAffected() map[*ast.SourceFile]bool {
 		}
 	}
 	return affected
+}
+
+// callsDecideFlow reports whether any call to check could let what is passed to it matter to other statements.
+func (c *Increment) callsDecideFlow(reached map[*ast.SourceFile]*reach) bool {
+	var calls []*ast.Node
+	for file, r := range reached {
+		if c.program.SkipTypeChecking(file, false) {
+			continue
+		}
+		for i := range r.calls {
+			calls = append(calls, r.info[i].node.Expression())
+		}
+	}
+	if len(calls) == 0 {
+		return false
+	}
+	c.program.checkOnly(map[*ast.SourceFile]bool{ast.GetSourceFileOfNode(calls[0]): true}, nil)
+	pool := c.program.compilerCheckerPool
+	pool.createCheckers()
+	return slices.ContainsFunc(calls, pool.checker(0).ArgumentsDecideFlow)
 }
 
 // compareWeight is the estimate of nodes to check in files that import a changed one from which it pays to compare the

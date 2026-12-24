@@ -36,6 +36,7 @@ type reach struct {
 	only       map[int]bool    // statements to check that change nothing for others
 	exports    map[string]bool // exports that can mean something else than before
 	check      map[int]bool    // the statements to check, of which all are in the result
+	calls      map[int]bool    // those of them that pass nothing on because the change is in a function that they pass to a call
 }
 
 // jsxNames are the names that JSX syntax can use without mentioning them.
@@ -48,8 +49,12 @@ func (p *Program) jsxNames() []string {
 	return names
 }
 
+// argumentsDecideFlow is set once a call was found where a function that is passed to it matters to later statements.
+var argumentsDecideFlow bool
+
 // isInside reports whether a part of a statement only matters within it: the body of a function with a written return
-// type, or a function that a statement passes to a call and nothing else.
+// type, or a function that a statement passes to a call and nothing else. For a call that needs a look at the types:
+// see Increment.callsDecideFlow.
 func isInside(node *ast.Node) bool {
 	parent := node.Parent
 	switch parent.Kind {
@@ -59,10 +64,17 @@ func isInside(node *ast.Node) bool {
 		return parent.Type() != nil && parent.Body() == node && !ast.IsParenthesizedExpression(parent.Parent) &&
 			!(ast.IsCallExpression(parent.Parent) && parent.Parent.Expression() == parent)
 	case ast.KindCallExpression:
-		return ast.IsExpressionStatement(parent.Parent) && ast.IsSourceFile(parent.Parent.Parent) &&
+		return !argumentsDecideFlow && ast.IsExpressionStatement(parent.Parent) && ast.IsSourceFile(parent.Parent.Parent) &&
 			(ast.IsArrowFunction(node) || ast.IsFunctionExpression(node)) && isDottedName(parent.Expression())
 	}
 	return false
+}
+
+// joinsFlow reports whether a function or block that is part of an expression or a class runs as part of the code around
+// it, so that a throw in it ends that code too. This can be true of more than the binder says.
+func joinsFlow(node *ast.Node) bool {
+	return node.Kind == ast.KindClassStaticBlockDeclaration ||
+		ast.GetImmediatelyInvokedFunctionExpression(node) != nil && !ast.HasSyntacticModifier(node, ast.ModifierFlagsAsync)
 }
 
 func isDottedName(node *ast.Node) bool {
@@ -74,7 +86,7 @@ func isDottedName(node *ast.Node) bool {
 
 func describe(statement *ast.Node, jsx []string) statementInfo {
 	s := statementInfo{node: statement, mentions: make(map[string]bool), outside: make(map[string]bool), written: make(map[string]bool)}
-	inside := false
+	inside, called := false, false
 	add := func(name string) {
 		s.mentions[name] = true
 		if !inside {
@@ -101,16 +113,18 @@ func describe(statement *ast.Node, jsx []string) statementInfo {
 				}
 			}
 		}
-		if !inside && isInside(node) {
-			inside = true
-			node.ForEachChild(visit)
-			inside = false
-		} else {
-			node.ForEachChild(visit)
+		wasInside, wasCalled := inside, called
+		inside = inside || isInside(node)
+		if joinsFlow(node) {
+			s.flows = s.flows || !called
+		} else if ast.IsFunctionLike(node) {
+			called = true
 		}
+		node.ForEachChild(visit)
+		inside, called = wasInside, wasCalled
 		return false
 	}
-	statement.ForEachChild(visit)
+	visit(statement)
 
 	declare := func(name *ast.Node) {
 		if name != nil {
@@ -199,6 +213,7 @@ func newReach(p *Program, file *ast.SourceFile, jsx []string) *reach {
 		only:    make(map[int]bool),
 		exports: make(map[string]bool),
 		check:   make(map[int]bool),
+		calls:   make(map[int]bool),
 	}
 	if ast.IsSourceFileJS(file) || ast.IsJsonSourceFile(file) || !ast.IsExternalOrCommonJSModule(file) || slices.ContainsFunc(file.Pragmas, choosesJSX) {
 		r.opaque = true
@@ -346,9 +361,13 @@ func (r *reach) spread(file *ast.SourceFile) {
 					continue
 				}
 			} else if !r.seeds[i] && !overlap(s.outside, r.names) {
+				if r.check[i] && ast.IsExpressionStatement(s.node) && ast.IsCallExpression(s.node.Expression()) {
+					r.calls[i] = true
+				}
 				continue
 			}
 			passed[i] = true
+			delete(r.calls, i)
 			r.global = r.global || augments(s.node)
 			again = true
 			for _, name := range s.declares {

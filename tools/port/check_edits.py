@@ -35,8 +35,8 @@ def sources(directory):
     return sorted(result)
 
 
-def edit(chance, files):
-    """Changes one file and returns what it did."""
+def edit(chance, files, allowed):
+    """Changes one of some files, or adds one if its path is allowed, and returns what it did."""
     path = chance.choice(files)
     text = path.read_bytes().decode(errors="surrogateescape")
     kind = chance.choice(["append", "append", "prepend", "word", "word", "word", "word", "inside", "inside", "inside", "drop line", "copy line", "remove", "swap", "add file"])
@@ -79,6 +79,8 @@ def edit(chance, files):
         return f"swap {path} {other}"
     else:
         path = path.parent / chance.choice(["missing.ts", "elsewhere.ts", "added.d.ts", "index.ts"])
+        if not allowed(path):
+            return "nothing"
         text = "export const a = 1;\nexport default a;\n"
     path.write_bytes(text.encode(errors="surrogateescape"))
     return f"{kind} {path}"
@@ -105,6 +107,9 @@ def main():
             return "timeout"
         return result.returncode, result.stdout.decode(errors="replace"), result.stderr.decode(errors="replace")
 
+    def allowed(path):
+        return not args.only or args.only in str(path)
+
     def check(program):
         chance = random.Random(f"{args.seed} {program.name}")
         scratch = Path(mkdtemp(prefix="edits"))
@@ -113,6 +118,12 @@ def main():
         if not args.in_place:
             directory = scratch / "program"
             shutil.copytree(program, directory, symlinks=True)
+            for path in sources(directory):
+                if path.is_symlink() and path.is_file():
+                    # An edit must not reach the original.
+                    data = path.read_bytes()
+                    path.unlink()
+                    path.write_bytes(data)
         history, images = [], 0
         saved = {path: path.read_bytes() for path in sources(directory)} if args.in_place else {}
         try:
@@ -123,12 +134,12 @@ def main():
             while not any(cache.glob("*.image")) and time.monotonic() < deadline:
                 time.sleep(0.01)
             for _ in range(args.edits):
-                files = [path for path in sources(directory) if not args.only or args.only in str(path)]
+                files = [path for path in sources(directory) if allowed(path)]
                 if not files:
                     break
                 images += any(cache.glob("*.image"))
                 before = {path: path.read_bytes() for path in sources(directory)}
-                history.append(edit(chance, files))
+                history.append(edit(chance, files, allowed))
                 kept, full = run(directory, "--check-cache", cache), run(directory)
                 if kept != full:
                     return "different", program, history, images, kept, full

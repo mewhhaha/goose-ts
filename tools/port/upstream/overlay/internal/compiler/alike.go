@@ -147,6 +147,9 @@ func (a alike) harmless(statement *ast.Node, names map[string]bool) bool {
 
 // hasEffect reports whether a node holds something that can narrow a variable or add to what a function yields.
 func hasEffect(node *ast.Node) bool {
+	if joinsFlow(node) {
+		return true
+	}
 	switch node.Kind {
 	case ast.KindYieldExpression, ast.KindPostfixUnaryExpression, ast.KindDeleteExpression:
 		return true

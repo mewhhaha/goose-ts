@@ -171,10 +171,12 @@ func Keep(path string) bool {
 	}
 	q := question{kind: readFile, path: path}
 	i, ok := previous.known[q]
-	if ok {
-		active.add(q, previous.records[i].answer, previous.records[i].identity)
+	if !ok || previous.records[i].answer == "" {
+		// Not read before, or gone since.
+		return false
 	}
-	return ok
+	active.add(q, previous.records[i].answer, previous.records[i].identity)
+	return true
 }
 
 // Active returns the cache that this process records in.

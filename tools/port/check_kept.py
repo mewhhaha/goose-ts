@@ -15,10 +15,11 @@ from tempfile import TemporaryDirectory
 STRICT = {"compilerOptions": {"noEmit": True, "strict": True, "module": "esnext", "moduleResolution": "bundler", "target": "es2022"}}
 JSX = {"compilerOptions": {**STRICT["compilerOptions"], "jsx": "react"}}
 UNUSED = {"compilerOptions": {**STRICT["compilerOptions"], "noUnusedLocals": True}}
+REACHED = {"compilerOptions": {**STRICT["compilerOptions"], "allowUnreachableCode": False}}
 # Enough importers that ts-goose compares declarations before it checks them.
 MANY = {f"use{i}.ts": "import { size, a } from './m';\nexport const x = [\n" + "  size(1) + 1,\n" * 1500 + "];\nexport const y: number = a.x;\n" for i in range(3)}
 
-# A name, the files before, and what the edit writes. None removes a file.
+# A name, the files before, and what the edit writes..
 CASES = [
     ("a function's result", {"a.ts": "export function f() { return 1; }\n", "b.ts": "import { f } from './a';\nconst n: number = f();\n"},
      {"a.ts": "export function f() { return ''; }\n"}),
@@ -55,8 +56,34 @@ CASES = [
     ("an overload without its function", {"a.ts": "export function f(a: 1): void;\nexport function f(a: any) {}\n"}, {"a.ts": "export function f(a: 1): void;\nexport function g(a: any) {}\n"}),
     ("a new file that resolves an import", {"a.ts": "import { x } from './x';\nconst n: number = x;\n"}, {"x.ts": "export const x = '';\n"}),
     ("a removed file", {"a.ts": "import { x } from './x';\nconst n: number = x;\n", "x.ts": "export const x = 1;\n"}, {"x.ts": None}),
+    ("a function that decides an assertion", {"b.ts": "export declare const box: { value: unknown; infer<T>(f: () => T): asserts this is { value: T } };\n",
+      "a.ts": "import { box } from './b';\nbox.infer(() => 1);\nexport const result: number = box.value;\n"},
+     {"a.ts": "import { box } from './b';\nbox.infer(() => '');\nexport const result: number = box.value;\n"}),
+    ("a name in a function that decides an assertion", {"b.ts": "export declare const box: { value: unknown; infer<T>(f: () => T): asserts this is { value: T } };\n", "c.ts": "export const c = 1;\n",
+      "a.ts": "import { box } from './b';\nimport { c } from './c';\nbox.infer(() => c);\nexport const result: number = box.value;\n"},
+     {"c.ts": "export const c = '';\n"}),
+    ("a throw in a function called at once", {"tsconfig.json": REACHED, "a.ts": "const unused = (() => { return 1; })();\nexport const value = 1;\n"},
+     {"a.ts": "const unused = (() => { throw new Error(); })();\nexport const value = 1;\n"}),
+    ("a throw in a static block", {"tsconfig.json": REACHED, "a.ts": "class A { static { } }\nexport const value = 1;\n"},
+     {"a.ts": "class A { static { throw new Error(); } }\nexport const value = 1;\n"}),
+    ("a throw in a function called at once in a function", {"a.ts": "export const f = () => {\n  const a = (() => { return 1; })();\n};\n", "b.ts": "import { f } from './a';\nexport const n: undefined = f();\nf().x;\n"},
+     {"a.ts": "export const f = () => {\n  const a = (() => { throw 1; })();\n};\n"}),
+    ("a removed file that the project names", {"tsconfig.json": {**STRICT, "files": ["a.ts", "b.ts"]}, "a.ts": "export const a = 1;\n", "b.ts": "export const b = 1;\n"}, {"b.ts": None}),
+    ("a new project file below another", {"../tsconfig.json": STRICT, "tsconfig.json": None, "a.ts": "export const value: number = null;\n"},
+     {"tsconfig.json": {"extends": "../tsconfig.json", "compilerOptions": {"strictNullChecks": False}}}),
     ("errors that stay the same when a type moves", {"a.ts": "export interface A { a: 1 }\n", "b.ts": "import { A } from './a';\nexport const b: A = {};\n"}, {"a.ts": "\n\nexport interface A { a: 1 }\n"}),
 ]
+
+
+def images(cache):
+    """Waits for a whole image, which is written after the run that it is of."""
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        found = [path for path in cache.glob("*.image") if path.stat().st_size > 1_000_000]
+        if found:
+            return found
+        time.sleep(0.01)
+    return []
 
 
 def main():
@@ -83,12 +110,8 @@ def main():
 
             write({"tsconfig.json": STRICT, **before})
             problem = None if kept() == run() else "first run"
-            deadline = time.monotonic() + 10
-            while not list(cache.glob("*.image")):
-                if time.monotonic() > deadline:
-                    problem = "no image"
-                    break
-                time.sleep(0.01)
+            if not images(cache):
+                problem = "no image"
             old = run()
             write(edit)
             found, expected = kept(), run()
@@ -109,15 +132,13 @@ def main():
             (project / "tsconfig.json").write_text(json.dumps(options))
             command = [compiler, "--check-cache", str(cache), "--noEmit", "--pretty", "false"]
             expected = subprocess.run(command, cwd=project, capture_output=True)
-            time.sleep(1)
             if keeps:
-                (image,) = cache.glob("*.image")
+                image = images(cache)[0]
                 for size in 0, 100, 1_000_000:
                     with open(image, "r+b") as file:
                         file.truncate(size)
                     found = subprocess.run(command, cwd=project, capture_output=True)
-                    time.sleep(1)
-                    if (found.returncode, found.stdout) != (expected.returncode, expected.stdout) or image.stat().st_size <= 1_000_000:
+                    if (found.returncode, found.stdout) != (expected.returncode, expected.stdout) or not images(cache):
                         failed += 1
                         print(f"an image of {size} bytes: {found}")
             else:
