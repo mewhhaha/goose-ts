@@ -104,6 +104,8 @@ func init() {
 		},
 		"strings.Index":                named("text_index"),
 		"strings.IndexByte":            named("text_index_byte"),
+		"strings.IndexAny":             named("text_index_any"),
+		"strings.TrimLeft":             named("text_trim_left"),
 		"strings.HasPrefix":            named("text_has_prefix"),
 		"strings.HasSuffix":            named("text_has_suffix"),
 		"strings.Compare":              named("compare_text"),
@@ -125,6 +127,8 @@ func init() {
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/maphash.String": func(_ *function, _ *ast.CallExpr, a []string, _ []types.Type) string {
 			return "hash_value(" + a[1] + ")"
 		},
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.Until3":         named("text_until_3"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.UntilJSDocMark": named("text_until_jsdoc_mark"),
 		"maps.Clone": func(f *function, _ *ast.CallExpr, a []string, targs []types.Type) string {
 			return "map_clone(" + f.t.entries(types.Unalias(targs[0]).Underlying().(*types.Map)) + ", " + a[0] + ")"
 		},

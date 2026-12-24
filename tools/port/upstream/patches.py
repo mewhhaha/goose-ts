@@ -269,6 +269,135 @@ func (r *EmitResolver) GetEffectiveDeclarationFlags(""")
     messages.sub('''			result[i] = fmt.Sprintf("%v", arg)
 ''', '''			result[i] = fmt.Sprint(arg)
 ''')
+    # Relations and inference look up every property of one type in another, so a symbol keeps the hash of its name, and
+    # these lookups find what getPropertyOfType finds without repeating its general steps for each property.
+    symbols.sub("	name       string\n", "	hash       uint32 // of the name, or 0 if not computed yet\n	name       string\n")
+    symbols.sub("s.name = value", "s.name, s.hash = value, 0")
+    symbols.sub("	s.name = other.name\n", "	s.name, s.hash = other.name, other.hash\n")
+    symbols.text += '''
+// GetNamesake returns the symbol of the map with the same name.
+func (m *SymbolMap) GetNamesake(symbol *Symbol) *Symbol {
+	if m == nil {
+		return nil
+	}
+	if i := m.FindNamesake(symbol); i >= 0 {
+		return m.SymbolAt(i)
+	}
+	return nil
+}
+
+func (m *SymbolMap) FindNamesake(symbol *Symbol) int {
+	if symbol.hash == 0 {
+		symbol.hash = hashKey(symbol.name)
+	}
+	return m.findHash(symbol.name, symbol.hash)
+}
+'''
+    f["checker/types.go"].text += '''
+func (t *StructuredType) getNamesake(prop *ast.Symbol) *ast.Symbol {
+	if t.members != nil {
+		return t.members.GetNamesake(prop)
+	}
+	lazy := t.getLazyState()
+	if lazy == nil {
+		return nil
+	}
+	index := lazy.layout.members.FindNamesake(prop)
+	if index < 0 {
+		return nil
+	}
+	return t.getPropertyAt(index)
+}
+'''
+    f["checker/checker.go"].text += '''
+// getNamesakeOfType is getPropertyOfType with the name of a symbol.
+func (c *Checker) getNamesakeOfType(t *Type, prop *ast.Symbol) *ast.Symbol {
+	if t.flags&TypeFlagsObject != 0 {
+		if t.objectFlags&(ObjectFlagsMapped|ObjectFlagsMembersResolved) != ObjectFlagsMembersResolved ||
+			t.symbol != nil && t.symbol.Flags()&ast.SymbolFlagsValueModule != 0 {
+			return c.getPropertyOfType(t, prop.Name())
+		}
+		resolved := t.AsStructuredType()
+		if symbol := resolved.getNamesake(prop); symbol != nil && c.symbolIsValue(symbol) {
+			return symbol
+		}
+		var functionType *Type
+		switch {
+		case t == c.anyFunctionType:
+			functionType = c.globalFunctionType
+		case len(resolved.CallSignatures()) != 0:
+			functionType = c.globalCallableFunctionType
+		case len(resolved.ConstructSignatures()) != 0:
+			functionType = c.globalNewableFunctionType
+		}
+		if functionType != nil {
+			if symbol := c.getNamesakeOfObjectType(functionType, prop); symbol != nil {
+				return symbol
+			}
+		}
+		return c.getNamesakeOfObjectType(c.globalObjectType, prop)
+	}
+	if t.flags&TypeFlagsUnionOrIntersection != 0 {
+		if t = c.getReducedApparentType(t); t.flags&TypeFlagsUnionOrIntersection != 0 {
+			data := t.AsUnionOrIntersectionType()
+			var symbol *ast.Symbol
+			if t.flags&TypeFlagsUnion != 0 {
+				symbol = data.propertyCache.GetNamesake(prop)
+			} else {
+				symbol = data.propertyCacheWithoutFunctionPropertyAugment.GetNamesake(prop)
+			}
+			if symbol != nil && symbol.CheckFlags()&ast.CheckFlagsReadPartial == 0 {
+				return symbol
+			}
+		}
+	}
+	return c.getPropertyOfType(t, prop.Name())
+}
+
+func (c *Checker) getNamesakeOfObjectType(t *Type, prop *ast.Symbol) *ast.Symbol {
+	if t.flags&TypeFlagsObject != 0 {
+		if symbol := c.resolveStructuredTypeMembers(t).getNamesake(prop); symbol != nil && c.symbolIsValue(symbol) {
+			return symbol
+		}
+	}
+	return nil
+}
+'''
+    f["checker/relater.go"].sub("sourceProp := c.getPropertyOfType(source, targetProp.Name())", "sourceProp := c.getNamesakeOfType(source, targetProp)")
+    f["checker/relater.go"].sub("targetProp = c.getPropertyOfType(target, targetProp.Name())", "targetProp = c.getNamesakeOfType(target, targetProp)")
+    f["checker/inference.go"].sub("sourceProp := c.getPropertyOfType(source, targetProp.Name())", "sourceProp := c.getNamesakeOfType(source, targetProp)")
+    f["checker/relater.go"].sub("sourceProp := r.c.getPropertyOfType(source, name)", "sourceProp := r.c.getNamesakeOfType(source, targetProp)")
+    f["checker/relater.go"].sub("r.c.getPropertyOfType(t, sourceProperty.Name())", "r.c.getNamesakeOfType(t, sourceProperty)")
+    f["checker/relater.go"].sub("r.c.getPropertyOfObjectType(target, sourceProp.Name())", "r.c.getNamesakeOfObjectType(target, sourceProp)", 2)
+    f["checker/types.go"].sub("t.checker.getPropertyOfType(lazy.baseTypes[baseIndex], symbol.Name())", "t.checker.getNamesakeOfType(lazy.baseTypes[baseIndex], symbol)")
+    # A pointer receiver would give the variable of each step of a flow analysis a place in memory.
+    f["checker/flow.go"].sub("func (ft *FlowType) isNil()", "func (ft FlowType) isNil()")
+    f["checker/checker.go"].body("Checker.findActiveMapper", """	for i := len(c.activeMappers) - 1; i >= 0; i-- {
+		if c.activeMappers[i] == mapper {
+			return i
+		}
+	}
+	return -1""")
+    # Comments are a large part of declaration files, so look through them eight bytes at a time.
+    scanner = f["scanner/scanner.go"]
+    scanner.sub('	"github.com/microsoft/TypeScript/tsc/internal/jsnum"\n',
+                '	"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan"\n	"github.com/microsoft/TypeScript/tsc/internal/jsnum"\n')
+    scanner.sub("""					s.scanASCIIWhile(func(b byte) bool {
+						return b != '\\n' && b != '\\r'
+					})
+""", "					s.pos += textscan.Until3(s.text[s.pos:s.end], '\\n', '\\r', '\\r')\n")
+    scanner.sub("""					s.scanASCIIWhile(func(b byte) bool {
+						return b != '*' && b != '\\n' && b != '\\r'
+					})
+""", "					s.pos += textscan.Until3(s.text[s.pos:s.end], '*', '\\n', '\\r')\n")
+    scanner.sub("	for ch, size := s.charAndSize(); s.pos < len(s.text) && !stringutil.IsLineBreak(ch) && ch != '`'; ch, size = s.charAndSize() {\n",
+                """	for {
+		s.pos += textscan.UntilJSDocMark(s.text[s.pos:])
+		ch, size := s.charAndSize()
+		if s.pos >= len(s.text) || stringutil.IsLineBreak(ch) || ch == '`' {
+			break
+		}
+""")
     # goosert/fmt finds the text of a path through this method.
     f["tspath/path.go"].text += '''
 func (p RootedPath) String() string          { return string(p) }

@@ -355,9 +355,69 @@ fn compare_text(a: Str, b: Str) -> i64 { return compare(bytes_in(a), bytes_in(b)
 fn compare_bytes(a: Slice, b: Slice) -> i64 { return compare(bytes_in(a), bytes_in(b)); }
 fn equal_bytes(a: Slice, b: Slice) -> bool { return bytes_in(a) == bytes_in(b); }
 
-fn byte_index(p: u32, n: u32, c: u8) -> i64 {
-    for i in 0..n { if HEAP[p + i] == c { return i; } }
+// Marks the highest bit of the bytes in w that are zero. The lowest mark is always right; one above it can be wrong.
+inline fn zero_bytes(w: u64) -> u64 { return (w - 0x0101010101010101) & ~w; }
+
+const HIGH_BITS: u64 = 0x8080808080808080;
+const EACH_BYTE: u64 = 0x0101010101010101;
+
+fn byte_index(at: u32, n: u32, c: u8) -> i64 {
+    let p: i64 = at;
+    let size: i64 = n;
+    let same = (c as u64) * EACH_BYTE;
+    var i: i64 = 0;
+    while i + 8 <= size {
+        let marks = zero_bytes(word_at(p + i) ^ same) & HIGH_BITS;
+        if marks != 0 { return i + (trailing_zeros(marks) >> 3); }
+        i += 8;
+    }
+    while i < size {
+        if HEAP[p + i] == c { return i; }
+        i += 1;
+    }
     return -1;
+}
+
+// How many bytes come before the first that is a, b, c or not ASCII.
+fn text_until_3(s: Str, a: u8, b: u8, c: u8) -> i64 {
+    let p: i64 = s.p;
+    let size: i64 = s.n;
+    let a8 = (a as u64) * EACH_BYTE;
+    let b8 = (b as u64) * EACH_BYTE;
+    let c8 = (c as u64) * EACH_BYTE;
+    var i: i64 = 0;
+    while i + 8 <= size {
+        let w = word_at(p + i);
+        let marks = (w | zero_bytes(w ^ a8) | zero_bytes(w ^ b8) | zero_bytes(w ^ c8)) & HIGH_BITS;
+        if marks != 0 { return i + (trailing_zeros(marks) >> 3); }
+        i += 8;
+    }
+    while i < size {
+        let x = HEAP[p + i];
+        if x >= 0x80 || x == a || x == b || x == c { break; }
+        i += 1;
+    }
+    return i;
+}
+
+// The same for a line break, a backquote, an opening brace and an at sign.
+fn text_until_jsdoc_mark(s: Str) -> i64 {
+    let p: i64 = s.p;
+    let size: i64 = s.n;
+    var i: i64 = 0;
+    while i + 8 <= size {
+        let w = word_at(p + i);
+        let marks = (w | zero_bytes(w ^ 0x0a0a0a0a0a0a0a0a) | zero_bytes(w ^ 0x0d0d0d0d0d0d0d0d) | zero_bytes(w ^ 0x6060606060606060) |
+            zero_bytes(w ^ 0x7b7b7b7b7b7b7b7b) | zero_bytes(w ^ 0x4040404040404040)) & HIGH_BITS;
+        if marks != 0 { return i + (trailing_zeros(marks) >> 3); }
+        i += 8;
+    }
+    while i < size {
+        let x = HEAP[p + i];
+        if x >= 0x80 || x == '\n' || x == '\r' || x == '`' || x == '{' || x == '@' { break; }
+        i += 1;
+    }
+    return i;
 }
 
 fn text_index_byte(s: Str, c: u8) -> i64 { return byte_index(s.p, s.n, c); }
@@ -382,10 +442,55 @@ fn text_index(s: Str, sub: Str) -> i64 {
     if sub.n == 0 { return 0; }
     if sub.n > s.n { return -1; }
     let first = HEAP[sub.p];
-    for i in 0..(s.n - sub.n + 1) {
-        if HEAP[s.p + i] == first && HEAP[s.p + i..s.p + i + sub.n] == bytes_in(sub) { return i; }
+    let starts = s.n - sub.n + 1;
+    var i: u32 = 0;
+    while i < starts {
+        let next = byte_index(s.p + i, starts - i, first);
+        if next < 0 { return -1; }
+        i += next as! u32;
+        if HEAP[s.p + i..s.p + i + sub.n] == bytes_in(sub) { return i; }
+        i += 1;
     }
     return -1;
+}
+
+fn text_has_rune(s: Str, c: i32) -> bool {
+    var i: i64 = 0;
+    while i < s.n {
+        let r, w = decode_rune(s, i);
+        if r == c { return true; }
+        i += w;
+    }
+    return false;
+}
+
+fn text_index_any(s: Str, chars: Str) -> i64 {
+    var i: i64 = 0;
+    if chars.n == 2 && HEAP[chars.p] < 0x80 && HEAP[chars.p + 1] < 0x80 {
+        while i < s.n {
+            i += text_until_3(text_from(s, i), HEAP[chars.p], HEAP[chars.p + 1], HEAP[chars.p + 1]);
+            if i == s.n { break; }
+            if HEAP[s.p + i] < 0x80 { return i; }
+            i += 1;
+        }
+        return -1;
+    }
+    while i < s.n {
+        let c, w = decode_rune(s, i);
+        if text_has_rune(chars, c) { return i; }
+        i += w;
+    }
+    return -1;
+}
+
+fn text_trim_left(s: Str, cutset: Str) -> Str {
+    var i: i64 = 0;
+    while i < s.n {
+        let c, w = decode_rune(s, i);
+        if !text_has_rune(cutset, c) { break; }
+        i += w;
+    }
+    return text_from(s, i);
 }
 
 fn text_has_prefix(s: Str, p: Str) -> bool { return s.n >= p.n && HEAP[s.p..s.p + p.n] == bytes_in(p); }
