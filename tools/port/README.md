@@ -69,8 +69,12 @@ pages in use take memory.
   write files are never repeated. `check_cache.py BINARY` tests this.
 - **Checks after an edit.** With `--check-image FILE` as well, which the `ts-goose` script adds, a full check leaves an
   executable that has the program in its memory, without types. A process forked before the first checker writes it after
-  the result is printed. The next run starts from that file and parses only what changed. Exit code 125 says that the
-  file was made for something else, and the script then runs `tsc`. See `overlay/internal/compiler/incremental.go`.
+  the result is printed. The next run starts from that file and parses only what changed. A quick run then leaves no new
+  executable but a small file with the changed texts and the errors, and the run after it continues from there
+  (`latest.go`). Exit code 125 says that the executable was made for something else, and the script then runs `tsc`. See
+  `overlay/internal/compiler/incremental.go`.
+  - `checkcache.Settle` finds the questions about files that need not be asked while a directory has the same inode and
+    times. A directory that changed less than two seconds before the first run does not count.
   - `reach.go` follows a change by name, first within the file and then through imports, and leaves a list of statements
     to check. Files with errors, comment directives or `noUnusedLocals` are checked whole.
   - `alike.go` finds that a change inside a function cannot alter its result.

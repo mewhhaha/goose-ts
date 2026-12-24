@@ -6,10 +6,12 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/binder"
 	"github.com/microsoft/TypeScript/tsc/internal/checkcache"
+	"github.com/microsoft/TypeScript/tsc/internal/checker"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/context"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"
 	"github.com/microsoft/TypeScript/tsc/internal/module"
+	"github.com/microsoft/TypeScript/tsc/internal/parser"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 )
 
@@ -26,6 +28,7 @@ import (
 var baseline struct {
 	program    *Program
 	errors     map[*ast.SourceFile][]*ast.Diagnostic
+	id         string
 	generation int // the number of images in a row that were made from another one
 }
 
@@ -82,8 +85,8 @@ func KeepFiles(changed []string) bool {
 }
 
 // ReplaceFiles returns the baseline with new versions of the named files, or nil if that needs a new program. It follows
-// upstream's Program.ReuseProgram.
-func ReplaceFiles(changed []string) *Program {
+// upstream's Program.ReuseProgram. The files are read unless texts has them.
+func ReplaceFiles(changed []string, texts map[string]string) *Program {
 	p := baseline.program
 	if len(changed) == 0 {
 		return p
@@ -118,7 +121,12 @@ func ReplaceFiles(changed []string) *Program {
 		if isRedirect || isRedirectTarget || oldFile.ContentMapper() != "" || ast.IsJsonSourceFile(oldFile) {
 			return nil
 		}
-		newFile := p.Host().GetSourceFile(oldFile.ParseOptions())
+		var newFile *ast.SourceFile
+		if text, ok := texts[name]; ok {
+			newFile = parser.ParseSourceFile(oldFile.ParseOptions(), text, core.EnsureScriptKindFromFileName(oldFile.FileName()))
+		} else {
+			newFile = p.Host().GetSourceFile(oldFile.ParseOptions())
+		}
 		if !p.canReplaceFileInProgram(oldFile, newFile) || !p.hasSameSyntheticImports(oldFile, newFile) {
 			return nil
 		}
@@ -127,6 +135,12 @@ func ReplaceFiles(changed []string) *Program {
 		result.replaceSyntheticImports(newFile, nil)
 	}
 	result.initCheckerPool(nil, nil)
+	for _, name := range changed {
+		if !slices.Contains(latest.replaced, name) {
+			latest.replaced = append(latest.replaced, name)
+		}
+	}
+	latest.program = result
 	return result
 }
 
@@ -157,6 +171,9 @@ func StartIncrement(program *Program, everything bool, keep func(records string)
 					baseline.generation++
 				}
 				baseline.program = program
+				baseline.id = newImageId()
+				latest.replaced = nil
+				latest.program = nil
 				baseline.errors = make(map[*ast.SourceFile][]*ast.Diagnostic)
 				d := ast.NewDecoder(errors)
 				for !d.Done() {
@@ -258,12 +275,11 @@ func (c *Increment) GetSemanticDiagnostics(ctx context.Context) []*ast.Diagnosti
 	return filterAndSortDiagnostics(slices.Concat(c.results...))
 }
 
-// Finish makes an image if this check took long enough to be worth it. Only the first process calls it, with all
-// diagnostics of the run and the records of what the run looked at. It reports whether there will be an image.
-func (c *Increment) Finish(all []*ast.Diagnostic, records string) bool {
+// Finish makes an image if this check took long enough to be worth it, or else a file for Recall. Only the first process calls it, with all
+// diagnostics of the run and the cache that has what the run looked at. It reports whether there will be an image.
+func (c *Increment) Finish(all []*ast.Diagnostic, cache *checkcache.Cache) bool {
 	const worthwhile = 300_000_000
-	if c.keeper <= 0 || c.results == nil || records == "" || !CanKeep(c.program) ||
-		baseline.program != nil && host.NowNanos()-c.started < worthwhile {
+	if c.keeper <= 0 || c.results == nil || !cache.Safe() || !CanKeep(c.program) {
 		return false
 	}
 	for _, d := range all {
@@ -292,7 +308,11 @@ func (c *Increment) Finish(all []*ast.Diagnostic, records string) bool {
 			e.Diagnostics(errors, index)
 		}
 	}
-	if inside && host.Send(c.keeper, records) && host.Send(c.keeper, e.String()) {
+	if inside && baseline.program != nil && host.NowNanos()-c.started+latest.spent < worthwhile {
+		c.remember(e.String())
+		return false
+	}
+	if inside && host.Send(c.keeper, cache.Export()) && host.Send(c.keeper, e.String()) {
 		// Until then, it ends with this process.
 		_, ok := host.Receive(c.keeper)
 		return ok
@@ -421,7 +441,7 @@ func (c *Increment) follow(changed []*ast.SourceFile, same map[*ast.SourceFile]b
 			r.everything = true
 		} else {
 			r.whole = old.SkipTypeChecking(before, false) || len(before.CommentDirectives) > 0
-			r.compare(before, file, jsx)
+			r.compare(p, before, file, jsx)
 		}
 		if same[file] {
 			r.spread(file)
@@ -573,7 +593,8 @@ func sameModule(a, b *module.ResolvedModule) bool {
 
 // sameDeclarations reports whether two versions of a file show the same declarations to files that import them.
 func sameDeclarations(old *Program, before *ast.SourceFile, p *Program, after *ast.SourceFile) bool {
-	if before.IsDeclarationFile || after.IsDeclarationFile || ast.IsSourceFileJS(after) || ast.IsJsonSourceFile(after) {
+	if before.IsDeclarationFile || after.IsDeclarationFile || ast.IsSourceFileJS(after) || ast.IsJsonSourceFile(after) ||
+		hidesVariance(before.AsNode(), false) || hidesVariance(after.AsNode(), false) {
 		return false
 	}
 	a, ok := old.declarations(before)
@@ -584,10 +605,23 @@ func sameDeclarations(old *Program, before *ast.SourceFile, p *Program, after *a
 	return ok && a == b
 }
 
+// hidesVariance reports whether a class with type parameters has a member with a #name. Declarations never say its type,
+// which can decide whether two instances are compatible.
+func hidesVariance(node *ast.Node, generic bool) bool {
+	generic = generic || (ast.IsClassLike(node) || ast.IsFunctionLike(node)) && len(node.TypeParameters()) > 0
+	return node.ForEachChild(func(child *ast.Node) bool {
+		return generic && ast.IsClassElement(child) && child.Name() != nil && ast.IsPrivateIdentifier(child.Name()) || hidesVariance(child, generic)
+	})
+}
+
 // declarations returns the text of a file's declarations as upstream's incremental builds compare them. It fails if they
 // cannot be written, because then the text does not say everything.
 func (p *Program) declarations(file *ast.SourceFile) (string, bool) {
 	binder.BindSourceFile(file)
+	// Upstream leaves out the types of private members, but they decide whether two instances of a class are compatible,
+	// and obj["name"] has them.
+	checker.ShowPrivateMembers = true
+	defer func() { checker.ShowPrivateMembers = false }()
 	p.checkOnly(map[*ast.SourceFile]bool{file: true}, nil)
 	result, ok := "", false
 	p.Emit(context.Background(), EmitOptions{

@@ -182,6 +182,14 @@ func (m *SymbolMap) findHash(key string, hash uint32) int {
                 "	clone.entries = slices.Clone(m.entries)\n	clone.hashes = slices.Clone(m.hashes)\n")
     symbols.sub("		m.entries = m.entries[:0]\n", "		m.entries = m.entries[:0]\n		m.hashes = m.hashes[:0]\n")
     # Mix each value into the key as it comes, without a buffer. Only the identity of a key matters.
+    # The comparison of declarations after an edit needs all types.
+    resolver = f["checker/emitresolver.go"]
+    resolver.sub("	return r.checker.GetEffectiveDeclarationFlags(node, flags)\n",
+                 "	if ShowPrivateMembers {\n		flags &^= ast.ModifierFlagsPrivate\n	}\n	return r.checker.GetEffectiveDeclarationFlags(node, flags)\n")
+    resolver.sub("func (r *EmitResolver) GetEffectiveDeclarationFlags(", """// ShowPrivateMembers makes declarations say the types of private members, for comparison.
+var ShowPrivateMembers bool
+
+func (r *EmitResolver) GetEffectiveDeclarationFlags(""")
     checker = f["checker/checker.go"]
     checker.sub("	inlineLength   int\n	overflowBuffer []byte\n	inlineBuffer   [192]byte\n", "	h1, h2 uint64\n")
     checker.drop("keyBuilder.spill", "keyBuilder.reserve")

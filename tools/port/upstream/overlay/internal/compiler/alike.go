@@ -8,6 +8,7 @@ import (
 // Only a difference in a block can be harmless: the result of a function depends on its return and yield expressions,
 // on the names that these mention, and on what narrows or ends the flow of control before them.
 type alike struct {
+	program       *Program // of after
 	before, after *ast.SourceFile
 }
 
@@ -167,13 +168,64 @@ func hasEffect(node *ast.Node) bool {
 	return node.ForEachChild(hasEffect)
 }
 
-// logs reports whether an expression is a call of the global console.
+// logs reports whether an expression is a call of the global console that only prints.
 func (a alike) logs(expression *ast.Node) bool {
 	if !ast.IsCallExpression(expression) || !ast.IsPropertyAccessExpression(expression.Expression()) {
 		return false
 	}
-	object := expression.Expression().Expression()
-	return ast.IsIdentifier(object) && object.Text() == "console" && !declares(a.before.AsNode(), "console") && !declares(a.after.AsNode(), "console")
+	object, method := expression.Expression().Expression(), expression.Expression().Name().Text()
+	return ast.IsIdentifier(object) && object.Text() == "console" && a.program.consolePrints(method) && !declares(a.before.AsNode(), "console") && !declares(a.after.AsNode(), "console")
+}
+
+// consolePrints reports whether a method of the console has no effect on the types of a program: every declaration of it
+// returns void. Any file can add an overload that is an assertion.
+func (p *Program) consolePrints(method string) bool {
+	found := false
+	check := func(symbols ast.SymbolTable) bool {
+		if symbol := symbols.Get("console"); symbol != nil {
+			for _, declaration := range symbol.Declarations() {
+				if !ast.IsVariableDeclaration(declaration) {
+					return false
+				}
+				typeNode := declaration.Type()
+				if typeNode == nil || !ast.IsTypeReferenceNode(typeNode) || !ast.IsIdentifier(typeNode.AsTypeReferenceNode().TypeName) ||
+					typeNode.AsTypeReferenceNode().TypeName.Text() != "Console" {
+					return false
+				}
+			}
+		}
+		symbol := symbols.Get("Console")
+		if symbol == nil {
+			return true
+		}
+		for _, declaration := range symbol.Declarations() {
+			if !ast.IsInterfaceDeclaration(declaration) || declaration.AsInterfaceDeclaration().HeritageClauses != nil {
+				return false
+			}
+		}
+		member := symbol.Members().Get(method)
+		if member == nil {
+			return true
+		}
+		for _, declaration := range member.Declarations() {
+			if !ast.IsMethodSignatureDeclaration(declaration) || declaration.Type() == nil || declaration.Type().Kind != ast.KindVoidKeyword {
+				return false
+			}
+		}
+		found = true
+		return true
+	}
+	for _, file := range p.files {
+		if !ast.IsExternalOrCommonJSModule(file) && !check(file.Locals) {
+			return false
+		}
+		for _, name := range file.ModuleAugmentations {
+			if ast.IsGlobalScopeAugmentation(name.Parent) && !check(name.Parent.Symbol().Exports()) {
+				return false
+			}
+		}
+	}
+	return found
 }
 
 // declares reports whether something below a node declares a name.

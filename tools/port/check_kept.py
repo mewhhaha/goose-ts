@@ -19,6 +19,8 @@ REACHED = {"compilerOptions": {**STRICT["compilerOptions"], "allowUnreachableCod
 # Enough importers that ts-goose compares declarations before it checks them.
 MANY = {f"use{i}.ts": "import { size, a } from './m';\nexport const x = [\n" + "  size(1) + 1,\n" * 1500 + "];\nexport const y: number = a.x;\n" for i in range(3)}
 
+PRIVATE = {"a.ts": "import { C } from './m';\nexport const x: C<number>[] = [\n" + "  new C<string>(),\n" * 1500 + "];\n"}
+
 # A name, the files before, and what the edit writes..
 CASES = [
     ("a function's result", {"a.ts": "export function f() { return 1; }\n", "b.ts": "import { f } from './a';\nconst n: number = f();\n"},
@@ -71,6 +73,17 @@ CASES = [
     ("a removed file that the project names", {"tsconfig.json": {**STRICT, "files": ["a.ts", "b.ts"]}, "a.ts": "export const a = 1;\n", "b.ts": "export const b = 1;\n"}, {"b.ts": None}),
     ("a new project file below another", {"../tsconfig.json": STRICT, "tsconfig.json": None, "a.ts": "export const value: number = null;\n"},
      {"tsconfig.json": {"extends": "../tsconfig.json", "compilerOptions": {"strictNullChecks": False}}}),
+    ("an assertion of the console", {"c.d.ts": "interface Console { assert(condition: unknown): asserts condition; }\n",
+      "a.ts": "export function f(x: string | number) {\n  console.assert(typeof x === 'string');\n  return x;\n}\n", "b.ts": "import { f } from './a';\nexport const s: string = f('');\n"},
+     {"a.ts": "export function f(x: string | number) {\n  return x;\n}\n"}),
+    ("a log that is an assertion", {"c.ts": "export {};\ndeclare global { interface Console { log(condition: boolean): asserts condition } }\n",
+      "a.ts": "export function f(x: string | number) {\n  console.log(typeof x === 'string');\n  return x;\n}\n", "b.ts": "import { f } from './a';\nexport const s: string = f('');\n"},
+     {"a.ts": "export function f(x: string | number) {\n  return x;\n}\n"}),
+    ("a private type that decides the variance", {"m.ts": "export class C<T> { private value!: number; }\n", **PRIVATE}, {"m.ts": "export class C<T> { private value!: T; }\n"}),
+    ("a #private type that decides the variance", {"m.ts": "export class C<T> { #value!: number; }\n", **PRIVATE}, {"m.ts": "export class C<T> { #value!: T; }\n"}),
+    ("a private type behind a local name", {"m.ts": "type L<T> = number;\nexport class C<T> { private value!: L<T>; }\n", **PRIVATE}, {"m.ts": "type L<T> = T;\nexport class C<T> { private value!: L<T>; }\n"}),
+    ("a private type through an index", {"m.ts": "export class C { private value = 1; }\n", "a.ts": "import { C } from './m';\nexport const x: number[] = [\n" + "  new C()['value'],\n" * 1500 + "];\n"},
+     {"m.ts": "export class C { private value = ''; }\n"}),
     ("errors that stay the same when a type moves", {"a.ts": "export interface A { a: 1 }\n", "b.ts": "import { A } from './a';\nexport const b: A = {};\n"}, {"a.ts": "\n\nexport interface A { a: 1 }\n"}),
 ]
 
@@ -119,9 +132,45 @@ def main():
                 problem = "the edit does not change the output"
             if found != expected:
                 problem = f"found {found}, expected {expected}"
+            # Later runs start from what the last one left. Take the edit back, repeat that, and make the edit again.
+            undo = {path: before.get(path, STRICT if path == "tsconfig.json" else None) for path in edit}
+            for step, files, expected in ("taken back", undo, old), ("unchanged", {}, old), ("made again", edit, expected):
+                write(files)
+                found = kept()
+                if not problem and found != expected:
+                    problem = f"{step}: found {found}, expected {expected}"
             if problem:
                 failed += 1
                 print(f"{name}: {problem}")
+
+    # While a directory is the same, nothing asks again for the files that it did not have. That is only known of one that
+    # was last changed well before the first run.
+    with TemporaryDirectory(prefix="kept") as scratch:
+        scratch = Path(scratch)
+        project, cache = scratch / "project", scratch / "cache"
+        (project / "d").mkdir(parents=True)
+        (scratch / "other").mkdir()
+        (scratch / "other/e.ts").write_text("export const e = '';\n")
+        (project / "tsconfig.json").write_text(json.dumps({**STRICT, "files": ["a.ts"]}))
+        (project / "a.ts").write_text("import { x } from './x';\nimport { l } from './link';\nimport { e } from './d/e';\nconst all: number[] = [x, l, e];\n")
+        (project / "link.ts").symlink_to(scratch / "target.ts")
+        time.sleep(2.1)
+        command = [compiler, "--check-cache", str(cache), "--noEmit", "--pretty", "false"]
+        last = subprocess.run(command, cwd=project, capture_output=True).stdout
+        images(cache)
+        for name, change in (
+            ("the target of a link", lambda: (scratch / "target.ts").write_text("export const l = '';\n")),
+            ("a file in a directory", lambda: (project / "d/e.ts").write_text("export const e = 1;\n")),
+            ("a file in the project", lambda: (project / "x.ts").write_text("export const x = '';\n")),
+            ("another directory", lambda: ((project / "d").rename(scratch / "old"), (project / "d").symlink_to(scratch / "other"))),
+        ):
+            change()
+            found = subprocess.run(command, cwd=project, capture_output=True).stdout
+            expected = subprocess.run([compiler, *command[3:]], cwd=project, capture_output=True).stdout
+            if found != expected or found == last:
+                failed += 1
+                print(f"{name}: found {found}, expected {expected}, before {last}")
+            last = found
 
     # An image that a crash left empty or cut off is replaced, and what an ended process left behind goes away.
     with TemporaryDirectory(prefix="kept") as scratch:
@@ -134,6 +183,12 @@ def main():
             expected = subprocess.run(command, cwd=project, capture_output=True)
             if keeps:
                 image = images(cache)[0]
+                for text in "", "damaged":
+                    Path(f"{image}.latest").write_text(text)
+                    found = subprocess.run(command, cwd=project, capture_output=True)
+                    if (found.returncode, found.stdout) != (expected.returncode, expected.stdout):
+                        failed += 1
+                        print(f"damaged errors of the last run: {found}")
                 for size in 0, 100, 1_000_000:
                     with open(image, "r+b") as file:
                         file.truncate(size)
@@ -143,11 +198,11 @@ def main():
                         print(f"an image of {size} bytes: {found}")
             else:
                 # It has no image, so its result is stored.
-                entries = [path for path in cache.iterdir() if path.suffix != ".image" and path.stat().st_size]
+                entries = [path for path in cache.iterdir() if path.suffix not in (".image", ".latest") and path.stat().st_size]
                 if not entries:
                     failed += 1
                     print("a project that cannot be kept has no stored result")
-    print(f"{failed} of {len(CASES) + 4} failed" if failed else f"All {len(CASES) + 4} matched")
+    print(f"{failed} of {len(CASES) + 10} failed" if failed else f"All {len(CASES) + 10} matched")
     return 1 if failed else 0
 
 
