@@ -43,7 +43,7 @@ def main():
         return time.perf_counter() - start, result
 
     try:
-        with TemporaryDirectory(prefix="bench") as scratch:
+        with TemporaryDirectory(prefix="bench", ignore_cleanup_errors=True) as scratch:
             goose = str(args.goose.resolve() / "ts-goose")
             full = {"ts-goose": [goose, *shared, "--incremental", "false"]}
             kept = {"ts-goose": [goose, "--check-cache", scratch + "/cache", *shared, "--incremental", "false"]}
