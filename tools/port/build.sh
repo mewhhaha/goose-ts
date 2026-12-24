@@ -32,8 +32,27 @@ if [ -z "$indexes" ]; then
 fi
 "${GOOSEW:-goosew}" "$out/goose/main.goose" --target wasm-direct -O2 --wasm-memory64 --wasm-sparse-stacks \
   --wasm-stack-reserve "${STACK_RESERVE:-16G}" --wasm-word-views --wasm-bundled-host $indexes --cache-dir "$out/cache" --jobs auto -o "$out/tsc.wasm"
-"${WTIME_AOT:-wtime-aot}" "$out/tsc.wasm" -o "$out/tsc-plain" --backend x64 --target-cpu "${TARGET_CPU:-x86-64-v3}" --whole-program $optimize \
-  --native-stack-mib 4096 --huge-pages $memory
+compile() {
+  "${WTIME_AOT:-wtime-aot}" "$out/tsc.wasm" --backend x64 --target-cpu "${TARGET_CPU:-x86-64-v3}" --whole-program $optimize \
+    --native-stack-mib 4096 --huge-pages $memory "$@"
+}
+if [ -n "$optimize" ]; then
+  # A run over TypeScript's own sources shows which code is worth optimizing. Errors in them do not matter, crashes do.
+  compile -o "$out/tsc-counting" --count-blocks "$out/blocks"
+  for single in true false; do
+    code=0
+    (cd "$source/../packages/typescript" && "$out/tsc-counting" --allow-files / --allow-fork -- --pretty false --singleThreaded $single --ignoreConfig \
+      --noEmit --strict --target esnext --module nodenext --allowImportingTsExtensions --types "" src/*/*.ts src/*/*/*.ts) \
+      > "$out/training.txt" || code=$?
+    if [ "$code" -gt 2 ] || grep -q "^error" "$out/training.txt"; then
+      cat "$out/training.txt" >&2; echo "build.sh: the training run failed with $code" >&2; exit 1
+    fi
+  done
+  compile -o "$out/tsc-plain" --block-counts "$out/blocks"
+  rm "$out/tsc-counting" "$out/blocks" "$out/training.txt"
+else
+  compile -o "$out/tsc-plain"
+fi
 "$out/tsc-plain" --allow-files / --allow-fork -- --write-image "$out/tsc"
 build=$(cksum "$out/tsc" | tr ' ' - | cut -d- -f1,2)
 sed "s/@BUILD@/$build/" "$here/launcher.sh" > "$out/ts-goose"
