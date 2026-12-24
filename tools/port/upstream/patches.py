@@ -628,7 +628,9 @@ func (c *Checker) {store.replace("Symbol", "")}Of(symbol *ast.Symbol) *{kind} {{
     f["checker/checker.go"].sub("	valueSymbolLinks                            symbolLinkStore[ValueSymbolLinks]\n",
                                 "	valueSymbolLinks                            symbolLinkStore[ValueSymbolLinks]\n"
                                 "	fruitless                                   map[CacheHashKey]uint64 // see invokeOnce\n"
-                                "	circularities                               int                     // failures of pushTypeResolution\n")
+                                "	circularities                               int                     // failures of pushTypeResolution\n"
+                                "	reports                                     int                     // of errors\n"
+                                "	circles                                     map[string]bool         // see Circles\n")
     f["checker/checker.go"].regex(r"(?s)(func \(c \*Checker\) pushTypeResolution\(.*?)\t\treturn false\n", r"\1\t\tc.circularities++\n\t\treturn false\n")
     # The types of variables without an annotation cross between processes: see share.go in the overlay.
     f["checker/checker.go"].sub("	circularities                               int ",
@@ -641,6 +643,11 @@ func (c *Checker) {store.replace("Symbol", "")}Of(symbol *ast.Symbol) *{kind} {{
 		c.initialTypes = append(c.initialTypes, t)
 	}
 """)
+    f["checker/checker.go"].sub("""as an error.")
+	// Discard""", """as an error.")
+	c.reports++
+	c.noteCircle(diagnostic)
+	// Discard""")
     f["checker/checker.go"].sub("		t := c.getTypeOfVariableOrParameterOrPropertyWorker(symbol)\n", """		shares := c.sharing != nil && sharesType(symbol)
 		if shares {
 			if t := c.getSharedType(symbol.ValueDeclaration()); t != nil {
@@ -648,9 +655,9 @@ func (c *Checker) {store.replace("Symbol", "")}Of(symbol *ast.Symbol) *{kind} {{
 				return t
 			}
 		}
-		circularities := c.circularities
+		reports, circularities := c.reports, c.circularities
 		t := c.getTypeOfVariableOrParameterOrPropertyWorker(symbol)
-		if shares && t != nil && circularities == c.circularities {
+		if shares && t != nil && reports == c.reports && circularities == c.circularities {
 			c.shareType(symbol.ValueDeclaration(), t)
 		}
 """)
@@ -661,7 +668,7 @@ func (c *Checker) {store.replace("Symbol", "")}Of(symbol *ast.Symbol) *{kind} {{
 			return t
 		}
 	}
-	circularities := c.circularities
+	reports, circularities := c.reports, c.circularities
 	if !c.pushTypeResolution(sig, TypeSystemPropertyNameResolvedReturnType) {
 """)
     f["checker/checker.go"].sub("""		sig.resolvedReturnType = t
@@ -670,7 +677,7 @@ func (c *Checker) {store.replace("Symbol", "")}Of(symbol *ast.Symbol) *{kind} {{
 }
 """, """		sig.resolvedReturnType = t
 	}
-	if shares && circularities == c.circularities {
+	if shares && reports == c.reports && circularities == c.circularities {
 		c.shareType(sig.declaration, sig.resolvedReturnType)
 	}
 	return sig.resolvedReturnType
@@ -1368,6 +1375,7 @@ func (p *fileLoader) parseOptions(t *parseTask) ast.SourceFileParseOptions {
 	workers            *workers
 	only               map[*ast.SourceFile]bool // if set, other files need no check: see incremental.go
 	statements         map[*ast.SourceFile]map[*ast.Node]bool // likewise the other statements of these files
+	tookOver           bool // whether the memory for collectTakingOver is used
 	cleanLibrary       bool // the prepared library files are known to have no errors: see prepared.go
 """)
     pool.sub("""		checkerCount := len(p.checkers)
@@ -1417,7 +1425,7 @@ func (p *fileLoader) parseOptions(t *parseTask) ast.SourceFileParseOptions {
 		}
 		// Bind first: the processes share what exists when they are made.
 		p.program.BindSourceFiles()
-		p.workers = startWorkers(activeCount, weight)
+		p.workers = startWorkers(activeCount, weight, len(p.program.files))
 		p.owners = make([]int, checkerCount)
 		next := 0
 		for i, active := range p.active {
@@ -1510,6 +1518,15 @@ func (p *checkerPool) checker(idx int) *checker.Checker {
 """)
     pool.sub("// groupFilesByChecker returns the indices of files grouped by the checker each file is associated with.", "// groupFilesByChecker returns the indices of the files that this process owns, grouped by checker.")
     program.sub("	compilerCheckerPool *checkerPool\n", "	compilerCheckerPool *checkerPool\n	fileIndices         map[*ast.SourceFile]int\n")
+    program.sub("""	diagnostics := make([][]*ast.Diagnostic, len(sourceFiles))
+	if p.compilerCheckerPool != nil {
+""", """	diagnostics := make([][]*ast.Diagnostic, len(sourceFiles))
+	if p.compilerCheckerPool != nil && p.compilerCheckerPool.canTakeOver(sourceFiles) {
+		p.compilerCheckerPool.collectTakingOver(diagnostics, func(c *checker.Checker, file *ast.SourceFile) []*ast.Diagnostic {
+			return collect(ctx, c, file)
+		})
+	} else if p.compilerCheckerPool != nil {
+""")
     program.sub("""			diagnostics[fileIndex] = collect(ctx, c, file)
 		})
 """, """			diagnostics[fileIndex] = collect(ctx, c, file)

@@ -44,13 +44,13 @@ func JoinWorkers(cache *checkcache.Cache) bool {
 	return true
 }
 
-func startWorkers(count int, weight int) *workers {
+func startWorkers(count int, weight int, files int) *workers {
 	w := &workers{count: 1}
 	if count < 2 || weight < minForkWeight {
 		return w
 	}
 	checkcache.Forked()
-	checker.PrepareSharing(count)
+	checker.PrepareSharing(count, files)
 	for rank := 1; rank < min(count, maxWorkers); rank++ {
 		handle := host.Fork()
 		if handle == 0 {
@@ -153,6 +153,134 @@ func (p *Program) shareDiagnostics(w *workers, list [][]*ast.Diagnostic) {
 			list[i] = d.Diagnostics(p.files)
 		}
 	}
+}
+
+// canTakeOver reports whether collectTakingOver can check the files. Emit and declarations need the checker that has
+// checked a file, so they rule it out.
+func (p *checkerPool) canTakeOver(files []*ast.SourceFile) bool {
+	p.createCheckers()
+	options := p.program.Options()
+	if p.workers.count == 1 || p.tookOver || p.statements != nil || len(files) != len(p.program.files) ||
+		!options.NoEmit.IsTrue() || options.GetEmitDeclarations() {
+		return false
+	}
+	active := 0
+	for _, a := range p.active {
+		if a {
+			active++
+		}
+	}
+	return active == p.workers.count && p.checker(p.ownIndex()).Shares()
+}
+
+// ownIndex returns the index of this process's checker, if each process has one.
+func (p *checkerPool) ownIndex() int {
+	for i, active := range p.active {
+		if active && p.owners[i] == p.workers.rank {
+			return i
+		}
+	}
+	panic("a process without a checker")
+}
+
+// collectTakingOver sets the diagnostics of every file of the program. Each checker starts with the files that upstream
+// gives it, in upstream's order. One that is done takes files over from the one that has most left, from the end of its
+// list, so that the order does not change for that one either.
+//
+// Upstream's errors can depend on what a checker did before, for instance on where it entered a circle. So a file that
+// was taken over only counts as checked if it has no errors and both checkers have met the same circles. Its
+// owner checks it otherwise, as upstream does, and also if the owner has found an error in it from another file.
+func (p *checkerPool) collectTakingOver(results [][]*ast.Diagnostic, collect func(c *checker.Checker, file *ast.SourceFile) []*ast.Diagnostic) {
+	p.tookOver = true
+	files, w := p.program.files, p.workers
+	own := p.ownIndex()
+	c := p.checker(own)
+	lists := make([][]int, len(p.checkers))
+	for i, file := range files {
+		if !p.skips(file) {
+			owner := p.fileAssociations[file]
+			lists[owner] = append(lists[owner], i)
+		} else if w.rank == 0 {
+			// The callback does not use a checker for these.
+			results[i] = collect(nil, file)
+		}
+	}
+
+	checked := make([]bool, len(files))
+	for _, i := range lists[own] {
+		if !checker.TakeFile(i, true) {
+			// The later ones are taken too, or returned.
+			break
+		}
+		results[i] = collect(c, files[i])
+		checked[i] = true
+	}
+	for {
+		if _, ok := c.Circles(); !ok {
+			break
+		}
+		i := p.lastOfMost(lists)
+		if i < 0 {
+			break
+		}
+		if !checker.TakeFile(i, false) {
+			continue
+		}
+		c.Visit(files[i])
+		if errors := collect(c, files[i]); len(errors) > 0 {
+			checker.ReturnFile(i)
+		} else {
+			checked[i] = true
+		}
+	}
+	c.Visit(nil)
+
+	e := &ast.Encoder{}
+	circles, ok := c.Circles()
+	e.Int(own)
+	e.Bool(ok)
+	e.Text(circles)
+	for i, done := range checked {
+		if done {
+			e.Int(i)
+		}
+	}
+	somewhere := make([]bool, len(files))
+	for _, part := range w.exchange(e.String()) {
+		d := ast.NewDecoder(part)
+		owner := d.Int()
+		agrees := d.Bool() && ok
+		agrees = d.Text() == circles && agrees
+		for !d.Done() {
+			if i := d.Int(); agrees || owner == own {
+				somewhere[i] = true
+			}
+		}
+	}
+	for _, i := range lists[own] {
+		if !somewhere[i] || !checked[i] && c.HasErrors(files[i]) {
+			results[i] = collect(c, files[i])
+		}
+	}
+	p.program.shareDiagnostics(w, results)
+}
+
+// lastOfMost returns the last free file of the checker that has most left, or -1.
+func (p *checkerPool) lastOfMost(lists [][]int) int {
+	found, most := -1, 0
+	for _, list := range lists {
+		last, weight := -1, 0
+		for _, i := range list {
+			if checker.IsFree(i) {
+				last = i
+				weight += p.program.files[i].NodeCount
+			}
+		}
+		if weight > most {
+			found, most = last, weight
+		}
+	}
+	return found
 }
 
 func (p *Program) shareEmitResults(w *workers, emitters []*emitter) {

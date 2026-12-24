@@ -1,10 +1,15 @@
 package checker
 
 import (
+	"maps"
 	"math"
+	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
+	"github.com/microsoft/TypeScript/tsc/internal/diagnostics"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"
 	"github.com/microsoft/TypeScript/tsc/internal/jsnum"
@@ -62,12 +67,19 @@ var (
 	shareNext  uint32
 	shareEnd   uint32
 	shareUsed  int
+	shareFiles uint32 // a word for each file of the program: see TakeFile
+)
+
+const (
+	fileIsTaken    uint32 = 1
+	fileIsReturned uint32 = 2
 )
 
 // PrepareSharing makes the memory. It is called before the fork.
-func PrepareSharing(processes int) {
+func PrepareSharing(processes int, files int) {
 	shareCount = min(processes, shareProcesses)
-	shareBase = host.ShareWords(shareCount * sharePartWords)
+	shareBase = host.ShareWords(shareCount*sharePartWords + files)
+	shareFiles = shareBase + uint32(shareCount*sharePartWords)
 }
 
 // StartSharing tells a process its number after the fork.
@@ -82,8 +94,26 @@ func StartSharing(rank int, count int) {
 	shareEnd = shareBase + uint32((rank+1)*sharePartWords)
 }
 
+// TakeFile reports whether this process is to check a file, by its index in the program. Two processes that ask at the
+// same moment can both be told so.
+func TakeFile(file int, owns bool) bool {
+	at := shareFiles + uint32(file)
+	if state := shareLoad(at); state == fileIsTaken || state == fileIsReturned && !owns {
+		return false
+	}
+	shareStore(at, fileIsTaken)
+	return true
+}
+
+// ReturnFile leaves a file to the checker that owns it.
+func ReturnFile(file int) { shareStore(shareFiles+uint32(file), fileIsReturned) }
+
+// IsFree reports whether no process has taken a file.
+func IsFree(file int) bool { return shareLoad(shareFiles+uint32(file)) == 0 }
+
 type typeSharing struct {
 	index   int
+	visited *ast.SourceFile // of another checker, but checked here
 	owner   func(file *ast.SourceFile) int
 	initial []*Type          // by id, what every checker makes when it starts
 	written map[*Type]uint32 // the record, or 0 if the type cannot be described
@@ -95,6 +125,50 @@ func (c *Checker) StartSharing(index int, owner func(file *ast.SourceFile) int) 
 		c.sharing = &typeSharing{index: index, owner: owner, initial: c.initialTypes, written: make(map[*Type]uint32), read: make(map[uint32]*Type)}
 	}
 	c.initialTypes = nil
+}
+
+// Shares reports whether the checker can exchange types with other processes.
+func (c *Checker) Shares() bool { return c.sharing != nil }
+
+// Visit tells the checker that it checks a file that another one owns, so that it works out all types in it itself.
+func (c *Checker) Visit(file *ast.SourceFile) { c.sharing.visited = file }
+
+// noteCircle remembers an error that depends on the order of checking.
+func (c *Checker) noteCircle(d *ast.Diagnostic) {
+	if !DependsOnOrder(d) && d.Code() != diagnostics.Circular_definition_of_import_alias_0.Code() {
+		return
+	}
+	at := strconv.Itoa(int(d.Code()))
+	if d.File() != nil {
+		at = d.File().FileName().AsString() + ":" + strconv.Itoa(d.Pos()) + ":" + at
+	}
+	if c.circles == nil {
+		c.circles = make(map[string]bool)
+	}
+	c.circles[at] = true
+}
+
+// Circles describes where the checker has met circles in what it worked out, and errors that depend on the order of
+// checking for another reason. Checkers of which this is the same agree on the types of what is in these circles.
+// It is false if the checker met a circle that it has not reported.
+func (c *Checker) Circles() (string, bool) {
+	return strings.Join(slices.Sorted(maps.Keys(c.circles)), "\n"), c.circularities == 0
+}
+
+// HasErrors reports whether the checker has found errors in a file, also without checking all of it.
+func (c *Checker) HasErrors(file *ast.SourceFile) bool {
+	return len(c.diagnostics.GetDiagnosticsForFile(file)) != 0
+}
+
+// DependsOnOrder reports whether an error can depend on what else was checked: which of the declarations in a circle
+// is met first, or how much work was done before.
+func DependsOnOrder(d *ast.Diagnostic) bool {
+	switch d.Code() {
+	case 2310, 2313, 2321, 2372, 2448, 2449, 2450, 2454, 2456, 2502, 2506, 2577, 2589, 2590, 2615, 2716, 2719, 2799, 2800, 2859,
+		7022, 7023, 7024, 7056, 9010, 9011:
+		return true
+	}
+	return false
 }
 
 func shareLoad(at uint32) uint32         { return *words.At[uint32](at) }
@@ -142,7 +216,7 @@ func (c *Checker) sharesReturnType(function *ast.Node) bool {
 // process has announced it.
 func (c *Checker) getSharedType(declaration *ast.Node) *Type {
 	s := c.sharing
-	if s.owner(ast.GetSourceFileOfNode(declaration)) == s.index {
+	if file := ast.GetSourceFileOfNode(declaration); s.owner(file) == s.index || file == s.visited {
 		return nil
 	}
 	number := words.Of(declaration)
