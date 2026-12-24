@@ -747,12 +747,6 @@ var cannotFindNameOfNode = &diagnostics.Message{}
 """)
     checker.sub("	c.cachedTypes[key] = instantiatedBase\n	return instantiatedBase\n",
                 "	if instantiatedBase != nil {\n		t.objectFlags |= ObjectFlagsHasIdenticalBaseType\n		c.cachedTypes[key] = instantiatedBase\n	}\n	return instantiatedBase\n")
-    # A type parameter costs less to look up than its result in the cache of a mapper.
-    checker.sub("	if c.instantiationDepth == 100 || c.instantiationCount >= 5_000_000 {\n", """	if t.flags&TypeFlagsTypeParameter != 0 && (m.kind == TypeMapperKindSimple || m.kind == TypeMapperKindArray || m.kind == TypeMapperKindArrayToSingle) {
-		return getMappedType(t, m)
-	}
-	if c.instantiationDepth == 100 || c.instantiationCount >= 5_000_000 {
-""")
     f["checker/relater.go"].sub("sourceProp := r.c.getPropertyOfType(source, name)", "sourceProp := r.c.getNamesakeOfType(source, targetProp)")
     f["checker/relater.go"].sub("r.c.getPropertyOfType(t, sourceProperty.Name())", "r.c.getNamesakeOfType(t, sourceProperty)")
     f["checker/relater.go"].sub("r.c.getPropertyOfObjectType(target, sourceProp.Name())", "r.c.getNamesakeOfObjectType(target, sourceProp)", 2)

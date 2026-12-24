@@ -659,8 +659,8 @@ func (t *translator) hashable(typ types.Type) {
 			return
 		}
 		if g == "Uint128" {
-			// Such a key is a hash already.
-			t.helpers = append(t.helpers, "inline fn hash_value(a: Uint128) -> u64 { return a.Lo; }\n")
+			// Most of these keys are hashes already, and the others are two numbers.
+			t.helpers = append(t.helpers, "inline fn hash_value(a: Uint128) -> u64 { return mix_hash(a.Hi, a.Lo); }\n")
 			return
 		}
 		var b strings.Builder
