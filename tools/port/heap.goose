@@ -4,9 +4,15 @@
 
 var MapHead_in_MEM: MapHead[>..] = [];
 
-// The first free word, and the length of MEM when that was last looked up. The words in between are zero.
+// The first free word and the end of the zero words after it. They lie at the end of MEM, or in a block that something
+// gave back. In that case spare_end is the end of the block, and end_word and end_end are the values for the end of MEM.
 var free_word: i64 = 0;
 var free_end: i64 = 0;
+var spare_end: i64 = 0;
+var end_word: i64 = 0;
+var end_end: i64 = 0;
+// The other blocks that were given back. Each one starts with the position of the next and its own size.
+var spare_blocks: u32 = 0;
 
 inline fn new_words(n: i64) -> u32 {
     let p = free_word;
@@ -16,12 +22,82 @@ inline fn new_words(n: i64) -> u32 {
 }
 
 fn new_words_grown(n: i64) -> u32 {
-    if free_end != MEM.len { free_word = MEM.len; }
+    if spare_end == 0 { return new_words_at_end(n); }
+    if n <= 64 {
+        loop {
+            if clear_spare(n) { let p = free_word; free_word += n; return p as! u32; }
+            if spare_blocks == 0 { break; }
+            let next = spare_blocks;
+            spare_blocks = MEM[next];
+            start_spare(next, MEM[next + 1]);
+        }
+        free_word = end_word;
+        free_end = end_end;
+        spare_end = 0;
+        return new_words_at_end(n);
+    }
+    // Keep the rest of the block for small values.
+    let word = free_word;
+    let end = free_end;
+    free_word = end_word;
+    free_end = end_end;
+    let p = new_words_at_end(n);
+    end_word = free_word;
+    end_end = free_end;
+    free_word = word;
+    free_end = end;
+    return p;
+}
+
+fn new_words_at_end(n: i64) -> u32 {
+    if free_word + n > free_end {
+        if free_end != MEM.len { free_word = MEM.len; }
+        MEM.resize(free_word + n + 0x40000, 0);
+        free_end = MEM.len;
+    }
     let p = free_word;
-    MEM.resize(p + n + 0x40000, 0);
-    free_end = MEM.len;
     free_word = p + n;
     return p as! u32;
+}
+
+fn start_spare(p: u32, n: u32) {
+    free_word = p;
+    free_end = p;
+    spare_end = p + n;
+}
+
+// Make n words free in the block in use, clearing a part of it at a time.
+fn clear_spare(n: i64) -> bool {
+    if free_word + n > spare_end { return false; }
+    let end = min(max(free_word + n, free_end + 1024), spare_end);
+    clear_words(free_end as! u32, (end - free_end) as! u32);
+    free_end = end;
+    return true;
+}
+
+// Take the n words after the last value, so that it can grow where it is.
+fn extend_words(n: i64) -> bool {
+    if free_word + n > free_end {
+        if spare_end != 0 { if !clear_spare(n) { return false; } }
+        else if free_end != MEM.len { return false; }
+        else { MEM.resize(free_end + n + 0x40000, 0); free_end = MEM.len; }
+    }
+    free_word += n;
+    return true;
+}
+
+// Give back words that nothing refers to anymore. Small values fill them.
+fn give_words(p: u32, n: u32) {
+    if n < 64 { return; }
+    if spare_end == 0 {
+        end_word = free_word;
+        end_end = free_end;
+        start_spare(p, n);
+        return;
+    }
+    MEM[p] = spare_blocks;
+    MEM[p + 1] = n;
+    spare_blocks = p;
 }
 
 fn copy_words(to: u32, from: u32, n: u32) {
@@ -35,7 +111,11 @@ fn copy_words(to: u32, from: u32, n: u32) {
     }
 }
 
-fn clear_words(p: u32, n: u32) { for i in p..p + n { MEM[i] = 0; } }
+fn clear_words(p: u32, n: u32) {
+    var i: u32 = 0;
+    while i + 2 <= n { u64_in_MEM[p + i] = 0; i += 2; }
+    if i < n { MEM[p + i] = 0; }
+}
 
 inline fn elem_at(s: Slice, i: i64, k: u32) -> u32 {
     if (i as! u64) >= s.n { out_of_range(); }
@@ -88,9 +168,7 @@ fn words_append_room(k: u32, s: Slice) -> Slice {
 fn words_append_grown(k: u32, s: Slice) -> Slice {
     let n = s.n;
     if n == 0 { return Slice { p: new_words(k), n: 1, c: 1 | LOOSE }; }
-    if s.c >= LOOSE && s.p + n * k == free_word {
-        // Nothing follows the slice, so it can grow where it is.
-        new_words(k);
+    if s.c >= LOOSE && s.p + n * k == free_word && extend_words(k) {
         return Slice { p: s.p, n: n + 1, c: (n + 1) | LOOSE };
     }
     let p = new_words((n as i64) * 2 * k);
@@ -112,8 +190,8 @@ fn words_append_all(k: u32, s: Slice, more: Slice) -> Slice {
         copy_words(s.p + s.n * k, more.p, more.n * k);
         return Slice { p: s.p, n: n, c: s.c };
     }
-    if s.n == room && s.c >= LOOSE && s.p + room * k == free_word {
-        copy_words(new_words((more.n as i64) * k), more.p, more.n * k);
+    if s.n == room && s.c >= LOOSE && s.p + room * k == free_word && extend_words((more.n as i64) * k) {
+        copy_words(s.p + room * k, more.p, more.n * k);
         return Slice { p: s.p, n: n, c: n | LOOSE };
     }
     let new_room = max(room * 2, n);

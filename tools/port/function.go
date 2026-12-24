@@ -178,7 +178,7 @@ func (f *function) parameter(v *types.Var, blank string) string {
 	n := safeName(v.Name())
 	f.names[v] = n
 	facts := f.t.facts(v)
-	if facts.captured && facts.assigned > 0 {
+	if facts.captured && facts.assigned > 0 && !facts.settled {
 		f.t.box(v)
 	}
 	if f.t.backed[v] {
@@ -228,7 +228,7 @@ func (f *function) declareNew(v *types.Var, value string, mutable bool) {
 	typ := f.t.apply(f.m, v.Type())
 	n := safeName(v.Name())
 	facts := f.t.facts(v)
-	if facts.captured && (facts.assigned > 0) {
+	if facts.captured && facts.assigned > 0 && !facts.settled {
 		f.t.box(v)
 	}
 	if value == "" {

@@ -86,8 +86,7 @@ fn map_grow<K, V>(entries: Entry<K, V>[>..]&, m: u32) {
     let old = MapHead_in_MEM[m];
     let head .= MapHead_in_MEM[m];
     head.room = if old.count * 2 < old.used { old.room } else if old.room == 0 { 4 } else { old.room * 2 };
-    if old.p != 0 && old.p + old.room * WORDS == free_word && old.count == old.used {
-        new_words(((head.room - old.room) as i64) * WORDS);
+    if old.p != 0 && old.p + old.room * WORDS == free_word && old.count == old.used && extend_words(((head.room - old.room) as i64) * WORDS) {
     } else {
         head.p = new_words((head.room as i64) * WORDS);
         if old.count * 2 < old.used {
@@ -102,6 +101,7 @@ fn map_grow<K, V>(entries: Entry<K, V>[>..]&, m: u32) {
         } else {
             // Keep the positions of deleted entries. See map_next.
             copy_words(head.p, old.p, old.used * WORDS);
+            give_words(old.p, old.room * WORDS);
         }
     }
     if head.room > 8 {
@@ -119,6 +119,7 @@ fn map_grow<K, V>(entries: Entry<K, V>[>..]&, m: u32) {
             }
             map_index_entry(head.index, head.mask, h, i as! u32);
         }
+        if old.mask != 0 { give_words(old.index, old.mask + 1); }
     }
 }
 

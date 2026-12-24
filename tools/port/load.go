@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -42,6 +43,7 @@ type varFacts struct {
 	captured bool // used inside a nested function literal
 	late     bool // declared without a value
 	loop     bool // declared by a three-clause for statement
+	settled  bool // captured only by functions that are made after the last assignment
 }
 
 func addOverlay(config *packages.Config) error {
@@ -140,7 +142,11 @@ func (p *program) collect(info *types.Info, file *ast.File) {
 		v, _ := info.Uses[id].(*types.Var)
 		return v
 	}
-	assign := func(e ast.Expr) {
+	type span struct{ start, end token.Pos }
+	writes := map[*types.Var][]span{}
+	made := map[*types.Var][]token.Pos{} // where the functions that capture a variable begin
+	var loops []span
+	assign := func(e ast.Expr, by ast.Node) {
 		// A write to an element of an array or a field of a struct changes the variable too.
 		for {
 			switch x := ast.Unparen(e).(type) {
@@ -163,6 +169,7 @@ func (p *program) collect(info *types.Info, file *ast.File) {
 			case *ast.Ident:
 				if v := object(x); v != nil {
 					facts(v).assigned++
+					writes[v] = append(writes[v], span{by.Pos(), by.End()})
 				}
 				return
 			default:
@@ -187,36 +194,39 @@ func (p *program) collect(info *types.Info, file *ast.File) {
 		return true
 	})
 	sort.Slice(nests, func(i, j int) bool { return nests[i].start < nests[j].start })
-	inner := func(pos token.Pos, v *types.Var) bool {
+	// inner returns where the outermost nested function around a use of a variable begins, if there is one.
+	inner := func(pos token.Pos, v *types.Var) token.Pos {
 		for _, s := range nests {
 			if s.start > pos {
 				break
 			}
 			if pos < s.end && !(s.start <= v.Pos() && v.Pos() < s.end) {
-				return true
+				return s.start
 			}
 		}
-		return false
+		return token.NoPos
 	}
 	var visit func(ast.Node) bool
 	visit = func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.AssignStmt:
 			for _, lhs := range n.Lhs {
-				assign(lhs)
+				assign(lhs, n)
 			}
 		case *ast.IncDecStmt:
-			assign(n.X)
+			assign(n.X, n)
 		case *ast.RangeStmt:
+			loops = append(loops, span{n.Pos(), n.End()})
 			if n.Tok == token.ASSIGN {
 				if n.Key != nil {
-					assign(n.Key)
+					assign(n.Key, n)
 				}
 				if n.Value != nil {
-					assign(n.Value)
+					assign(n.Value, n)
 				}
 			}
 		case *ast.ForStmt:
+			loops = append(loops, span{n.Pos(), n.End()})
 			if init, ok := n.Init.(*ast.AssignStmt); ok && init.Tok == token.DEFINE {
 				for _, lhs := range init.Lhs {
 					if id, ok := lhs.(*ast.Ident); ok {
@@ -236,14 +246,31 @@ func (p *program) collect(info *types.Info, file *ast.File) {
 			}
 		case *ast.Ident:
 			if v, ok := info.Uses[n].(*types.Var); ok && !v.IsField() && v.Pkg() != nil && v.Parent() != v.Pkg().Scope() {
-				if inner(n.Pos(), v) {
+				if at := inner(n.Pos(), v); at != token.NoPos {
 					facts(v).captured = true
+					made[v] = append(made[v], at)
 				}
 			}
 		}
 		return true
 	}
 	ast.Inspect(file, visit)
+	for v, starts := range made {
+		first := slices.Min(starts)
+		settled := !facts(v).loop
+		for _, w := range writes[v] {
+			if w.end > first {
+				settled = false
+			}
+			for _, l := range loops {
+				// The function can be made in one round and the variable assigned in the next.
+				if v.Pos() < l.start && l.start <= w.start && w.end <= l.end && first < l.end {
+					settled = false
+				}
+			}
+		}
+		facts(v).settled = settled
+	}
 }
 
 func isTypeParam(t types.Type) bool {
