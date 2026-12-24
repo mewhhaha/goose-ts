@@ -627,6 +627,27 @@ func typeVariableBit(t *Type) uint64 { return 1 << (uint32(t.id) & 63) }""")
 	}
 	n.reached |= saveReached
 """)
+    # These fields only cut an initialization cycle that Go has.
+    for name in [name for name in f if name.startswith("checker/")]:
+        f[name].text = re.sub(r"\bc\.(isStringIndexSignatureOnlyType|markNodeAssignments|compareTypesAssignable|couldContainTypeVariables)\(",
+                              r"c.\1Worker(", f[name].text)
+    checker.sub("func (c *Checker) couldContainTypeVariablesWorker(t *Type) bool {\n", """func (c *Checker) couldContainTypeVariablesWorker(t *Type) bool {
+	if t.objectFlags&ObjectFlagsCouldContainTypeVariablesComputed == 0 || t.flags&TypeFlagsStructuredOrInstantiable == 0 {
+		return c.computeCouldContainTypeVariables(t)
+	}
+	return t.objectFlags&ObjectFlagsCouldContainTypeVariables != 0
+}
+
+func (c *Checker) computeCouldContainTypeVariables(t *Type) bool {
+""")
+    # Only the message for a type that is too deep needs the types here. It is given at 100 of them.
+    checker.sub("	instantiationStack ", "	instantiationDepth                          int\n	instantiationStack ")
+    checker.regex(r"(\tinstantiationStack +)\[\]\*Type", r"\1[101]*Type")
+    checker.sub("	if len(c.instantiationStack) == 100 ||", "	if c.instantiationDepth == 100 ||")
+    checker.sub("	c.instantiationStack = append(c.instantiationStack, t)\n", "	c.instantiationStack[c.instantiationDepth] = t\n	c.instantiationDepth++\n")
+    checker.sub("	c.instantiationStack[len(c.instantiationStack)-1] = nil\n	c.instantiationStack = c.instantiationStack[:len(c.instantiationStack)-1]\n",
+                "	c.instantiationDepth--\n")
+    checker.sub("range c.instantiationStack {", "range c.instantiationStack[:c.instantiationDepth] {")
     # Remember which object types use no type parameter from around them, because an instantiation returns them as they are.
     f["checker/types.go"].sub("	ObjectFlagsFromTypeNode                = 1 << 29 // Originates in resolution of AST type node\n",
                               "	ObjectFlagsFromTypeNode                = 1 << 29 // Originates in resolution of AST type node\n"
