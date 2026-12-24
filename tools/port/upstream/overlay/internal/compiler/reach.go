@@ -541,3 +541,6 @@ func dependsOnOrder(d *ast.Diagnostic) bool {
 	}
 	return false
 }
+
+// inAliasCircle reports whether an error is about an import that leads back to itself.
+func inAliasCircle(d *ast.Diagnostic) bool { return d.Code() == 2303 }
