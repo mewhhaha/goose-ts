@@ -250,6 +250,14 @@ func (c *Increment) GetSemanticDiagnostics(ctx context.Context) []*ast.Diagnosti
 	again := make(map[*ast.SourceFile]bool)
 	// With more to check there are several processes, and the checkers were new.
 	single := c.affected != nil && limitedWeight(c.affected, c.statements) < singleCheckerWeight
+	if single && slices.ContainsFunc(slices.Concat(c.results...), inAliasCircle) {
+		// Where the circle is entered decides the errors of all files that use it. Only the usual checkers agree on that.
+		c.affected = nil
+		c.statements = nil
+		p.initCheckerPool(nil, nil)
+		c.results = p.collectCheckerDiagnosticsFromFiles(ctx, p.files, p.getSemanticDiagnosticsWithChecker)
+		single = false
+	}
 	for i, file := range p.files {
 		if single && c.affected[file] && slices.ContainsFunc(c.results[i], dependsOnOrder) {
 			again[file] = true

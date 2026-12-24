@@ -26,6 +26,7 @@ const (
 	fileExists
 	listDir
 	realpath
+	checkedExists // like fileExists, but a checker asked, so that errors depend on the answer
 )
 
 type question struct {
@@ -157,7 +158,7 @@ func Settle() {
 		r := &c.records[i]
 		r.parent = 0
 		path := r.path
-		if r.kind == readFile || r.kind == fileExists || r.kind == isDir && r.answer == "" {
+		if r.kind == readFile || r.kind == fileExists || r.kind == checkedExists || r.kind == isDir && r.answer == "" {
 			if r.answer != "" {
 				continue
 			}
@@ -214,7 +215,8 @@ func (c *Cache) holds(r *record) bool {
 }
 
 // Changes asks every question of the imported records again and records the new answers. It returns the files whose text
-// changed, whether any other answer did, and whether a configuration or package file came or went.
+// changed, whether any other answer did, and whether that can change errors in files that stay the same: a configuration or
+// package file came or went, or a file that a checker looked for.
 func Changes() (files []string, other, configuration bool) {
 	c := active
 	started := int(host.NowNanos())
@@ -238,13 +240,18 @@ func Changes() (files []string, other, configuration bool) {
 			files = append(files, r.path)
 		} else {
 			other = true
-			configuration = configuration || r.kind != listDir && strings.HasSuffix(r.path, ".json")
+			configuration = configuration || r.kind != listDir && strings.HasSuffix(r.path, ".json") || r.kind == checkedExists
 		}
 		r.answer = answer
 	}
 	c.started = started
 	return files, other, configuration
 }
+
+// Count and AddedSince let a run pass on what it recorded beyond the records of its image, for Merge.
+func Count() int { return len(active.records) }
+
+func AddedSince(count int) string { return active.addedSince(count) }
 
 // Recorded returns what the records say about the content of a file. Assume changes that.
 func Recorded(path string) (answer, identity string) {
@@ -264,10 +271,16 @@ func Assume(path, answer, identity string) {
 // previous has the records of the program that a new one takes files from.
 var previous *Cache
 
-// Restart records the questions of a new program. Keep copies the record of a file that it takes from the old one.
+// Restart records the questions of a new program. Keep copies the record of a file that it takes from the old one. The
+// checkers' questions stay, because errors that depend on them can.
 func Restart() *Cache {
 	previous = active
 	active = &Cache{started: previous.started, known: make(map[question]int)}
+	for _, r := range previous.records {
+		if r.kind == checkedExists {
+			active.add(r.question, r.answer, r.identity)
+		}
+	}
 	return active
 }
 
@@ -331,14 +344,16 @@ func Forked() {
 }
 
 // Added returns what this process recorded since Forked, for Merge in the process that stores the result.
-func (c *Cache) Added() string {
+func (c *Cache) Added() string { return c.addedSince(c.forked) }
+
+func (c *Cache) addedSince(count int) string {
 	e := &encoder{}
 	if c.unsafe {
 		e.number(0)
 	} else {
 		e.number(1)
 	}
-	e.records(c.records[c.forked:])
+	e.records(c.records[count:])
 	return e.String()
 }
 
@@ -382,7 +397,7 @@ func ask(q question) (answer string, result string) {
 		if host.IsDir(q.path) {
 			return "1", ""
 		}
-	case fileExists:
+	case fileExists, checkedExists:
 		if host.FileExists(q.path) {
 			return "1", ""
 		}
@@ -428,6 +443,18 @@ func ReadFile(path string) (string, bool) {
 	answer, data := ask(q)
 	active.add(q, answer, identity)
 	return data, answer != ""
+}
+
+// Checked records the answer to a checker's question whether a file exists.
+func Checked(path string, exists bool) {
+	if active == nil || !strings.HasPrefix(path, "/") {
+		return
+	}
+	answer := ""
+	if exists {
+		answer = "1"
+	}
+	active.add(question{kind: checkedExists, path: path}, answer, "")
 }
 
 func IsDir(path string) bool { return exists(isDir, path) }
