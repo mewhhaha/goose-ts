@@ -89,6 +89,12 @@ with the standard library already parsed and checked: a two-line file takes 0.01
 ts-rattle has no release to run here. Its authors report full checks 3.5 times faster than TypeScript 7.1.2, and 6.5 times
 with `--fast`, on 8 cores. ts-goose is slower than that.
 
+## Releases
+
+Releases are named after TypeScript's version and a counter: 7.1-1, 7.1-2 and so on. Each has the executable for Linux
+x86-64 and the `ts-goose` script. To make one, run the conformance tests, then start the `Release` workflow on `main`
+with the next version. It builds everything from source with pinned tools and runs the short checks before it publishes.
+
 ## Work on it
 
 - [`tools/port/README.md`](tools/port/README.md) explains the translator, its memory model and the changes to upstream.
