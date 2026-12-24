@@ -747,6 +747,15 @@ var cannotFindNameOfNode = &diagnostics.Message{}
 """)
     checker.sub("	c.cachedTypes[key] = instantiatedBase\n	return instantiatedBase\n",
                 "	if instantiatedBase != nil {\n		t.objectFlags |= ObjectFlagsHasIdenticalBaseType\n		c.cachedTypes[key] = instantiatedBase\n	}\n	return instantiatedBase\n")
+    # Most strings that are compared with a template do not even start and end like it.
+    f["checker/relater.go"].sub("	case source.flags&TypeFlagsStringLiteral != 0:\n		return c.inferFromLiteralPartsToTemplateLiteral([]string{getStringLiteralValue(source)}, nil, target)\n",
+                                """	case source.flags&TypeFlagsStringLiteral != 0:
+		text, first, last := getStringLiteralValue(source), target.texts[0], target.texts[len(target.texts)-1]
+		if len(text) < len(first)+len(last) || !strings.HasPrefix(text, first) || !strings.HasSuffix(text, last) {
+			return nil
+		}
+		return c.inferFromLiteralPartsToTemplateLiteral([]string{text}, nil, target)
+""")
     f["checker/relater.go"].sub("sourceProp := r.c.getPropertyOfType(source, name)", "sourceProp := r.c.getNamesakeOfType(source, targetProp)")
     f["checker/relater.go"].sub("r.c.getPropertyOfType(t, sourceProperty.Name())", "r.c.getNamesakeOfType(t, sourceProperty)")
     f["checker/relater.go"].sub("r.c.getPropertyOfObjectType(target, sourceProp.Name())", "r.c.getNamesakeOfObjectType(target, sourceProp)", 2)
@@ -1133,6 +1142,32 @@ func appendStrings(out []byte, values []string) []byte {
     hosts.regex(r"^\t+contentMapperProject[: ].*\n", "", 4)
     hosts.sub("trace, contentMapperProject)", "trace)")
     hosts.sub("	text, ok := h.FS().ReadFile(opts.FileName)\n", "	if file := preparedFiles[opts]; file != nil {\n		return file\n	}\n	if file := keptFile(opts); file != nil {\n		return file\n	}\n	if file, ok := activeParsers.take(opts); ok {\n		return file\n	}\n	text, ok := h.FS().ReadFile(opts.FileName)\n")
+
+    # Lists are collected on one stack and copied when they are complete, instead of each in a slice with room for 16.
+    parser = f["parser/parser.go"]
+    parser.sub("	nodeSliceArena             core.Arena[*ast.Node]\n", "	nodeSliceArena             core.Arena[*ast.Node]\n	listStack                  []*ast.Node // the elements of the lists that are being parsed\n")
+    parser.sub("	*p = Parser{scanner: p.scanner, setParentFromContext: p.setParentFromContext}\n",
+               "	*p = Parser{scanner: p.scanner, setParentFromContext: p.setParentFromContext, listStack: p.listStack[:0]}\n")
+    parser.text += """
+// takeList returns a copy of the elements from start on the stack of lists and removes them.
+func (p *Parser) takeList(start int) []*ast.Node {
+	list := p.nodeSliceArena.Clone(p.listStack[start:])
+	p.listStack = p.listStack[:start]
+	return list
+}
+"""
+    parser.sub("	list := make([]*ast.Node, 0, 16)\n", "	start := len(p.listStack)\n", 3)
+    parser.sub("parseElement(p, len(list))", "parseElement(p, len(p.listStack)-start)")
+    parser.sub("						list = append(list, e)\n", "						p.listStack = append(p.listStack, e)\n")
+    parser.sub("			list = append(list, elt)\n", "			p.listStack = append(p.listStack, elt)\n")
+    parser.sub("	p.parsingContexts = saveParsingContexts\n	return p.nodeSliceArena.Clone(list)\n", "	p.parsingContexts = saveParsingContexts\n	return p.takeList(start)\n")
+    parser.sub("				// Return nil to indicate parseElement failed\n", "				p.listStack = p.listStack[:start]\n				// Return nil to indicate parseElement failed\n")
+    parser.sub("			list = append(list, element)\n			if p.parseOptional(ast.KindCommaToken) {", "			p.listStack = append(p.listStack, element)\n			if p.parseOptional(ast.KindCommaToken) {")
+    parser.sub("	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(list))\n", "	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.takeList(start))\n")
+    parser.sub("			list = append(list, decorator)\n", "			p.listStack = append(p.listStack, decorator)\n")
+    parser.sub("			list = append(list, modifier)\n", "			p.listStack = append(p.listStack, modifier)\n")
+    parser.sub("	if len(list) != 0 {\n		return p.newModifierList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(list))\n",
+               "	if len(p.listStack) != start {\n		return p.newModifierList(core.NewTextRange(pos, p.nodePos()), p.takeList(start))\n")
 
     # Other processes parse files ahead of time: see overlay/internal/compiler/parsers.go.
     files = f["compiler/filesparser.go"]
