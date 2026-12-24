@@ -10,9 +10,10 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/jsnum"
 )
 
-// The processes that check a program tell each other the types of variables that have no annotation. A process that has
+// The processes that check a program tell each other the types of variables and
+// the return types of functions that have no annotation. A process that has
 // worked out such a type describes it in memory that all of them share, and the others build it from the description
-// instead of checking the initializer again.
+// instead of checking the initializer or the body again.
 //
 // A description is a graph of records. A record is a kind and the numbers of other records, and of symbols and nodes,
 // which exist since before the fork and so are the same in every process. Only the owner of a part of the memory writes
@@ -50,6 +51,7 @@ const (
 	shareInstance
 	shareConditional
 	shareDeclared
+	shareSignature
 	shareLiteral
 )
 
@@ -108,25 +110,42 @@ func sharesType(symbol *ast.Symbol) bool {
 	return p != nil && p.Parent != nil && p.Parent.Parent != nil && p.Parent.Parent.Kind == ast.KindSourceFile && !p.Parent.Parent.AsSourceFile().IsDeclarationFile
 }
 
-// findShared returns the slot of a symbol in the table of a process, which has 0 as the symbol if it is not there.
-func findShared(rank int, symbol uint32) uint32 {
+// findShared returns the slot of a declaration in the table of a process, which has 0 there if it is not announced.
+func findShared(rank int, declaration uint32) uint32 {
 	table := shareBase + uint32(rank*sharePartWords)
-	i := (symbol * 0x9e3779b1) >> 18
+	i := (declaration * 0x9e3779b1) >> 18
 	for {
 		slot := table + i*shareSlotWords
-		if found := shareLoad(slot); found == 0 || found == symbol {
+		if found := shareLoad(slot); found == 0 || found == declaration {
 			return slot
 		}
 		i = (i + 1) & (shareSlots - 1)
 	}
 }
 
-func (c *Checker) getSharedType(symbol *ast.Symbol) *Type {
+// sharesReturnType reports whether function belongs to a module and its return type comes from its body.
+func (c *Checker) sharesReturnType(function *ast.Node) bool {
+	if c.sharing == nil || function.Type() != nil || function.Symbol() == nil {
+		return false
+	}
+	switch function.Kind {
+	case ast.KindFunctionDeclaration:
+		return function.Parent.Kind == ast.KindSourceFile
+	case ast.KindArrowFunction, ast.KindFunctionExpression:
+		p := function.Parent
+		return p.Kind == ast.KindVariableDeclaration && p.Type() == nil && p.Symbol() != nil && sharesType(p.Symbol())
+	}
+	return false
+}
+
+// getSharedType returns the type of the variable or the return type of the function that declaration is, if another
+// process has announced it.
+func (c *Checker) getSharedType(declaration *ast.Node) *Type {
 	s := c.sharing
-	if s.owner(ast.GetSourceFileOfNode(symbol.ValueDeclaration())) == s.index {
+	if s.owner(ast.GetSourceFileOfNode(declaration)) == s.index {
 		return nil
 	}
-	number := words.Of(symbol)
+	number := words.Of(declaration)
 	for rank := range shareCount {
 		if rank == shareRank {
 			continue
@@ -138,11 +157,11 @@ func (c *Checker) getSharedType(symbol *ast.Symbol) *Type {
 	return nil
 }
 
-func (c *Checker) shareType(symbol *ast.Symbol, t *Type) {
-	if symbol.Flags()&ast.SymbolFlagsTransient != 0 || t == c.errorType || t == c.anyType || shareUsed > shareSlots/2 {
+func (c *Checker) shareType(declaration *ast.Node, t *Type) {
+	if t == c.errorType || t == c.anyType || shareUsed > shareSlots/2 {
 		return
 	}
-	number := words.Of(symbol)
+	number := words.Of(declaration)
 	for rank := range shareCount {
 		if shareLoad(findShared(rank, number)) != 0 {
 			return
@@ -377,7 +396,7 @@ func (c *Checker) describeInstance(w *shareWriter, kind uint32, t *Type, target 
 		w.addNode(node)
 		return
 	}
-	if target == nil || mapper == nil || len(parameters) == 0 || !mapper.isResolved() {
+	if target == nil || mapper == nil || len(parameters) == 0 {
 		w.failed = true
 		return
 	}
@@ -385,25 +404,87 @@ func (c *Checker) describeInstance(w *shareWriter, kind uint32, t *Type, target 
 	c.addType(w, target)
 	c.addTypes(w, parameters)
 	for _, p := range parameters {
-		c.addType(w, getMappedType(p, mapper))
+		if argument := mapper.resolved(getNonDistributedTypeParameter(p)); argument != nil {
+			c.addType(w, argument)
+		} else {
+			w.failed = true
+		}
 	}
 	c.addAlias(w, t.alias)
 }
 
-// isResolved reports whether the mapper knows all its types, so that asking for one checks nothing.
-func (m *TypeMapper) isResolved() bool {
+// resolved returns what Map does if that makes no types and checks nothing, or nil.
+func (m *TypeMapper) resolved(t *Type) *Type {
 	switch m.kind {
 	case TypeMapperKindSimple, TypeMapperKindArray, TypeMapperKindArrayToSingle:
-		return true
+		return m.Map(t)
 	case TypeMapperKindMerged:
 		d := castTypeMapper[MergedTypeMapper](m, TypeMapperKindMerged)
-		return d.m1.isResolved() && d.m2.isResolved()
+		if t = d.m1.resolved(t); t != nil {
+			return d.m2.resolved(t)
+		}
+	case TypeMapperKindComposite:
+		d := castTypeMapper[CompositeTypeMapper](m, TypeMapperKindComposite)
+		t1 := d.m1.resolved(t)
+		if t1 == t {
+			return d.m2.resolved(t)
+		}
+		if t1 != nil && !d.c.couldContainTypeVariables(t1) {
+			return t1
+		}
 	}
-	return false
+	return nil
+}
+
+// addMapper adds a mapper that lists its types, or nothing for nil.
+func (c *Checker) addMapper(w *shareWriter, m *TypeMapper) {
+	var sources, targets []*Type
+	switch {
+	case m == nil:
+	case m.kind == TypeMapperKindSimple:
+		d := castTypeMapper[SimpleTypeMapper](m, TypeMapperKindSimple)
+		sources, targets = []*Type{d.source}, []*Type{d.target}
+	case m.kind == TypeMapperKindArray:
+		d := castTypeMapper[ArrayTypeMapper](m, TypeMapperKindArray)
+		sources, targets = d.sources, d.targets
+		if len(targets) == 0 {
+			w.failed = true
+		}
+	default:
+		w.failed = true
+	}
+	c.addTypes(w, sources)
+	c.addTypes(w, targets)
+}
+
+// describeSignature describes the type of a generic function that a call returned, with type parameters that the call
+// inferred. See getSignatureInstantiation.
+func (c *Checker) describeSignature(w *shareWriter, t *Type) {
+	data := t.AsStructuredType()
+	if t.objectFlags&(ObjectFlagsInstantiated|ObjectFlagsMembersResolved) != ObjectFlagsMembersResolved || t.alias != nil || len(data.CallSignatures()) != 1 {
+		w.failed = true
+		return
+	}
+	signature := data.CallSignatures()[0]
+	target := signature.target
+	if target == nil || target.target != nil || target.declaration == nil || signature.mapper == nil || signature.getComposite() != nil ||
+		signature.flags != target.flags&SignatureFlagsPropagatingFlags || c.getSignatureFromDeclaration(target.declaration) != target {
+		w.failed = true
+		return
+	}
+	w.add(shareSignature)
+	w.addNode(target.declaration)
+	c.addTypes(w, signature.TypeParameters())
+	c.addMapper(w, signature.mapper)
+	c.addMapper(w, t.Mapper())
 }
 
 func (c *Checker) describeObject(w *shareWriter, t *Type) {
-	if t.objectFlags&(ObjectFlagsReverseMapped|ObjectFlagsInstantiationExpressionType|ObjectFlagsSingleSignatureType|ObjectFlagsEvolvingArray|ObjectFlagsJsxAttributes|ObjectFlagsObjectRestType) != 0 {
+	if t.objectFlags&ObjectFlagsSingleSignatureType != 0 {
+		c.describeSignature(w, t)
+		return
+	}
+	if t.objectFlags&(ObjectFlagsReverseMapped|ObjectFlagsInstantiationExpressionType|ObjectFlagsEvolvingArray|ObjectFlagsJsxAttributes|ObjectFlagsObjectRestType) != 0 {
 		w.failed = true
 		return
 	}
@@ -586,6 +667,15 @@ func (r *shareReader) alias() *TypeAlias {
 	return alias
 }
 
+func (r *shareReader) mapper() *TypeMapper {
+	sources := r.types()
+	targets := r.types()
+	if r.failed || len(sources) == 0 {
+		return nil
+	}
+	return newTypeMapper(sources, targets)
+}
+
 func (c *Checker) readType(record uint32) *Type {
 	s := c.sharing
 	if t, ok := s.read[record]; ok {
@@ -760,6 +850,21 @@ func (r *shareReader) build() *Type {
 			}
 		}
 		return c.getTypeOfSymbol(symbol)
+	case shareSignature:
+		target := c.getSignatureFromDeclaration(r.node())
+		parameters := r.types()
+		mapper := r.mapper()
+		outer := r.mapper()
+		if r.failed {
+			return nil
+		}
+		signature := c.instantiateSignatureEx(target, mapper, true /*eraseTypeParameters*/)
+		if len(parameters) != 0 {
+			signature.setTypeParameters(c, parameters)
+		}
+		t := c.getOrCreateTypeFromSignature(signature)
+		t.AsObjectType().mapper = outer
+		return t
 	case shareLiteral:
 		return r.literal()
 	}

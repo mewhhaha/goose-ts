@@ -587,7 +587,7 @@ func (c *Checker) linksOf(symbol *ast.Symbol) *ValueSymbolLinks {
 """)
     f["checker/checker.go"].sub("		t := c.getTypeOfVariableOrParameterOrPropertyWorker(symbol)\n", """		shares := c.sharing != nil && sharesType(symbol)
 		if shares {
-			if t := c.getSharedType(symbol); t != nil {
+			if t := c.getSharedType(symbol.ValueDeclaration()); t != nil {
 				links.resolvedType = t
 				return t
 			}
@@ -595,8 +595,30 @@ func (c *Checker) linksOf(symbol *ast.Symbol) *ValueSymbolLinks {
 		circularities := c.circularities
 		t := c.getTypeOfVariableOrParameterOrPropertyWorker(symbol)
 		if shares && t != nil && circularities == c.circularities {
-			c.shareType(symbol, t)
+			c.shareType(symbol.ValueDeclaration(), t)
 		}
+""")
+    f["checker/checker.go"].sub("	if !c.pushTypeResolution(sig, TypeSystemPropertyNameResolvedReturnType) {\n", """	shares := sig.target == nil && sig.declaration != nil && sig.getComposite() == nil && c.sharesReturnType(sig.declaration)
+	if shares {
+		if t := c.getSharedType(sig.declaration); t != nil {
+			sig.resolvedReturnType = t
+			return t
+		}
+	}
+	circularities := c.circularities
+	if !c.pushTypeResolution(sig, TypeSystemPropertyNameResolvedReturnType) {
+""")
+    f["checker/checker.go"].sub("""		sig.resolvedReturnType = t
+	}
+	return sig.resolvedReturnType
+}
+""", """		sig.resolvedReturnType = t
+	}
+	if shares && circularities == c.circularities {
+		c.shareType(sig.declaration, sig.resolvedReturnType)
+	}
+	return sig.resolvedReturnType
+}
 """)
     inference = f["checker/inference.go"]
     inference.sub("""	next              *InferenceState
