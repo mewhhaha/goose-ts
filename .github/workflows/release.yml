@@ -18,7 +18,7 @@ env:
   # The released wtime-aot builds the one from this commit.
   WTIME_VERSION: v0.18.44
   WTIME_SHA256: 0bb590e89e2fab0bd555bb57979437295bf377031919eaa9587de7ce876e5cbb
-  WTIME_COMMIT: a7f268b932dee156e799affe8b19f3583f658d57
+  WTIME_COMMIT: 2a81a2f824df56d4fd731ba88fa1df0705c0ced1
 
 jobs:
   release:
