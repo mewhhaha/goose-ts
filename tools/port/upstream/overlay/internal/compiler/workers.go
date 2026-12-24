@@ -3,6 +3,7 @@ package compiler
 import (
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/checkcache"
+	"github.com/microsoft/TypeScript/tsc/internal/checker"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 )
@@ -49,6 +50,7 @@ func startWorkers(count int, weight int) *workers {
 		return w
 	}
 	checkcache.Forked()
+	checker.PrepareSharing(count)
 	for rank := 1; rank < min(count, maxWorkers); rank++ {
 		handle := host.Fork()
 		if handle == 0 {
@@ -58,6 +60,7 @@ func startWorkers(count int, weight int) *workers {
 			w.children = nil
 			parts := w.receive(0)
 			w.count = ast.NewDecoder(parts).Int()
+			checker.StartSharing(rank, w.count)
 			return w
 		}
 		if handle < 0 {
@@ -67,6 +70,7 @@ func startWorkers(count int, weight int) *workers {
 		w.count++
 	}
 	children = w.children
+	checker.StartSharing(0, w.count)
 	for _, child := range w.children {
 		e := &ast.Encoder{}
 		e.Int(w.count)

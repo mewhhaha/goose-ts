@@ -183,4 +183,7 @@ func main() {
 	a3 := [3]int(a[:3])
 	a3[0] = 1234
 	out(strconv.Itoa(a[0]) + show(a3[:]))
+	calls := 0
+	size := func() int { calls++; return calls * 2 }
+	out(strconv.Itoa(len(make([]int, size()))) + strconv.Itoa(calls))
 }

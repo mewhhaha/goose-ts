@@ -574,6 +574,30 @@ func (c *Checker) linksOf(symbol *ast.Symbol) *ValueSymbolLinks {
                                 "	fruitless                                   map[CacheHashKey]uint64 // see invokeOnce\n"
                                 "	circularities                               int                     // failures of pushTypeResolution\n")
     f["checker/checker.go"].regex(r"(?s)(func \(c \*Checker\) pushTypeResolution\(.*?)\t\treturn false\n", r"\1\t\tc.circularities++\n\t\treturn false\n")
+    # The types of variables without an annotation cross between processes: see share.go in the overlay.
+    f["checker/checker.go"].sub("	circularities                               int ",
+                                "	initialTypes                                []*Type      // by id, until StartSharing\n"
+                                "	sharing                                     *typeSharing // nil without other processes\n"
+                                "	circularities                               int ")
+    f["checker/checker.go"].sub("	c := &Checker{}\n", "	c := &Checker{initialTypes: []*Type{nil}}\n")
+    f["checker/checker.go"].sub("	t.id = TypeId(c.TypeCount)\n", """	t.id = TypeId(c.TypeCount)
+	if c.initialTypes != nil {
+		c.initialTypes = append(c.initialTypes, t)
+	}
+""")
+    f["checker/checker.go"].sub("		t := c.getTypeOfVariableOrParameterOrPropertyWorker(symbol)\n", """		shares := c.sharing != nil && sharesType(symbol)
+		if shares {
+			if t := c.getSharedType(symbol); t != nil {
+				links.resolvedType = t
+				return t
+			}
+		}
+		circularities := c.circularities
+		t := c.getTypeOfVariableOrParameterOrPropertyWorker(symbol)
+		if shares && t != nil && circularities == c.circularities {
+			c.shareType(symbol, t)
+		}
+""")
     inference = f["checker/inference.go"]
     inference.sub("""	next              *InferenceState
 }""", """	next              *InferenceState
@@ -1344,6 +1368,7 @@ func (p *checkerPool) checker(idx int) *checker.Checker {
 	if p.checkers[idx] == nil {
 		p.checkers[idx], p.locks[idx] = checker.NewChecker(p.program)
 		p.checkers[idx].Statements = p.statements
+		p.checkers[idx].StartSharing(idx, func(file *ast.SourceFile) int { return p.fileAssociations[file] })
 	}
 	return p.checkers[idx]
 }

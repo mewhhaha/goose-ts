@@ -481,6 +481,9 @@ func (f *function) builtin(x *ast.CallExpr, name string) string {
 			if len(x.Args) > 2 {
 				c = f.integer(x.Args[2])
 			}
+			if n == c && impure(n) {
+				return "({ let made = " + n + "; slice_new(" + f.t.arena(u.Elem()) + ", made, made) })"
+			}
 			return "slice_new(" + f.t.arena(u.Elem()) + ", " + n + ", " + c + ")"
 		case *types.Map:
 			n := "0"

@@ -22,6 +22,7 @@ extern fn wt_lanes_open(count: i64) -> i32 = "wt_lanes_open";
 extern fn wt_lanes_enter(lane: i64) -> i32 = "wt_lanes_enter";
 extern fn wt_lanes_save(lane: i64) -> i32 = "wt_lanes_save";
 extern fn wt_lanes_close() -> i32 = "wt_lanes_close";
+extern fn wt_memory_share(words: const u32[:], size: i64) -> i32 = "wt_memory_share";
 
 struct Unit { }
 // Bytes in HEAP. Strings never change, so slices of a string share its bytes.
@@ -754,6 +755,14 @@ fn host_Receive(handle: i64) -> Str, bool {
     p = HEAP.len;
     if wt_fork_receive(handle, HEAP, size) != 1 { return Str {}, false; }
     return text_since(p), true;
+}
+
+fn host_ShareWords(count: i64) -> u32 {
+    let p = MEM.len;
+    MEM.resize(p + count + 0x1000, 0);
+    if wt_memory_share(MEM[p..], 4) != 1 { return 0; }
+    // The pages that it shares are whole ones.
+    return (p + 0x400) as! u32;
 }
 
 fn host_Wait(handle: i64) -> i64 { return wt_fork_wait(handle); }
