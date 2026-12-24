@@ -366,6 +366,10 @@ func (c *Checker) getNamesakeOfObjectType(t *Type, prop *ast.Symbol) *ast.Symbol
     f["checker/relater.go"].sub("sourceProp := c.getPropertyOfType(source, targetProp.Name())", "sourceProp := c.getNamesakeOfType(source, targetProp)")
     f["checker/relater.go"].sub("targetProp = c.getPropertyOfType(target, targetProp.Name())", "targetProp = c.getNamesakeOfType(target, targetProp)")
     f["checker/inference.go"].sub("sourceProp := c.getPropertyOfType(source, targetProp.Name())", "sourceProp := c.getNamesakeOfType(source, targetProp)")
+    f["checker/relater.go"].sub("sourceProp := r.c.getPropertyOfType(source, name)", "sourceProp := r.c.getNamesakeOfType(source, targetProp)")
+    f["checker/relater.go"].sub("r.c.getPropertyOfType(t, sourceProperty.Name())", "r.c.getNamesakeOfType(t, sourceProperty)")
+    f["checker/relater.go"].sub("r.c.getPropertyOfObjectType(target, sourceProp.Name())", "r.c.getNamesakeOfObjectType(target, sourceProp)", 2)
+    f["checker/types.go"].sub("t.checker.getPropertyOfType(lazy.baseTypes[baseIndex], symbol.Name())", "t.checker.getNamesakeOfType(lazy.baseTypes[baseIndex], symbol)")
     # A pointer receiver would give the variable of each step of a flow analysis a place in memory.
     f["checker/flow.go"].sub("func (ft *FlowType) isNil()", "func (ft FlowType) isNil()")
     f["checker/checker.go"].body("Checker.findActiveMapper", """	for i := len(c.activeMappers) - 1; i >= 0; i-- {
