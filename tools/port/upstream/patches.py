@@ -98,6 +98,9 @@ func appendJson(out []byte, input any) ([]byte, error) {
 """)
     # These took the address of the field, which would give it a place of its own.
     utilities = f["ast/utilities.go"]
+    # Upstream compares each exported name with every statement: see overlay/internal/ast/statementnames.go.
+    utilities.sub("			for _, statement := range p.Statements() {\n				if NodeHasName(statement, name) {\n",
+                  "			for _, statement := range statementsNamed(p, name) {\n				{\n")
     utilities.drop("GetSymbolTable")
     for name, owner, field in (("GetMembers", "symbol.ensureExtra(arena)", "members"),
                                ("GetExports", "symbol.ensureExtra(arena)", "exports"),
@@ -608,7 +611,67 @@ func appendStrings(out []byte, values []string) []byte {
     hosts.regex(r"^(?:\t//.*\n)+\t(?:GetContentMappedSourceFiles|ContentMapperProject)\(.*\n", "", 2)
     hosts.regex(r"^\t+contentMapperProject[: ].*\n", "", 4)
     hosts.sub("trace, contentMapperProject)", "trace)")
-    hosts.sub("	text, ok := h.FS().ReadFile(opts.FileName)\n", "	if file := preparedFiles[opts]; file != nil {\n		return file\n	}\n	if file := keptFile(opts); file != nil {\n		return file\n	}\n	text, ok := h.FS().ReadFile(opts.FileName)\n")
+    hosts.sub("	text, ok := h.FS().ReadFile(opts.FileName)\n", "	if file := preparedFiles[opts]; file != nil {\n		return file\n	}\n	if file := keptFile(opts); file != nil {\n		return file\n	}\n	if file, ok := activeParsers.take(opts); ok {\n		return file\n	}\n	text, ok := h.FS().ReadFile(opts.FileName)\n")
+
+    # Other processes parse files ahead of time: see overlay/internal/compiler/parsers.go.
+    files = f["compiler/filesparser.go"]
+    files.sub("		t.metadata = loader.loadSourceFileMetaData(t.normalizedFilePath)\n", "		t.loadMetaData(loader)\n")
+    files.sub("func (t *parseTask) redirect(", """func (t *parseTask) loadMetaData(loader *fileLoader) {
+	if t.libFile == nil && !t.hasMetaData {
+		t.hasMetaData = true
+		t.metadata = loader.loadSourceFileMetaData(t.normalizedFilePath)
+	} else if t.libFile != nil {
+		t.metadata = ast.SourceFileMetaData{ImpliedNodeFormat: core.ResolutionModeCommonJS}
+	}
+}
+
+func (t *parseTask) redirect(""")
+    files.sub("	metadata                     ast.SourceFileMetaData\n", "	metadata                     ast.SourceFileMetaData\n	hasMetaData                  bool\n")
+    files.sub("""			putParseTaskData(candidate)
+		}
+""", """			putParseTaskData(candidate)
+		} else {
+			activeParsers.ahead(loader, task)
+		}
+""")
+    files.sub("""				}
+			}
+		})
+	}
+}
+""", """				}
+			}
+		})
+	}
+	activeParsers.send()
+}
+""")
+    loader.sub("""	options := p.projectReferences.getCompilerOptionsForFile(t)
+	parseOptions := ast""", """	parseOptions := p.parseOptions(t)
+	config := p.projectReferences.getContentMapperConfigForSource(t.path)
+	if mapper := config.GetContentMapperForFileName(t.normalizedFilePath); mapper != nil {
+		return p.parseContentMappedFile(parseOptions, config, mapper)
+	}
+	return p.host.GetSourceFile(parseOptions)
+}
+
+func (p *fileLoader) parseOptions(t *parseTask) ast.SourceFileParseOptions {
+	options := p.projectReferences.getCompilerOptionsForFile(t)
+	return ast""")
+    loader.sub("""		ExternalModuleIndicatorOptions: ast.GetExternalModuleIndicatorOptions(t.normalizedFilePath, options, t.metadata),
+	}
+	config := p.projectReferences.getContentMapperConfigForSource(t.path)
+	if mapper := config.GetContentMapperForFileName(t.normalizedFilePath); mapper != nil {
+		return p.parseContentMappedFile(parseOptions, config, mapper)
+	}
+	return p.host.GetSourceFile(parseOptions)
+}
+""", """		ExternalModuleIndicatorOptions: ast.GetExternalModuleIndicatorOptions(t.normalizedFilePath, options, t.metadata),
+	}
+}
+""")
+    loader.sub("wg:       core.NewWorkGroup(core.WorkGroupConcurrency(singleThreaded)),", "wg:       core.NewWorkQueue(),")
+    loader.sub("	loader.filesParser.parse(ctx, &loader, loader.rootTasks)\n", "	startParsers(opts.Host.FS(), singleThreaded)\n	loader.filesParser.parse(ctx, &loader, loader.rootTasks)\n	activeParsers.finish()\n")
     # Watch mode and the language service update a program after an edit; the command line does not.
     program.drop("Program.UpdateProgram", "Program.ReuseProgram")
     program.sub("	p.collectContentMapperOptionDiagnostics()\n", "")

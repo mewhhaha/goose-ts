@@ -36,8 +36,8 @@ Nothing is freed.
 - Calls through interfaces and function values go through a generated `match` in `go_dispatch.goose`.
 - A variable or field whose address is taken gets an element of its own, and the owner holds the position. The set of
   these grows until a whole pass finds no new one.
-- Structs that are cast to and from the struct at their start (`Node`, `Type`) form a family and share its position. See
-  `family.go`.
+- Structs that are cast to and from the struct at their start (`Node`, `Type`) form a family and share its position. An embedded
+  struct with no fields of its own is stored in the struct at its start. See `family.go`.
 - Ranges over functions, `defer`, labels and forward `goto` become closures, flags and loops. A panic ends the program
   without running deferred calls.
 - Goose runs with one thread. Goroutines, channels, `select`, reflection and `recover` are not supported.
@@ -53,6 +53,11 @@ Each array reserves 64 MB of addresses by default, and `wtime-aot` programs can 
   file, checks the usual library sets, and writes an executable that starts from that memory (`wt_snapshot` in
   wtime-aot). A project whose own files declare no global that the library has, and no global augmentation, does not
   check the library again. `overlay/internal/compiler/prepared.go` has the conditions.
+- **Loading.** With `--allow-fork` and at least 48 files that are not in the starting image, three more processes read,
+  parse and bind ahead of the one that resolves imports. They fill the program's own arrays in memory that all share, so
+  the trees need no copy (`wt_lanes_open` in wtime-aot, `host.OpenLanes` here). The order of files stays upstream's.
+  Everything that a parser writes for others must be in such an array or in the message about the file. See
+  `overlay/internal/compiler/parsers.go`.
 - **Processes.** With `--allow-fork` the program forks after parsing, and each process owns some of upstream's checkers.
   The number of checkers and the files of each are upstream's. Processes exchange diagnostics wherever upstream waits
   for all checkers, and the first one prints. Small programs stay in one process. See `workers.go` there.
@@ -68,5 +73,6 @@ Each array reserves 64 MB of addresses by default, and `wtime-aot` programs can 
   - `alike.go` finds that a change inside a function cannot alter its result.
   - If too much is left, the declarations of the changed files are compared as upstream's incremental builds do.
   - A change to the global scope, or to a module from outside it, checks everything.
-  - `check_kept.py BUILD` has edits that once went wrong. `check_edits.py BUILD PROGRAMS...` edits programs at random and compares with full checks. Run it after any change
-    here: these rules are not upstream's, so the conformance tests alone do not cover them.
+  - `check_kept.py BUILD` has edits that once went wrong. `check_edits.py BUILD PROGRAMS...` edits programs at random and
+    compares with full checks. Run it after any change here: these rules are not upstream's, so the conformance tests
+    alone do not cover them.

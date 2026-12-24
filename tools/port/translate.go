@@ -70,6 +70,8 @@ type translator struct {
 	mids        map[string]bool      // members of a family that other members embed
 	close       map[string][]string  // members of a family that others embed and whose record the base names
 	made        map[string]map[string]int
+	shared      map[string]bool      // members that some struct embeds besides another record that B must find
+	alone       map[string]bool      // members of a family that others embed and whose record takes the place of theirs
 	familyOf    map[string]types.Type
 	bases       map[string]bool     // Goose types that a cast reaches from a struct at their start
 	taken       map[*types.Var]bool // variables whose address the program takes
@@ -137,7 +139,7 @@ type dispatch struct {
 
 func newTranslator(p *program) *translator {
 	return &translator{program: p, escapes: map[*types.Var]bool{}, ctx: types.NewContext(), origins: map[*types.Var]*types.Var{},
-		boxed: map[*types.Var]bool{}, unpathable: map[*types.Func]bool{}, families: map[string]bool{}, mids: map[string]bool{}, close: map[string][]string{}, backed: map[*types.Var]bool{}, taken: map[*types.Var]bool{}, bases: map[string]bool{},
+		boxed: map[*types.Var]bool{}, unpathable: map[*types.Func]bool{}, families: map[string]bool{}, mids: map[string]bool{}, alone: map[string]bool{}, close: map[string][]string{}, backed: map[*types.Var]bool{}, taken: map[*types.Var]bool{}, bases: map[string]bool{},
 		lookups: map[lookupKey]lookupResult{}, keys: map[types.Type]string{}}
 }
 
@@ -152,6 +154,7 @@ func (t *translator) reset() {
 	t.embedded = map[string]string{}
 	t.familyOf = map[string]types.Type{}
 	t.made = map[string]map[string]int{}
+	t.shared = map[string]bool{}
 	t.layouts = map[*types.Struct]string{}
 	t.structOrder = nil
 	t.arenas = map[string]bool{}
