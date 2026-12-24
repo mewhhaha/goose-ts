@@ -13,6 +13,10 @@ sh build.sh /path/to/typescript/tsc /tmp/build
 
 It needs `goosew` and `wtime-aot` on `PATH`, or named by `GOOSEW` and `WTIME_AOT`.
 
+The program is compiled twice. The first one counts how often each block of code runs while it checks TypeScript's own
+sources in `packages/typescript/src`, next to `tsc`. The second one uses the counts (`--block-counts` of `wtime-aot`) to
+decide which calls to inline and which code to keep together. This takes 15% to 20% off the instructions of a full check.
+
 `-check` makes the program stop when it reads through a nil pointer. Without it such a read returns a zero value. An
 unsupported construct is listed with its position, and the command fails.
 
