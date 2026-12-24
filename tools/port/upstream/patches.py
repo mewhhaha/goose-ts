@@ -567,6 +567,62 @@ func (c *Checker) linksOf(symbol *ast.Symbol) *ValueSymbolLinks {
 	return links
 }
 """
+    # Reach the other links that most programs ask for through the symbol too, instead of a map for each kind. Those of
+    # mapped properties go with the rest of the property.
+    symbols.sub("	Links      uint32 // the ValueSymbolLinks of the first checker, see linksOf\n",
+                "	Links      uint32 // the ValueSymbolLinks of the first checker, see linksOf\n"
+                "	Others     uint32 // the otherSymbolLinks of the first checker, see othersOf\n")
+    f["checker/types.go"].sub("type valueSymbolExtra struct {\n", "type valueSymbolExtra struct {\n	mapped         MappedSymbolLinks\n")
+    kinds = {"aliasSymbolLinks": "AliasSymbolLinks", "membersAndExportsLinks": "MembersAndExportsLinks", "typeAliasLinks": "TypeAliasLinks",
+             "declaredTypeLinks": "DeclaredTypeLinks", "varianceLinks": "VarianceLinks"}
+    for store, kind in kinds.items():
+        f["checker/checker.go"].regex(rf"^\t{store} +core\.LinkStore\[\*ast\.Symbol, {kind}\]\n", "")
+    f["checker/checker.go"].regex(r"^(\t)mappedSymbolLinks +core\.LinkStore\[\*ast\.Symbol, MappedSymbolLinks\]\n",
+                                  r"\1otherSymbolLinks core.LinkStore[*ast.Symbol, otherSymbolLinks] // of symbols that another checker owns\n")
+    f["checker/emitsupport.go"].sub("		c.mappedSymbolLinks.Has(symbol)\n", "")
+    f["checker/services.go"].sub("c.mappedSymbolLinks.Has(symbol)", "c.mappedLinksOf(symbol).syntheticOrigin != nil")
+    for name in [name for name in f if name.startswith("checker/")]:
+        f[name].text = re.sub(r"\b(mapped|alias|membersAndExports|typeAlias|declaredType|variance)(?:Symbol)?Links\.Get\(", r"\1LinksOf(", f[name].text)
+    f["checker/links.go"].text += """
+func (c *Checker) mappedLinksOf(symbol *ast.Symbol) *MappedSymbolLinks {
+	links := c.linksOf(symbol)
+	if links.extra == nil {
+		links.extra = c.valueSymbolExtraArena.New()
+	}
+	return &links.extra.mapped
+}
+
+type otherSymbolLinks struct {
+	owner *Checker
+"""
+    for store, kind in kinds.items():
+        f["checker/links.go"].text += f"	{store} *{kind}\n"
+    f["checker/links.go"].text += """}
+
+func (c *Checker) othersOf(symbol *ast.Symbol) *otherSymbolLinks {
+	if symbol != nil {
+		if symbol.Others == 0 {
+			links := &otherSymbolLinks{owner: c}
+			symbol.Others = words.Of(links)
+			return links
+		}
+		if links := words.At[otherSymbolLinks](symbol.Others); links.owner == c {
+			return links
+		}
+	}
+	return c.otherSymbolLinks.Get(symbol)
+}
+"""
+    for store, kind in kinds.items():
+        f["checker/links.go"].text += f"""
+func (c *Checker) {store.replace("Symbol", "")}Of(symbol *ast.Symbol) *{kind} {{
+	others := c.othersOf(symbol)
+	if others.{store} == nil {{
+		others.{store} = new({kind})
+	}}
+	return others.{store}
+}}
+"""
     # Most pairs of types lead to no type parameter of the call, and later calls compare the same pairs again. Remember
     # them with the type variables that they do lead to, because another call may ask for one of those.
     f["checker/checker.go"].sub("	valueSymbolLinks                            symbolLinkStore[ValueSymbolLinks]\n",

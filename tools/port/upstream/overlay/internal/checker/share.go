@@ -327,7 +327,7 @@ func (c *Checker) describeType(w *shareWriter, t *Type) {
 		c.addAlias(w, t.alias)
 	case t.flags&TypeFlagsTypeParameter != 0:
 		p := t.AsTypeParameter()
-		if t.symbol == nil || p.target != nil || p.isDistributed || !p.isThisType && c.declaredTypeLinks.Get(t.symbol).declaredType != t {
+		if t.symbol == nil || p.target != nil || p.isDistributed || !p.isThisType && c.declaredTypeLinksOf(t.symbol).declaredType != t {
 			w.failed = true
 			return
 		}
