@@ -13,6 +13,8 @@ var end_word: i64 = 0;
 var end_end: i64 = 0;
 // The other blocks that were given back. Each one starts with the position of the next and its own size.
 var spare_blocks: u32 = 0;
+// Blocks before this word cannot be filled: a process in a lane keeps only what it makes in the lane.
+var lane_start: i64 = 0;
 
 inline fn new_words(n: i64) -> u32 {
     let p = free_word;
@@ -88,7 +90,7 @@ fn extend_words(n: i64) -> bool {
 
 // Give back words that nothing refers to anymore. Small values fill them.
 fn give_words(p: u32, n: u32) {
-    if n < 64 { return; }
+    if n < 64 || p < lane_start { return; }
     if spare_end == 0 {
         end_word = free_word;
         end_end = free_end;
@@ -226,10 +228,12 @@ fn map_index_entry(index: u32, mask: u32, h: u32, i: u32) {
 
 // A range over a map. When the map moved its entries together, the range goes on through the entries from before that,
 // which stay in memory, and looks up which of them the map still has.
+// The lowest bit of packed tells that a range over the map has begun, and the others count the moves.
 struct MapRange { i: u32 = 0, p: u32 = 0, used: u32 = 0, packed: u32 = 0 }
 
 fn map_range(m: u32) -> MapRange {
     let head .= MapHead_in_MEM[m];
+    if m != 0 { head.packed |= 1; }
     return MapRange { p: head.p, used: head.used, packed: head.packed };
 }
 

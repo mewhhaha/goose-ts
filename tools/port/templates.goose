@@ -91,7 +91,7 @@ fn map_grow<K, V>(entries: Entry<K, V>[>..]&, m: u32) {
         head.p = new_words((head.room as i64) * WORDS);
         if old.count * 2 < old.used {
             head.used = 0;
-            head.packed += 1;
+            head.packed += 2;
             for i in 0..old.used {
                 if entries[old.p + i * WORDS].hash != 0 {
                     entries[head.p + head.used * WORDS] = entries[old.p + i * WORDS];
@@ -101,7 +101,8 @@ fn map_grow<K, V>(entries: Entry<K, V>[>..]&, m: u32) {
         } else {
             // Keep the positions of deleted entries. See map_next.
             copy_words(head.p, old.p, old.used * WORDS);
-            give_words(old.p, old.room * WORDS);
+            // A range that has begun can still go through them. See map_next.
+            if old.packed & 1 == 0 { give_words(old.p, old.room * WORDS); }
         }
     }
     if head.room > 8 {
