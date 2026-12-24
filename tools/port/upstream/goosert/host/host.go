@@ -121,6 +121,10 @@ func SaveLane(lane int) bool { return false }
 // CloseLanes makes what was saved this process's own. No copy may change it any more.
 func CloseLanes() bool { return false }
 
+// ShareWords returns the number (see package words) of the first of count zero words that this process and its later
+// copies share: each one reads what another one wrote. It returns 0 if that is not possible.
+func ShareWords(count int) uint32 { return 0 }
+
 // Share returns a number for a pointer that Shared turns back into the pointer in a process that has its memory.
 func Share(pointer any) int { return 0 }
 

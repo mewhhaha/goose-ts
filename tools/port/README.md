@@ -64,6 +64,10 @@ pages in use take memory.
 - **Processes.** With `--allow-fork` the program forks after parsing, and each process owns some of upstream's checkers.
   The number of checkers and the files of each are upstream's. Processes exchange diagnostics wherever upstream waits
   for all checkers, and the first one prints. Small programs stay in one process. See `workers.go` there.
+- **Types from other processes.** A checker that has inferred the type of a module's variable describes it in memory
+  that all processes share (`wt_memory_share`), and the other checkers build the type from that instead of checking the
+  initializer again. The checker that owns the file always does its own work, so it reports the same errors. A type that
+  the format cannot describe is inferred again. See `overlay/internal/checker/share.go`.
 - **Repeated checks.** `tsc ... -- --check-cache DIR ARGUMENTS`, with `--check-cache` first, repeats the output of an
   earlier run if every file, failed lookup, directory listing and symbolic link that it looked at is the same. Runs that
   write files are never repeated. `check_cache.py BINARY` tests this.
