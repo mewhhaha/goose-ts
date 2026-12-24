@@ -567,6 +567,66 @@ func (c *Checker) linksOf(symbol *ast.Symbol) *ValueSymbolLinks {
 	return links
 }
 """
+    # Most pairs of types lead to no type parameter of the call, and later calls compare the same pairs again. Remember
+    # them with the type variables that they do lead to, because another call may ask for one of those.
+    f["checker/checker.go"].sub("	valueSymbolLinks                            symbolLinkStore[ValueSymbolLinks]\n",
+                                "	valueSymbolLinks                            symbolLinkStore[ValueSymbolLinks]\n"
+                                "	fruitless                                   map[CacheHashKey]uint64 // see invokeOnce\n"
+                                "	circularities                               int                     // failures of pushTypeResolution\n")
+    f["checker/checker.go"].regex(r"(?s)(func \(c \*Checker\) pushTypeResolution\(.*?)\t\treturn false\n", r"\1\t\tc.circularities++\n\t\treturn false\n")
+    inference = f["checker/inference.go"]
+    inference.sub("""	next              *InferenceState
+}""", """	next              *InferenceState
+	wanted            uint64 // bits of the type parameters to infer
+	reached           uint64 // bits of the other type variables that targets led to
+}
+
+func typeVariableBit(t *Type) uint64 { return 1 << (uint32(t.id) & 63) }""")
+    inference.sub("	n.contravariant = contravariant\n	c.inferFromTypes(n,", """	n.contravariant = contravariant
+	for _, inference := range inferences {
+		n.wanted |= typeVariableBit(inference.typeParameter)
+	}
+	c.inferFromTypes(n,""")
+    inference.sub("""				return inference
+			}
+		}
+	}
+	return nil
+""", """				return inference
+			}
+		}
+		n.reached |= typeVariableBit(t)
+	}
+	return nil
+""")
+    inference.sub("	if status, ok := n.visited.get(key); ok {\n", """	pair := CacheHashKey{Lo: key.Lo, Hi: uint64(uint32(n.priority & InferencePriorityNoConstraints))}
+	if status, ok := n.visited.get(key); ok {
+		if reached, ok := c.fruitless[pair]; ok {
+			n.reached |= reached
+		} else {
+			n.reached = ^uint64(0)
+		}
+""")
+    inference.sub("	n.visited.set(key, InferencePriorityCircularity)\n", """	if n.propagationType == nil && n.expandingFlags == 0 {
+		if reached, ok := c.fruitless[pair]; ok && reached&n.wanted == 0 {
+			n.reached |= reached
+			return
+		}
+	}
+	saveReached := n.reached
+	n.reached = 0
+	circularities := c.circularities
+	n.visited.set(key, InferencePriorityCircularity)
+""")
+    inference.sub("	n.visited.set(key, n.inferencePriority)\n", """	n.visited.set(key, n.inferencePriority)
+	if n.inferencePriority == InferencePriorityMaxValue && n.propagationType == nil && circularities == c.circularities {
+		if c.fruitless == nil {
+			c.fruitless = make(map[CacheHashKey]uint64)
+		}
+		c.fruitless[pair] = n.reached
+	}
+	n.reached |= saveReached
+""")
     # Remember which object types use no type parameter from around them, because an instantiation returns them as they are.
     f["checker/types.go"].sub("	ObjectFlagsFromTypeNode                = 1 << 29 // Originates in resolution of AST type node\n",
                               "	ObjectFlagsFromTypeNode                = 1 << 29 // Originates in resolution of AST type node\n"
