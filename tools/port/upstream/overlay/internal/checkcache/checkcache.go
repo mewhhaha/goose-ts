@@ -37,7 +37,22 @@ type record struct {
 	question
 	answer   string
 	identity string // of a file that was read
+	parent   int    // if this is still true while a directory has the same entries: its place in Cache.directories, from 1
+	implied  bool   // by another record
 }
+
+// directory is one whose entries were compared with the records.
+type directory struct {
+	path     string
+	identity string
+	state    int
+}
+
+const (
+	notAsked = iota
+	sameEntries
+	otherEntries
+)
 
 type Cache struct {
 	file    string
@@ -47,6 +62,8 @@ type Cache struct {
 	known   map[question]int
 	forked  int  // the number of records when the checkers started
 	unsafe  bool // the result must not be stored
+
+	directories []directory
 }
 
 const (
@@ -102,10 +119,13 @@ func ImageKey(args []string) string {
 	return key.String()
 }
 
+// Safe reports whether the records are all that the result depends on.
+func (c *Cache) Safe() bool { return c != nil && !c.unsafe }
+
 // Export returns everything that this process recorded, or "" if it must not be used. Import makes another process
 // continue with it.
 func (c *Cache) Export() string {
-	if c == nil || c.unsafe {
+	if !c.Safe() {
 		return ""
 	}
 	e := &encoder{}
@@ -125,6 +145,74 @@ func Import(text string) {
 	active = c
 }
 
+// Settle finds the records that need no question of their own while a directory is the same. Most are files that
+// module resolution did not find. A directory that is the same has the same entries, because adding and removing them
+// sets its times. Call this before the records become part of an image.
+func Settle() {
+	c := active
+	places := make(map[string]int)
+	entries := make(map[string]bool)
+	c.directories = nil
+	for i := range c.records {
+		r := &c.records[i]
+		r.parent = 0
+		path := r.path
+		if r.kind == readFile || r.kind == fileExists || r.kind == isDir && r.answer == "" {
+			if r.answer != "" {
+				continue
+			}
+			end := strings.LastIndexByte(path, '/')
+			if end <= 0 {
+				continue
+			}
+			path = path[:end]
+		} else if r.kind == realpath || r.answer == "" {
+			continue
+		}
+		place, ok := places[path]
+		if !ok {
+			identity, changed, exists := host.Stat(path)
+			names, listed := host.ListDir(path)
+			if exists && listed && changed < c.started-timeStep {
+				c.directories = append(c.directories, directory{path: path, identity: identity})
+				place = len(c.directories)
+				for _, name := range names {
+					entries[path+"/"+name] = true
+				}
+			}
+			places[path] = place
+		}
+		// A link to nothing is an entry, and what it names can appear.
+		if path == r.path || !entries[r.path] {
+			r.parent = place
+		}
+	}
+	for i := range c.records {
+		r := &c.records[i]
+		if r.kind == isDir && r.answer != "" {
+			r.parent = places[r.path]
+		} else if r.kind == fileExists && r.answer != "" {
+			read, ok := c.known[question{kind: readFile, path: r.path}]
+			r.implied = ok && c.records[read].answer != ""
+		}
+	}
+}
+
+// holds reports whether the directory of a record still has the entries that it had for Settle.
+func (c *Cache) holds(r *record) bool {
+	if r.parent == 0 {
+		return false
+	}
+	d := &c.directories[r.parent-1]
+	if d.state == notAsked {
+		d.state = otherEntries
+		if identity, _, ok := host.Stat(d.path); ok && identity == d.identity {
+			d.state = sameEntries
+		}
+	}
+	return d.state == sameEntries
+}
+
 // Changes asks every question of the imported records again and records the new answers. It returns the files whose text
 // changed, whether any other answer did, and whether a configuration or package file came or went.
 func Changes() (files []string, other, configuration bool) {
@@ -132,6 +220,9 @@ func Changes() (files []string, other, configuration bool) {
 	started := int(host.NowNanos())
 	for i := range c.records {
 		r := &c.records[i]
+		if r.implied || c.holds(r) {
+			continue
+		}
 		if r.kind == readFile && r.identity != "" {
 			identity, changed, ok := host.Stat(r.path)
 			if ok && identity == r.identity && changed < c.started-timeStep {

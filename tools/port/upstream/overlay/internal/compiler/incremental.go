@@ -275,10 +275,10 @@ func (c *Increment) GetSemanticDiagnostics(ctx context.Context) []*ast.Diagnosti
 }
 
 // Finish makes an image if this check took long enough to be worth it, or else a file for Recall. Only the first process calls it, with all
-// diagnostics of the run and the records of what the run looked at. It reports whether there will be an image.
-func (c *Increment) Finish(all []*ast.Diagnostic, records string) bool {
+// diagnostics of the run and the cache that has what the run looked at. It reports whether there will be an image.
+func (c *Increment) Finish(all []*ast.Diagnostic, cache *checkcache.Cache) bool {
 	const worthwhile = 300_000_000
-	if c.keeper <= 0 || c.results == nil || records == "" || !CanKeep(c.program) {
+	if c.keeper <= 0 || c.results == nil || !cache.Safe() || !CanKeep(c.program) {
 		return false
 	}
 	for _, d := range all {
@@ -311,7 +311,7 @@ func (c *Increment) Finish(all []*ast.Diagnostic, records string) bool {
 		c.remember(e.String())
 		return false
 	}
-	if inside && host.Send(c.keeper, records) && host.Send(c.keeper, e.String()) {
+	if inside && host.Send(c.keeper, cache.Export()) && host.Send(c.keeper, e.String()) {
 		// Until then, it ends with this process.
 		_, ok := host.Receive(c.keeper)
 		return ok

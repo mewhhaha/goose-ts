@@ -86,7 +86,7 @@ func Resume() {
 	}
 	host.WriteStdout(t.output.String())
 	if cache = checkcache.Active(); cache != nil && compiler.JoinWorkers(cache) {
-		kept := t.increment != nil && t.increment.Finish(t.all, cache.Export())
+		kept := t.increment != nil && t.increment.Finish(t.all, cache)
 		if !kept && !compiler.HasBaseline() {
 			// Not every program can be kept, but its result can.
 			cache.Store(t.output.String(), code)
@@ -212,6 +212,7 @@ func (t *task) run() int {
 // keep writes the image, in the process that has the finished program in its memory.
 func (t *task) keep(records string) {
 	checkcache.Import(records)
+	checkcache.Settle()
 	imageKey = checkcache.ImageKey(t.args)
 	host.Snapshot(t.image)
 }

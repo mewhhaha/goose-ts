@@ -130,6 +130,35 @@ def main():
                 failed += 1
                 print(f"{name}: {problem}")
 
+    # While a directory is the same, nothing asks again for the files that it did not have. That is only known of one that
+    # was last changed well before the first run.
+    with TemporaryDirectory(prefix="kept") as scratch:
+        scratch = Path(scratch)
+        project, cache = scratch / "project", scratch / "cache"
+        (project / "d").mkdir(parents=True)
+        (scratch / "other").mkdir()
+        (scratch / "other/e.ts").write_text("export const e = '';\n")
+        (project / "tsconfig.json").write_text(json.dumps({**STRICT, "files": ["a.ts"]}))
+        (project / "a.ts").write_text("import { x } from './x';\nimport { l } from './link';\nimport { e } from './d/e';\nconst all: number[] = [x, l, e];\n")
+        (project / "link.ts").symlink_to(scratch / "target.ts")
+        time.sleep(2.1)
+        command = [compiler, "--check-cache", str(cache), "--noEmit", "--pretty", "false"]
+        last = subprocess.run(command, cwd=project, capture_output=True).stdout
+        images(cache)
+        for name, change in (
+            ("the target of a link", lambda: (scratch / "target.ts").write_text("export const l = '';\n")),
+            ("a file in a directory", lambda: (project / "d/e.ts").write_text("export const e = 1;\n")),
+            ("a file in the project", lambda: (project / "x.ts").write_text("export const x = '';\n")),
+            ("another directory", lambda: ((project / "d").rename(scratch / "old"), (project / "d").symlink_to(scratch / "other"))),
+        ):
+            change()
+            found = subprocess.run(command, cwd=project, capture_output=True).stdout
+            expected = subprocess.run([compiler, *command[3:]], cwd=project, capture_output=True).stdout
+            if found != expected or found == last:
+                failed += 1
+                print(f"{name}: found {found}, expected {expected}, before {last}")
+            last = found
+
     # An image that a crash left empty or cut off is replaced, and what an ended process left behind goes away.
     with TemporaryDirectory(prefix="kept") as scratch:
         project, cache = Path(scratch) / "project", Path(scratch) / "cache"
@@ -160,7 +189,7 @@ def main():
                 if not entries:
                     failed += 1
                     print("a project that cannot be kept has no stored result")
-    print(f"{failed} of {len(CASES) + 4} failed" if failed else f"All {len(CASES) + 4} matched")
+    print(f"{failed} of {len(CASES) + 10} failed" if failed else f"All {len(CASES) + 10} matched")
     return 1 if failed else 0
 
 

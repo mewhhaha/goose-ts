@@ -70,6 +70,8 @@ Each array reserves 64 MB of addresses by default, and `wtime-aot` programs can 
   executable but a small file with the changed texts and the errors, and the run after it continues from there
   (`latest.go`). Exit code 125 says that the executable was made for something else, and the script then runs `tsc`. See
   `overlay/internal/compiler/incremental.go`.
+  - `checkcache.Settle` finds the questions about files that need not be asked while a directory has the same inode and
+    times. A directory that changed less than two seconds before the first run does not count.
   - `reach.go` follows a change by name, first within the file and then through imports, and leaves a list of statements
     to check. Files with errors, comment directives or `noUnusedLocals` are checked whole.
   - `alike.go` finds that a change inside a function cannot alter its result.

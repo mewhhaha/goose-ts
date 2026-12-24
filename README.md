@@ -65,24 +65,24 @@ ts-goose its cache. The projects are those of T3 Code.
 
 | Project | Check | `tsc` | tsc-rs | ts-goose |
 | --- | --- | ---: | ---: | ---: |
-| `packages/shared` | full | 1.01 | 0.30 | 1.33 |
-| | unchanged | 0.213 | 0.061 | 0.036 |
-| | after an edit | 0.251 | 0.071 | 0.060 |
-| `packages/client-runtime` | full | 2.12 | 0.67 | 2.45 |
-| | unchanged | 0.275 | 0.088 | 0.049 |
-| | after an edit | 0.358 | 0.120 | 0.091 |
-| `apps/mobile` | full | 3.56 | 0.89 | 3.90 |
-| | unchanged | 0.749 | 0.223 | 0.181 |
-| | after an edit | 1.43 | 0.776 | 0.266 |
-| `apps/web` | full | 5.35 | 1.99 | 5.70 |
-| | unchanged | 1.16 | 0.320 | 0.211 |
-| | after an edit | 6.05 | 2.01 | 0.340 |
+| `packages/shared` | full | 1.02 | 0.29 | 1.30 |
+| | unchanged | 0.241 | 0.063 | 0.024 |
+| | after an edit | 0.250 | 0.072 | 0.052 |
+| `packages/client-runtime` | full | 2.18 | 0.68 | 2.47 |
+| | unchanged | 0.288 | 0.087 | 0.029 |
+| | after an edit | 0.360 | 0.117 | 0.070 |
+| `apps/mobile` | full | 3.96 | 0.96 | 4.00 |
+| | unchanged | 0.751 | 0.229 | 0.091 |
+| | after an edit | 1.51 | 0.816 | 0.185 |
+| `apps/web` | full | 5.52 | 1.95 | 5.92 |
+| | unchanged | 1.13 | 0.310 | 0.106 |
+| | after an edit | 5.79 | 2.03 | 0.272 |
 
 The edits add a declaration inside random functions, 12, 12, 8 and 7 in this order, and the numbers are medians. The
-slowest edit took ts-goose 2.0 s, tsc-rs 2.2 s and `tsc` 8.3 s, all in `apps/web`. tsc-rs reported 3 errors there that
+slowest edit took ts-goose 2.0 s, tsc-rs 2.1 s and `tsc` 8.8 s, all in `apps/web`. tsc-rs reported 3 errors there that
 `tsc` does not. `tools/port/bench.py` measures this.
 
-Full checks are where ts-goose is behind: 1.1 to 1.3 times slower than `tsc`, and 3 to 5 times slower than tsc-rs.
+Full checks are where ts-goose is behind: up to 1.3 times slower than `tsc`, and 3 to 5 times slower than tsc-rs.
 Loading takes about as long as in `tsc`; the rest is checking. Small programs are fast, because the executable starts
 with the standard library already parsed and checked: a two-line file takes 0.01 s, and `tsc` needs 0.2 s.
 
