@@ -119,6 +119,13 @@ def main():
                 problem = "the edit does not change the output"
             if found != expected:
                 problem = f"found {found}, expected {expected}"
+            # Later runs start from what the last one left. Take the edit back, repeat that, and make the edit again.
+            undo = {path: before.get(path, STRICT if path == "tsconfig.json" else None) for path in edit}
+            for step, files, expected in ("taken back", undo, old), ("unchanged", {}, old), ("made again", edit, expected):
+                write(files)
+                found = kept()
+                if not problem and found != expected:
+                    problem = f"{step}: found {found}, expected {expected}"
             if problem:
                 failed += 1
                 print(f"{name}: {problem}")
@@ -134,6 +141,12 @@ def main():
             expected = subprocess.run(command, cwd=project, capture_output=True)
             if keeps:
                 image = images(cache)[0]
+                for text in "", "damaged":
+                    Path(f"{image}.latest").write_text(text)
+                    found = subprocess.run(command, cwd=project, capture_output=True)
+                    if (found.returncode, found.stdout) != (expected.returncode, expected.stdout):
+                        failed += 1
+                        print(f"damaged errors of the last run: {found}")
                 for size in 0, 100, 1_000_000:
                     with open(image, "r+b") as file:
                         file.truncate(size)
@@ -143,7 +156,7 @@ def main():
                         print(f"an image of {size} bytes: {found}")
             else:
                 # It has no image, so its result is stored.
-                entries = [path for path in cache.iterdir() if path.suffix != ".image" and path.stat().st_size]
+                entries = [path for path in cache.iterdir() if path.suffix not in (".image", ".latest") and path.stat().st_size]
                 if not entries:
                     failed += 1
                     print("a project that cannot be kept has no stored result")

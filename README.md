@@ -65,24 +65,24 @@ ts-goose its cache. The projects are those of T3 Code.
 
 | Project | Check | `tsc` | tsc-rs | ts-goose |
 | --- | --- | ---: | ---: | ---: |
-| `packages/shared` | full | 1.02 | 0.30 | 1.40 |
-| | unchanged | 0.204 | 0.060 | 0.034 |
-| | after an edit | 0.244 | 0.073 | 0.103 |
-| `packages/client-runtime` | full | 2.05 | 0.67 | 2.48 |
-| | unchanged | 0.272 | 0.087 | 0.049 |
-| | after an edit | 0.654 | 0.180 | 0.234 |
-| `apps/mobile` | full | 3.82 | 0.95 | 4.22 |
-| | unchanged | 0.712 | 0.213 | 0.176 |
-| | after an edit | 2.59 | 0.762 | 0.363 |
-| `apps/web` | full | 5.41 | 1.98 | 6.20 |
-| | unchanged | 1.10 | 0.299 | 0.201 |
-| | after an edit | 5.94 | 1.99 | 0.346 |
+| `packages/shared` | full | 1.01 | 0.30 | 1.33 |
+| | unchanged | 0.213 | 0.061 | 0.036 |
+| | after an edit | 0.251 | 0.071 | 0.060 |
+| `packages/client-runtime` | full | 2.12 | 0.67 | 2.45 |
+| | unchanged | 0.275 | 0.088 | 0.049 |
+| | after an edit | 0.358 | 0.120 | 0.091 |
+| `apps/mobile` | full | 3.56 | 0.89 | 3.90 |
+| | unchanged | 0.749 | 0.223 | 0.181 |
+| | after an edit | 1.43 | 0.776 | 0.266 |
+| `apps/web` | full | 5.35 | 1.99 | 5.70 |
+| | unchanged | 1.16 | 0.320 | 0.211 |
+| | after an edit | 6.05 | 2.01 | 0.340 |
 
-The edits add a declaration inside random functions, 12, 10, 6 and 7 in this order, and the numbers are medians. The
-slowest edit took ts-goose 2.2 s, tsc-rs 2.1 s and `tsc` 8.6 s, all in `apps/web`. tsc-rs reported 3 errors there that
+The edits add a declaration inside random functions, 12, 12, 8 and 7 in this order, and the numbers are medians. The
+slowest edit took ts-goose 2.0 s, tsc-rs 2.2 s and `tsc` 8.3 s, all in `apps/web`. tsc-rs reported 3 errors there that
 `tsc` does not. `tools/port/bench.py` measures this.
 
-Full checks are where ts-goose is behind: 1.1 to 1.4 times slower than `tsc`, and 3 to 5 times slower than tsc-rs.
+Full checks are where ts-goose is behind: 1.1 to 1.3 times slower than `tsc`, and 3 to 5 times slower than tsc-rs.
 Loading takes about as long as in `tsc`; the rest is checking. Small programs are fast, because the executable starts
 with the standard library already parsed and checked: a two-line file takes 0.01 s, and `tsc` needs 0.2 s.
 

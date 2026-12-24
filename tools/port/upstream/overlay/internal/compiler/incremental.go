@@ -10,6 +10,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/context"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"
 	"github.com/microsoft/TypeScript/tsc/internal/module"
+	"github.com/microsoft/TypeScript/tsc/internal/parser"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 )
 
@@ -26,6 +27,7 @@ import (
 var baseline struct {
 	program    *Program
 	errors     map[*ast.SourceFile][]*ast.Diagnostic
+	id         string
 	generation int // the number of images in a row that were made from another one
 }
 
@@ -82,8 +84,8 @@ func KeepFiles(changed []string) bool {
 }
 
 // ReplaceFiles returns the baseline with new versions of the named files, or nil if that needs a new program. It follows
-// upstream's Program.ReuseProgram.
-func ReplaceFiles(changed []string) *Program {
+// upstream's Program.ReuseProgram. The files are read unless texts has them.
+func ReplaceFiles(changed []string, texts map[string]string) *Program {
 	p := baseline.program
 	if len(changed) == 0 {
 		return p
@@ -118,7 +120,12 @@ func ReplaceFiles(changed []string) *Program {
 		if isRedirect || isRedirectTarget || oldFile.ContentMapper() != "" || ast.IsJsonSourceFile(oldFile) {
 			return nil
 		}
-		newFile := p.Host().GetSourceFile(oldFile.ParseOptions())
+		var newFile *ast.SourceFile
+		if text, ok := texts[name]; ok {
+			newFile = parser.ParseSourceFile(oldFile.ParseOptions(), text, core.EnsureScriptKindFromFileName(oldFile.FileName()))
+		} else {
+			newFile = p.Host().GetSourceFile(oldFile.ParseOptions())
+		}
 		if !p.canReplaceFileInProgram(oldFile, newFile) || !p.hasSameSyntheticImports(oldFile, newFile) {
 			return nil
 		}
@@ -127,6 +134,12 @@ func ReplaceFiles(changed []string) *Program {
 		result.replaceSyntheticImports(newFile, nil)
 	}
 	result.initCheckerPool(nil, nil)
+	for _, name := range changed {
+		if !slices.Contains(latest.replaced, name) {
+			latest.replaced = append(latest.replaced, name)
+		}
+	}
+	latest.program = result
 	return result
 }
 
@@ -157,6 +170,9 @@ func StartIncrement(program *Program, everything bool, keep func(records string)
 					baseline.generation++
 				}
 				baseline.program = program
+				baseline.id = newImageId()
+				latest.replaced = nil
+				latest.program = nil
 				baseline.errors = make(map[*ast.SourceFile][]*ast.Diagnostic)
 				d := ast.NewDecoder(errors)
 				for !d.Done() {
@@ -258,12 +274,11 @@ func (c *Increment) GetSemanticDiagnostics(ctx context.Context) []*ast.Diagnosti
 	return filterAndSortDiagnostics(slices.Concat(c.results...))
 }
 
-// Finish makes an image if this check took long enough to be worth it. Only the first process calls it, with all
+// Finish makes an image if this check took long enough to be worth it, or else a file for Recall. Only the first process calls it, with all
 // diagnostics of the run and the records of what the run looked at. It reports whether there will be an image.
 func (c *Increment) Finish(all []*ast.Diagnostic, records string) bool {
 	const worthwhile = 300_000_000
-	if c.keeper <= 0 || c.results == nil || records == "" || !CanKeep(c.program) ||
-		baseline.program != nil && host.NowNanos()-c.started < worthwhile {
+	if c.keeper <= 0 || c.results == nil || records == "" || !CanKeep(c.program) {
 		return false
 	}
 	for _, d := range all {
@@ -291,6 +306,10 @@ func (c *Increment) Finish(all []*ast.Diagnostic, records string) bool {
 			e.Int(i)
 			e.Diagnostics(errors, index)
 		}
+	}
+	if inside && baseline.program != nil && host.NowNanos()-c.started+latest.spent < worthwhile {
+		c.remember(e.String())
+		return false
 	}
 	if inside && host.Send(c.keeper, records) && host.Send(c.keeper, e.String()) {
 		// Until then, it ends with this process.

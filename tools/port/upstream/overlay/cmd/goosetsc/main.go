@@ -38,6 +38,9 @@ func main() {
 // An executable with a program in its memory was asked for something else. The launcher runs the compiler instead.
 const exitOther = 125
 
+// latestSuffix names the file for compiler.Recall after the image.
+const latestSuffix = ".latest"
+
 // imageKey says what the program in this executable's memory was made for.
 var imageKey string
 
@@ -59,10 +62,15 @@ func Resume() {
 			host.Exit(exitOther)
 		}
 		cache = checkcache.Active()
+		compiler.Recall(image + latestSuffix)
 	} else if directory != "" {
 		// Colors depend on the terminal, so they are part of what a run asks for.
 		key := []string{strconv.FormatBool(defaultIsPretty())}
 		cache = checkcache.Open(directory, append(key, args...))
+		if image != "" && !host.FileExists(image+latestSuffix) {
+			// Like the entry of the cache, this can be in a directory that the project lists.
+			host.WriteFile(image+latestSuffix, "")
+		}
 		if output, code, ok := cache.Find(); ok {
 			host.WriteStdout(output)
 			host.Exit(code)
@@ -106,7 +114,7 @@ func (t *task) run() int {
 		files, other, configuration := checkcache.Changes()
 		changed = files
 		if !other {
-			program = compiler.ReplaceFiles(changed)
+			program = compiler.ReplaceFiles(changed, nil)
 		}
 		if program == nil {
 			everything = !compiler.KeepFiles(changed) || configuration

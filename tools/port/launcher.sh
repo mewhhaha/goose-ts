@@ -20,10 +20,10 @@ if [ "${1-}" = --check-cache ] && [ $# -ge 2 ]; then
     code=$?
     # 125: it was made for something else, or is due for replacement. More: it is damaged, or something ended it.
     if [ $code -lt 125 ]; then exit $code; fi
-    rm -f "$image"
+    rm -f "$image" "$image.latest"
   else
     # An older compiler's image of this program is of no use any more.
-    rm -f "$directory"/*-"${sum%% *}".image
+    rm -f "$directory"/*-"${sum%% *}".image "$directory"/*-"${sum%% *}".image.latest
   fi
   exec "$tsc" $grants -- --check-cache "$directory" --check-image "$image" "$@"
 fi

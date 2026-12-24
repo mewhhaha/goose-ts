@@ -155,6 +155,21 @@ func Changes() (files []string, other, configuration bool) {
 	return files, other, configuration
 }
 
+// Recorded returns what the records say about the content of a file. Assume changes that.
+func Recorded(path string) (answer, identity string) {
+	if i, ok := active.known[question{kind: readFile, path: path}]; ok {
+		return active.records[i].answer, active.records[i].identity
+	}
+	return "", ""
+}
+
+func Assume(path, answer, identity string) {
+	if i, ok := active.known[question{kind: readFile, path: path}]; ok {
+		active.records[i].answer = answer
+		active.records[i].identity = identity
+	}
+}
+
 // previous has the records of the program that a new one takes files from.
 var previous *Cache
 
@@ -188,10 +203,14 @@ func (c *Cache) Find() (output string, code int, ok bool) {
 		return "", 0, false
 	}
 	entry, ok := host.ReadFile(c.file)
-	if !ok || len(entry) < 32 || fingerprint(entry[32:]) != entry[:32] {
+	if !ok {
 		return "", 0, false
 	}
-	d := &decoder{text: entry[32:]}
+	entry, ok = Unseal(entry)
+	if !ok {
+		return "", 0, false
+	}
+	d := &decoder{text: entry}
 	if d.next() != c.key {
 		return "", 0, false
 	}
@@ -258,7 +277,7 @@ func (c *Cache) Store(output string, code int) {
 	e.records(c.records)
 	entry := e.String()
 	// A reader that sees part of the file finds that the hash is wrong.
-	host.WriteFile(c.file, fingerprint(entry)+entry)
+	host.WriteFile(c.file, Seal(entry))
 }
 
 // ask returns a text that stands for the answer, and the answer of readFile and realpath.
@@ -365,6 +384,16 @@ func Forget() {
 func WriteFile(path, data string) bool {
 	Forget()
 	return host.WriteFile(path, data)
+}
+
+// Seal adds a hash, so that Unseal can tell a whole file from part of one.
+func Seal(text string) string { return fingerprint(text) + text }
+
+func Unseal(text string) (string, bool) {
+	if len(text) < 32 || fingerprint(text[32:]) != text[:32] {
+		return "", false
+	}
+	return text[32:], true
 }
 
 // fingerprint returns 32 characters that depend on every byte and the length.
