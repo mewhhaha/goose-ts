@@ -59,3 +59,14 @@ Each array reserves 64 MB of addresses by default, and `wtime-aot` programs can 
 - **Repeated checks.** `tsc ... -- --check-cache DIR ARGUMENTS`, with `--check-cache` first, repeats the output of an
   earlier run if every file, failed lookup, directory listing and symbolic link that it looked at is the same. Runs that
   write files are never repeated. `check_cache.py BINARY` tests this.
+- **Checks after an edit.** With `--check-image FILE` as well, which the `ts-goose` script adds, a full check leaves an
+  executable that has the program in its memory, without types. A process forked before the first checker writes it after
+  the result is printed. The next run starts from that file and parses only what changed. Exit code 125 says that the
+  file was made for something else, and the script then runs `tsc`. See `overlay/internal/compiler/incremental.go`.
+  - `reach.go` follows a change by name, first within the file and then through imports, and leaves a list of statements
+    to check. Files with errors, comment directives or `noUnusedLocals` are checked whole.
+  - `alike.go` finds that a change inside a function cannot alter its result.
+  - If too much is left, the declarations of the changed files are compared as upstream's incremental builds do.
+  - A change to the global scope, or to a module from outside it, checks everything.
+  - `check_edits.py BUILD PROGRAMS...` edits programs at random and compares with full checks. Run it after any change
+    here: these rules are not upstream's, so the conformance tests alone do not cover them.

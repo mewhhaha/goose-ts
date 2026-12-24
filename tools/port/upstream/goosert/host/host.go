@@ -100,3 +100,6 @@ func Receive(handle int) (string, bool) { return "", false }
 
 // Wait waits for a copy to end and returns its exit code.
 func Wait(handle int) int { return -1 }
+
+// Detach lets a copy go on after the original ended. It cannot write to the original's output from then on.
+func Detach() bool { return false }

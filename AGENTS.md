@@ -8,6 +8,8 @@ The compiler is TypeScript 7.1.2 translated to Goose by `tools/port`. See the [R
 - Take TypeScript 7.1.2 as the reference. If upstream has the behavior, make the translation keep it. Do not add rules.
 - After a change, run `python3 tools/port/check.py`, then `python3 tools/conform.py build ../TypeScript-7.1.2/tsc` and
   `python3 tools/conform.py run`. Both suites must stay at 100%. Compare the five T3 projects before reporting speed.
+- After a change to checks that start from a kept program, also run `tools/port/check_edits.py` on multi-file programs of
+  the corpus and on T3 projects. Errors must be the same as those of a full check.
 - Build with `CHECKED=1` when a program crashes or prints garbage. The normal build has no index or memory checks.
 - Measure on an idle machine, with `tsc` and ts-goose taking turns. Timings here vary by 30% or more under load.
 

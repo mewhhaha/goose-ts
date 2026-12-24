@@ -16,6 +16,7 @@ extern fn wt_fork() -> i64 = "wt_fork";
 extern fn wt_fork_send(handle: i64, data: const u8[:]) -> i32 = "wt_fork_send";
 extern fn wt_fork_receive(handle: i64, output: u8[>..]&, size: i64) -> i32 = "wt_fork_receive";
 extern fn wt_fork_wait(handle: i64) -> i64 = "wt_fork_wait";
+extern fn wt_fork_detach() -> i32 = "wt_fork_detach";
 
 struct Unit { }
 // Bytes in HEAP. Strings never change, so slices of a string share its bytes.
@@ -788,3 +789,5 @@ fn host_Receive(handle: i64) -> Str, bool {
 }
 
 fn host_Wait(handle: i64) -> i64 { return wt_fork_wait(handle); }
+
+fn host_Detach() -> bool { return wt_fork_detach() == 1; }

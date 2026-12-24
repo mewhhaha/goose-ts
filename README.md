@@ -25,11 +25,15 @@ repository, because the build derives it.
 build/port/ts-goose -p path/to/tsconfig.json --noEmit
 ```
 
-To repeat the result of an unchanged project, name a cache directory first:
+To check a project again and again, name a cache directory first:
 
 ```sh
 build/port/ts-goose --check-cache ~/.cache/ts-goose -p path/to/tsconfig.json --noEmit
 ```
+
+An unchanged project then repeats its result. After an edit, ts-goose checks only what the edit can affect and prints the
+same errors as a full check. For that it keeps each project, with its parsed files, in an executable in that directory.
+These take about 200 to 700 MB each, and it writes them after it has printed the result. Delete the directory to start over.
 
 These parts of `tsc` are missing: `--build`, `--watch`, `--init`, `--help`, `--showConfig`, `--explainFiles`,
 `--traceResolution` and the profiling options. They end with an error. Incremental and composite projects are checked in
@@ -55,21 +59,32 @@ give identical output.
 
 ## Speed
 
-Seconds from start to exit with `--noEmit`, on 4 cores, against the native `tsc` of TypeScript 7.1.2. December 23, 2026,
-medians, or the better of two runs for the last three projects.
+Seconds from start to exit with `--noEmit`, on 4 cores, December 24, 2026. `tsc` is the native one of TypeScript 7.1.2.
+[tsc-rs](https://www.npmjs.com/package/tsc-rs) is version 0.9.0 with `--fast`. Both keep a `.tsbuildinfo` file, and
+ts-goose its cache. The projects are those of T3 Code.
 
-| Input | `tsc` | ts-goose | ts-goose, unchanged repeat |
-| --- | ---: | ---: | ---: |
-| A two-line file | 0.206 | 0.012 | 0.003 |
-| T3 `packages/shared` | 1.41 | 2.33 | 0.027 |
-| T3 `packages/client-runtime` | 2.92 | 5.13 | 0.038 |
-| T3 `apps/mobile` | 4.31 | 7.67 | 0.115 |
-| T3 `apps/web` | 6.29 | 10.6 | 0.117 |
-| T3 `apps/server` | 14.2 | 20.8 | 0.110 |
+| Project | Check | `tsc` | tsc-rs | ts-goose |
+| --- | --- | ---: | ---: | ---: |
+| `packages/shared` | full | 0.98 | 0.28 | 1.62 |
+| | unchanged | 0.205 | 0.057 | 0.024 |
+| | after an edit | 0.242 | 0.068 | 0.093 |
+| `packages/client-runtime` | full | 2.18 | 0.65 | 2.92 |
+| | unchanged | 0.254 | 0.079 | 0.033 |
+| | after an edit | 0.359 | 0.114 | 0.203 |
+| `apps/mobile` | full | 3.73 | 0.91 | 5.29 |
+| | unchanged | 0.744 | 0.212 | 0.125 |
+| | after an edit | 1.23 | 0.761 | 0.230 |
+| `apps/web` | full | 5.09 | 1.90 | 8.00 |
+| | unchanged | 1.08 | 0.277 | 0.131 |
+| | after an edit | 5.71 | 2.06 | 0.415 |
 
-Small programs are fast because the executable starts with the standard library already parsed and checked. A repeat is
-fast because it only confirms that no input changed. After any change the whole project is checked again, and there
-ts-goose is about 1.5 to 1.8 times slower than `tsc`.
+The edits add a declaration inside random functions, 20 in each package and 14 in each app, and the numbers are medians.
+The slowest edit took ts-goose 2.0 s, tsc-rs 2.3 s and `tsc` 9.5 s, all in `apps/web`. tsc-rs reported 3 errors there
+that `tsc` does not. `tools/port/bench.py` measures this.
+
+Full checks of large projects are where ts-goose is behind: about 1.3 to 1.7 times slower than `tsc`, and 4 to 6 times
+slower than tsc-rs. Small programs are fast, because the executable starts with the standard library already parsed and
+checked: a two-line file takes 0.01 s, and `tsc` needs 0.2 s.
 
 ## Work on it
 

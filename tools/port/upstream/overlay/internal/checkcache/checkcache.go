@@ -91,6 +91,94 @@ func Open(directory string, args []string) *Cache {
 	return c
 }
 
+// Image names the executable that holds this run's program, and what it must be asked for again. Colors are not part of
+// that, because they do not change the program.
+func ImageKey(args []string) string {
+	key := &encoder{}
+	key.text(host.Getwd())
+	for _, arg := range args {
+		key.text(arg)
+	}
+	return key.String()
+}
+
+// Export returns everything that this process recorded, or "" if it must not be used. Import makes another process
+// continue with it.
+func (c *Cache) Export() string {
+	if c == nil || c.unsafe {
+		return ""
+	}
+	e := &encoder{}
+	e.number(c.started)
+	e.records(c.records)
+	return e.String()
+}
+
+func Import(text string) {
+	c := &Cache{known: make(map[question]int)}
+	d := &decoder{text: text}
+	c.started = d.number()
+	for len(d.text) > 0 {
+		r := d.record()
+		c.add(r.question, r.answer, r.identity)
+	}
+	active = c
+}
+
+// Changes asks every question of the imported records again and records the new answers. It returns the files whose text
+// changed, and whether any other answer did.
+func Changes() (files []string, other bool) {
+	c := active
+	started := int(host.NowNanos())
+	for i := range c.records {
+		r := &c.records[i]
+		if r.kind == readFile && r.identity != "" {
+			identity, changed, ok := host.Stat(r.path)
+			if ok && identity == r.identity && changed < c.started-timeStep {
+				continue
+			}
+			r.identity = identity
+		}
+		answer, _ := ask(r.question)
+		if answer == r.answer {
+			continue
+		}
+		if r.kind == readFile && answer != "" && r.answer != "" {
+			files = append(files, r.path)
+		} else {
+			other = true
+		}
+		r.answer = answer
+	}
+	c.started = started
+	return files, other
+}
+
+// previous has the records of the program that a new one takes files from.
+var previous *Cache
+
+// Restart records the questions of a new program. Keep copies the record of a file that it takes from the old one.
+func Restart() *Cache {
+	previous = active
+	active = &Cache{started: previous.started, known: make(map[question]int)}
+	return active
+}
+
+func Keep(path string) bool {
+	if previous == nil {
+		return false
+	}
+	q := question{kind: readFile, path: path}
+	i, ok := previous.known[q]
+	if ok {
+		active.add(q, previous.records[i].answer, previous.records[i].identity)
+	}
+	return ok
+}
+
+// Active returns the cache that this process records in.
+func Active() *Cache { return active }
+
 // Find returns the output and exit code of an earlier run that this one would repeat.
 func (c *Cache) Find() (output string, code int, ok bool) {
 	if c == nil {

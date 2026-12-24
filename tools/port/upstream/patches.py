@@ -543,6 +543,16 @@ func appendStrings(out []byte, values []string) []byte {
 '''
 
     checker = f["checker/checker.go"]
+    # After an edit, only some statements need a check: see overlay/internal/compiler/reach.go.
+    checker.sub("type Checker struct {\n", """type Checker struct {
+	Statements                                  map[*ast.SourceFile]map[*ast.Node]bool // if a file is in it, only these are checked
+""")
+    checker.sub("		c.checkSourceElements(sourceFile.Statements.Nodes)\n", """		if only := c.Statements[sourceFile]; only != nil {
+			c.checkSourceElements(core.Filter(sourceFile.Statements.Nodes, func(node *ast.Node) bool { return only[node] }))
+		} else {
+			c.checkSourceElements(sourceFile.Statements.Nodes)
+		}
+""")
     checker.regex(r"^\ttracer \*Tracer.*\n", "")
     checker.sub("func NewChecker(program Program, tracer *Tracer)", "func NewChecker(program Program)")
     checker.sub("	c.tracer = tracer\n", "")
@@ -598,7 +608,7 @@ func appendStrings(out []byte, values []string) []byte {
     hosts.regex(r"^(?:\t//.*\n)+\t(?:GetContentMappedSourceFiles|ContentMapperProject)\(.*\n", "", 2)
     hosts.regex(r"^\t+contentMapperProject[: ].*\n", "", 4)
     hosts.sub("trace, contentMapperProject)", "trace)")
-    hosts.sub("	text, ok := h.FS().ReadFile(opts.FileName)\n", "	if file := preparedFiles[opts]; file != nil {\n		return file\n	}\n	text, ok := h.FS().ReadFile(opts.FileName)\n")
+    hosts.sub("	text, ok := h.FS().ReadFile(opts.FileName)\n", "	if file := preparedFiles[opts]; file != nil {\n		return file\n	}\n	if file := keptFile(opts); file != nil {\n		return file\n	}\n	text, ok := h.FS().ReadFile(opts.FileName)\n")
     # Watch mode and the language service update a program after an edit; the command line does not.
     program.drop("Program.UpdateProgram", "Program.ReuseProgram")
     program.sub("	p.collectContentMapperOptionDiagnostics()\n", "")
@@ -618,6 +628,8 @@ func appendStrings(out []byte, values []string) []byte {
 	active             []bool // the checkers that have files to check
 	owners             []int  // the process of each checker
 	workers            *workers
+	only               map[*ast.SourceFile]bool // if set, other files need no check: see incremental.go
+	statements         map[*ast.SourceFile]map[*ast.Node]bool // likewise the other statements of these files
 	cleanLibrary       bool // the prepared library files are known to have no errors: see prepared.go
 """)
     pool.sub("""		checkerCount := len(p.checkers)
@@ -630,7 +642,13 @@ func appendStrings(out []byte, values []string) []byte {
 
 		wg.RunAndWait()
 
-""", "		checkerCount := len(p.checkers)\n")
+""", """		checkerCount := len(p.checkers)
+		if p.only != nil && p.associations == nil {
+			if limitedWeight(p.only, p.statements) < singleCheckerWeight {
+				p.associations = make([]int, len(p.program.files))
+			}
+		}
+""")
     pool.sub("""		p.fileAssociations = make(map[*ast.SourceFile]*checker.Checker, len(p.program.files))
 		for i, file := range p.program.files {
 			p.fileAssociations[file] = p.checkers[associations[i]]
@@ -654,7 +672,7 @@ func appendStrings(out []byte, values []string) []byte {
 				activeCount++
 			}
 		}
-		if activeCount == 0 {
+		if activeCount == 0 && p.only == nil {
 			// The first checker still reports missing global types.
 			p.active[0] = true
 			activeCount = 1
@@ -675,7 +693,7 @@ func appendStrings(out []byte, values []string) []byte {
 
 // skips reports whether a file needs no checker.
 func (p *checkerPool) skips(file *ast.SourceFile) bool {
-	return p.program.SkipTypeChecking(file, false) || p.cleanLibrary && isPrepared(file)
+	return p.only != nil && !p.only[file] || p.program.SkipTypeChecking(file, false) || p.cleanLibrary && isPrepared(file)
 }
 
 // owned returns the checker with an index, or nil if it belongs to another process.
@@ -689,6 +707,7 @@ func (p *checkerPool) owned(idx int) *checker.Checker {
 func (p *checkerPool) checker(idx int) *checker.Checker {
 	if p.checkers[idx] == nil {
 		p.checkers[idx], p.locks[idx] = checker.NewChecker(p.program)
+		p.checkers[idx].Statements = p.statements
 	}
 	return p.checkers[idx]
 }
