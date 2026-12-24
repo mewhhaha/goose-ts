@@ -658,6 +658,11 @@ func (t *translator) hashable(typ types.Type) {
 		if g == "Unit" || t.helper("hash_value "+g) {
 			return
 		}
+		if g == "Uint128" {
+			// Such a key is a hash already.
+			t.helpers = append(t.helpers, "inline fn hash_value(a: Uint128) -> u64 { return a.Lo; }\n")
+			return
+		}
 		var b strings.Builder
 		name := "hash_value " + g
 		fmt.Fprintf(&b, "%sfn hash_value(a: %s) -> u64 {\n    var h: u64 = %d;\n", recursiveMark(name), g, x.NumFields())

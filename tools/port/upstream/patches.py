@@ -676,6 +676,83 @@ func newKey() *keyBuilder {
 	return &sharedKey
 }
 """
+    # The message for a name that is missing depends on the name, and nearly all names are there.
+    checker.sub("				c.getCannotFindNameDiagnosticForName(node), !ast.IsWriteOnlyAccess(node), false /*excludeGlobals*/)",
+                "				cannotFindNameOfNode, !ast.IsWriteOnlyAccess(node), false /*excludeGlobals*/)")
+    checker.sub("	declarationName := name\n	if errorLocation != nil && ast.IsIdentifier(errorLocation)",
+                "	if nameNotFoundMessage == cannotFindNameOfNode {\n		nameNotFoundMessage = c.getCannotFindNameDiagnosticForName(errorLocation)\n	}\n"
+                "	declarationName := name\n	if errorLocation != nil && ast.IsIdentifier(errorLocation)")
+    checker.text += """
+// cannotFindNameOfNode stands for the result of getCannotFindNameDiagnosticForName.
+var cannotFindNameOfNode = &diagnostics.Message{}
+"""
+    # Most intersections have two types, and then the names of the first can be looked up in the second.
+    checker.sub("	// Collect declaration counts for each property across all constituent types of the intersection.\n",
+                """	if types := t.Types(); len(types) == 2 {
+		properties := c.getLayoutPropertiesOfType(types[0])
+		if len(c.getLayoutPropertiesOfType(types[1])) == 0 {
+			return false
+		}
+		first, second := c.getReducedApparentType(types[0]), c.getReducedApparentType(types[1])
+		if names := namesOf(second); names != nil {
+			resolved := c.getLazyStateOfType(first) == nil && c.getLazyStateOfType(second) == nil
+			for _, prop := range properties {
+				i := names.FindNamesake(prop)
+				if i < 0 {
+					continue
+				}
+				if resolved && names.SymbolAt(i) == prop {
+					if c.isNeverReducedProperty(prop) {
+						return true
+					}
+				} else if prop := c.getPropertyOfUnionOrIntersectionType(t, prop.Name(), true /*skipObjectFunctionPropertyAugment*/); prop != nil && c.isNeverReducedProperty(prop) {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	// Collect declaration counts for each property across all constituent types of the intersection.
+""")
+    # Every reference to a variable walks up to its function.
+    checker.body("Checker.getControlFlowContainer", """	for node = node.Parent; node != nil; node = node.Parent {
+		switch node.Kind {
+		case ast.KindModuleBlock, ast.KindSourceFile, ast.KindPropertyDeclaration:
+			return node
+		case ast.KindBlock, ast.KindCallExpression, ast.KindPropertyAccessExpression, ast.KindPropertyAssignment, ast.KindObjectLiteralExpression,
+			ast.KindVariableDeclaration, ast.KindVariableDeclarationList, ast.KindVariableStatement, ast.KindExpressionStatement, ast.KindReturnStatement,
+			ast.KindIfStatement, ast.KindBinaryExpression, ast.KindParenthesizedExpression:
+			continue
+		}
+		if ast.IsFunctionLike(node) && ast.GetImmediatelyInvokedFunctionExpression(node) == nil {
+			return node
+		}
+	}
+	return nil""")
+    # Most types are normal already, and most class and interface types have no single base that is the same.
+    checker.sub("func (c *Checker) getNormalizedType(t *Type, writing bool) *Type {\n", """func (c *Checker) getNormalizedType(t *Type, writing bool) *Type {
+	if t.flags&(TypeFlagsFreshable|TypeFlagsUnionOrIntersection|TypeFlagsSubstitution|TypeFlagsSimplifiable) == 0 && t.objectFlags&ObjectFlagsReference == 0 {
+		return t
+	}
+""")
+    f["checker/types.go"].sub("	ObjectFlagsNoOuterTypeParameters       = 1 << 30",
+                              "	ObjectFlagsHasIdenticalBaseType        = 1 << 31 // getSingleBaseForNonAugmentingSubtype has a result\n	ObjectFlagsNoOuterTypeParameters       = 1 << 30")
+    checker.sub("""	key := CachedTypeKey{kind: CachedTypeKindEquivalentBaseType, typeId: t.id}
+	if t.objectFlags&ObjectFlagsIdenticalBaseTypeCalculated != 0 {
+""", """	if t.objectFlags&(ObjectFlagsIdenticalBaseTypeCalculated|ObjectFlagsHasIdenticalBaseType) == ObjectFlagsIdenticalBaseTypeCalculated {
+		return nil
+	}
+	key := CachedTypeKey{kind: CachedTypeKindEquivalentBaseType, typeId: t.id}
+	if t.objectFlags&ObjectFlagsIdenticalBaseTypeCalculated != 0 {
+""")
+    checker.sub("	c.cachedTypes[key] = instantiatedBase\n	return instantiatedBase\n",
+                "	if instantiatedBase != nil {\n		t.objectFlags |= ObjectFlagsHasIdenticalBaseType\n		c.cachedTypes[key] = instantiatedBase\n	}\n	return instantiatedBase\n")
+    # A type parameter costs less to look up than its result in the cache of a mapper.
+    checker.sub("	if c.instantiationDepth == 100 || c.instantiationCount >= 5_000_000 {\n", """	if t.flags&TypeFlagsTypeParameter != 0 && (m.kind == TypeMapperKindSimple || m.kind == TypeMapperKindArray || m.kind == TypeMapperKindArrayToSingle) {
+		return getMappedType(t, m)
+	}
+	if c.instantiationDepth == 100 || c.instantiationCount >= 5_000_000 {
+""")
     f["checker/relater.go"].sub("sourceProp := r.c.getPropertyOfType(source, name)", "sourceProp := r.c.getNamesakeOfType(source, targetProp)")
     f["checker/relater.go"].sub("r.c.getPropertyOfType(t, sourceProperty.Name())", "r.c.getNamesakeOfType(t, sourceProperty)")
     f["checker/relater.go"].sub("r.c.getPropertyOfObjectType(target, sourceProp.Name())", "r.c.getNamesakeOfObjectType(target, sourceProp)", 2)
