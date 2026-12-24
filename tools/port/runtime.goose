@@ -720,6 +720,9 @@ fn host_EnterLane(lane: i64) -> bool {
     // MEM now ends somewhere else.
     free_word = 0;
     free_end = 0;
+    spare_end = 0;
+    spare_blocks = 0;
+    lane_start = MEM.len;
     return true;
 }
 fn host_SaveLane(lane: i64) -> bool { return wt_lanes_save(lane) == 1; }

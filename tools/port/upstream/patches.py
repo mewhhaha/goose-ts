@@ -135,7 +135,7 @@ func appendJson(out []byte, input any) ([]byte, error) {
     symbols.sub("s.data.name = value", "s.name = value")
     symbols.sub("	s.data = other.data\n", "	s.data = other.data\n	s.name = other.name\n")
     symbols.sub("proxy.data.name = key", "proxy.name = key")
-    symbols.sub("	entries []*Symbol\n", "	entries []*Symbol\n	hashes  []uint32 // of the keys of entries\n")
+    symbols.sub("	entries []*Symbol\n", "	entries []*Symbol\n	hashes  []uint32 // of the keys of entries\n	near    uint32   // the entry after the last one that FindNamesake returned\n")
     symbols.sub("		m.entries = make([]*Symbol, 0, capacity)\n",
                 "		m.entries = make([]*Symbol, 0, capacity)\n		m.hashes = make([]uint32, 0, capacity)\n")
     symbols.body("SymbolMap.Find", "	if m == nil {\n		return -1\n	}\n	return m.findHash(key, hashKey(key))")
@@ -290,7 +290,16 @@ func (m *SymbolMap) FindNamesake(symbol *Symbol) int {
 	if symbol.hash == 0 {
 		symbol.hash = hashKey(symbol.name)
 	}
-	return m.findHash(symbol.name, symbol.hash)
+	// Two types with the same members often have them in the same order.
+	if i := int(m.near); i < len(m.hashes) && m.hashes[i] == symbol.hash && m.KeyAt(i) == symbol.name {
+		m.near++
+		return i
+	}
+	i := m.findHash(symbol.name, symbol.hash)
+	if i >= 0 {
+		m.near = uint32(i + 1)
+	}
+	return i
 }
 '''
     f["checker/types.go"].text += '''
@@ -312,10 +321,15 @@ func (t *StructuredType) getNamesake(prop *ast.Symbol) *ast.Symbol {
     f["checker/checker.go"].text += '''
 // getNamesakeOfType is getPropertyOfType with the name of a symbol.
 func (c *Checker) getNamesakeOfType(t *Type, prop *ast.Symbol) *ast.Symbol {
+	return c.getNamesakeOfApparentType(c.getReducedApparentType(t), prop)
+}
+
+// getNamesakeOfApparentType is getNamesakeOfType for a result of getReducedApparentType.
+func (c *Checker) getNamesakeOfApparentType(t *Type, prop *ast.Symbol) *ast.Symbol {
 	if t.flags&TypeFlagsObject != 0 {
 		if t.objectFlags&(ObjectFlagsMapped|ObjectFlagsMembersResolved) != ObjectFlagsMembersResolved ||
 			t.symbol != nil && t.symbol.Flags()&ast.SymbolFlagsValueModule != 0 {
-			return c.getPropertyOfType(t, prop.Name())
+			return c.getPropertyOfApparentType(t, prop.Name(), false, false)
 		}
 		resolved := t.AsStructuredType()
 		if symbol := resolved.getNamesake(prop); symbol != nil && c.symbolIsValue(symbol) {
@@ -338,20 +352,19 @@ func (c *Checker) getNamesakeOfType(t *Type, prop *ast.Symbol) *ast.Symbol {
 		return c.getNamesakeOfObjectType(c.globalObjectType, prop)
 	}
 	if t.flags&TypeFlagsUnionOrIntersection != 0 {
-		if t = c.getReducedApparentType(t); t.flags&TypeFlagsUnionOrIntersection != 0 {
-			data := t.AsUnionOrIntersectionType()
-			var symbol *ast.Symbol
-			if t.flags&TypeFlagsUnion != 0 {
-				symbol = data.propertyCache.GetNamesake(prop)
-			} else {
-				symbol = data.propertyCacheWithoutFunctionPropertyAugment.GetNamesake(prop)
-			}
-			if symbol != nil && symbol.CheckFlags()&ast.CheckFlagsReadPartial == 0 {
-				return symbol
-			}
+		data := t.AsUnionOrIntersectionType()
+		var symbol *ast.Symbol
+		if t.flags&TypeFlagsUnion != 0 {
+			symbol = data.propertyCache.GetNamesake(prop)
+		} else {
+			symbol = data.propertyCacheWithoutFunctionPropertyAugment.GetNamesake(prop)
 		}
+		if symbol != nil && symbol.CheckFlags()&ast.CheckFlagsReadPartial == 0 {
+			return symbol
+		}
+		return c.getPropertyOfApparentType(t, prop.Name(), false, false)
 	}
-	return c.getPropertyOfType(t, prop.Name())
+	return nil
 }
 
 func (c *Checker) getNamesakeOfObjectType(t *Type, prop *ast.Symbol) *ast.Symbol {
@@ -363,9 +376,306 @@ func (c *Checker) getNamesakeOfObjectType(t *Type, prop *ast.Symbol) *ast.Symbol
 	return nil
 }
 '''
-    f["checker/relater.go"].sub("sourceProp := c.getPropertyOfType(source, targetProp.Name())", "sourceProp := c.getNamesakeOfType(source, targetProp)")
+    f["checker/relater.go"].sub("sourceProp := c.getPropertyOfType(source, targetProp.Name())",
+                                  "sourceProp := c.getNamesakeOfType(source, targetProp)")
     f["checker/relater.go"].sub("targetProp = c.getPropertyOfType(target, targetProp.Name())", "targetProp = c.getNamesakeOfType(target, targetProp)")
-    f["checker/inference.go"].sub("sourceProp := c.getPropertyOfType(source, targetProp.Name())", "sourceProp := c.getNamesakeOfType(source, targetProp)")
+    f["checker/inference.go"].sub("""	properties := c.getPropertiesOfObjectType(target)
+	for _, targetProp := range properties {
+		sourceProp := c.getPropertyOfType(source, targetProp.Name())
+""", """	properties := c.getPropertiesOfObjectType(target)
+	var apparentSource *Type
+	for _, targetProp := range properties {
+		if apparentSource == nil {
+			apparentSource = c.getReducedApparentType(source)
+		}
+		sourceProp := c.getNamesakeOfApparentType(apparentSource, targetProp)
+""")
+    # A reference walks back over every variable declared before it. Let it jump over the ones that have another name.
+    f["ast/flow.go"].sub("	Antecedents *FlowList // Linked list of antecedents for FlowLabel\n",
+                         "	Antecedents *FlowList // Linked list of antecedents for FlowLabel\n"
+                         "	Skip        *FlowSkip // For the declaration of a variable with a name\n")
+    f["ast/flow.go"].text += """
+// FlowSkip lets a reference to another variable go from the declaration of one variable back to an earlier flow node.
+// The distances grow as in a skip list, so that a long run of declarations takes few steps.
+type FlowSkip struct {
+	own   uint64    // the bit of the declared name
+	names uint64    // the bits of all names that are declared before reaching to
+	to    *FlowNode
+	depth int32     // how many such declarations directly precede each other here, with this one
+}
+
+// FlowNameBit returns one of 64 bits for a name.
+func FlowNameBit(name string) uint64 {
+	n := len(name)
+	if n == 0 {
+		return 1
+	}
+	return 1 << ((uint32(name[0]) + uint32(name[n/2])*5 + uint32(name[n-1])*17 + uint32(n)*9) & 63)
+}
+
+func NewFlowSkip(name string, before *FlowNode) *FlowSkip {
+	own := FlowNameBit(name)
+	s := &FlowSkip{own: own, names: own, to: before, depth: 1}
+	if p := before.Skip; p != nil {
+		s.depth = p.depth + 1
+		if q := p.to.Skip; q != nil {
+			var rest int32
+			if q.to.Skip != nil {
+				rest = q.to.Skip.depth
+			}
+			if p.depth-q.depth == q.depth-rest {
+				s.names |= p.names | q.names
+				s.to = q.to
+			}
+		}
+	}
+	return s
+}
+
+// Before returns the flow node to go to from a declaration that does not declare the name with the given bit, or nil if
+// it may declare that name.
+func (s *FlowSkip) Before(bit uint64, flow *FlowNode) *FlowNode {
+	if s.names&bit == 0 {
+		return s.to
+	}
+	if s.own&bit == 0 {
+		return flow.Antecedent
+	}
+	return nil
+}
+"""
+    f["binder/binder.go"].sub("""		b.currentFlow = b.createFlowMutation(ast.FlowFlagsAssignment, b.currentFlow, node)
+	}
+}
+
+func (b *Binder) bindAccessExpressionFlow(""", """		before := b.currentFlow
+		b.currentFlow = b.createFlowMutation(ast.FlowFlagsAssignment, before, node)
+		if name != nil && ast.IsIdentifier(name) && !(ast.IsVariableDeclaration(node) && ast.IsForInStatement(node.Parent.Parent)) {
+			b.currentFlow.Skip = ast.NewFlowSkip(name.Text(), before)
+		}
+	}
+}
+
+func (b *Binder) bindAccessExpressionFlow(""")
+    flow = f["checker/flow.go"]
+    flow.sub("	refKey          CacheHashKey\n", "	refKey          CacheHashKey\n	nameBit         uint64 // for ast.FlowSkip, or 0 if the reference does not start with a name\n")
+    flow.sub("	f.sharedFlowStart = len(c.sharedFlows)\n	c.flowInvocationCount++\n",
+             "	f.nameBit = flowNameBit(reference)\n	f.sharedFlowStart = len(c.sharedFlows)\n	c.flowInvocationCount++\n")
+    flow.sub("			t = c.getTypeAtFlowAssignment(f, flow)\n", """			if flow.Skip != nil && f.nameBit != 0 {
+				if before := flow.Skip.Before(f.nameBit, flow); before != nil {
+					flow = before
+					continue
+				}
+			}
+			t = c.getTypeAtFlowAssignment(f, flow)
+""")
+    flow.text += """
+func flowNameBit(reference *ast.Node) uint64 {
+	for {
+		switch reference.Kind {
+		case ast.KindIdentifier:
+			return ast.FlowNameBit(reference.Text())
+		case ast.KindPropertyAccessExpression, ast.KindElementAccessExpression, ast.KindNonNullExpression, ast.KindParenthesizedExpression:
+			reference = reference.Expression()
+		default:
+			return 0
+		}
+	}
+}
+"""
+    f["checker/checker.go"].sub("includeTypeOnlyMembers bool) *ast.Symbol {\n	t = c.getReducedApparentType(t)\n",
+                                "includeTypeOnlyMembers bool) *ast.Symbol {\n"
+                                "	return c.getPropertyOfApparentType(c.getReducedApparentType(t), name, skipObjectFunctionPropertyAugment, includeTypeOnlyMembers)\n}\n\n"
+                                "// getPropertyOfApparentType is getPropertyOfTypeEx for a result of getReducedApparentType.\n"
+                                "func (c *Checker) getPropertyOfApparentType(t *Type, name string, skipObjectFunctionPropertyAugment bool, includeTypeOnlyMembers bool) *ast.Symbol {\n")
+    # Most properties only need to be there, which the names of the members tell.
+    f["checker/relater.go"].sub("			sourceProp := c.getNamesakeOfType(source, targetProp)\n			if sourceProp == nil ||", """			if apparentSource == nil {
+				apparentSource = c.getReducedApparentType(source)
+				apparentTarget = c.getReducedApparentType(target)
+			}
+			if names == nil {
+				names = namesOf(apparentSource)
+			}
+			if names != nil {
+				if i := names.FindNamesake(targetProp); i >= 0 && c.symbolIsValue(names.SymbolAt(i)) {
+					if !matchDiscriminantProperties || c.getTypeOfSymbol(c.getNamesakeOfApparentType(apparentTarget, targetProp)).flags&TypeFlagsUnit == 0 {
+						continue
+					}
+				}
+			}
+			sourceProp := c.getNamesakeOfApparentType(apparentSource, targetProp)
+			if sourceProp == nil ||""")
+    f["checker/relater.go"].sub("propsOut *[]*ast.Symbol) *ast.Symbol {\n	for _, targetProp := range c.getLayoutPropertiesOfType(target) {\n",
+                                "propsOut *[]*ast.Symbol) *ast.Symbol {\n	var apparentSource, apparentTarget *Type\n	var names *ast.SymbolMap\n	for _, targetProp := range c.getLayoutPropertiesOfType(target) {\n")
+    f["checker/checker.go"].text += """
+// namesOf returns the members of an object type by name, without making the ones that are not there yet. It returns nil
+// for types that need more than that.
+func namesOf(t *Type) *ast.SymbolMap {
+	if t.flags&TypeFlagsObject == 0 || t.objectFlags&(ObjectFlagsMapped|ObjectFlagsMembersResolved) != ObjectFlagsMembersResolved ||
+		t.symbol != nil && t.symbol.Flags()&ast.SymbolFlagsValueModule != 0 {
+		return nil
+	}
+	resolved := t.AsStructuredType()
+	if resolved.members != nil {
+		return resolved.members
+	}
+	if lazy := resolved.getLazyState(); lazy != nil {
+		return lazy.layout.members
+	}
+	return nil
+}
+"""
+    f["checker/checker.go"].sub("	data := t.AsUnionOrIntersectionType()\n	if skipObjectFunctionPropertyAugment {\n",
+                                "	data := t.AsUnionOrIntersectionType()\n	hash := ast.HashKey(name)\n	if skipObjectFunctionPropertyAugment {\n")
+    f["checker/checker.go"].sub("prop := data.propertyCacheWithoutFunctionPropertyAugment.Get(name)", "prop := data.propertyCacheWithoutFunctionPropertyAugment.GetHashed(name, hash)", 2)
+    f["checker/checker.go"].sub("prop := data.propertyCache.Get(name)", "prop := data.propertyCache.GetHashed(name, hash)")
+    symbols.text += """
+// HashKey returns the hash of a name for GetHashed.
+func HashKey(key string) uint32 { return hashKey(key) }
+
+func (m *SymbolMap) GetHashed(key string, hash uint32) *Symbol {
+	if m == nil {
+		return nil
+	}
+	if i := m.findHash(key, hash); i >= 0 {
+		return m.SymbolAt(i)
+	}
+	return nil
+}
+"""
+    # Find the links of a symbol without its id. The first checker that asks owns them.
+    symbols.sub("	hash       uint32 // of the name, or 0 if not computed yet\n",
+                "	hash       uint32 // of the name, or 0 if not computed yet\n	Links      uint32 // the ValueSymbolLinks of the first checker, see linksOf\n")
+    f["checker/types.go"].sub("type ValueSymbolLinks struct {\n", "type ValueSymbolLinks struct {\n	owner        *Checker\n")
+    for name in [name for name in f if name.startswith("checker/")]:
+        if "valueSymbolLinks.Get(" in f[name].text:
+            f[name].text = f[name].text.replace("valueSymbolLinks.Get(", "linksOf(")
+    f["checker/links.go"].sub('	"github.com/microsoft/TypeScript/tsc/internal/core"\n',
+                              '	"github.com/microsoft/TypeScript/tsc/internal/core"\n	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"\n')
+    f["checker/links.go"].text += """
+func (c *Checker) linksOf(symbol *ast.Symbol) *ValueSymbolLinks {
+	if symbol.Links != 0 {
+		if links := words.At[ValueSymbolLinks](symbol.Links); links.owner == c {
+			return links
+		}
+	}
+	links := c.valueSymbolLinks.Get(symbol)
+	links.owner = c
+	if symbol.Links == 0 {
+		symbol.Links = words.Of(links)
+	}
+	return links
+}
+"""
+    # Most pairs of types lead to no type parameter of the call, and later calls compare the same pairs again. Remember
+    # them with the type variables that they do lead to, because another call may ask for one of those.
+    f["checker/checker.go"].sub("	valueSymbolLinks                            symbolLinkStore[ValueSymbolLinks]\n",
+                                "	valueSymbolLinks                            symbolLinkStore[ValueSymbolLinks]\n"
+                                "	fruitless                                   map[CacheHashKey]uint64 // see invokeOnce\n"
+                                "	circularities                               int                     // failures of pushTypeResolution\n")
+    f["checker/checker.go"].regex(r"(?s)(func \(c \*Checker\) pushTypeResolution\(.*?)\t\treturn false\n", r"\1\t\tc.circularities++\n\t\treturn false\n")
+    inference = f["checker/inference.go"]
+    inference.sub("""	next              *InferenceState
+}""", """	next              *InferenceState
+	wanted            uint64 // bits of the type parameters to infer
+	reached           uint64 // bits of the other type variables that targets led to
+}
+
+func typeVariableBit(t *Type) uint64 { return 1 << (uint32(t.id) & 63) }""")
+    inference.sub("	n.contravariant = contravariant\n	c.inferFromTypes(n,", """	n.contravariant = contravariant
+	for _, inference := range inferences {
+		n.wanted |= typeVariableBit(inference.typeParameter)
+	}
+	c.inferFromTypes(n,""")
+    inference.sub("""				return inference
+			}
+		}
+	}
+	return nil
+""", """				return inference
+			}
+		}
+		n.reached |= typeVariableBit(t)
+	}
+	return nil
+""")
+    inference.sub("	if status, ok := n.visited.get(key); ok {\n", """	pair := CacheHashKey{Lo: key.Lo, Hi: uint64(uint32(n.priority & InferencePriorityNoConstraints))}
+	if status, ok := n.visited.get(key); ok {
+		if reached, ok := c.fruitless[pair]; ok {
+			n.reached |= reached
+		} else {
+			n.reached = ^uint64(0)
+		}
+""")
+    inference.sub("	n.visited.set(key, InferencePriorityCircularity)\n", """	if n.propagationType == nil && n.expandingFlags == 0 {
+		if reached, ok := c.fruitless[pair]; ok && reached&n.wanted == 0 {
+			n.reached |= reached
+			return
+		}
+	}
+	saveReached := n.reached
+	n.reached = 0
+	circularities := c.circularities
+	n.visited.set(key, InferencePriorityCircularity)
+""")
+    inference.sub("	n.visited.set(key, n.inferencePriority)\n", """	n.visited.set(key, n.inferencePriority)
+	if n.inferencePriority == InferencePriorityMaxValue && n.propagationType == nil && circularities == c.circularities {
+		if c.fruitless == nil {
+			c.fruitless = make(map[CacheHashKey]uint64)
+		}
+		c.fruitless[pair] = n.reached
+	}
+	n.reached |= saveReached
+""")
+    # These fields only cut an initialization cycle that Go has.
+    for name in [name for name in f if name.startswith("checker/")]:
+        f[name].text = re.sub(r"\bc\.(isStringIndexSignatureOnlyType|markNodeAssignments|compareTypesAssignable|couldContainTypeVariables)\(",
+                              r"c.\1Worker(", f[name].text)
+    checker.sub("func (c *Checker) couldContainTypeVariablesWorker(t *Type) bool {\n", """func (c *Checker) couldContainTypeVariablesWorker(t *Type) bool {
+	if t.objectFlags&ObjectFlagsCouldContainTypeVariablesComputed == 0 || t.flags&TypeFlagsStructuredOrInstantiable == 0 {
+		return c.computeCouldContainTypeVariables(t)
+	}
+	return t.objectFlags&ObjectFlagsCouldContainTypeVariables != 0
+}
+
+func (c *Checker) computeCouldContainTypeVariables(t *Type) bool {
+""")
+    # Only the message for a type that is too deep needs the types here. It is given at 100 of them.
+    checker.sub("	instantiationStack ", "	instantiationDepth                          int\n	instantiationStack ")
+    checker.regex(r"(\tinstantiationStack +)\[\]\*Type", r"\1[101]*Type")
+    checker.sub("	if len(c.instantiationStack) == 100 ||", "	if c.instantiationDepth == 100 ||")
+    checker.sub("	c.instantiationStack = append(c.instantiationStack, t)\n", "	c.instantiationStack[c.instantiationDepth] = t\n	c.instantiationDepth++\n")
+    checker.sub("	c.instantiationStack[len(c.instantiationStack)-1] = nil\n	c.instantiationStack = c.instantiationStack[:len(c.instantiationStack)-1]\n",
+                "	c.instantiationDepth--\n")
+    checker.sub("range c.instantiationStack {", "range c.instantiationStack[:c.instantiationDepth] {")
+    # Remember which object types use no type parameter from around them, because an instantiation returns them as they are.
+    f["checker/types.go"].sub("	ObjectFlagsFromTypeNode                = 1 << 29 // Originates in resolution of AST type node\n",
+                              "	ObjectFlagsFromTypeNode                = 1 << 29 // Originates in resolution of AST type node\n"
+                              "	ObjectFlagsNoOuterTypeParameters       = 1 << 30 // Has no type parameters to instantiate\n")
+    checker = f["checker/checker.go"]
+    checker.sub("	if len(typeParameters) == 0 {\n		return t\n	}\n	// We are instantiating an anonymous type",
+                "	if len(typeParameters) == 0 {\n		t.objectFlags |= ObjectFlagsNoOuterTypeParameters\n		return t\n	}\n	// We are instantiating an anonymous type")
+    checker.sub("	// Check for type variables in the alias, so things like",
+                "	if t != nil && t.flags&TypeFlagsObject != 0 && t.objectFlags&ObjectFlagsNoOuterTypeParameters != 0 {\n		return t\n	}\n"
+                "	// Check for type variables in the alias, so things like")
+    # These keys are complete before anything else makes one, so they can share a builder.
+    for name in ("getTypeListKey", "getAliasKey", "getUnionKey", "getIntersectionKey", "getTupleKey", "getTypeInstantiationKey", "getIndexedAccessKey",
+                 "getTemplateTypeKey", "getConditionalTypeKey", "getNodeListKey", "getActiveMapperCacheKey"):
+        checker.regex(r"(?s)(^func " + name + r"\(.*?)\tvar b keyBuilder\n", r"\1	b := newKey()\n")
+    checker.sub("	var b keyBuilder\n	var constrained bool\n	if isTypeReferenceWithGenericArguments(source) && isTypeReferenceWithGenericArguments(target) {\n",
+                "	if !isTypeReferenceWithGenericArguments(source) || !isTypeReferenceWithGenericArguments(target) {\n"
+                "		b := newKey()\n		b.writeByte('s')\n		b.writeType(source)\n		b.writeType(target)\n"
+                "		b.writeUint32(uint32(intersectionState))\n		return b.hash(), false\n	}\n"
+                "	var b keyBuilder\n	var constrained bool\n	{\n")
+    checker.sub("ignoreConstraints)\n	} else {\n		b.writeByte('s')\n		b.writeType(source)\n		b.writeType(target)\n	}\n", "ignoreConstraints)\n	}\n")
+    checker.text += """
+var sharedKey keyBuilder
+
+func newKey() *keyBuilder {
+	sharedKey.h1, sharedKey.h2 = 0, 0
+	return &sharedKey
+}
+"""
     f["checker/relater.go"].sub("sourceProp := r.c.getPropertyOfType(source, name)", "sourceProp := r.c.getNamesakeOfType(source, targetProp)")
     f["checker/relater.go"].sub("r.c.getPropertyOfType(t, sourceProperty.Name())", "r.c.getNamesakeOfType(t, sourceProperty)")
     f["checker/relater.go"].sub("r.c.getPropertyOfObjectType(target, sourceProp.Name())", "r.c.getNamesakeOfObjectType(target, sourceProp)", 2)

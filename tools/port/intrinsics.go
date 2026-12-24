@@ -30,6 +30,9 @@ func named(name string) intrinsic {
 	}
 }
 
+// same leaves out a conversion between a pointer and its number.
+func same(_ *function, _ *ast.CallExpr, args []string, _ []types.Type) string { return args[0] }
+
 // generic calls the function of the same package that takes the element type of the last pointer or slice among the
 // first two parameters, which the original takes as a value of any type.
 func generic(name string) intrinsic {
@@ -127,6 +130,8 @@ func init() {
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/maphash.String": func(_ *function, _ *ast.CallExpr, a []string, _ []types.Type) string {
 			return "hash_value(" + a[1] + ")"
 		},
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Of":               same,
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.At":               same,
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.Until3":         named("text_until_3"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.UntilJSDocMark": named("text_until_jsdoc_mark"),
 		"maps.Clone": func(f *function, _ *ast.CallExpr, a []string, targs []types.Type) string {

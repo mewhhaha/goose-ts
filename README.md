@@ -65,24 +65,24 @@ ts-goose its cache. The projects are those of T3 Code.
 
 | Project | Check | `tsc` | tsc-rs | ts-goose |
 | --- | --- | ---: | ---: | ---: |
-| `packages/shared` | full | 0.97 | 0.35 | 0.74 |
-| | unchanged | 0.215 | 0.056 | 0.014 |
-| | after an edit | 0.257 | 0.073 | 0.029 |
-| `packages/client-runtime` | full | 2.32 | 0.73 | 1.47 |
-| | unchanged | 0.282 | 0.095 | 0.019 |
-| | after an edit | 0.392 | 0.132 | 0.047 |
-| `apps/mobile` | full | 3.91 | 0.93 | 2.39 |
-| | unchanged | 0.714 | 0.194 | 0.043 |
-| | after an edit | 1.40 | 0.818 | 0.103 |
-| `apps/web` | full | 5.63 | 2.01 | 3.31 |
-| | unchanged | 1.33 | 0.297 | 0.049 |
-| | after an edit | 6.85 | 2.02 | 0.158 |
+| `packages/shared` | full | 1.08 | 0.31 | 0.56 |
+| | unchanged | 0.200 | 0.060 | 0.014 |
+| | after an edit | 0.246 | 0.072 | 0.028 |
+| `packages/client-runtime` | full | 2.44 | 0.65 | 1.14 |
+| | unchanged | 0.274 | 0.084 | 0.016 |
+| | after an edit | 0.344 | 0.115 | 0.043 |
+| `apps/mobile` | full | 3.82 | 0.98 | 1.86 |
+| | unchanged | 0.795 | 0.213 | 0.042 |
+| | after an edit | 1.40 | 0.844 | 0.127 |
+| `apps/web` | full | 6.55 | 2.45 | 3.62 |
+| | unchanged | 1.25 | 0.302 | 0.054 |
+| | after an edit | 7.77 | 2.52 | 0.505 |
 
 The edits add a declaration inside random functions, 12, 12, 8 and 7 in this order, and the numbers are medians. The
-slowest edit took ts-goose 1.2 s, tsc-rs 2.2 s and `tsc` 9.5 s, all in `apps/web`. tsc-rs reported 3 errors there that
+slowest edit took ts-goose 1.1 s, tsc-rs 2.9 s and `tsc` 11 s, all in `apps/web`. tsc-rs reported 3 errors there that
 `tsc` does not. `tools/port/bench.py` measures this.
 
-Full checks take 0.6 to 0.8 times as long as with `tsc`, but 1.6 to 2.6 times as long as with tsc-rs. Small
+Full checks take about half as long as with `tsc`, but 1.5 to 1.9 times as long as with tsc-rs. Small
 programs are fast, because the executable starts with the standard library already parsed and checked: a two-line file
 takes 0.01 s, and `tsc` needs 0.2 s.
 
