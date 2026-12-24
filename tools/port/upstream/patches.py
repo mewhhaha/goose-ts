@@ -632,6 +632,29 @@ func (c *Checker) {store.replace("Symbol", "")}Of(symbol *ast.Symbol) *{kind} {{
                                 "	reports                                     int                     // of errors\n"
                                 "	circles                                     map[string]bool         // see Circles\n")
     f["checker/checker.go"].regex(r"(?s)(func \(c \*Checker\) pushTypeResolution\(.*?)\t\treturn false\n", r"\1\t\tc.circularities++\n\t\treturn false\n")
+    # A union can have thousands of literals, which all lack the property. Their undefined types are one for the result,
+    # and a union of two types is remembered.
+    f["checker/relater.go"].body("Checker.getTypeOfPropertyInTypes", """
+	var propTypes []*Type
+	var lacking *Type // an apparent type without the property
+	hasUndefined := false
+	for _, t := range types {
+		t = c.getApparentType(t)
+		if t == lacking {
+			continue
+		}
+		propType := c.getTypeOfPropertyInType(t, name)
+		if propType == c.undefinedType {
+			lacking = t
+			if hasUndefined {
+				continue
+			}
+			hasUndefined = true
+		}
+		propTypes = append(propTypes, propType)
+	}
+	return c.getUnionType(propTypes)
+""")
     # The types of variables without an annotation cross between processes: see share.go in the overlay.
     f["checker/checker.go"].sub("	circularities                               int ",
                                 "	initialTypes                                []*Type      // by id, until StartSharing\n"
