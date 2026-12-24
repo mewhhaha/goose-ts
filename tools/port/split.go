@@ -20,7 +20,9 @@ type splitter struct {
 	params  map[string][]string    // parameter types of the functions that take one
 	bodies  map[string]*expression // functions that only return a struct expression
 	arenas  map[string]string      // element types of arrays
-	keys    map[string]string      // key types of maps that are such structs, by the array of the entries
+	words   map[string]int         // sizes of the elements of arrays in MEM
+	entries map[string][2]string   // types of the keys and values of maps
+	all     map[string][][2]string // fields of every struct
 	extra   map[string]string      // functions made here
 	same    map[string]bool        // functions that return their argument
 	order   []string
@@ -32,7 +34,7 @@ var (
 	structPattern   = regexp.MustCompile(`(?ms)^struct (\w+) \{(.*?)\}$`)
 	functionPattern = regexp.MustCompile(`(?m)^(?:\x01[^\x01]*\x01)?(?:inline |recursive )?fn (\w+)(?:<[\w, ]+>)?`)
 	definition      = regexp.MustCompile(`^<[\w, ]+>\(`)
-	arenaPattern    = regexp.MustCompile(`(?m)^var (\w+): (\w+)(?:<(\w+), .*>)?\[>\.\.\]`)
+	arenaPattern    = regexp.MustCompile(`(?m)^var (\w+): ([\w\[\]]+?)(?:<([\w\[\]]+), (.*)>)?\[>\.\.\]`)
 	path            = regexp.MustCompile(`^\w+(?:\[\w+\]|\[\w+(?:\[\w+\]|\.\w+)*\]|\.\w+)*$`)
 	scalars         = map[string]bool{"bool": true, "i8": true, "i16": true, "i32": true, "i64": true, "u8": true, "u16": true, "u32": true, "u64": true, "f32": true, "f64": true}
 	simpleArgument  = regexp.MustCompile(`^(?:\w+|\(-\d+\)|\(\w+ as \w+\))$`)
@@ -47,18 +49,17 @@ type expression struct {
 	value  string
 }
 
-func newSplitter(texts []string) *splitter {
+func newSplitter(texts []string, words map[string]int) *splitter {
 	s := &splitter{structs: map[string][][2]string{}, fields: map[string][][2]string{}, results: map[string][]string{}, params: map[string][]string{}, bodies: map[string]*expression{},
-		arenas: map[string]string{}, keys: map[string]string{}, extra: map[string]string{}, same: map[string]bool{}, source: texts[0]}
+		arenas: map[string]string{}, words: words, entries: map[string][2]string{}, all: map[string][][2]string{}, extra: map[string]string{}, same: map[string]bool{}, source: texts[0]}
 	for range 3 { // a struct can come before those it holds
 		s.divideStructs(texts)
 	}
 	for _, text := range texts {
 		for _, m := range arenaPattern.FindAllStringSubmatch(text, -1) {
-			if m[3] == "" {
-				s.arenas[m[1]] = m[2]
-			} else if s.structs[m[3]] != nil {
-				s.keys[m[1]] = m[3]
+			if s.arenas[m[1]] = m[2]; m[3] != "" {
+				s.arenas[m[1]] = "Entry<" + m[3] + ", " + m[4] + ">"
+				s.entries[m[1]] = [2]string{m[3], m[4]}
 			}
 		}
 	}
@@ -68,11 +69,21 @@ func newSplitter(texts []string) *splitter {
 func (s *splitter) divideStructs(texts []string) {
 	for _, text := range texts {
 		for _, m := range structPattern.FindAllStringSubmatch(text, -1) {
+			var all [][2]string
+			for _, f := range divide(m[2]) {
+				name, rest, _ := strings.Cut(f, ": ")
+				typ, _, _ := strings.Cut(rest, " =")
+				all = append(all, [2]string{strings.TrimSpace(name), typ})
+			}
+			s.all[m[1]] = all
 			var fields, numbers [][2]string
 			for _, f := range divide(m[2]) {
 				name, rest, ok := strings.Cut(f, ": ")
 				typ, _, _ := strings.Cut(rest, " ")
 				name = strings.TrimSpace(name)
+				if strings.HasPrefix(name, "pad") && strings.HasSuffix(name, "_") {
+					continue
+				}
 				inner := s.structs[typ]
 				if !ok || !scalars[typ] && inner == nil {
 					numbers = nil
@@ -237,35 +248,7 @@ func (s *splitter) special(name string, args []string) string {
 		if scalars[s.arenas[arena]] {
 			return fmt.Sprintf("slice_of_%d(%s, %s)", len(values), arena, strings.Join(values, ", "))
 		}
-		for _, v := range values {
-			if arena != "Iface_" || !strings.HasPrefix(v, "Iface {") {
-				return ""
-			}
-		}
-		name := fmt.Sprintf("ifaces_of_%d", len(values))
-		if s.extra[name] == "" {
-			text := "fn " + name + "("
-			for i := range values {
-				text += fmt.Sprintf("%c: Iface, ", 'a'+i)
-			}
-			text = strings.TrimSuffix(text, ", ") + ") -> Slice {\n    let p = Iface_.len as! u32;\n"
-			for i := range values {
-				text += fmt.Sprintf("    Iface_.push(%c);\n", 'a'+i)
-			}
-			text += fmt.Sprintf("    return Slice { p: p, n: %d, c: %d };\n}\n", len(values), len(values))
-			s.make(name, text)
-			s.find(text, func(string) bool { return false })
-		}
-		return name + "(" + strings.Join(values, ", ") + ")"
-	case "map_find", "map_put", "map_delete":
-		key := s.keys[arena]
-		if key == "" {
-			return ""
-		}
-		for _, n := range []string{"map_find_hash", "map_find", "map_put", "map_delete"} {
-			s.keyed(n, key)
-		}
-		return name + "_" + key + "(" + strings.Join(args, ", ") + ")"
+		return ""
 	case "new_in", "box_in":
 		typ, value := s.arenas[arena], args[len(args)-1]
 		if typ == "" && strings.HasPrefix(value, "[") && strings.Contains(value, "; ") && !strings.Contains(value, "(") {
@@ -300,21 +283,6 @@ func (s *splitter) make(name, text string) {
 		s.extra[name] = text
 		s.order = append(s.order, name)
 	}
-}
-
-// keyed makes a copy of a function on maps for one type of keys.
-func (s *splitter) keyed(name, key string) {
-	full := name + "_" + key
-	if s.extra[full] != "" {
-		return
-	}
-	at := strings.Index(s.source, "\nfn "+name+"<K, V>(") + 1
-	text := s.source[at : at+strings.Index(s.source[at:], "\n}\n")+3]
-	text = strings.Replace(text, "<K, V>(", "<V>(", 1)
-	text = regexp.MustCompile(`\bK\b`).ReplaceAllString(text, key)
-	text = regexp.MustCompile(`\b(map_find_hash|map_find|map_put|map_delete)\b`).ReplaceAllString(text, "${1}_"+key)
-	s.make(full, text)
-	s.find(text, func(string) bool { return false })
 }
 
 // made returns the functions made here.
@@ -518,17 +486,24 @@ func (s *splitter) rewrite(text string) string {
 					end += len(generic)
 				}
 			}
-			if text[end] == '(' && !defined && (s.bodies[name] != nil || special[name]) {
+			view := false
+			if text[end] == '(' && !defined {
+				first := end + 1 + wordLength(text[end+1:])
+				view = s.words[text[end+1:first]] > 0 && (text[first] == ',' || text[first] == ')')
+			}
+			if text[end] == '(' && !defined && (s.bodies[name] != nil || special[name] || view) {
 				close := closing(text, end)
 				args := divide(text[end+1 : close])
 				value, ok := s.expand(name, args)
-				if !ok {
+				if view {
+					value = s.heapCall(name, args)
+				} else if !ok {
 					value = s.special(name, args)
 				}
 				if value != "" {
 					text = value + text[close+1:]
 					i = 0
-					if special[name] && strings.HasPrefix(value, "({") {
+					if (special[name] || view) && strings.HasPrefix(value, "({") {
 						i = len(value)
 						out = append(out, value...)
 					}
@@ -590,7 +565,7 @@ func (s *splitter) rewrite(text string) string {
 }
 
 // special names the functions that the method of that name replaces.
-var special = map[string]bool{"map_find": true, "map_put": true, "map_delete": true, "new_in": true, "box_in": true, "at_in": true, "slice_of": true, "len_of": true, "append_one": true}
+var special = map[string]bool{"new_in": true, "box_in": true, "at_in": true, "slice_of": true, "len_of": true, "append_one": true}
 
 func (s *splitter) header(params string, types []string) string {
 	var list []string
@@ -816,6 +791,14 @@ func zeroField(typ string) string {
 		return "0.0"
 	}
 	return "0"
+}
+
+func wordLength(text string) int {
+	n := 0
+	for n < len(text) && isWord(text[n]) {
+		n++
+	}
+	return n
 }
 
 func isName(text string) bool {

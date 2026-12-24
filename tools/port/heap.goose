@@ -1,0 +1,181 @@
+// Values in MEM. A pointer is the number of the word where a value starts, and k is the size of an element in words. The
+// arrays named X_in_MEM hold nothing themselves: X_in_MEM[p] is the X that starts at word p of MEM. MEM never shrinks and
+// new words are zero, which is the zero value of every type.
+
+var MapHead_in_MEM: MapHead[>..] = [];
+
+// The first free word, and the length of MEM when that was last looked up. The words in between are zero.
+var free_word: i64 = 0;
+var free_end: i64 = 0;
+
+inline fn new_words(n: i64) -> u32 {
+    let p = free_word;
+    if p + n > free_end { return new_words_grown(n); }
+    free_word = p + n;
+    return p as! u32;
+}
+
+fn new_words_grown(n: i64) -> u32 {
+    if free_end != MEM.len { free_word = MEM.len; }
+    let p = free_word;
+    MEM.resize(p + n + 0x40000, 0);
+    free_end = MEM.len;
+    free_word = p + n;
+    return p as! u32;
+}
+
+fn copy_words(to: u32, from: u32, n: u32) {
+    if to <= from || from + n <= to {
+        var i: u32 = 0;
+        while i + 2 <= n { u64_in_MEM[to + i] = u64_in_MEM[from + i]; i += 2; }
+        if i < n { MEM[to + i] = MEM[from + i]; }
+    } else {
+        var i = n;
+        while i > 0 { i -= 1; MEM[to + i] = MEM[from + i]; }
+    }
+}
+
+fn clear_words(p: u32, n: u32) { for i in p..p + n { MEM[i] = 0; } }
+
+inline fn elem_at(s: Slice, i: i64, k: u32) -> u32 {
+    if (i as! u64) >= s.n { out_of_range(); }
+    return s.p + (i as! u32) * k;
+}
+
+inline fn array_at(p: u32, i: i64, n: i64, k: u32) -> u32 {
+    if (i as! u64) >= (n as! u64) { out_of_range(); }
+    return if p == 0 { 0 } else { p + (i as! u32) * k };
+}
+
+fn words_slice_from(s: Slice, lo: i64, k: u32) -> Slice {
+    if (lo as! u64) > s.n { out_of_range(); }
+    let at = lo as! u32;
+    return Slice { p: s.p + at * k, n: s.n - at, c: s.c - at };
+}
+
+fn words_slice_part(s: Slice, lo: i64, hi: i64, k: u32) -> Slice {
+    if (hi as! u64) > room_of(s) || (lo as! u64) > (hi as! u64) { out_of_range(); }
+    let at = lo as! u32;
+    return Slice { p: s.p + at * k, n: (hi as! u32) - at, c: s.c - at };
+}
+
+fn words_slice_limit(s: Slice, lo: i64, hi: i64, limit: i64, k: u32) -> Slice {
+    if (limit as! u64) > room_of(s) || (hi as! u64) > (limit as! u64) || (lo as! u64) > (hi as! u64) { out_of_range(); }
+    let at = lo as! u32;
+    return Slice { p: s.p + at * k, n: (hi as! u32) - at, c: (limit as! u32) - at };
+}
+
+// Counterparts of the functions on arrays of small values, whose first argument is the array instead of k.
+
+fn words_array_new(k: u32, n: i64) -> u32 { return new_words(n * k); }
+
+fn words_slice_new(k: u32, n: i64, room: i64) -> Slice {
+    if n < 0 || room < n { abort("makeslice: len out of range"); }
+    return Slice { p: new_words(room * k), n: n as! u32, c: room as! u32 };
+}
+
+fn words_slice_exact(k: u32, n: i64) -> Slice {
+    if n == 0 { return Slice {}; }
+    return words_slice_new(k, n, n);
+}
+
+// Make room for one more element, whose words can hold an old value.
+fn words_append_room(k: u32, s: Slice) -> Slice {
+    if s.n == room_of(s) { return words_append_grown(k, s); }
+    return Slice { p: s.p, n: s.n + 1, c: s.c };
+}
+
+fn words_append_grown(k: u32, s: Slice) -> Slice {
+    let n = s.n;
+    if n == 0 { return Slice { p: new_words(k), n: 1, c: 1 | LOOSE }; }
+    if s.c >= LOOSE && s.p + n * k == free_word {
+        // Nothing follows the slice, so it can grow where it is.
+        new_words(k);
+        return Slice { p: s.p, n: n + 1, c: (n + 1) | LOOSE };
+    }
+    let p = new_words((n as i64) * 2 * k);
+    copy_words(p, s.p, n * k);
+    return Slice { p: p, n: n + 1, c: (n * 2) | LOOSE };
+}
+
+fn words_append_zero(k: u32, s: Slice) -> Slice {
+    let r = words_append_room(k, s);
+    clear_words(r.p + s.n * k, k);
+    return r;
+}
+
+fn words_append_all(k: u32, s: Slice, more: Slice) -> Slice {
+    if more.n == 0 { return s; }
+    let n = s.n + more.n;
+    let room = room_of(s);
+    if n <= room {
+        copy_words(s.p + s.n * k, more.p, more.n * k);
+        return Slice { p: s.p, n: n, c: s.c };
+    }
+    if s.n == room && s.c >= LOOSE && s.p + room * k == free_word {
+        copy_words(new_words((more.n as i64) * k), more.p, more.n * k);
+        return Slice { p: s.p, n: n, c: n | LOOSE };
+    }
+    let new_room = max(room * 2, n);
+    let p = new_words((new_room as i64) * k);
+    copy_words(p, s.p, s.n * k);
+    copy_words(p + s.n * k, more.p, more.n * k);
+    return Slice { p: p, n: n, c: new_room | LOOSE };
+}
+
+fn words_copy_into(k: u32, to: Slice, from: Slice) -> i64 {
+    let n = min(to.n, from.n);
+    copy_words(to.p, from.p, n * k);
+    return n;
+}
+
+fn words_clear_all(k: u32, s: Slice) { clear_words(s.p, s.n * k); }
+
+// Maps keep their entries in insertion order. Larger ones add an open-addressed index.
+
+fn map_new(room: i64) -> u32 { return new_words(8); }
+
+inline fn map_size(m: u32) -> i64 { return MapHead_in_MEM[m].count; }
+
+// The low bits of a hash choose the slot and the others are kept in the slot, above the number of the entry.
+inline fn map_hash<K>(k: K) -> u32 { return (hash_value(k) as! u32) | 0x80000000; }
+
+fn map_index_entry(index: u32, mask: u32, h: u32, i: u32) {
+    var slot = h & mask;
+    while MEM[index + slot] != 0 { slot = (slot + 1) & mask; }
+    MEM[index + slot] = (i + 1) | (h & ~mask);
+}
+
+// A range over a map. When the map moved its entries together, the range goes on through the entries from before that,
+// which stay in memory, and looks up which of them the map still has.
+struct MapRange { i: u32 = 0, p: u32 = 0, used: u32 = 0, packed: u32 = 0 }
+
+fn map_range(m: u32) -> MapRange {
+    let head .= MapHead_in_MEM[m];
+    return MapRange { p: head.p, used: head.used, packed: head.packed };
+}
+
+fn map_clear(m: u32) { MapHead_in_MEM[m] = MapHead { packed: MapHead_in_MEM[m].packed }; }
+
+fn host_ListDir(path: Str) -> Slice, bool {
+    var p = HEAP.len;
+    if !list_dir(bytes_in(path), HEAP) { return Slice {}, false; }
+    var r = Slice {};
+    for i in p..HEAP.len {
+        if HEAP[i] == '\n' {
+            r = append_one(Str_in_MEM, r, Str { p: p as! u32, n: (i - p) as! u32 });
+            p = i + 1;
+        }
+    }
+    return r, true;
+}
+
+fn host_Args() -> Slice {
+    var r = Slice {};
+    for i in 1..arg_count() {
+        let p = HEAP.len;
+        arg(i, HEAP);
+        r = append_one(Str_in_MEM, r, text_since(p));
+    }
+    return r;
+}

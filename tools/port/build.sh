@@ -6,8 +6,7 @@
 #   tsc --allow-files DIR -- ARGUMENTS
 # Without --allow-fork one process does all the work, with the same result. OUTPUT_DIR/tsc-plain is the same program
 # before that preparation. GOOSEW and WTIME_AOT name other tools than those on PATH. CHECKED=1 keeps the index and
-# memory checks of the generated code, and then one
-# process parses all files.
+# memory checks of the generated code and does not optimize it, and then one process parses all files.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 source=$(cd "$1" && pwd)
@@ -16,9 +15,11 @@ out=$(cd "$2" && pwd)
 export GOWORK=off GOFLAGS=-mod=mod
 indexes=--unsafe-no-index-checks
 memory=--unsafe-no-memory-checks
+optimize=--optimize
 if [ "${CHECKED:-0}" = 1 ]; then
   indexes=
   memory=
+  optimize=
 fi
 python3 -B "$here/upstream/derive.py" --source "$source" --output "$out/tree"
 (cd "$here" && go build -o "$out/port" .)
@@ -28,9 +29,9 @@ if [ -z "$indexes" ]; then
   sed -i 's/wt_lanes_open(count) == 1/false/' "$out/goose/runtime.goose"
 fi
 "${GOOSEW:-goosew}" "$out/goose/main.goose" --target wasm-direct -O2 --wasm-memory64 --wasm-sparse-stacks \
-  --wasm-stack-reserve "${STACK_RESERVE:-4G}" --wasm-bundled-host $indexes --cache-dir "$out/cache" --jobs auto -o "$out/tsc.wasm"
-"${WTIME_AOT:-wtime-aot}" "$out/tsc.wasm" -o "$out/tsc-plain" --backend x64 --whole-program \
-  --native-stack-mib 4096 $memory
+  --wasm-stack-reserve "${STACK_RESERVE:-16G}" --wasm-word-views --wasm-bundled-host $indexes --cache-dir "$out/cache" --jobs auto -o "$out/tsc.wasm"
+"${WTIME_AOT:-wtime-aot}" "$out/tsc.wasm" -o "$out/tsc-plain" --backend x64 --whole-program $optimize \
+  --native-stack-mib 4096 --huge-pages $memory
 "$out/tsc-plain" --allow-files / --allow-fork -- --write-image "$out/tsc"
 build=$(cksum "$out/tsc" | tr ' ' - | cut -d- -f1,2)
 sed "s/@BUILD@/$build/" "$here/launcher.sh" > "$out/ts-goose"

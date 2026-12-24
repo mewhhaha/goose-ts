@@ -375,10 +375,6 @@ func (f *function) deref(typ types.Type, id string) place {
 	if f.t.checked {
 		at = "not_nil(" + id + ")"
 	}
-	if f.t.member(typ) {
-		at = f.t.record(typ, at)
-		return place{typ: typ, read: at, write: at, id: id, idWrite: id, root: typ, addressable: true, fam: id}
-	}
 	at = f.t.at(typ, at)
 	return place{typ: typ, read: at, write: at, id: id, idWrite: id, root: typ, addressable: true}
 }
@@ -386,10 +382,10 @@ func (f *function) deref(typ types.Type, id string) place {
 // at reads or writes an element of an arena. Goose reads the length of an array before it evaluates an index, so an
 // index that can add elements goes through a function.
 func (t *translator) at(typ types.Type, id string) string {
-	if impure(id) {
-		return "at_in(" + t.records(typ) + ", " + id + ")"
+	if t.small(typ) && impure(id) {
+		return "at_in(" + t.arena(typ) + ", " + id + ")"
 	}
-	return t.records(typ) + "[" + id + "]"
+	return t.arena(typ) + "[" + id + "]"
 }
 
 var calls = regexp.MustCompile(`([A-Za-z_][A-Za-z_0-9]*)\(`)
@@ -398,6 +394,7 @@ var pure = map[string]bool{
 	"elem_at": true, "len_of": true, "cap_of": true, "in_range": true, "array_at": true, "not_nil": true, "at_in": true,
 	"same_value": true, "same_text": true, "compare_text": true, "map_find": true, "map_size": true, "hash_value": true, "shift_left": true,
 	"shift_right": true, "rem_of": true, "min_of": true, "max_of": true, "slice_part": true, "slice_from": true, "slice_limit": true,
+	"words_slice_part": true, "words_slice_from": true, "words_slice_limit": true,
 	"text_part": true, "text_from": true, "slice_at": true,
 }
 
@@ -433,9 +430,6 @@ func (f *function) load(p place) string {
 	if p.base != "" {
 		return f.t.unpack(p.typ, p.base)
 	}
-	if f.t.member(p.typ) {
-		return f.errorf(nil, "value of a %s, which belongs to a family", f.t.goose(p.typ))
-	}
 	if p.addressable && f.t.needsClone(p.typ) {
 		return f.t.clone(p.typ) + "(" + p.read + ")"
 	}
@@ -447,10 +441,10 @@ func (f *function) address(n ast.Node, p place) string {
 	if p.base != "" {
 		return f.errorf(n, "address of an array that is also sliced")
 	}
-	if p.id != "" && len(p.path) == 0 {
-		return p.idWrite
+	if p.id != "" && (len(p.path) == 0 || !f.t.small(p.typ)) {
+		return plus(p.idWrite, p.offset/4, p.index)
 	}
-	if len(p.path) > 0 {
+	if len(p.path) > 0 && f.t.small(p.typ) {
 		last := p.path[len(p.path)-1]
 		if last == nil {
 			if len(p.path) > 1 && p.path[len(p.path)-2] != nil {
@@ -485,24 +479,11 @@ func (f *function) field(p place, i int) place {
 	s := types.Unalias(p.typ).Underlying().(*types.Struct)
 	v := s.Field(i)
 	name := f.t.fieldName(s, i)
-	fam := ""
-	if f.t.member(p.typ) && i == f.t.first(s) {
-		if fam = p.fam; fam == "" {
-			if p.variable == nil {
-				return f.valuePlace(v.Type(), f.errorf(nil, "field of a %s value, which belongs to a family", f.t.goose(p.typ)))
-			}
-			f.t.box(p.variable)
-			fam = "0"
-		}
-		if f.t.split(v) {
-			return f.deref(v.Type(), fam)
-		}
-	}
 	if f.t.backedField(v) {
 		a := v.Type().Underlying().(*types.Array)
 		r := place{typ: v.Type(), base: p.read + "." + name, addressable: p.addressable}
 		if p.write != "" {
-			r.baseWrite = f.createIn(a.Elem(), p.write+"."+name, a.Len())
+			r.baseWrite = fmt.Sprintf("array_in(%s, %s.%s, %d)", f.t.arena(a.Elem()), p.write, name, a.Len())
 		}
 		return r
 	}
@@ -517,19 +498,13 @@ func (f *function) field(p place, i int) place {
 			r.addressable = false
 			return r
 		}
-		if f.t.member(v.Type()) {
-			id := slot + "." + name
-			r = f.deref(v.Type(), fmt.Sprintf("({ if %s == 0 { %s = %s; } %s })", id, id, f.t.create(v.Type(), f.t.zero(v.Type())), id))
-			r.read = f.t.record(v.Type(), p.read+"."+name)
-			return r
-		}
 		r.idWrite = fmt.Sprintf("box_in(%s, %s.%s, %s)", f.t.arena(v.Type()), slot, name, f.typed(v.Type(), f.t.zero(v.Type())))
 		r.write = f.t.at(v.Type(), r.idWrite)
 		return r
 	}
 	r := p
-	r.fam = fam
 	r.typ = v.Type()
+	r.offset += f.t.fieldOffset(p.typ, i)
 	r.read = p.read + "." + name
 	if p.write != "" {
 		r.write = p.write + "." + name
@@ -547,14 +522,6 @@ func (f *function) receiver() place {
 	p.read += f.path.suffix
 	p.write += f.path.suffix
 	p.path = f.path.path
-	at := types.Type(f.path.root)
-	for _, v := range p.path {
-		if s, ok := f.t.start(at); !ok || s != v {
-			p.fam = ""
-			break
-		}
-		at = v.Type()
-	}
 	p.suffix = f.path.suffix
 	return p
 }
@@ -603,7 +570,7 @@ func (f *function) place(e ast.Expr) place {
 		}
 		switch u := types.Unalias(typ).Underlying().(type) {
 		case *types.Slice:
-			at := "elem_at(" + f.expr(x.X) + ", " + f.index(x.Index) + ")"
+			at := "elem_at(" + f.expr(x.X) + ", " + f.index(x.Index) + f.t.step(u.Elem()) + ")"
 			p := f.deref(u.Elem(), at)
 			p.read = f.t.at(u.Elem(), at)
 			p.write = p.read
@@ -623,24 +590,16 @@ func (f *function) element(p place, index string) place {
 		r.idWrite = "array_at(" + p.baseWrite + ", " + index + ", " + n + ")"
 		w := f.deref(a.Elem(), r.idWrite)
 		r.write = w.write
-		if f.t.member(a.Elem()) {
-			r.fam = r.idWrite
-		}
 		return r
 	}
-	if f.t.member(a.Elem()) {
-		// Elements of a family need positions of their own.
-		switch {
-		case len(p.path) > 0 && p.path[len(p.path)-1] != nil:
-			f.t.back(p.path[len(p.path)-1])
-			return f.deref(a.Elem(), "0")
-		case len(p.path) == 0 && p.variable != nil:
-			f.t.back(p.variable)
-			return f.deref(a.Elem(), "0")
-		}
-	}
 	r := p
-	r.fam = ""
+	if n := f.t.byteSize(f.t.goose(a.Elem())); n%4 == 0 {
+		at := "in_range(" + index + ", " + strconv.FormatInt(a.Len(), 10) + ")"
+		if index != "" && strings.Trim(index, "0123456789") == "" {
+			at = index
+		}
+		r.index += " + (" + at + " as! u32) * " + strconv.Itoa(n/4)
+	}
 	r.typ = a.Elem()
 	r.read = p.read + "[" + index + "]"
 	if p.write != "" {
@@ -859,9 +818,6 @@ func (f *function) value(e ast.Expr) string {
 			m := f.t.entries(u)
 			head, key := f.expr(x.X), f.key(x.Index, u)
 			v := place{typ: u.Elem(), read: fmt.Sprintf("%s[map_find(%s, %s, %s)].v", m, m, head, key), addressable: true}
-			if impure(head) || impure(key) {
-				v.read = fmt.Sprintf("at_in(%s, map_find(%s, %s, %s)).v", m, m, head, key)
-			}
 			return f.load(v)
 		case *types.Basic:
 			return "HEAP[elem_at(" + f.expr(x.X) + ", " + f.index(x.Index) + ")]"
@@ -1056,7 +1012,7 @@ func (f *function) closure(node ast.Node, g *function, params []string, body *as
 		for _, c := range g.captures {
 			fields = append(fields, c.name+": "+c.typ+" = "+zeroOf(c.typ, f.t))
 			values = append(values, c.name+": "+c.name)
-			fmt.Fprintf(&open, "    let %s = %s_[env_0].%s;\n", c.name, name, c.name)
+			fmt.Fprintf(&open, "    let %s = %s[env_0].%s;\n", c.name, name+heapSuffix, c.name)
 		}
 		f.t.structs[name] = &structDef{name: name, fields: fields}
 		f.t.structOrder = append(f.t.structOrder, f.t.structs[name])
@@ -1103,9 +1059,6 @@ func (f *function) composite(x *ast.CompositeLit, typ types.Type) string {
 	}
 	switch u := types.Unalias(typ).Underlying().(type) {
 	case *types.Struct:
-		if f.t.member(typ) {
-			return f.errorf(x, "value of a %s, which belongs to a family", f.t.goose(typ))
-		}
 		parts, ordered, effects := f.parts(x, typ)
 		if len(parts) == 0 {
 			return f.t.goose(typ) + " {}"
@@ -1181,10 +1134,6 @@ func (f *function) parts(x *ast.CompositeLit, typ types.Type) (parts []part, ord
 }
 
 func (f *function) compositePointer(x *ast.CompositeLit, typ types.Type) string {
-	if f.t.member(typ) {
-		parts, _, _ := f.parts(x, typ)
-		return f.createWith(x, typ, parts)
-	}
 	return f.t.create(typ, f.composite(x, typ))
 }
 
@@ -1195,6 +1144,10 @@ func (f *function) structLiteral(x ast.Node, typ types.Type, parts []part) strin
 		at := parts[i].path[0]
 		s := parts[i].value
 		v := u.Field(at)
+		if f.t.goose(v.Type()) == "Unit" {
+			i++
+			continue
+		}
 		if len(parts[i].path) > 1 {
 			var inner []part
 			for ; i < len(parts) && parts[i].path[0] == at; i++ {
@@ -1396,6 +1349,10 @@ func (f *function) slice(x *ast.SliceExpr) string {
 		base = f.expr(x.X)
 	case *types.Array:
 		p := f.place(x.X)
+		if p.base == "" && f.t.inPlace(u) {
+			p.base = f.address(x, p)
+			p.baseWrite = p.base
+		}
 		if p.base == "" {
 			switch {
 			case len(p.path) > 0 && p.path[len(p.path)-1] != nil && !f.t.boxedField(p.path[len(p.path)-1]):
@@ -1412,11 +1369,21 @@ func (f *function) slice(x *ast.SliceExpr) string {
 			return base
 		}
 	}
+	words, step := "", ""
+	switch u := types.Unalias(typ).Underlying().(type) {
+	case *types.Slice:
+		step = f.t.step(u.Elem())
+	case *types.Array:
+		step = f.t.step(u.Elem())
+	}
+	if step != "" {
+		words = "words_"
+	}
 	if x.Max != nil {
-		return fmt.Sprintf("slice_limit(%s, %s, %s, %s)", base, lo, hi, f.index(x.Max))
+		return fmt.Sprintf("%sslice_limit(%s, %s, %s, %s%s)", words, base, lo, hi, f.index(x.Max), step)
 	}
 	if hi == "" {
-		return "slice_from(" + base + ", " + lo + ")"
+		return words + "slice_from(" + base + ", " + lo + step + ")"
 	}
-	return "slice_part(" + base + ", " + lo + ", " + hi + ")"
+	return words + "slice_part(" + base + ", " + lo + ", " + hi + step + ")"
 }

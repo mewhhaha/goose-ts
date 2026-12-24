@@ -65,26 +65,26 @@ ts-goose its cache. The projects are those of T3 Code.
 
 | Project | Check | `tsc` | tsc-rs | ts-goose |
 | --- | --- | ---: | ---: | ---: |
-| `packages/shared` | full | 1.02 | 0.29 | 1.30 |
-| | unchanged | 0.241 | 0.063 | 0.024 |
-| | after an edit | 0.250 | 0.072 | 0.052 |
-| `packages/client-runtime` | full | 2.18 | 0.68 | 2.47 |
-| | unchanged | 0.288 | 0.087 | 0.029 |
-| | after an edit | 0.360 | 0.117 | 0.070 |
-| `apps/mobile` | full | 3.96 | 0.96 | 4.00 |
-| | unchanged | 0.751 | 0.229 | 0.091 |
-| | after an edit | 1.51 | 0.816 | 0.185 |
-| `apps/web` | full | 5.52 | 1.95 | 5.92 |
-| | unchanged | 1.13 | 0.310 | 0.106 |
-| | after an edit | 5.79 | 2.03 | 0.272 |
+| `packages/shared` | full | 0.97 | 0.35 | 0.74 |
+| | unchanged | 0.215 | 0.056 | 0.014 |
+| | after an edit | 0.257 | 0.073 | 0.029 |
+| `packages/client-runtime` | full | 2.32 | 0.73 | 1.47 |
+| | unchanged | 0.282 | 0.095 | 0.019 |
+| | after an edit | 0.392 | 0.132 | 0.047 |
+| `apps/mobile` | full | 3.91 | 0.93 | 2.39 |
+| | unchanged | 0.714 | 0.194 | 0.043 |
+| | after an edit | 1.40 | 0.818 | 0.103 |
+| `apps/web` | full | 5.63 | 2.01 | 3.31 |
+| | unchanged | 1.33 | 0.297 | 0.049 |
+| | after an edit | 6.85 | 2.02 | 0.158 |
 
 The edits add a declaration inside random functions, 12, 12, 8 and 7 in this order, and the numbers are medians. The
-slowest edit took ts-goose 2.0 s, tsc-rs 2.1 s and `tsc` 8.8 s, all in `apps/web`. tsc-rs reported 3 errors there that
+slowest edit took ts-goose 1.2 s, tsc-rs 2.2 s and `tsc` 9.5 s, all in `apps/web`. tsc-rs reported 3 errors there that
 `tsc` does not. `tools/port/bench.py` measures this.
 
-Full checks are where ts-goose is behind: up to 1.3 times slower than `tsc`, and 3 to 5 times slower than tsc-rs.
-Loading takes about as long as in `tsc`; the rest is checking. Small programs are fast, because the executable starts
-with the standard library already parsed and checked: a two-line file takes 0.01 s, and `tsc` needs 0.2 s.
+Full checks take 0.6 to 0.8 times as long as with `tsc`, but 1.6 to 2.6 times as long as with tsc-rs. Small
+programs are fast, because the executable starts with the standard library already parsed and checked: a two-line file
+takes 0.01 s, and `tsc` needs 0.2 s.
 
 ts-rattle has no release to run here. Its authors report full checks 3.5 times faster than TypeScript 7.1.2, and 6.5 times
 with `--fast`, on 8 cores. ts-goose is slower than that.

@@ -37,8 +37,6 @@ struct Func { tag: u32 = 0, env: u32 = 0 }
 // The hash is 0 in a deleted entry and never in a live one.
 struct Entry<K, V> { k: K, v: V, hash: u32 = 0 }
 struct MapHead { count: i64 = 0, used: u32 = 0, room: u32 = 0, p: u32 = 0, index: u32 = 0, mask: u32 = 0, packed: u32 = 0 }
-var Map_heads: MapHead[>..] = [MapHead {}];
-var Map_index: u32[>..] = [0];
 
 inline fn do_nothing() { }
 
@@ -71,11 +69,6 @@ inline fn at_in<T>(arena: T[>..]&, id: u32) -> T& { return arena[id]; }
 inline fn box_in<T>(arena: T[>..]&, slot: u32&, zero: T) -> u32 {
     if slot == 0 { slot = new_in(arena, zero); }
     return slot;
-}
-
-fn index_put(index: u32[>..]&, id: u32, record: u32) {
-    if index.len <= id { add_copies(index, id + 1 - index.len, 0 as u32); }
-    index[id] = record;
 }
 
 // Slices. Element 0 of every array is the zero value.
@@ -334,24 +327,6 @@ fn text_of_rune(r: i64) -> Str {
     return text_since(p);
 }
 
-fn text_of_runes(arena: i32[>..]&, s: Slice) -> Str {
-    let p = HEAP.len;
-    for i in 0..s.n { put_rune(arena[s.p + i]); }
-    return text_since(p);
-}
-
-fn runes_of_text(arena: i32[>..]&, s: Str) -> Slice {
-    let p = arena.len as! u32;
-    var i: i64 = 0;
-    while i < s.n {
-        let r, w = decode_rune(s, i);
-        arena.push(r);
-        i += w;
-    }
-    let n = (arena.len as! u32) - p;
-    return Slice { p: p, n: n, c: n };
-}
-
 fn decode_rune(s: Str, i: i64) -> i32, i64 {
     let p = s.p + i;
     let left = s.n - i;
@@ -457,14 +432,12 @@ inline fn same_value(a: Str, b: Str) -> bool { return a.n == b.n && (a.p == b.p 
 fn same_text(a: Str, b: Str) -> bool { return a.n == b.n && (a.p == b.p || same_bytes(a.p, b.p, a.n)); }
 
 inline fn word_at(p: i64) -> u64 {
-    let c = HEAP[p..p + 8];
-    return (c[0] as u64) | (c[1] as u64) << 8 | (c[2] as u64) << 16 | (c[3] as u64) << 24 |
-        (c[4] as u64) << 32 | (c[5] as u64) << 40 | (c[6] as u64) << 48 | (c[7] as u64) << 56;
+    return (HEAP[p] as u64) | (HEAP[p + 1] as u64) << 8 | (HEAP[p + 2] as u64) << 16 | (HEAP[p + 3] as u64) << 24 |
+        (HEAP[p + 4] as u64) << 32 | (HEAP[p + 5] as u64) << 40 | (HEAP[p + 6] as u64) << 48 | (HEAP[p + 7] as u64) << 56;
 }
 
 inline fn half_at(p: i64) -> u64 {
-    let c = HEAP[p..p + 4];
-    return (c[0] as u64) | (c[1] as u64) << 8 | (c[2] as u64) << 16 | (c[3] as u64) << 24;
+    return (HEAP[p] as u64) | (HEAP[p + 1] as u64) << 8 | (HEAP[p + 2] as u64) << 16 | (HEAP[p + 3] as u64) << 24;
 }
 
 fn same_bytes(a: u32, b: u32, n: u32) -> bool {
@@ -507,162 +480,21 @@ fn hash_text(at: u32, n: u32) -> u64 {
     let size: i64 = n;
     var h = (n as u64) * 0x9e3779b97f4a7c15;
     var last: u64 = 0;
-    if size >= 8 {
+    if size > 8 {
         var i: i64 = 0;
-        while i < size - 8 {
+        let end = size - 8;
+        loop {
             h = mix_hash(h, word_at(p + i));
             i += 8;
+            if i >= end { break; }
         }
-        last = word_at(p + size - 8);
+        last = word_at(p + end);
     } else if size >= 4 {
         last = half_at(p) | half_at(p + size - 4) << 32;
     } else if size > 0 {
         last = (HEAP[p] as u64) | (HEAP[p + (size >> 1)] as u64) << 8 | (HEAP[p + size - 1] as u64) << 16;
     }
-    h = mix_hash(h, last) * 0xbf58476d1ce4e5b9;
-    return h ^ (h >> 32);
-}
-
-// Maps keep their entries in insertion order. Larger ones add an open-addressed index.
-
-fn map_new(room: i64) -> u32 {
-    let id = Map_heads.len as! u32;
-    Map_heads.push(MapHead {});
-    return id;
-}
-
-inline fn map_size(m: u32) -> i64 { return Map_heads[m].count; }
-
-// The low bits of a hash choose the slot and the others are kept in the slot, above the number of the entry.
-inline fn map_hash<K>(k: K) -> u32 { return (hash_value(k) as! u32) | 0x80000000; }
-
-fn map_find<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K) -> u32 {
-    let head .= Map_heads[m];
-    let p = head.p;
-    let mask = head.mask;
-    if mask == 0 {
-        for at in p..p + head.used {
-            if entries[at].hash != 0 && same_value(entries[at].k, k) { return at; }
-        }
-        return 0;
-    }
-    return map_find_hash(entries, p, head.index, mask, map_hash(k), k);
-}
-
-fn map_find_hash<K, V>(entries: Entry<K, V>[>..]&, p: u32, index: u32, mask: u32, h: u32, k: K) -> u32 {
-    var slot = h & mask;
-    loop {
-        let i = Map_index[index + slot];
-        if ((i ^ h) & ~mask) == 0 {
-            let at = p + (i & mask) - 1;
-            if entries[at].hash == h && same_value(entries[at].k, k) { return at; }
-        } else if i == 0 { return 0; }
-        slot = (slot + 1) & mask;
-    }
-    return 0;
-}
-
-fn map_index_entry(m: u32, h: u32, i: u32) {
-    let head .= Map_heads[m];
-    var slot = h & head.mask;
-    while Map_index[head.index + slot] != 0 { slot = (slot + 1) & head.mask; }
-    Map_index[head.index + slot] = (i + 1) | (h & ~head.mask);
-}
-
-fn map_grow<K, V>(entries: Entry<K, V>[>..]&, m: u32) {
-    let old = Map_heads[m];
-    let head .= Map_heads[m];
-    head.room = if old.count * 2 < old.used { old.room } else if old.room == 0 { 4 } else { old.room * 2 };
-    if old.p != 0 && old.p + old.room == entries.len && old.count == old.used {
-        for i in old.room..head.room { entries.push(Entry<K, V> { k: entries[0].k, v: entries[0].v }); }
-    } else {
-        head.p = entries.len as! u32;
-        head.used = 0;
-        if old.count * 2 < old.used { head.packed += 1; }
-        for i in 0..old.used {
-            // Keep the positions of deleted entries unless most are gone. See map_next.
-            if entries[old.p + i].hash != 0 || old.count * 2 >= old.used {
-                entries.push(entries[old.p + i]);
-                head.used += 1;
-            }
-        }
-        for i in head.used..head.room { entries.push(Entry<K, V> { k: entries[0].k, v: entries[0].v }); }
-    }
-    if head.room > 8 {
-        var size: u32 = 32;
-        while size < head.room * 2 { size *= 2; }
-        head.index = Map_index.len as! u32;
-        head.mask = size - 1;
-        for i in 0..size { Map_index.push(0); }
-        for i in 0..head.used {
-            var h = entries[head.p + i].hash;
-            if h == 0 { continue; }
-            if old.mask == 0 {
-                h = map_hash(entries[head.p + i].k);
-                entries[head.p + i].hash = h;
-            }
-            map_index_entry(m, h, i as! u32);
-        }
-    }
-}
-
-fn map_put<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K, v: V) {
-    if m == 0 { abort("assignment to entry in nil map"); }
-    var h: u32 = 1;
-    let mask = Map_heads[m].mask;
-    if mask != 0 { h = map_hash(k); }
-    let at = if mask != 0 { map_find_hash(entries, Map_heads[m].p, Map_heads[m].index, mask, h, k) } else { map_find(entries, m, k) };
-    if at != 0 { entries[at].v = v; return; }
-    if Map_heads[m].used == Map_heads[m].room {
-        map_grow(entries, m);
-        if mask == 0 && Map_heads[m].mask != 0 { h = map_hash(k); }
-    }
-    let head .= Map_heads[m];
-    entries[head.p + head.used] = Entry<K, V> { k: k, v: v, hash: h };
-    if head.mask != 0 { map_index_entry(m, h, head.used); }
-    head.used += 1;
-    head.count += 1;
-}
-
-fn map_delete<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K) {
-    let at = map_find(entries, m, k);
-    if at == 0 { return; }
-    entries[at].hash = 0;
-    entries[at].v = entries[0].v;
-    Map_heads[m].count -= 1;
-}
-
-// A range over a map. When the map moved its entries together, the range goes on through the entries from before that,
-// which stay in memory, and looks up which of them the map still has.
-struct MapRange { i: u32 = 0, p: u32 = 0, used: u32 = 0, packed: u32 = 0 }
-
-fn map_range(m: u32) -> MapRange { return MapRange { p: Map_heads[m].p, used: Map_heads[m].used, packed: Map_heads[m].packed }; }
-
-// Returns the position of the next entry, or 0 at the end.
-fn map_next<K, V>(entries: Entry<K, V>[>..]&, m: u32, r: MapRange&) -> u32 {
-    let head = Map_heads[m];
-    if head.packed == r.packed { r.p = head.p; r.used = head.used; }
-    while r.i < r.used {
-        let at = r.p + r.i;
-        r.i += 1;
-        if entries[at].hash == 0 { continue; }
-        if head.packed == r.packed { return at; }
-        let now = map_find(entries, m, entries[at].k);
-        if now != 0 { return now; }
-    }
-    return 0;
-}
-
-fn map_clear<K, V>(entries: Entry<K, V>[>..]&, m: u32) { Map_heads[m] = MapHead { packed: Map_heads[m].packed }; }
-
-fn map_clone<K, V>(entries: Entry<K, V>[>..]&, m: u32) -> u32 {
-    if m == 0 { return 0; }
-    let r = map_new(0);
-    for i in 0..Map_heads[m].used {
-        let at = Map_heads[m].p + i;
-        if entries[at].hash != 0 { map_put(entries, r, entries[at].k, entries[at].v); }
-    }
-    return r;
+    return mix_hash(h, last);
 }
 
 // The host
@@ -727,31 +559,6 @@ fn host_Getenv(name: Str) -> Str, bool {
 
 fn host_IsTerminal() -> bool { return is_terminal(1) != 0; }
 
-fn host_ListDir(names: Str[>..]&, path: Str) -> Slice, bool {
-    var p = HEAP.len;
-    if !list_dir(bytes_in(path), HEAP) { return Slice {}, false; }
-    let first = names.len as! u32;
-    for i in p..HEAP.len {
-        if HEAP[i] == '\n' {
-            names.push(Str { p: p as! u32, n: (i - p) as! u32 });
-            p = i + 1;
-        }
-    }
-    let n = (names.len as! u32) - first;
-    return Slice { p: first, n: n, c: n }, true;
-}
-
-fn host_Args(names: Str[>..]&) -> Slice {
-    let first = names.len as! u32;
-    for i in 1..arg_count() {
-        let p = HEAP.len;
-        arg(i, HEAP);
-        names.push(text_since(p));
-    }
-    let n = (names.len as! u32) - first;
-    return Slice { p: first, n: n, c: n };
-}
-
 fn host_Realpath(path: Str) -> Str, bool {
     var out: u8[4096] = [0; 4096];
     let n = realpath(bytes_in(path), out[..]);
@@ -803,7 +610,13 @@ fn host_Detach() -> bool { return wt_fork_detach() == 1; }
 
 fn host_Poll(wait: bool) -> i64 { return wt_fork_poll(if wait { -1 } else { 0 }); }
 fn host_OpenLanes(count: i64) -> bool { return wt_lanes_open(count) == 1; }
-fn host_EnterLane(lane: i64) -> bool { return wt_lanes_enter(lane) == 1; }
+fn host_EnterLane(lane: i64) -> bool {
+    if wt_lanes_enter(lane) != 1 { return false; }
+    // MEM now ends somewhere else.
+    free_word = 0;
+    free_end = 0;
+    return true;
+}
 fn host_SaveLane(lane: i64) -> bool { return wt_lanes_save(lane) == 1; }
 fn host_CloseLanes() -> bool { return wt_lanes_close() == 1; }
 fn host_Share(pointer: Iface) -> i64 { return ((pointer.tag as i64) << 32) | pointer.id; }

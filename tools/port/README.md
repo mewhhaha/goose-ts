@@ -21,31 +21,34 @@ compares the syntax trees that the TypeScript parser builds.
 
 ## Memory
 
-Every type has a global array, and a pointer is a `u32` position in it. Position 0 is nil and holds the zero value.
+One global array of 32-bit words, `MEM`, holds every value except `bool` and numbers of 8 and 16 bits, which have an array
+for each type. A pointer is the `u32` position of a value's first word. Position 0 is nil and holds the zero value.
 Nothing is freed.
+
+`main.goose` also declares an array `T_in_MEM` for each type. These hold nothing: with `goosew --wasm-word-views`,
+`T_in_MEM[p]` is the `T` that starts at word `p` of `MEM`. An access is one instruction, because `MEM` starts at a fixed
+address below 2 GiB. `heap.go` has the sizes and `heap.goose` the allocator.
 
 | Go | Goose |
 | --- | --- |
-| `*T` | position in `T_` |
-| `[]T` | `Slice { p, n, c }`: first position in `T_`, length, capacity |
+| `*T` | position of its first word in `MEM` |
+| `[]T` | `Slice { p, n, c }`: position of the first element, length, capacity |
 | `string` | `Str { p, n }` in the byte array `HEAP`, which `[]byte` shares |
 | interface | `Iface { tag, id }`: dynamic type, and a small value or a position |
-| `func` | `Func { tag, env }`: which function, and its captured variables in `Env_<name>_` |
-| `map[K]V` | position in `Map_heads`; entries keep insertion order in `Map_K_V` |
+| `func` | `Func { tag, env }`: which function, and the position of its captured variables |
+| `map[K]V` | position of a `MapHead`; entries keep insertion order |
 
 - Calls through interfaces and function values go through a generated `match` in `go_dispatch.goose`.
-- A variable or field whose address is taken gets an element of its own, and the owner holds the position. The set of
-  these grows until a whole pass finds no new one.
-- Structs that are cast to and from the struct at their start (`Node`, `Type`) form a family and share its position. An embedded
-  struct with no fields of its own is stored in the struct at its start. See `family.go`.
+- A variable whose address is taken gets a place in `MEM`. A pointer to a field, or to the struct at the start of another
+  (`Node`, `Type`), is the position of the outer value plus a constant.
 - Ranges over functions, `defer`, labels and forward `goto` become closures, flags and loops. A panic ends the program
   without running deferred calls.
 - Goose runs with one thread. Goroutines, channels, `select`, reflection and `recover` are not supported.
 - `intrinsics.go` replaces standard functions that are assembly or slower than the runtime's. `overlay/` replaces
   standard files that need reflection.
 
-Each array reserves 64 MB of addresses by default, and `wtime-aot` programs can reserve 256 GB. Raise
-`--wasm-stack-reserve` for programs with more data in one array, as far as the number of arrays allows.
+`build.sh` reserves 16 GB of addresses for each array, so `MEM` can use all positions that 32 bits can name. Only the
+pages in use take memory.
 
 ## Speed of a run
 

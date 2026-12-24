@@ -323,38 +323,30 @@ func (t *translator) structName(typ types.Type, x *types.Struct) string {
 	if t.structs[name] != nil {
 		return name
 	}
+	var units []string
 	d := &structDef{name: name, typ: typ}
 	t.structs[name] = d
 	t.structOrder = append(t.structOrder, d)
 	t.spelled[typ] = name
-	member, start := t.member(typ), t.first(x)
-	if t.families[name] {
-		d.fields = append(d.fields, "record_: u32 = 0")
-		for _, m := range t.close[name] {
-			d.fields = append(d.fields, m+"_at: u32 = 0")
-		}
-	}
 	for i := range x.NumFields() {
 		f := x.Field(i)
 		fn := t.fieldName(x, i)
-		if i == start && member {
-			if g := t.goose(f.Type()); t.bases[g] {
-				t.box(f)
-			}
-			if t.split(f) {
-				if g := t.goose(f.Type()); !t.families[g] && !t.mids[g] {
-					t.mids[g] = true
-					t.dirty = true
-				}
-				continue
-			}
+		g, zero := "u32", "0"
+		if !t.boxedField(f) && !t.backedField(f) {
+			g, zero = t.goose(f.Type()), t.zeroField(f.Type())
 		}
-		if t.boxedField(f) || t.backedField(f) {
-			d.fields = append(d.fields, fn+": u32 = 0")
+		if g == "Unit" {
+			// These take a byte. At the end they do not move the struct that another one starts with.
+			units = append(units, fn)
+			d.offsets = append(d.offsets, 0)
 			continue
 		}
-		d.fields = append(d.fields, fn+": "+t.goose(f.Type())+" = "+t.zeroField(f.Type()))
+		d.offsets = append(d.offsets, d.add(t, fn, g, zero))
 	}
+	for _, fn := range units {
+		d.add(t, fn, "Unit", "Unit {}")
+	}
+	d.align()
 	return name
 }
 
@@ -437,14 +429,6 @@ func (t *translator) zero(typ types.Type) string {
 
 // arena names the global array that holds every addressable value of a type.
 func (t *translator) arena(typ types.Type) string {
-	if t.member(typ) {
-		t.errorf(nil, "a %s value, which belongs to a family", t.goose(typ))
-	}
-	return t.records(typ)
-}
-
-// records names the array of a type, which for a member of a family holds only the fields after its base.
-func (t *translator) records(typ types.Type) string {
 	return t.arenaOf(t.goose(typ), t.zero(typ))
 }
 
@@ -453,6 +437,9 @@ func (t *translator) arenaOf(g, zero string) string {
 		return "HEAP"
 	}
 	name := strings.NewReplacer("[", "x", "]", "").Replace(g) + "_"
+	if !small(g) {
+		return t.view(strings.TrimSuffix(name, "_")+heapSuffix, g, max(1, (t.byteSize(g)+3)/4))
+	}
 	if !t.arenas[name] {
 		t.arenas[name] = true
 		t.arenaOrder = append(t.arenaOrder, fmt.Sprintf("var %s: %s[>..] = [%s];", name, g, zero))
@@ -463,12 +450,19 @@ func (t *translator) arenaOf(g, zero string) string {
 // entries names the array that holds the entries of every map of a type.
 func (t *translator) entries(m *types.Map) string {
 	k, v := t.goose(m.Key()), t.goose(m.Elem())
-	name := "Map_" + strings.NewReplacer("[", "x", "]", "").Replace(k+"_"+v)
+	name := "Map_" + strings.NewReplacer("[", "x", "]", "").Replace(k+"_"+v) + heapSuffix
+	if !t.arenas[name] {
+		t.hashable(m.Key())
+	}
+	return t.view(name, "Entry<"+k+", "+v+">", (t.byteSize(k)+t.byteSize(v)+7)/4)
+}
+
+// view declares the array that gives the values of a type in MEM.
+func (t *translator) view(name, g string, words int) string {
 	if !t.arenas[name] {
 		t.arenas[name] = true
-		t.arenaOrder = append(t.arenaOrder, fmt.Sprintf("var %s: Entry<%s, %s>[>..] = [Entry<%s, %s> { k: %s, v: %s }];",
-			name, k, v, k, v, t.zero(m.Key()), t.zero(m.Elem())))
-		t.hashable(m.Key())
+		t.wordsOf[name] = words
+		t.arenaOrder = append(t.arenaOrder, fmt.Sprintf("var %s: %s[>..] = [];", name, g))
 	}
 	return name
 }
@@ -487,9 +481,16 @@ func (t *translator) origin(f *types.Var) *types.Var {
 	}
 }
 
-func (t *translator) boxedField(f *types.Var) bool { return t.boxed[t.origin(f)] }
+// Fields of a generic struct share an origin, so the type of this one matters too.
+func (t *translator) boxedField(f *types.Var) bool { return t.boxed[t.origin(f)] && t.small(f.Type()) }
 
-func (t *translator) backedField(f *types.Var) bool { return t.backed[t.origin(f)] }
+func (t *translator) backedField(f *types.Var) bool {
+	if !t.backed[t.origin(f)] {
+		return false
+	}
+	a, ok := f.Type().Underlying().(*types.Array)
+	return ok && !t.inPlace(a)
+}
 
 // back stores the elements of an array variable or field separately, so slices and pointers can reach them.
 func (t *translator) back(v *types.Var) {
@@ -506,8 +507,8 @@ func (t *translator) unpack(typ types.Type, p string) string {
 	if !t.helper(name) {
 		a := types.Unalias(typ).Underlying().(*types.Array)
 		t.helpers = append(t.helpers, fmt.Sprintf(
-			"fn %s(p: u32) -> %s {\n    var r: %s = %s;\n    if p != 0 { for i in 0..%d { r[i] = %s[p + i]; } }\n    return r;\n}\n",
-			name, g, g, t.zero(typ), a.Len(), t.arena(a.Elem())))
+			"fn %s(p: u32) -> %s {\n    var r: %s = %s;\n    if p != 0 { for i in 0..%d { r[i] = %s[p + %s]; } }\n    return r;\n}\n",
+			name, g, g, t.zero(typ), a.Len(), t.arena(a.Elem()), t.times(a.Elem(), "i")))
 	}
 	return name + "(" + p + ")"
 }

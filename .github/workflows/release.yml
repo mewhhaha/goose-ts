@@ -14,12 +14,11 @@ permissions:
 
 env:
   VERSION: ${{ inputs.version }}
-  GOOSEW_VERSION: v2026.6-22
-  GOOSEW_SHA256: b42e4dfcae2a3664d069baa04003865aae6afc3f0b48d37a785e15bb34334c49
+  GOOSEW_COMMIT: eb2058be1958be7af474d43c0d97953b13ed7835
   # The released wtime-aot builds the one from this commit.
   WTIME_VERSION: v0.18.44
   WTIME_SHA256: 0bb590e89e2fab0bd555bb57979437295bf377031919eaa9587de7ce876e5cbb
-  WTIME_COMMIT: 0278b4adc74d5f96444fb4dafcd3a81b9fdee9c3
+  WTIME_COMMIT: b477bbe4d927ce350ca7935173f761a683b44356
 
 jobs:
   release:
@@ -42,6 +41,11 @@ jobs:
           path: ts-goose
       - uses: actions/checkout@v4
         with:
+          repository: mewhhaha/goose-to-wasm
+          ref: ${{ env.GOOSEW_COMMIT }}
+          path: goose-to-wasm
+      - uses: actions/checkout@v4
+        with:
           repository: mewhhaha/wtime
           ref: ${{ env.WTIME_COMMIT }}
           path: wtime
@@ -54,17 +58,16 @@ jobs:
         with:
           go-version-file: ts-goose/tools/port/go.mod
           cache-dependency-path: ts-goose/tools/port/go.sum
-      - name: Install goosew and build wtime-aot
+      - name: Build goosew and wtime-aot
         run: |
-          mkdir -p tools/goosew tools/wtime
+          mkdir -p tools/wtime
           fetch() { curl -fsSL --retry 4 -o "$2" "$1"; echo "$3  $2" | sha256sum --check; }
-          fetch "https://github.com/mewhhaha/goose-to-wasm/releases/download/$GOOSEW_VERSION/goose-to-wasm-$GOOSEW_VERSION-linux-x64.tar.gz" goosew.tar.gz "$GOOSEW_SHA256"
           fetch "https://github.com/mewhhaha/wtime/releases/download/$WTIME_VERSION/wtime-aot-$WTIME_VERSION-x86_64-unknown-linux-gnu.tar.gz" wtime.tar.gz "$WTIME_SHA256"
-          tar -xzf goosew.tar.gz --strip-components=1 -C tools/goosew
           tar -xzf wtime.tar.gz -C tools/wtime wtime-aot
-          (cd wtime && python3 -B scripts/build.py --goosew "$GITHUB_WORKSPACE/tools/goosew/bin/goosew" \
+          (cd goose-to-wasm && python3 -B scripts/bootstrap.py --build-dir build --jobs "$(nproc)")
+          (cd wtime && python3 -B scripts/build.py --goosew "$GITHUB_WORKSPACE/goose-to-wasm/build/bin/goosew" \
             --wtime-aot "$GITHUB_WORKSPACE/tools/wtime/wtime-aot" --target wtime-aot)
-          echo "$GITHUB_WORKSPACE/tools/goosew/bin" >> "$GITHUB_PATH"
+          echo "$GITHUB_WORKSPACE/goose-to-wasm/build/bin" >> "$GITHUB_PATH"
           echo "$GITHUB_WORKSPACE/wtime/build" >> "$GITHUB_PATH"
       - name: Build ts-goose
         run: sh ts-goose/tools/port/build.sh TypeScript/tsc build

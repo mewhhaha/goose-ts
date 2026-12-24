@@ -108,10 +108,6 @@ func (f *function) callFunction(x *ast.CallExpr, fn *types.Func, args []string) 
 		return native(f, x, args, targs)
 	}
 	if fn.Pkg().Name() == "host" && strings.HasSuffix(fn.Pkg().Path(), "/host") {
-		switch fn.Name() {
-		case "ListDir", "Args":
-			args = append([]string{f.t.arena(types.Typ[types.String])}, args...)
-		}
 		return "host_" + fn.Name() + "(" + strings.Join(args, ", ") + ")"
 	}
 	if fn.Name() == "Lookup" && strings.HasSuffix(fn.Pkg().Path(), "/goosert/libs") {
@@ -289,7 +285,7 @@ func (f *function) callMethodKnown(targs []types.Type, base place, pkg *types.Pa
 		switch {
 		case isPtr:
 			self = f.load(base)
-		case base.id != "" && len(base.path) > 0 && !f.t.unpathable[origin] && fieldsOnly(base.path):
+		case base.id != "" && len(base.path) > 0 && f.t.small(base.typ) && !f.t.unpathable[origin] && fieldsOnly(base.path):
 			self = base.idWrite
 			path = &receiverPath{root: base.root, path: base.path, suffix: base.suffix}
 		default:
@@ -408,7 +404,8 @@ func (f *function) fresh(elem types.Type) string {
 	if !f.t.helper(name) {
 		a := f.t.arena(elem)
 		f.t.helpers = append(f.t.helpers, fmt.Sprintf(
-			"fn %s(s: Slice, n: i64) -> Slice {\n    for i in s.n - n..s.n { %s[s.p + i] = %s(%s[s.p + i]); }\n    return s;\n}\n", name, a, f.t.clone(elem), a))
+			"fn %s(s: Slice, n: i64) -> Slice {\n    for i in s.n - n..s.n { %s[s.p + %s] = %s(%s[s.p + %s]); }\n    return s;\n}\n",
+			name, a, f.t.times(elem, "i"), f.t.clone(elem), a, f.t.times(elem, "i")))
 	}
 	return name
 }
@@ -457,7 +454,7 @@ func (f *function) builtin(x *ast.CallExpr, name string) string {
 		}
 		if f.t.needsClone(u.Elem()) {
 			d, n := f.temp("s"), f.temp("n")
-			return fmt.Sprintf("({ let %s = %s; let %s = copy_into(%s, %s, %s); let _ = %s(slice_part(%s, 0, %s), %s); %s })",
+			return fmt.Sprintf("({ let %s = %s; let %s = copy_into(%s, %s, %s); let _ = %s(Slice { p: %s.p, n: %s as! u32 }, %s); %s })",
 				d, f.expr(x.Args[0]), n, f.t.arena(u.Elem()), d, f.expr(x.Args[1]), f.fresh(u.Elem()), d, n, n, n)
 		}
 		from := f.expr(x.Args[1])
