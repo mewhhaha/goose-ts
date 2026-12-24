@@ -114,7 +114,7 @@ def main():
             directory = scratch / "program"
             shutil.copytree(program, directory, symlinks=True)
         history, images = [], 0
-        saved = {path: path.read_bytes() for path in sources(directory) if not args.only or args.only in str(path)} if args.in_place else {}
+        saved = {path: path.read_bytes() for path in sources(directory)} if args.in_place else {}
         try:
             if run(directory, "--check-cache", cache) != run(directory):
                 return "first run", program, history, images
@@ -127,7 +127,7 @@ def main():
                 if not files:
                     break
                 images += any(cache.glob("*.image"))
-                before = {path: path.read_bytes() for path in files}
+                before = {path: path.read_bytes() for path in sources(directory)}
                 history.append(edit(chance, files))
                 kept, full = run(directory, "--check-cache", cache), run(directory)
                 if kept != full:
@@ -135,7 +135,7 @@ def main():
                 if "error TS1" in full[1]:
                     # After a syntax error, nothing else is checked. Later edits start from the program before it.
                     for path in sources(directory):
-                        if path not in before and (not args.only or args.only in str(path)):
+                        if path not in before:
                             path.unlink()
                     for path, data in before.items():
                         if not path.exists() or path.read_bytes() != data:
@@ -144,7 +144,7 @@ def main():
         finally:
             if args.in_place:
                 for path in sources(directory):
-                    if path not in saved and (not args.only or args.only in str(path)):
+                    if path not in saved:
                         path.unlink()
                 for path, data in saved.items():
                     if not path.exists() or path.read_bytes() != data:

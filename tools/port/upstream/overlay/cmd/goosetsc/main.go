@@ -63,11 +63,9 @@ func Resume() {
 		// Colors depend on the terminal, so they are part of what a run asks for.
 		key := []string{strconv.FormatBool(defaultIsPretty())}
 		cache = checkcache.Open(directory, append(key, args...))
-		if image == "" {
-			if output, code, ok := cache.Find(); ok {
-				host.WriteStdout(output)
-				host.Exit(code)
-			}
+		if output, code, ok := cache.Find(); ok {
+			host.WriteStdout(output)
+			host.Exit(code)
 		}
 	}
 	t := &task{args: args, image: image}
@@ -80,10 +78,10 @@ func Resume() {
 	}
 	host.WriteStdout(t.output.String())
 	if cache = checkcache.Active(); cache != nil && compiler.JoinWorkers(cache) {
-		if image == "" {
+		kept := t.increment != nil && t.increment.Finish(t.all, cache.Export())
+		if !kept && !compiler.HasBaseline() {
+			// Not every program can be kept, but its result can.
 			cache.Store(t.output.String(), code)
-		} else if t.increment != nil {
-			t.increment.Finish(t.all, cache.Export())
 		}
 	}
 	host.Exit(code)
@@ -105,13 +103,13 @@ func (t *task) run() int {
 	var program *compiler.Program
 	everything := false
 	if compiler.HasBaseline() {
-		files, other := checkcache.Changes()
+		files, other, configuration := checkcache.Changes()
 		changed = files
 		if !other {
 			program = compiler.ReplaceFiles(changed)
 		}
 		if program == nil {
-			everything = !compiler.KeepFiles(changed)
+			everything = !compiler.KeepFiles(changed) || configuration
 			checkcache.Restart()
 		}
 	}
@@ -151,6 +149,9 @@ func (t *task) run() int {
 			return code
 		}
 		program = loaded
+		if compiler.HasBaseline() && !compiler.CanKeep(program) {
+			host.Exit(exitOther)
+		}
 	}
 	options := program.Options()
 	getSemanticDiagnostics := program.GetSemanticDiagnostics

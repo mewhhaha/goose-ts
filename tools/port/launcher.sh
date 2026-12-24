@@ -11,11 +11,16 @@ if [ "${1-}" = --check-cache ] && [ $# -ge 2 ]; then
   sum=$(printf '%s\n' "$PWD" "$@" | cksum)
   image=$directory/@BUILD@-${sum%% *}.image
   case $image in /*) ;; *) image=$PWD/$image ;; esac
-  if [ -x "$image" ]; then
+  for left in "$directory"/.goose-tmp-*; do
+    # Something ended the process that wrote it.
+    if [ -e "$left" ]; then find "$directory" -maxdepth 1 -name '.goose-tmp-*' -mmin +10 -exec rm -f {} +; break; fi
+  done
+  if [ -x "$image" ] && [ -s "$image" ]; then
     "$image" $grants -- --check-cache "$directory" --check-image "$image" "$@"
     code=$?
-    # 125: it was made for something else, or is due for replacement.
-    if [ $code != 125 ]; then exit $code; fi
+    # 125: it was made for something else, or is due for replacement. More: it is damaged, or something ended it.
+    if [ $code -lt 125 ]; then exit $code; fi
+    rm -f "$image"
   else
     # An older compiler's image of this program is of no use any more.
     rm -f "$directory"/*-"${sum%% *}".image

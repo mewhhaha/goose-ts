@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-PLACE = re.compile(r"\n( +)(?:return |const )[^\n]*;\n")
+PLACE = re.compile(r"\n( +)(?:return |const )[^\n]*;\r?\n")
 
 
 def main():
@@ -72,11 +72,11 @@ def main():
                 places = []
                 while not places:
                     path = chance.choice(files)
-                    text = path.read_text()
+                    text = path.read_bytes().decode()
                     places = list(PLACE.finditer(text))
                 place = chance.choice(places)
                 undo.setdefault(path, text)
-                path.write_text(text[:place.start() + 1] + place[1] + "const added = 1;\n" + text[place.start() + 1:])
+                path.write_bytes((text[:place.start() + 1] + place[1] + "const added = 1;\n" + text[place.start() + 1:]).encode())
                 results = {}
                 for name, command in kept.items():
                     seconds, results[name] = run(command)
@@ -91,7 +91,7 @@ def main():
     finally:
         config.unlink()
         for path, text in undo.items():
-            path.write_text(text)
+            path.write_bytes(text.encode())
 
 
 if __name__ == "__main__":

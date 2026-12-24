@@ -42,6 +42,13 @@ func HasBaseline() bool { return baseline.program != nil }
 // CanUseBaseline reports whether an image can still be made from this one.
 func CanUseBaseline() bool { return baseline.generation < maxGenerations }
 
+// CanKeep reports whether the options of a program let an image have it. Written files and errors about declarations are
+// not in an image.
+func CanKeep(program *Program) bool {
+	options := program.Options()
+	return options.NoEmit.IsTrue() && !options.GetEmitDeclarations()
+}
+
 // keptFiles are the files of the baseline that are the same on disk.
 var keptFiles map[ast.SourceFileParseOptions]*ast.SourceFile
 
@@ -224,8 +231,10 @@ func (c *Increment) GetSemanticDiagnostics(ctx context.Context) []*ast.Diagnosti
 	p := c.program
 	c.results = p.collectCheckerDiagnosticsFromFiles(ctx, p.files, p.getSemanticDiagnosticsWithChecker)
 	again := make(map[*ast.SourceFile]bool)
+	// With more to check there are several processes, and the checkers were new.
+	single := c.affected != nil && limitedWeight(c.affected, c.statements) < singleCheckerWeight
 	for i, file := range p.files {
-		if c.statements[file] != nil && slices.ContainsFunc(c.results[i], dependsOnOrder) {
+		if single && c.affected[file] && slices.ContainsFunc(c.results[i], dependsOnOrder) {
 			again[file] = true
 		}
 	}
@@ -250,23 +259,22 @@ func (c *Increment) GetSemanticDiagnostics(ctx context.Context) []*ast.Diagnosti
 }
 
 // Finish makes an image if this check took long enough to be worth it. Only the first process calls it, with all
-// diagnostics of the run and the records of what the run looked at.
-func (c *Increment) Finish(all []*ast.Diagnostic, records string) {
+// diagnostics of the run and the records of what the run looked at. It reports whether there will be an image.
+func (c *Increment) Finish(all []*ast.Diagnostic, records string) bool {
 	const worthwhile = 300_000_000
-	options := c.program.Options()
-	if c.keeper <= 0 || c.results == nil || records == "" || !options.NoEmit.IsTrue() || options.GetEmitDeclarations() ||
+	if c.keeper <= 0 || c.results == nil || records == "" || !CanKeep(c.program) ||
 		baseline.program != nil && host.NowNanos()-c.started < worthwhile {
-		return
+		return false
 	}
 	for _, d := range all {
 		if d.File() == nil {
 			// Not found in one file.
-			return
+			return false
 		}
 	}
 	for _, file := range c.program.files {
 		if len(c.program.GetIncludeProcessorDiagnostics(file)) > 0 {
-			return
+			return false
 		}
 	}
 	inside := true
@@ -286,8 +294,10 @@ func (c *Increment) Finish(all []*ast.Diagnostic, records string) {
 	}
 	if inside && host.Send(c.keeper, records) && host.Send(c.keeper, e.String()) {
 		// Until then, it ends with this process.
-		host.Receive(c.keeper)
+		_, ok := host.Receive(c.keeper)
+		return ok
 	}
+	return false
 }
 
 // findAffected returns the files whose errors can differ from the baseline's, or nil if all can.
@@ -383,10 +393,15 @@ func (c *Increment) follow(changed []*ast.SourceFile, same map[*ast.SourceFile]b
 		r := newReach(p, file, jsx)
 		reached[file] = r
 		before := old.filesByPath[file.PathKey()]
-		if before == nil || before == file || !p.resolvesAs(old, file, true) {
+		if before == nil || before == file || r.opaque || !p.resolvesAs(old, file, true) || !samePragmas(before, file) {
 			r.everything = true
 		} else {
+			r.whole = old.SkipTypeChecking(before, false) || len(before.CommentDirectives) > 0
 			r.compare(before, file, jsx)
+		}
+		if same[file] {
+			r.spread(file)
+			r.forget()
 		}
 		queue = append(queue, file)
 	}
@@ -399,7 +414,7 @@ func (c *Increment) follow(changed []*ast.SourceFile, same map[*ast.SourceFile]b
 		queue = queue[:len(queue)-1]
 		r := reached[file]
 		r.spread(file)
-		passes := r.passesOn() && !same[file]
+		passes := r.passesOn()
 		if r.global || passes && (r.everything && augmentsModules(file) || !ast.IsExternalOrCommonJSModule(file) || addsGlobals(file.GlobalExports)) {
 			bounded = false
 			continue
@@ -413,9 +428,7 @@ func (c *Increment) follow(changed []*ast.SourceFile, same map[*ast.SourceFile]b
 			next := reached[importer]
 			if next == nil {
 				next = newReach(p, importer, jsx)
-				if passes && next.everything || missing {
-					next.whole = true
-				}
+				next.whole = missing
 				before := next.size()
 				if passes {
 					next.enter(p, importer, file, r)

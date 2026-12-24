@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
@@ -24,10 +25,10 @@ type statementInfo struct {
 
 // reach is how far a change goes in one file.
 type reach struct {
-	info    []statementInfo
-	mutable map[string]bool // the variables that can be assigned to
-	// everything is set if the file's statements cannot be told apart. All its exports count as changed.
-	everything bool
+	info       []statementInfo
+	mutable    map[string]bool // the variables that can be assigned to
+	opaque     bool            // whether the file's statements cannot be told apart
+	everything bool            // whether all exports can mean something else, and the errors of all statements differ
 	global     bool            // whether a declaration in it that adds to another module or the global scope can differ
 	whole      bool            // whether the errors of all statements can differ
 	names      map[string]bool // names that can mean something else than before
@@ -199,13 +200,13 @@ func newReach(p *Program, file *ast.SourceFile, jsx []string) *reach {
 		exports: make(map[string]bool),
 		check:   make(map[int]bool),
 	}
-	if ast.IsSourceFileJS(file) || ast.IsJsonSourceFile(file) || !ast.IsExternalOrCommonJSModule(file) {
-		r.everything = true
+	if ast.IsSourceFileJS(file) || ast.IsJsonSourceFile(file) || !ast.IsExternalOrCommonJSModule(file) || slices.ContainsFunc(file.Pragmas, choosesJSX) {
+		r.opaque = true
 		return r
 	}
 	for _, name := range file.Imports() {
 		if p.importedFile(file, name) == file {
-			r.everything = true
+			r.opaque = true
 			return r
 		}
 	}
@@ -219,6 +220,16 @@ func newReach(p *Program, file *ast.SourceFile, jsx []string) *reach {
 
 func augments(statement *ast.Node) bool {
 	return ast.IsModuleDeclaration(statement) && (ast.IsStringLiteral(statement.Name()) || ast.IsGlobalScopeAugmentation(statement))
+}
+
+// choosesJSX reports whether a pragma decides what JSX syntax in its file means.
+func choosesJSX(pragma ast.Pragma) bool { return strings.HasPrefix(pragma.Name, "jsx") }
+
+// samePragmas reports whether comments give two versions of a file the same settings.
+func samePragmas(before, after *ast.SourceFile) bool {
+	return equalCheckJSDirectives(before.CheckJsDirective, after.CheckJsDirective) && slices.EqualFunc(before.Pragmas, after.Pragmas, func(a, b ast.Pragma) bool {
+		return before.Text()[a.Pos():a.End()] == after.Text()[b.Pos():b.End()]
+	})
 }
 
 func (r *reach) addMutable(s *statementInfo) {
@@ -369,6 +380,19 @@ func (r *reach) spread(file *ast.SourceFile) {
 	}
 }
 
+// forget leaves only what to check. The change is known to mean nothing to other files.
+func (r *reach) forget() {
+	r.whole = r.whole || r.everything
+	r.everything = false
+	r.global = false
+	for i := range r.check {
+		r.only[i] = true
+	}
+	clear(r.seeds)
+	clear(r.names)
+	clear(r.exports)
+}
+
 // passesOn reports whether other files can see the change.
 func (r *reach) passesOn() bool { return r.everything || len(r.exports) > 0 }
 
@@ -379,6 +403,10 @@ func (r *reach) size() int { return len(r.names) + len(r.exports) + len(r.seeds)
 func (r *reach) enter(p *Program, file, target *ast.SourceFile, from *reach) bool {
 	if r.everything {
 		return false
+	}
+	if r.opaque {
+		r.everything = true
+		return true
 	}
 	before := r.size()
 	has := func(name string) bool {
@@ -446,6 +474,16 @@ func (r *reach) enter(p *Program, file, target *ast.SourceFile, from *reach) boo
 			r.seeds[index] = true
 		}
 	}
+	for i := range r.info {
+		if node := r.info[i].node; ast.IsModuleDeclaration(node) && ast.IsStringLiteral(node.Name()) && p.importedFile(file, node.Name()) == target {
+			// It sees the names of that module without an import.
+			found = true
+			r.only[i] = true
+			if from.everything || overlap(r.info[i].mentions, from.names) || overlap(r.info[i].mentions, from.exports) {
+				r.seeds[i] = true
+			}
+		}
+	}
 	if !found {
 		r.everything = true
 	}
@@ -463,7 +501,7 @@ func (r *reach) weight(p *Program, file *ast.SourceFile) int {
 // statements returns the statements to check, or nil if that must be the whole file.
 func (r *reach) statements(p *Program, file *ast.SourceFile) map[*ast.Node]bool {
 	options := p.Options()
-	if r.everything || r.whole || file.IsDeclarationFile || len(file.CommentDirectives) > 0 || len(file.Pragmas) > 0 || file.CheckJsDirective != nil ||
+	if r.opaque || r.everything || r.whole || file.IsDeclarationFile || len(file.CommentDirectives) > 0 || len(file.Pragmas) > 0 || file.CheckJsDirective != nil ||
 		len(file.Diagnostics()) > 0 || len(file.BindDiagnostics()) > 0 || options.NoUnusedLocals.IsTrue() || options.NoUnusedParameters.IsTrue() {
 		return nil
 	}

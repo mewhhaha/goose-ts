@@ -126,8 +126,8 @@ func Import(text string) {
 }
 
 // Changes asks every question of the imported records again and records the new answers. It returns the files whose text
-// changed, and whether any other answer did.
-func Changes() (files []string, other bool) {
+// changed, whether any other answer did, and whether a configuration or package file came or went.
+func Changes() (files []string, other, configuration bool) {
 	c := active
 	started := int(host.NowNanos())
 	for i := range c.records {
@@ -147,11 +147,12 @@ func Changes() (files []string, other bool) {
 			files = append(files, r.path)
 		} else {
 			other = true
+			configuration = configuration || r.kind != listDir && strings.HasSuffix(r.path, ".json")
 		}
 		r.answer = answer
 	}
 	c.started = started
-	return files, other
+	return files, other, configuration
 }
 
 // previous has the records of the program that a new one takes files from.

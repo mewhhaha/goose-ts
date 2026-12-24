@@ -68,5 +68,5 @@ Each array reserves 64 MB of addresses by default, and `wtime-aot` programs can 
   - `alike.go` finds that a change inside a function cannot alter its result.
   - If too much is left, the declarations of the changed files are compared as upstream's incremental builds do.
   - A change to the global scope, or to a module from outside it, checks everything.
-  - `check_edits.py BUILD PROGRAMS...` edits programs at random and compares with full checks. Run it after any change
+  - `check_kept.py BUILD` has edits that once went wrong. `check_edits.py BUILD PROGRAMS...` edits programs at random and compares with full checks. Run it after any change
     here: these rules are not upstream's, so the conformance tests alone do not cover them.
