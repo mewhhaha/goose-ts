@@ -130,11 +130,13 @@ func init() {
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/maphash.String": func(_ *function, _ *ast.CallExpr, a []string, _ []types.Type) string {
 			return "hash_value(" + a[1] + ")"
 		},
-		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Of":                same,
-		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.At":                same,
-		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.IdentifierEnd":  named("text_identifier_end"),
-		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.Until3":         named("text_until_3"),
-		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.UntilJSDocMark": named("text_until_jsdoc_mark"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Of":                       same,
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.At":                       same,
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.IdentifierEnd":         named("text_identifier_end"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.LowerASCII":            named("text_lower_ascii"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.SlashBeforeSlashOrDot": named("text_slash_before_slash_or_dot"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.Until3":                named("text_until_3"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.UntilJSDocMark":        named("text_until_jsdoc_mark"),
 		"maps.Clone": func(f *function, _ *ast.CallExpr, a []string, targs []types.Type) string {
 			return "map_clone(" + f.t.entries(types.Unalias(targs[0]).Underlying().(*types.Map)) + ", " + a[0] + ")"
 		},

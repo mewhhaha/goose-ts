@@ -1,4 +1,4 @@
-// Package textscan finds bytes in comments and names. The runtime has versions that read eight bytes at a time.
+// Package textscan looks at the bytes of comments, names and paths. The runtime has versions that read eight bytes at a time.
 package textscan
 
 // Until3 returns how many bytes come before the first that is a, b, c or not ASCII.
@@ -28,4 +28,28 @@ func IdentifierEnd(text string) int {
 		i++
 	}
 	return i
+}
+
+// SlashBeforeSlashOrDot returns the index of the first slash that has a slash or a dot after it, or -1.
+func SlashBeforeSlashOrDot(text string) int {
+	for i := 0; i+1 < len(text); i++ {
+		if text[i] == '/' && (text[i+1] == '/' || text[i+1] == '.') {
+			return i
+		}
+	}
+	return -1
+}
+
+// LowerASCII returns text with small letters if it is ASCII. Otherwise it returns false.
+func LowerASCII(text string) (string, bool) {
+	b := []byte(text)
+	for i, c := range b {
+		if c >= 0x80 {
+			return "", false
+		}
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b), true
 }

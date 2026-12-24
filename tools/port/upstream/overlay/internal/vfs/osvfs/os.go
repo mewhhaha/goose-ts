@@ -94,10 +94,11 @@ func (fs *osFS) GetAccessibleEntries(path tspath.RootedDirectoryPath) (entries v
 	slices.Sort(names)
 	for _, name := range names {
 		child := path.ResolveFile(name).AsString()
-		if checkcache.IsDir(child) {
-			entries.Directories = append(entries.Directories, name)
-		} else if checkcache.FileExists(child) {
+		// Most are files, and those need one question then.
+		if checkcache.FileExists(child) {
 			entries.Files = append(entries.Files, name)
+		} else if checkcache.IsDir(child) {
+			entries.Directories = append(entries.Directories, name)
 		}
 	}
 	return entries
