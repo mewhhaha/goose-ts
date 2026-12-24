@@ -686,6 +686,19 @@ func newKey() *keyBuilder {
 // cannotFindNameOfNode stands for the result of getCannotFindNameDiagnosticForName.
 var cannotFindNameOfNode = &diagnostics.Message{}
 """
+    # Most nodes between a name and its declaration are of kinds that declare nothing and that the loop has no rule for.
+    f["binder/nameresolver.go"].sub("	for location != nil {\n", """	for location != nil {
+		switch location.Kind {
+		case ast.KindCallExpression, ast.KindPropertyAccessExpression, ast.KindPropertyAssignment, ast.KindObjectLiteralExpression,
+			ast.KindArrayLiteralExpression, ast.KindBinaryExpression, ast.KindParenthesizedExpression, ast.KindVariableDeclaration,
+			ast.KindVariableDeclarationList, ast.KindVariableStatement, ast.KindExpressionStatement, ast.KindReturnStatement,
+			ast.KindIfStatement, ast.KindIdentifier, ast.KindQualifiedName, ast.KindTypeReference, ast.KindUnionType, ast.KindIntersectionType,
+			ast.KindArrayType, ast.KindTypeLiteral, ast.KindPropertySignature, ast.KindIndexedAccessType, ast.KindTypeOperator:
+			lastLocation = location
+			location = location.Parent
+			continue
+		}
+""")
     # Most intersections have two types, and then the names of the first can be looked up in the second.
     checker.sub("	// Collect declaration counts for each property across all constituent types of the intersection.\n",
                 """	if types := t.Types(); len(types) == 2 {
@@ -780,6 +793,10 @@ var cannotFindNameOfNode = &diagnostics.Message{}
 						return b != '*' && b != '\\n' && b != '\\r'
 					})
 """, "					s.pos += textscan.Until3(s.text[s.pos:s.end], '*', '\\n', '\\r')\n")
+    scanner.sub("""		s.scanASCIIWhile(func(b byte) bool {
+			return isASCIIIdentifierPart[b]
+		})
+""", "		s.pos += textscan.IdentifierEnd(s.text[s.pos:s.end])\n")
     scanner.sub("	for ch, size := s.charAndSize(); s.pos < len(s.text) && !stringutil.IsLineBreak(ch) && ch != '`'; ch, size = s.charAndSize() {\n",
                 """	for {
 		s.pos += textscan.UntilJSDocMark(s.text[s.pos:])

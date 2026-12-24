@@ -1213,11 +1213,24 @@ func (f *function) switchStatement(s *ast.SwitchStmt, label string) {
 		}
 	}
 	if falls {
-		// Pick a clause first, then run the clauses in order from there.
+		// Clauses that fall through and the clauses after them run in order, from the clause that was picked. The others run
+		// at once.
+		linked := func(i int) bool { return fallsThrough(clauses[i]) || i > 0 && fallsThrough(clauses[i-1]) }
 		at := f.temp("clause")
 		f.line("var %s = -1;", at)
-		open(func(i int, c *ast.CaseClause) { f.line("    %s = %d;", at, i) })
+		open(func(i int, c *ast.CaseClause) {
+			if linked(i) {
+				f.line("    %s = %d;", at, i)
+			} else {
+				f.nest(c.Body)
+			}
+		})
+		f.line("if %s >= 0 {", at)
+		f.depth++
 		for i, c := range clauses {
+			if !linked(i) {
+				continue
+			}
 			f.line("if %s == %d {", at, i)
 			f.nest(c.Body)
 			if fallsThrough(c) {
@@ -1225,6 +1238,8 @@ func (f *function) switchStatement(s *ast.SwitchStmt, label string) {
 			}
 			f.line("}")
 		}
+		f.depth--
+		f.line("}")
 	} else {
 		open(func(i int, c *ast.CaseClause) { f.nest(c.Body) })
 	}

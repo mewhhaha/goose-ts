@@ -351,7 +351,26 @@ fn decode_rune(s: Str, i: i64) -> i32, i64 {
     return (((a & 7) << 18) | ((b & 0x3f) << 12) | ((c & 0x3f) << 6) | (d & 0x3f)) as! i32, 4;
 }
 
-fn compare_text(a: Str, b: Str) -> i64 { return compare(bytes_in(a), bytes_in(b)); }
+fn compare_text(a: Str, b: Str) -> i64 {
+    let x: i64 = a.p;
+    let y: i64 = b.p;
+    let size: i64 = if a.n < b.n { a.n } else { b.n };
+    var i: i64 = 0;
+    while i + 8 <= size {
+        let differ = word_at(x + i) ^ word_at(y + i);
+        if differ != 0 {
+            i += trailing_zeros(differ) >> 3;
+            return if HEAP[x + i] < HEAP[y + i] { -1 } else { 1 };
+        }
+        i += 8;
+    }
+    while i < size {
+        if HEAP[x + i] != HEAP[y + i] { return if HEAP[x + i] < HEAP[y + i] { -1 } else { 1 }; }
+        i += 1;
+    }
+    return if a.n == b.n { 0 } else if a.n < b.n { -1 } else { 1 };
+}
+
 fn compare_bytes(a: Slice, b: Slice) -> i64 { return compare(bytes_in(a), bytes_in(b)); }
 fn equal_bytes(a: Slice, b: Slice) -> bool { return bytes_in(a) == bytes_in(b); }
 
@@ -415,6 +434,32 @@ fn text_until_jsdoc_mark(s: Str) -> i64 {
     while i < size {
         let x = HEAP[p + i];
         if x >= 0x80 || x == '\n' || x == '\r' || x == '`' || x == '{' || x == '@' { break; }
+        i += 1;
+    }
+    return i;
+}
+
+// How many bytes come before the first that is not a letter, a digit, an underscore or a dollar sign.
+fn text_identifier_end(s: Str) -> i64 {
+    let p: i64 = s.p;
+    let size: i64 = s.n;
+    var i: i64 = 0;
+    while i + 8 <= size {
+        let w = word_at(p + i);
+        // Without the highest bit no sum carries into the next byte, so each mark is right.
+        let low = w & ~HIGH_BITS;
+        let small = low | 0x2020202020202020;
+        let letters = (small + 0x1f * EACH_BYTE) & ~(small + 0x05 * EACH_BYTE);
+        let digits = (low + 0x50 * EACH_BYTE) & ~(low + 0x46 * EACH_BYTE);
+        let others = ((low ^ 0x5f * EACH_BYTE) + 0x7f * EACH_BYTE) & ((low ^ 0x24 * EACH_BYTE) + 0x7f * EACH_BYTE);
+        let marks = (w | others & ~(letters | digits)) & HIGH_BITS;
+        if marks != 0 { return i + (trailing_zeros(marks) >> 3); }
+        i += 8;
+    }
+    while i < size {
+        let x = HEAP[p + i];
+        let small = x | 0x20;
+        if !(small >= 'a' && small <= 'z' || x >= '0' && x <= '9' || x == '_' || x == '$') { break; }
         i += 1;
     }
     return i;
@@ -576,7 +621,8 @@ inline fn hash_value(a: u8) -> u64 { return mix_hash(0, a); }
 inline fn hash_value(a: u16) -> u64 { return mix_hash(0, a); }
 inline fn hash_value(a: u32) -> u64 { return mix_hash(0, a); }
 inline fn hash_value(a: u64) -> u64 { return mix_hash(0, a); }
-inline fn hash_value(a: f64) -> u64 { return mix_hash(0, if a == 0.0 { 0 as u64 } else { bits_of_f64(a) }); }
+// Most numbers have only zeros in the low bits.
+inline fn hash_value(a: f64) -> u64 { return mix_hash(0, mix_hash(0, if a == 0.0 { 0 as u64 } else { bits_of_f64(a) })); }
 inline fn hash_value(a: Unit) -> u64 { return 0; }
 inline fn hash_value(a: Str) -> u64 { return hash_text(a.p, a.n); }
 
@@ -599,7 +645,8 @@ fn hash_text(at: u32, n: u32) -> u64 {
     } else if size > 0 {
         last = (HEAP[p] as u64) | (HEAP[p + (size >> 1)] as u64) << 8 | (HEAP[p + size - 1] as u64) << 16;
     }
-    return mix_hash(h, last);
+    // The last characters are the high bits of the last word. Once more, or they do not change the low bits of the hash.
+    return mix_hash(0, mix_hash(h, last));
 }
 
 // The host
