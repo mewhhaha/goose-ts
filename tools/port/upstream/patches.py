@@ -937,8 +937,92 @@ var cannotFindNameOfNode = &diagnostics.Message{}
 			break
 		}
 """)
+    # Most tags are none of the ones to look for, which their first letter tells.
+    scanner.sub("""		commentText = commentText[i+1:]
+""", """		commentText = commentText[i+1:]
+		if commentText == "" || commentText[0] != 'd' && commentText[0] != 's' && commentText[0] != 'l' {
+			continue
+		}
+""")
+    # Few tokens are modifiers, and only those need the state of the parser to return to.
+    f["parser/parser.go"].body("Parser.parseContextualModifier", """	if p.token != t {
+		return false
+	}
+	state := p.mark()
+	if p.nextTokenCanFollowModifier() {
+		return true
+	}
+	p.rewind(state)
+	return false""")
+    f["parser/parser.go"].body("Parser.parseAnyContextualModifier", """	if !ast.IsModifierKind(p.token) {
+		return false
+	}
+	state := p.mark()
+	if p.nextTokenCanFollowModifier() {
+		return true
+	}
+	p.rewind(state)
+	return false""")
+    # Both words have a rare letter in the third place.
+    f["ast/utilities.go"].body("findImportOrRequire", """	index = max(start, 0)
+	for index+2 < len(text) {
+		next := strings.IndexAny(text[index+2:], "pq")
+		if next < 0 {
+			break
+		}
+		index += next
+		if text[index+2] == 'p' {
+			if strings.HasPrefix(text[index:], "import") {
+				return index, 6
+			}
+		} else if strings.HasPrefix(text[index:], "require") {
+			return index, 7
+		}
+		index++
+	}
+	return -1, 0""")
+    f["tspath/path.go"].body("ToFileNameLowerCase", """	const IWithDot = '\\u0130'
+	if lower, ok := textscan.LowerASCII(fileName); ok {
+		return lower
+	}
+	return strings.Map(func(r rune) rune {
+		if r == IWithDot {
+			return r
+		}
+		return unicode.ToLower(r)
+	}, fileName)""")
+    # Every path that module resolution makes goes through this.
+    f["tspath/path.go"].sub('	"github.com/microsoft/TypeScript/tsc/internal/stringutil"\n',
+                            '	"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan"\n	"github.com/microsoft/TypeScript/tsc/internal/stringutil"\n')
+    f["tspath/path.go"].body("hasRelativePathSegment", """	if p == "" {
+		return false
+	}
+	if startsWithRelativeSegment(p) {
+		return true
+	}
+	for {
+		i := textscan.SlashBeforeSlashOrDot(p)
+		if i < 0 {
+			return false
+		}
+		p = p[i+1:]
+		if p[0] == '/' || startsWithRelativeSegment(p) {
+			return true
+		}
+	}""")
     # goosert/fmt finds the text of a path through this method.
     f["tspath/path.go"].text += '''
+// startsWithRelativeSegment reports whether p is "." or "..", or starts with one of these and a slash.
+func startsWithRelativeSegment(p string) bool {
+	if p[0] != '.' {
+		return false
+	}
+	if len(p) > 1 && p[1] == '.' {
+		return len(p) == 2 || p[2] == '/'
+	}
+	return len(p) == 1 || p[1] == '/'
+}
+
 func (p RootedPath) String() string          { return string(p) }
 func (p RootedFilePath) String() string      { return string(p) }
 func (p RootedDirectoryPath) String() string { return string(p) }

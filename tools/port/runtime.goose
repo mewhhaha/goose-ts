@@ -390,6 +390,15 @@ fn byte_index(at: u32, n: u32, c: u8) -> i64 {
         let marks = zero_bytes(word_at(p + i) ^ same) & HIGH_BITS;
         if marks != 0 { return i + (trailing_zeros(marks) >> 3); }
         i += 8;
+        // Most answers are near. After 64 bytes, such as in a comment, look at 32 bytes at once.
+        if i == 64 {
+            while i + 32 <= size {
+                let some = zero_bytes(word_at(p + i) ^ same) | zero_bytes(word_at(p + i + 8) ^ same) |
+                    zero_bytes(word_at(p + i + 16) ^ same) | zero_bytes(word_at(p + i + 24) ^ same);
+                if (some & HIGH_BITS) != 0 { break; }
+                i += 32;
+            }
+        }
     }
     while i < size {
         if HEAP[p + i] == c { return i; }
@@ -464,6 +473,61 @@ fn text_identifier_end(s: Str) -> i64 {
         i += 1;
     }
     return i;
+}
+
+// The text with small letters if it is ASCII, and whether it is.
+fn text_lower_ascii(s: Str) -> Str, bool {
+    let size: i64 = s.n;
+    var from: i64 = s.p;
+    var copied = false;
+    var i: i64 = 0;
+    while i < size {
+        // The capitals of these bytes, each marked in its highest bit.
+        var capitals: u64 = 0;
+        var width: i64 = 8;
+        if i + 8 <= size {
+            let w = word_at(from + i);
+            if (w & HIGH_BITS) != 0 { return Str {}, false; }
+            capitals = (w + 0x3f * EACH_BYTE) & ~(w + 0x25 * EACH_BYTE) & HIGH_BITS;
+        } else {
+            let x = HEAP[from + i];
+            if x >= 0x80 { return Str {}, false; }
+            if x >= 'A' && x <= 'Z' { capitals = 0x80; }
+            width = 1;
+        }
+        if capitals != 0 {
+            if !copied {
+                copied = true;
+                from = HEAP.len;
+                copy_bytes(s.p, s.n);
+            }
+            for j in 0..width {
+                if (capitals >> (j * 8 + 7) & 1) != 0 { HEAP[from + i + j] |= 0x20; }
+            }
+        }
+        i += width;
+    }
+    return Str { p: from as! u32, n: s.n }, true;
+}
+
+// The index of the first slash that has a slash or a dot after it, or -1.
+fn text_slash_before_slash_or_dot(s: Str) -> i64 {
+    let p: i64 = s.p;
+    let last: i64 = s.n as i64 - 1; // the last byte has nothing after it
+    var i: i64 = 0;
+    while i + 8 <= last {
+        let after = word_at(p + i + 1);
+        // A mark above another one can be wrong, so the loop below looks at the bytes themselves.
+        let ends = zero_bytes(after ^ 0x2f2f2f2f2f2f2f2f) | zero_bytes(after ^ 0x2e2e2e2e2e2e2e2e);
+        let marks = zero_bytes(word_at(p + i) ^ 0x2f2f2f2f2f2f2f2f) & ends & HIGH_BITS;
+        if marks != 0 { break; }
+        i += 8;
+    }
+    while i < last {
+        if HEAP[p + i] == '/' && (HEAP[p + i + 1] == '/' || HEAP[p + i + 1] == '.') { return i; }
+        i += 1;
+    }
+    return -1;
 }
 
 fn text_index_byte(s: Str, c: u8) -> i64 { return byte_index(s.p, s.n, c); }
