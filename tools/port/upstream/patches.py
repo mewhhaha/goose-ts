@@ -1030,6 +1030,9 @@ func appendStrings(out []byte, values []string) []byte {
     program = f["compiler/program.go"]
     program.regex(r"^(?:\t//.*\n)*\tTracing \*tracing\.Tracing\n", "")
     program.drop("Program.Tracing")
+    # Errors suggest the extension of a file that exists, so the next check after an edit has to ask again.
+    program.sub("	return p.Host().FS().FileExists(path)\n", "	exists := p.Host().FS().FileExists(path)\n	checkcache.Checked(path.AsString(), exists)\n	return exists\n")
+    program.sub('	"github.com/microsoft/TypeScript/tsc/internal/checker"\n', '	"github.com/microsoft/TypeScript/tsc/internal/checkcache"\n	"github.com/microsoft/TypeScript/tsc/internal/checker"\n')
     program.sub("newCheckerPoolWithAssignment(p, p.hosts.Tracing, assign)", "newCheckerPoolWithAssignment(p, assign)")
     program.sub("			tr: p.hosts.Tracing,\n", "")
     program.sub("core.Must(json.Marshal(suggestion))", "json.AppendString(nil, suggestion)")

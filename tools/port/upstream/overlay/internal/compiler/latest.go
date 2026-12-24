@@ -16,6 +16,7 @@ var latest struct {
 	replaced []string // the names of files that differ from the image
 	program  *Program // the program with these
 	spent    int64    // nanoseconds
+	records  int      // the number of the image's records
 }
 
 const (
@@ -29,6 +30,7 @@ const (
 func Recall(path string) {
 	started := host.NowNanos()
 	latest.path = path
+	latest.records = checkcache.Count()
 	defer func() { latest.spent = host.NowNanos() - started }()
 	data, ok := host.ReadFile(path)
 	if !ok || data == "" {
@@ -51,6 +53,7 @@ func Recall(path string) {
 		answers = append(answers, d.Text())
 		identities = append(identities, d.Text())
 	}
+	records := d.Text()
 	program := ReplaceFiles(names, texts)
 	if program == nil {
 		return
@@ -61,6 +64,7 @@ func Recall(path string) {
 		file := program.files[d.Int()]
 		errors[file] = d.Diagnostics(program.files)
 	}
+	checkcache.Active().Merge(records)
 	for i, name := range names {
 		checkcache.Assume(name, answers[i], identities[i])
 	}
@@ -89,6 +93,7 @@ func (c *Increment) remember(errors string) {
 		e.Text(answer)
 		e.Text(identity)
 	}
+	e.Text(checkcache.AddedSince(latest.records))
 	if size <= maxLatestText {
 		host.WriteFile(latest.path, checkcache.Seal(e.String()+errors))
 	}

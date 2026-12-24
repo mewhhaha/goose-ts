@@ -84,6 +84,10 @@ CASES = [
     ("a private type behind a local name", {"m.ts": "type L<T> = number;\nexport class C<T> { private value!: L<T>; }\n", **PRIVATE}, {"m.ts": "type L<T> = T;\nexport class C<T> { private value!: L<T>; }\n"}),
     ("a private type through an index", {"m.ts": "export class C { private value = 1; }\n", "a.ts": "import { C } from './m';\nexport const x: number[] = [\n" + "  new C()['value'],\n" * 1500 + "];\n"},
      {"m.ts": "export class C { private value = ''; }\n"}),
+    ("a circle of type imports", {"tsconfig.json": {"compilerOptions": {"types": [], "target": "es2015", "module": "commonjs", "noEmit": True}, "files": ["a.ts", "b.ts", "c.ts", "d.ts"]},
+      "a.ts": "class A {}\nexport type { A };\n", "b.ts": "import { A } from './a';\ndeclare const a: A;\nnew A();\n", "c.ts": "import type { A } from './a';\nexport = A;\n",
+      "d.ts": "import { A } from './a';\nexport = A;\n"},
+     {"a.ts": "import type { A } from './a';\nexport = A;\n", "c.ts": "class A {}\nexport type { A };\n"}),
     ("errors that stay the same when a type moves", {"a.ts": "export interface A { a: 1 }\n", "b.ts": "import { A } from './a';\nexport const b: A = {};\n"}, {"a.ts": "\n\nexport interface A { a: 1 }\n"}),
 ]
 
@@ -142,6 +146,32 @@ def main():
             if problem:
                 failed += 1
                 print(f"{name}: {problem}")
+
+    # An error suggests the extension of a file that exists. The question stays while other files change, and when the edit
+    # that led to it was in an earlier run.
+    with TemporaryDirectory(prefix="kept") as scratch:
+        project, cache = Path(scratch) / "project", Path(scratch) / "cache"
+        project.mkdir()
+        (project / "tsconfig.json").write_text(json.dumps({"compilerOptions": {"noEmit": True, "strict": True, "module": "nodenext"}}))
+        (project / "package.json").write_text('{ "type": "module" }')
+        (project / "a.ts").write_text("import { x } from './missing';\nexport const a = x;\n")
+        (project / "b.ts").write_text("// @ts-nocheck\nimport { y } from './absent';\nexport const b = y;\n")
+        command = [compiler, "--check-cache", str(cache), "--noEmit", "--pretty", "false"]
+        subprocess.run(command, cwd=project, capture_output=True)
+        images(cache)
+        for name, path, text in (
+            ("another new file", "other.ts", "export const other = 1;\n"),
+            ("a new question", "b.ts", "import { y } from './absent';\nexport const b = y;\n"),
+            ("an edit elsewhere", "other.ts", "export const other = 2;\n"),
+            ("a file for the suggestion", "missing.ts", "export const x = 1;\n"),
+            ("a file for the new question", "absent.json", "{}"),
+        ):
+            (project / path).write_text(text)
+            found = subprocess.run(command, cwd=project, capture_output=True).stdout
+            expected = subprocess.run([compiler, *command[3:]], cwd=project, capture_output=True).stdout
+            if found != expected:
+                failed += 1
+                print(f"{name}: found {found}, expected {expected}")
 
     # While a directory is the same, nothing asks again for the files that it did not have. That is only known of one that
     # was last changed well before the first run.
@@ -202,7 +232,7 @@ def main():
                 if not entries:
                     failed += 1
                     print("a project that cannot be kept has no stored result")
-    print(f"{failed} of {len(CASES) + 10} failed" if failed else f"All {len(CASES) + 10} matched")
+    print(f"{failed} of {len(CASES) + 15} failed" if failed else f"All {len(CASES) + 15} matched")
     return 1 if failed else 0
 
 
