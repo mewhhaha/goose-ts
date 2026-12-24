@@ -6,7 +6,9 @@
 #   tsc --allow-files DIR -- ARGUMENTS
 # Without --allow-fork one process does all the work, with the same result. OUTPUT_DIR/tsc-plain is the same program
 # before that preparation. GOOSEW and WTIME_AOT name other tools than those on PATH. CHECKED=1 keeps the index and
-# memory checks of the generated code and does not optimize it, and then one process parses all files.
+# memory checks of the generated code and does not optimize it, and then one process parses all files. TARGET_CPU names
+# another level of x86-64 than v3, which most processors since 2013 have. Without a name, wtime-aot would use everything
+# that the processor of the build has.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 source=$(cd "$1" && pwd)
@@ -30,7 +32,7 @@ if [ -z "$indexes" ]; then
 fi
 "${GOOSEW:-goosew}" "$out/goose/main.goose" --target wasm-direct -O2 --wasm-memory64 --wasm-sparse-stacks \
   --wasm-stack-reserve "${STACK_RESERVE:-16G}" --wasm-word-views --wasm-bundled-host $indexes --cache-dir "$out/cache" --jobs auto -o "$out/tsc.wasm"
-"${WTIME_AOT:-wtime-aot}" "$out/tsc.wasm" -o "$out/tsc-plain" --backend x64 --whole-program $optimize \
+"${WTIME_AOT:-wtime-aot}" "$out/tsc.wasm" -o "$out/tsc-plain" --backend x64 --target-cpu "${TARGET_CPU:-x86-64-v3}" --whole-program $optimize \
   --native-stack-mib 4096 --huge-pages $memory
 "$out/tsc-plain" --allow-files / --allow-fork -- --write-image "$out/tsc"
 build=$(cksum "$out/tsc" | tr ' ' - | cut -d- -f1,2)
