@@ -264,12 +264,12 @@ func (p *Program) importedFile(file *ast.SourceFile, name *ast.Node) *ast.Source
 }
 
 // compare starts from the difference between two versions of a file.
-func (r *reach) compare(before, after *ast.SourceFile, jsx []string) {
+func (r *reach) compare(p *Program, before, after *ast.SourceFile, jsx []string) {
 	if r.everything {
 		return
 	}
 	old, now := before.Statements.Nodes, after.Statements.Nodes
-	compared := alike{before, after}
+	compared := alike{p, before, after}
 	start, oldEnd, end := compared.difference(old, now)
 	if start > 0 && ast.IsFunctionDeclaration(now[start-1]) && now[start-1].Body() == nil {
 		// Its implementation must follow.

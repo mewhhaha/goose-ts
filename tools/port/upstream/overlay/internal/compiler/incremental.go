@@ -6,6 +6,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/binder"
 	"github.com/microsoft/TypeScript/tsc/internal/checkcache"
+	"github.com/microsoft/TypeScript/tsc/internal/checker"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/context"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"
@@ -440,7 +441,7 @@ func (c *Increment) follow(changed []*ast.SourceFile, same map[*ast.SourceFile]b
 			r.everything = true
 		} else {
 			r.whole = old.SkipTypeChecking(before, false) || len(before.CommentDirectives) > 0
-			r.compare(before, file, jsx)
+			r.compare(p, before, file, jsx)
 		}
 		if same[file] {
 			r.spread(file)
@@ -592,7 +593,8 @@ func sameModule(a, b *module.ResolvedModule) bool {
 
 // sameDeclarations reports whether two versions of a file show the same declarations to files that import them.
 func sameDeclarations(old *Program, before *ast.SourceFile, p *Program, after *ast.SourceFile) bool {
-	if before.IsDeclarationFile || after.IsDeclarationFile || ast.IsSourceFileJS(after) || ast.IsJsonSourceFile(after) {
+	if before.IsDeclarationFile || after.IsDeclarationFile || ast.IsSourceFileJS(after) || ast.IsJsonSourceFile(after) ||
+		hidesVariance(before.AsNode(), false) || hidesVariance(after.AsNode(), false) {
 		return false
 	}
 	a, ok := old.declarations(before)
@@ -603,10 +605,23 @@ func sameDeclarations(old *Program, before *ast.SourceFile, p *Program, after *a
 	return ok && a == b
 }
 
+// hidesVariance reports whether a class with type parameters has a member with a #name. Declarations never say its type,
+// which can decide whether two instances are compatible.
+func hidesVariance(node *ast.Node, generic bool) bool {
+	generic = generic || (ast.IsClassLike(node) || ast.IsFunctionLike(node)) && len(node.TypeParameters()) > 0
+	return node.ForEachChild(func(child *ast.Node) bool {
+		return generic && ast.IsClassElement(child) && child.Name() != nil && ast.IsPrivateIdentifier(child.Name()) || hidesVariance(child, generic)
+	})
+}
+
 // declarations returns the text of a file's declarations as upstream's incremental builds compare them. It fails if they
 // cannot be written, because then the text does not say everything.
 func (p *Program) declarations(file *ast.SourceFile) (string, bool) {
 	binder.BindSourceFile(file)
+	// Upstream leaves out the types of private members, but they decide whether two instances of a class are compatible,
+	// and obj["name"] has them.
+	checker.ShowPrivateMembers = true
+	defer func() { checker.ShowPrivateMembers = false }()
 	p.checkOnly(map[*ast.SourceFile]bool{file: true}, nil)
 	result, ok := "", false
 	p.Emit(context.Background(), EmitOptions{

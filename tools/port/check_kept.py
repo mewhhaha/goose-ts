@@ -19,6 +19,8 @@ REACHED = {"compilerOptions": {**STRICT["compilerOptions"], "allowUnreachableCod
 # Enough importers that ts-goose compares declarations before it checks them.
 MANY = {f"use{i}.ts": "import { size, a } from './m';\nexport const x = [\n" + "  size(1) + 1,\n" * 1500 + "];\nexport const y: number = a.x;\n" for i in range(3)}
 
+PRIVATE = {"a.ts": "import { C } from './m';\nexport const x: C<number>[] = [\n" + "  new C<string>(),\n" * 1500 + "];\n"}
+
 # A name, the files before, and what the edit writes..
 CASES = [
     ("a function's result", {"a.ts": "export function f() { return 1; }\n", "b.ts": "import { f } from './a';\nconst n: number = f();\n"},
@@ -71,6 +73,17 @@ CASES = [
     ("a removed file that the project names", {"tsconfig.json": {**STRICT, "files": ["a.ts", "b.ts"]}, "a.ts": "export const a = 1;\n", "b.ts": "export const b = 1;\n"}, {"b.ts": None}),
     ("a new project file below another", {"../tsconfig.json": STRICT, "tsconfig.json": None, "a.ts": "export const value: number = null;\n"},
      {"tsconfig.json": {"extends": "../tsconfig.json", "compilerOptions": {"strictNullChecks": False}}}),
+    ("an assertion of the console", {"c.d.ts": "interface Console { assert(condition: unknown): asserts condition; }\n",
+      "a.ts": "export function f(x: string | number) {\n  console.assert(typeof x === 'string');\n  return x;\n}\n", "b.ts": "import { f } from './a';\nexport const s: string = f('');\n"},
+     {"a.ts": "export function f(x: string | number) {\n  return x;\n}\n"}),
+    ("a log that is an assertion", {"c.ts": "export {};\ndeclare global { interface Console { log(condition: boolean): asserts condition } }\n",
+      "a.ts": "export function f(x: string | number) {\n  console.log(typeof x === 'string');\n  return x;\n}\n", "b.ts": "import { f } from './a';\nexport const s: string = f('');\n"},
+     {"a.ts": "export function f(x: string | number) {\n  return x;\n}\n"}),
+    ("a private type that decides the variance", {"m.ts": "export class C<T> { private value!: number; }\n", **PRIVATE}, {"m.ts": "export class C<T> { private value!: T; }\n"}),
+    ("a #private type that decides the variance", {"m.ts": "export class C<T> { #value!: number; }\n", **PRIVATE}, {"m.ts": "export class C<T> { #value!: T; }\n"}),
+    ("a private type behind a local name", {"m.ts": "type L<T> = number;\nexport class C<T> { private value!: L<T>; }\n", **PRIVATE}, {"m.ts": "type L<T> = T;\nexport class C<T> { private value!: L<T>; }\n"}),
+    ("a private type through an index", {"m.ts": "export class C { private value = 1; }\n", "a.ts": "import { C } from './m';\nexport const x: number[] = [\n" + "  new C()['value'],\n" * 1500 + "];\n"},
+     {"m.ts": "export class C { private value = ''; }\n"}),
     ("errors that stay the same when a type moves", {"a.ts": "export interface A { a: 1 }\n", "b.ts": "import { A } from './a';\nexport const b: A = {};\n"}, {"a.ts": "\n\nexport interface A { a: 1 }\n"}),
 ]
 
