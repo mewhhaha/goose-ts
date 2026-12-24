@@ -6,15 +6,18 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 )
 
 type structDef struct {
-	name   string
-	typ    types.Type
-	fields []string
+	name    string
+	typ     types.Type
+	fields  []string
+	offsets []int // of the Go fields, in bytes
+	size    int
 }
 
 // place is a storage location, or a value when it cannot be written.
@@ -26,7 +29,8 @@ type place struct {
 	path        []*types.Var // fields between the root and this location
 	suffix      string       // the same path as text
 	variable    *types.Var   // local or global variable at the root
-	fam         string       // position in the family, when this is at offset zero of a member
+	offset      int          // bytes from the root to this location
+	index       string       // terms to add to that for elements of arrays, in words
 	base        string       // first element, for an array stored as separate elements
 	baseWrite   string       // the same, creating the elements first
 	addressable bool
@@ -66,18 +70,11 @@ type translator struct {
 	checked     bool
 	boxed       map[*types.Var]bool  // fields and variables that need an address of their own
 	unpathable  map[*types.Func]bool // methods whose receiver escapes
-	families    map[string]bool      // Goose types at the start of structs that pointers are cast to
-	mids        map[string]bool      // members of a family that other members embed
-	close       map[string][]string  // members of a family that others embed and whose record the base names
-	made        map[string]map[string]int
-	shared      map[string]bool      // members that some struct embeds besides another record that B must find
-	alone       map[string]bool      // members of a family that others embed and whose record takes the place of theirs
-	familyOf    map[string]types.Type
-	bases       map[string]bool     // Goose types that a cast reaches from a struct at their start
-	taken       map[*types.Var]bool // variables whose address the program takes
-	backed      map[*types.Var]bool // arrays that are sliced, stored as separate elements
-	escapes     map[*types.Var]bool // parameters that a function uses as more than a callee
-	sequenced   int                 // expressions whose parts run in another order than written
+	wordsOf     map[string]int       // size of the elements of arrays in MEM
+	taken       map[*types.Var]bool  // variables whose address the program takes
+	backed      map[*types.Var]bool  // arrays that are sliced, stored as separate elements
+	escapes     map[*types.Var]bool  // parameters that a function uses as more than a callee
+	sequenced   int                  // expressions whose parts run in another order than written
 	dirty       bool
 	errors      []string
 	reported    map[string]bool
@@ -139,7 +136,7 @@ type dispatch struct {
 
 func newTranslator(p *program) *translator {
 	return &translator{program: p, escapes: map[*types.Var]bool{}, ctx: types.NewContext(), origins: map[*types.Var]*types.Var{},
-		boxed: map[*types.Var]bool{}, unpathable: map[*types.Func]bool{}, families: map[string]bool{}, mids: map[string]bool{}, alone: map[string]bool{}, close: map[string][]string{}, backed: map[*types.Var]bool{}, taken: map[*types.Var]bool{}, bases: map[string]bool{},
+		boxed: map[*types.Var]bool{}, unpathable: map[*types.Func]bool{}, backed: map[*types.Var]bool{}, taken: map[*types.Var]bool{},
 		lookups: map[lookupKey]lookupResult{}, keys: map[types.Type]string{}}
 }
 
@@ -152,13 +149,11 @@ func (t *translator) reset() {
 	t.named = map[string]string{}
 	t.structs = map[string]*structDef{}
 	t.embedded = map[string]string{}
-	t.familyOf = map[string]types.Type{}
-	t.made = map[string]map[string]int{}
-	t.shared = map[string]bool{}
 	t.layouts = map[*types.Struct]string{}
 	t.structOrder = nil
 	t.arenas = map[string]bool{}
 	t.arenaOrder = nil
+	t.wordsOf = map[string]int{}
 	t.helpers = nil
 	t.helperSeen = map[string]bool{}
 	t.recursion = newCallGraph()
@@ -183,7 +178,7 @@ func (t *translator) reset() {
 	t.implemented = map[string]types.Type{}
 	t.implOrder = nil
 	t.ifaceEqual, t.ifaceHash = false, false
-	for _, n := range strings.Fields("Str Slice Iface Func Unit Entry MapHead HEAP Map_heads Map_index") {
+	for _, n := range strings.Fields("Str Slice Iface Func Unit Entry MapHead MapRange HEAP MEM") {
 		t.globals[n] = "runtime"
 	}
 }
@@ -259,9 +254,6 @@ func (t *translator) translate() map[string]string {
 		t.dirty = false
 		t.run()
 		if !t.dirty {
-			t.placeRecords()
-		}
-		if !t.dirty {
 			break
 		}
 		if round > 60 {
@@ -274,6 +266,8 @@ func (t *translator) translate() map[string]string {
 
 func (t *translator) run() {
 	main := t.want(t.entry, nil, nil)
+	t.arena(types.Typ[types.String])
+	t.arena(types.Typ[types.Uint64])
 	resume := ""
 	if t.resume != nil {
 		resume = t.want(t.resume, nil, nil)
@@ -772,6 +766,7 @@ func (t *translator) fileOf(pkg *types.Package) string {
 
 // assemble joins the generated pieces into files.
 func (t *translator) assemble() map[string]string {
+	runtime := runtimeText + "\n" + heapText
 	cyclic := t.recursion.cyclic()
 	inlined := t.inlined(cyclic)
 	out := map[string]string{}
@@ -792,10 +787,12 @@ func (t *translator) assemble() map[string]string {
 	for _, a := range t.arenaOrder {
 		types.WriteString(a + "\n")
 	}
-	fmt.Fprintf(&types, "\nvar HEAP: u8[>..] = %s;\n\n", gooseBytes(t.blob))
+	fmt.Fprintf(&types, "\nvar HEAP: u8[>..] = %s;\n", gooseBytes(t.blob))
+	// Position 0 is the zero value of every type.
+	fmt.Fprintf(&types, "var MEM: u32[>..] = [0 as u32; %d];\n\n", slices.Max(slices.Collect(maps.Values(t.wordsOf)))+64)
 	layout := types.String()
 	helpers := strings.Join(t.helpers, "\n") + "\n"
-	split := newSplitter([]string{runtimeText, layout})
+	split := newSplitter([]string{runtime, layout}, t.wordsOf)
 	inline := func(name string) bool { return inlined[name] && !cyclic[name] }
 	drop := func(name string) { delete(inlined, name) }
 	split.identities(helpers)
@@ -812,13 +809,13 @@ func (t *translator) assemble() map[string]string {
 	for _, name := range t.fileOrder {
 		split.expressions(t.files[name].String(), inline, drop)
 	}
-	split.find(runtimeText, inline)
+	split.find(runtime, inline)
 	split.find(helpers, inline)
 	for _, name := range t.fileOrder {
 		split.find(t.files[name].String(), inline)
 	}
 	finish := func(text string) string { return resolveMarks(split.finish(text), cyclic, inlined) }
-	out["runtime.goose"] = finish(runtimeText)
+	out["runtime.goose"] = finish(runtime)
 	out["layout.goose"] = layout + finish(helpers)
 	imports := []string{"import layout;", "import runtime;"}
 	for _, name := range t.fileOrder {

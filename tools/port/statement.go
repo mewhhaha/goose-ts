@@ -304,7 +304,7 @@ func (f *function) freeze(targets []ast.Expr) []func(string) {
 		case *ast.IndexExpr:
 			switch u := types.Unalias(f.typ(x.X)).Underlying().(type) {
 			case *types.Slice:
-				at := "elem_at(" + f.expr(x.X) + ", " + f.index(x.Index) + ")"
+				at := "elem_at(" + f.expr(x.X) + ", " + f.index(x.Index) + f.t.step(u.Elem()) + ")"
 				if !steady(x.X) || !steady(x.Index) {
 					at = hold(x, at)
 				}
@@ -399,7 +399,7 @@ func (f *function) storePlace(l ast.Expr, p place, value string) {
 		n, to := f.temp("v"), f.temp("p")
 		f.line("let %s: %s = %s;", n, f.t.goose(p.typ), value)
 		f.line("let %s = %s;", to, p.baseWrite)
-		f.line("for i in 0..%d { %s[%s + i] = %s[i]; }", a.Len(), f.t.arena(a.Elem()), to, n)
+		f.line("for i in 0..%d { %s[%s + %s] = %s[i]; }", a.Len(), f.t.arena(a.Elem()), to, f.t.times(a.Elem(), "i"), n)
 		return
 	}
 	if p.write == "" {
@@ -911,7 +911,7 @@ func (f *function) rangeStatement(s *ast.RangeStmt, label string) {
 		body(fmt.Sprintf("for %s in 0..len_of(%s) {", i, x), func() {
 			f.bind(s, s.Key, integer, i)
 			if !blank(s.Value) {
-				p := place{typ: u.Elem(), read: fmt.Sprintf("%s[%s.p + %s]", a, x, i), addressable: true}
+				p := place{typ: u.Elem(), read: fmt.Sprintf("%s[%s.p + %s]", a, x, f.t.times(u.Elem(), i)), addressable: true}
 				f.bind(s, s.Value, u.Elem(), f.load(p))
 			}
 		})

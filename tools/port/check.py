@@ -24,8 +24,11 @@ def build(port, module, package, out):
     shutil.rmtree(out, ignore_errors=True)
     steps = [
         [port, "-C", module, "-o", out, package],
-        ["goosew", out / "main.goose", "--target", "wasm-direct", "-O2", "--wasm-memory64", "--wasm-sparse-stacks", "-o", out / "main.wasm"],
-        ["wtime-aot", out / "main.wasm", "-o", out / "main", "--backend", "x64"],
+        ["goosew", out / "main.goose", "--target", "wasm-direct", "-O2", "--wasm-memory64", "--wasm-sparse-stacks",
+         "--wasm-stack-reserve", "16G", "--wasm-word-views", "--wasm-bundled-host",
+         "-o", out / "main.wasm"],
+        ["wtime-aot", out / "main.wasm", "-o", out / "main", "--backend", "x64", "--whole-program", "--optimize",
+         "--unsafe-no-memory-checks"],
     ]
     for step in steps:
         done = subprocess.run([str(a) for a in step], capture_output=True, text=True)

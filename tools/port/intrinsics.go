@@ -10,6 +10,12 @@ import (
 //go:embed runtime.goose
 var runtimeText string
 
+//go:embed heap.goose
+var heapText string
+
+//go:embed templates.goose
+var templateText string
+
 // Files that replace standard ones whose bodies need reflection or the runtime.
 //
 //go:embed overlay

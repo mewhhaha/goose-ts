@@ -1,0 +1,174 @@
+// Functions that the translator copies for each type whose values are in MEM. WORDS stands for the size of an element.
+
+fn append_one<T>(arena: T[>..]&, s: Slice, value: T) -> Slice {
+    if s.n == room_of(s) {
+        let r = words_append_grown(WORDS, s);
+        arena[r.p + s.n * WORDS] = value;
+        return r;
+    }
+    arena[s.p + s.n * WORDS] = value;
+    return Slice { p: s.p, n: s.n + 1, c: s.c };
+}
+
+fn slice_of<T>(arena: T[>..]&, values: const T[:]) -> Slice {
+    let p = new_words(values.len * WORDS);
+    for i in 0..values.len { arena[p + i * WORDS] = values[i]; }
+    return Slice { p: p, n: values.len as! u32, c: values.len as! u32 };
+}
+
+fn slice_of_1<T>(arena: T[>..]&, a: T) -> Slice {
+    let p = new_words(WORDS);
+    arena[p] = a;
+    return Slice { p: p, n: 1, c: 1 };
+}
+
+fn slice_of_2<T>(arena: T[>..]&, a: T, b: T) -> Slice {
+    let p = new_words(WORDS * 2);
+    arena[p] = a;
+    arena[p + WORDS] = b;
+    return Slice { p: p, n: 2, c: 2 };
+}
+
+fn slice_of_3<T>(arena: T[>..]&, a: T, b: T, c: T) -> Slice {
+    let p = new_words(WORDS * 3);
+    arena[p] = a;
+    arena[p + WORDS] = b;
+    arena[p + WORDS * 2] = c;
+    return Slice { p: p, n: 3, c: 3 };
+}
+
+fn text_of_runes(arena: i32[>..]&, s: Slice) -> Str {
+    let p = HEAP.len;
+    for i in 0..s.n { put_rune(arena[s.p + i]); }
+    return text_since(p);
+}
+
+fn runes_of_text(arena: i32[>..]&, s: Str) -> Slice {
+    var r = Slice {};
+    var i: i64 = 0;
+    while i < s.n {
+        let c, w = decode_rune(s, i);
+        r = append_one(arena, r, c);
+        i += w;
+    }
+    return r;
+}
+
+fn map_find<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K) -> u32 {
+    let head .= MapHead_in_MEM[m];
+    let mask = head.mask;
+    if mask == 0 {
+        var at = head.p;
+        let end = at + head.used * WORDS;
+        while at < end {
+            if entries[at].hash != 0 && same_value(entries[at].k, k) { return at; }
+            at += WORDS;
+        }
+        return 0;
+    }
+    return map_find_hash(entries, head.p, head.index, mask, map_hash(k), k);
+}
+
+fn map_find_hash<K, V>(entries: Entry<K, V>[>..]&, p: u32, index: u32, mask: u32, h: u32, k: K) -> u32 {
+    var slot = h & mask;
+    loop {
+        let i = MEM[index + slot];
+        if ((i ^ h) & ~mask) == 0 {
+            let at = p + ((i & mask) - 1) * WORDS;
+            if entries[at].hash == h && same_value(entries[at].k, k) { return at; }
+        } else if i == 0 { return 0; }
+        slot = (slot + 1) & mask;
+    }
+    return 0;
+}
+
+fn map_grow<K, V>(entries: Entry<K, V>[>..]&, m: u32) {
+    let old = MapHead_in_MEM[m];
+    let head .= MapHead_in_MEM[m];
+    head.room = if old.count * 2 < old.used { old.room } else if old.room == 0 { 4 } else { old.room * 2 };
+    if old.p != 0 && old.p + old.room * WORDS == free_word && old.count == old.used {
+        new_words(((head.room - old.room) as i64) * WORDS);
+    } else {
+        head.p = new_words((head.room as i64) * WORDS);
+        if old.count * 2 < old.used {
+            head.used = 0;
+            head.packed += 1;
+            for i in 0..old.used {
+                if entries[old.p + i * WORDS].hash != 0 {
+                    entries[head.p + head.used * WORDS] = entries[old.p + i * WORDS];
+                    head.used += 1;
+                }
+            }
+        } else {
+            // Keep the positions of deleted entries. See map_next.
+            copy_words(head.p, old.p, old.used * WORDS);
+        }
+    }
+    if head.room > 8 {
+        var size: u32 = 32;
+        while size < head.room * 2 { size *= 2; }
+        head.index = new_words(size);
+        head.mask = size - 1;
+        for i in 0..head.used {
+            let at = head.p + i * WORDS;
+            var h = entries[at].hash;
+            if h == 0 { continue; }
+            if old.mask == 0 {
+                h = map_hash(entries[at].k);
+                entries[at].hash = h;
+            }
+            map_index_entry(head.index, head.mask, h, i as! u32);
+        }
+    }
+}
+
+fn map_put<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K, v: V) {
+    if m == 0 { abort("assignment to entry in nil map"); }
+    let head .= MapHead_in_MEM[m];
+    var h: u32 = 1;
+    let mask = head.mask;
+    if mask != 0 { h = map_hash(k); }
+    let at = if mask != 0 { map_find_hash(entries, head.p, head.index, mask, h, k) } else { map_find(entries, m, k) };
+    if at != 0 { entries[at].v = v; return; }
+    if head.used == head.room {
+        map_grow(entries, m);
+        if mask == 0 && head.mask != 0 { h = map_hash(k); }
+    }
+    entries[head.p + head.used * WORDS] = Entry<K, V> { k: k, v: v, hash: h };
+    if head.mask != 0 { map_index_entry(head.index, head.mask, h, head.used); }
+    head.used += 1;
+    head.count += 1;
+}
+
+fn map_delete<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K) {
+    let at = map_find(entries, m, k);
+    if at == 0 { return; }
+    entries[at].hash = 0;
+    entries[at].v = entries[0].v;
+    MapHead_in_MEM[m].count -= 1;
+}
+
+// Returns the position of the next entry, or 0 at the end.
+fn map_next<K, V>(entries: Entry<K, V>[>..]&, m: u32, r: MapRange&) -> u32 {
+    let head .= MapHead_in_MEM[m];
+    if head.packed == r.packed { r.p = head.p; r.used = head.used; }
+    while r.i < r.used {
+        let at = r.p + r.i * WORDS;
+        r.i += 1;
+        if entries[at].hash == 0 { continue; }
+        if head.packed == r.packed { return at; }
+        let now = map_find(entries, m, entries[at].k);
+        if now != 0 { return now; }
+    }
+    return 0;
+}
+
+fn map_clone<K, V>(entries: Entry<K, V>[>..]&, m: u32) -> u32 {
+    if m == 0 { return 0; }
+    let r = map_new(0);
+    for i in 0..MapHead_in_MEM[m].used {
+        let at = MapHead_in_MEM[m].p + i * WORDS;
+        if entries[at].hash != 0 { map_put(entries, r, entries[at].k, entries[at].v); }
+    }
+    return r;
+}
