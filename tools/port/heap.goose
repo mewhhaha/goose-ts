@@ -86,7 +86,11 @@ fn extend_words(n: i64) -> bool {
     if free_word + n > free_end {
         if spare_end != 0 { if !clear_spare(n) { return false; } }
         else if free_end != MEM.len { return false; }
-        else { MEM.resize(free_end + n + 0x40000, 0); free_end = MEM.len; }
+        else {
+            MEM.resize(free_end + n + 0x40000, 0);
+            free_end = MEM.len;
+            if in_common { wt_lanes_save(my_lane); }
+        }
     }
     free_word += n;
     return true;
