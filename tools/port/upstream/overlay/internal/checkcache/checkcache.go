@@ -11,6 +11,7 @@
 package checkcache
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -40,6 +41,8 @@ type record struct {
 	identity string // of a file that was read
 	parent   int    // if this is still true while a directory has the same entries: its place in Cache.directories, from 1
 	implied  bool   // by another record
+	through  bool   // whether the path of the parent must also lead to the same place, for realpath
+	slot     int    // its place in Cache.expected, from 1
 }
 
 // directory is one whose entries were compared with the records.
@@ -47,6 +50,12 @@ type directory struct {
 	path     string
 	identity string
 	state    int
+
+	resolved  string // where the path leads
+	above     int    // the place, from 1, of the directory that has this one or a link to it as an entry
+	target    int    // if it is a link, the place of the directory that it leads to
+	settled   bool   // whether above was looked for
+	pathState int
 }
 
 const (
@@ -65,6 +74,14 @@ type Cache struct {
 	unsafe  bool // the result must not be stored
 
 	directories []directory
+	// What Settle found out for the next run, which asks for the identities of all files and directories at once.
+	names    string
+	starts   []int
+	expected string // the identities
+	owners   []int  // for each of them, the record, or -1 minus the index of the directory
+	roots    []int  // the places of directories whose paths must be resolved again
+	loose    []int  // the records that need a question of their own
+	settled  int    // the number of records then
 }
 
 const (
@@ -154,22 +171,8 @@ func Settle() {
 	places := make(map[string]int)
 	entries := make(map[string]bool)
 	c.directories = nil
-	for i := range c.records {
-		r := &c.records[i]
-		r.parent = 0
-		path := r.path
-		if r.kind == readFile || r.kind == fileExists || r.kind == checkedExists || r.kind == isDir && r.answer == "" {
-			if r.answer != "" {
-				continue
-			}
-			end := strings.LastIndexByte(path, '/')
-			if end <= 0 {
-				continue
-			}
-			path = path[:end]
-		} else if r.kind == realpath || r.answer == "" {
-			continue
-		}
+	c.roots = nil
+	find := func(path string) int {
 		place, ok := places[path]
 		if !ok {
 			identity, changed, exists := host.Stat(path)
@@ -183,6 +186,71 @@ func Settle() {
 			}
 			places[path] = place
 		}
+		return place
+	}
+	// settlePath finds what makes sure that the path of a directory leads to the same place.
+	var settlePath func(place int) string
+	settlePath = func(place int) string {
+		d := &c.directories[place-1]
+		if d.settled {
+			return d.resolved
+		}
+		d.settled = true
+		resolved, _ := host.Realpath(d.path)
+		d.resolved = resolved
+		path := d.path
+		above, target := 0, 0
+		if end := strings.LastIndexByte(path, '/'); end > 0 && resolved != "" {
+			above = find(path[:end])
+			if above > 0 && settlePath(above)+path[end:] != resolved {
+				// A link. It leads to the same directory as before if that still has its path, and if both paths have the
+				// same inode as before.
+				if target = find(resolved); target > 0 && settlePath(target) != resolved {
+					target = 0
+				}
+				if target == 0 {
+					above = 0
+				}
+			}
+		}
+		c.directories[place-1].above = above
+		c.directories[place-1].target = target
+		if above == 0 {
+			c.roots = append(c.roots, place)
+		}
+		return resolved
+	}
+	for i := range c.records {
+		r := &c.records[i]
+		r.parent = 0
+		r.through = false
+		path := r.path
+		if r.kind == realpath && r.answer != "" {
+			if end := strings.LastIndexByte(path, '/'); end > 0 {
+				if place := find(path[:end]); place > 0 && r.answer == "="+settlePath(place)+path[end:] {
+					// It is no link, and becomes none while the directory has the same entries.
+					r.parent = place
+					r.through = true
+				} else if place := find(path); place > 0 && r.answer == "="+settlePath(place) {
+					r.parent = place
+					r.through = true
+				}
+			}
+			continue
+		}
+		if r.kind == readFile || r.kind == fileExists || r.kind == checkedExists || r.kind == isDir && r.answer == "" {
+			if r.answer != "" {
+				continue
+			}
+			end := strings.LastIndexByte(path, '/')
+			if end <= 0 {
+				continue
+			}
+			path = path[:end]
+		} else if r.kind == realpath || r.answer == "" {
+			continue
+		}
+		place := find(path)
 		// A link to nothing is an entry, and what it names can appear.
 		if path == r.path || !entries[r.path] {
 			r.parent = place
@@ -197,14 +265,72 @@ func Settle() {
 			r.implied = ok && c.records[read].answer != ""
 		}
 	}
+
+	// Everything that the next run asks for, in one piece.
+	var names, expected strings.Builder
+	c.starts, c.owners, c.loose = nil, nil, nil
+	add := func(path, identity string, owner int) bool {
+		if len(path) < 2 || path[0] != '/' || len(identity) != identitySize || strings.IndexByte(path, 0) >= 0 {
+			return false
+		}
+		c.starts = append(c.starts, names.Len()+1)
+		names.WriteString(path)
+		names.WriteByte(0)
+		expected.WriteString(identity)
+		c.owners = append(c.owners, owner)
+		return true
+	}
+	for i := range c.directories {
+		if !add(c.directories[i].path, c.directories[i].identity, -1-i) {
+			c.starts = nil
+			return
+		}
+	}
+	for i := range c.records {
+		r := &c.records[i]
+		r.slot = 0
+		if r.implied || r.parent != 0 {
+			continue
+		}
+		if r.kind == readFile && r.answer != "" {
+			if identity, changed, ok := host.Stat(r.path); ok && identity == r.identity && changed < c.started-timeStep && add(r.path, identity, i) {
+				r.slot = len(c.owners)
+				continue
+			}
+		} else if r.kind == readFile || r.kind == isDir || r.kind == fileExists || r.kind == checkedExists {
+			// Whatever is or is not there now gives the recorded answer, so it does while it is the same.
+			identity, _, exists := host.Stat(r.path)
+			if !exists {
+				identity = nothing
+			}
+			if answer, _ := ask(r.question); answer == r.answer && exists == (answer != "") && add(r.path, identity, i) {
+				r.slot = len(c.owners)
+				continue
+			}
+		}
+		c.loose = append(c.loose, i)
+	}
+	c.names = names.String()
+	c.expected = expected.String()
+	c.settled = len(c.records)
 }
+
+// identitySize is the length of what host.Stat returns.
+const identitySize = 48
+
+// nothing is what host.StatAll says of a path that names nothing.
+var nothing = strings.Repeat("\x00", identitySize)
 
 // holds reports whether the directory of a record still has the entries that it had for Settle.
 func (c *Cache) holds(r *record) bool {
 	if r.parent == 0 {
 		return false
 	}
-	d := &c.directories[r.parent-1]
+	return c.sameEntries(r.parent) && (!r.through || c.samePath(r.parent))
+}
+
+func (c *Cache) sameEntries(place int) bool {
+	d := &c.directories[place-1]
 	if d.state == notAsked {
 		d.state = otherEntries
 		if identity, _, ok := host.Stat(d.path); ok && identity == d.identity {
@@ -214,27 +340,92 @@ func (c *Cache) holds(r *record) bool {
 	return d.state == sameEntries
 }
 
+// samePath reports whether the path of a directory leads to where it did for Settle.
+func (c *Cache) samePath(place int) bool {
+	d := &c.directories[place-1]
+	if d.pathState == notAsked {
+		d.pathState = otherEntries
+		if d.above > 0 && c.sameEntries(d.above) && c.samePath(d.above) && (d.target == 0 || c.sameEntries(place) && c.sameEntries(d.target) && c.samePath(d.target)) {
+			d.pathState = sameEntries
+		} else if resolved, ok := host.Realpath(d.path); ok && resolved == d.resolved {
+			d.pathState = sameEntries
+		}
+	}
+	return d.pathState == sameEntries
+}
+
+// compareAll asks for all identities at once. It returns the records to look at, or false if that must be all. Those
+// that it knows to be the same are then in same.
+func (c *Cache) compareAll() (rest []int, same []bool, ok bool) {
+	if len(c.starts) == 0 {
+		return nil, nil, false
+	}
+	found, ok := host.StatAll(c.names, c.starts)
+	if !ok {
+		return nil, nil, false
+	}
+	if found != c.expected {
+		same = make([]bool, len(c.records))
+		for i, owner := range c.owners {
+			at := i * identitySize
+			equal := found[at:at+identitySize] == c.expected[at:at+identitySize]
+			if owner >= 0 {
+				same[owner] = equal && c.records[owner].slot != 0
+				if !equal {
+					rest = append(rest, owner)
+				}
+			} else if equal {
+				c.directories[-1-owner].state = sameEntries
+			} else {
+				c.directories[-1-owner].state = otherEntries
+				ok = false
+			}
+		}
+	}
+	if ok {
+		for _, place := range c.roots {
+			if resolved, exists := host.Realpath(c.directories[place-1].path); !exists || resolved != c.directories[place-1].resolved {
+				c.directories[place-1].pathState = otherEntries
+				ok = false
+			}
+		}
+	}
+	if !ok {
+		if same == nil {
+			same = make([]bool, len(c.records))
+		}
+		return nil, same, false
+	}
+	rest = append(rest, c.loose...)
+	for i := c.settled; i < len(c.records); i++ {
+		rest = append(rest, i)
+	}
+	// In the order of all records.
+	slices.Sort(rest)
+	return slices.Compact(rest), nil, true
+}
+
 // Changes asks every question of the imported records again and records the new answers. It returns the files whose text
 // changed, whether any other answer did, and whether that can change errors in files that stay the same: a configuration or
 // package file came or went, or a file that a checker looked for.
 func Changes() (files []string, other, configuration bool) {
 	c := active
 	started := int(host.NowNanos())
-	for i := range c.records {
+	look := func(i int) {
 		r := &c.records[i]
 		if r.implied || c.holds(r) {
-			continue
+			return
 		}
 		if r.kind == readFile && r.identity != "" {
 			identity, changed, ok := host.Stat(r.path)
 			if ok && identity == r.identity && changed < c.started-timeStep {
-				continue
+				return
 			}
 			r.identity = identity
 		}
 		answer, _ := ask(r.question)
 		if answer == r.answer {
-			continue
+			return
 		}
 		if r.kind == readFile && answer != "" && r.answer != "" {
 			files = append(files, r.path)
@@ -243,6 +434,17 @@ func Changes() (files []string, other, configuration bool) {
 			configuration = configuration || r.kind != listDir && strings.HasSuffix(r.path, ".json") || r.kind == checkedExists
 		}
 		r.answer = answer
+	}
+	if rest, same, ok := c.compareAll(); ok {
+		for _, i := range rest {
+			look(i)
+		}
+	} else {
+		for i := range c.records {
+			if same == nil || !same[i] {
+				look(i)
+			}
+		}
 	}
 	c.started = started
 	return files, other, configuration
@@ -265,6 +467,10 @@ func Assume(path, answer, identity string) {
 	if i, ok := active.known[question{kind: readFile, path: path}]; ok {
 		active.records[i].answer = answer
 		active.records[i].identity = identity
+		if active.records[i].slot != 0 {
+			active.records[i].slot = 0
+			active.loose = append(active.loose, i)
+		}
 	}
 }
 

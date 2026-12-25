@@ -10,19 +10,13 @@ import (
 type alike struct {
 	program       *Program // of after
 	before, after *ast.SourceFile
+	// If set, statements that call something count as harmless and are added here. That is only right if none of these
+	// calls narrows a variable or never returns.
+	calls *[]*ast.Node
 }
 
 func (a alike) text(node *ast.Node, from *ast.SourceFile) string {
 	return from.Text()[node.Pos():node.End()]
-}
-
-func childrenOf(node *ast.Node) []*ast.Node {
-	var result []*ast.Node
-	node.ForEachChild(func(child *ast.Node) bool {
-		result = append(result, child)
-		return false
-	})
-	return result
 }
 
 func (a alike) nodes(x, y *ast.Node) bool {
@@ -35,7 +29,7 @@ func (a alike) nodes(x, y *ast.Node) bool {
 	if ast.IsBlock(x) {
 		return a.blocks(x.Statements(), y.Statements())
 	}
-	xs, ys := childrenOf(x), childrenOf(y)
+	xs, ys := ast.ChildrenOf(x), ast.ChildrenOf(y)
 	if len(xs) == 0 || len(xs) != len(ys) {
 		return false
 	}
@@ -136,8 +130,15 @@ func (a alike) harmless(statement *ast.Node, names map[string]bool) bool {
 		}
 		names[statement.Name().Text()] = true
 	case ast.KindExpressionStatement:
-		if expression := statement.Expression(); !ast.IsVoidExpression(expression) && !a.logs(expression) {
+		expression := statement.Expression()
+		if ast.IsVoidExpression(expression) || a.logs(expression) {
+			break
+		}
+		if a.calls == nil || !ast.IsCallExpression(expression) && !ast.IsAwaitExpression(expression) {
 			return false
+		}
+		if ast.IsCallExpression(expression) {
+			*a.calls = append(*a.calls, expression)
 		}
 	case ast.KindEmptyStatement:
 	default:
@@ -164,8 +165,34 @@ func hasEffect(node *ast.Node) bool {
 		}
 	case ast.KindForInStatement, ast.KindForOfStatement:
 		return true
+	case ast.KindCallExpression:
+		if evolves(node.Expression()) {
+			return true
+		}
 	}
 	return node.ForEachChild(hasEffect)
+}
+
+// evolves reports whether a call of this function can add to the type of an array that has no written one:
+//
+//	const list = []; list.push(1)
+func evolves(function *ast.Node) bool {
+	if !ast.IsPropertyAccessExpression(function) || function.Name().Text() != "push" && function.Name().Text() != "unshift" {
+		return false
+	}
+	list := ast.SkipParentheses(function.Expression())
+	if !ast.IsIdentifier(list) {
+		return false
+	}
+	var declared func(node *ast.Node) bool
+	declared = func(node *ast.Node) bool {
+		if ast.IsVariableDeclaration(node) && ast.IsIdentifier(node.Name()) && node.Name().Text() == list.Text() && node.Type() == nil {
+			value := node.Initializer()
+			return value == nil || ast.IsArrayLiteralExpression(value) && len(value.Elements()) == 0
+		}
+		return node.ForEachChild(declared)
+	}
+	return ast.GetSourceFileOfNode(function).AsNode().ForEachChild(declared)
 }
 
 // logs reports whether an expression is a call of the global console that only prints.

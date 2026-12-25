@@ -49,6 +49,11 @@ func FileExists(path string) bool {
 // and when it last changed in nanoseconds since the epoch. It follows symbolic links. A Go build does not have it.
 func Stat(path string) (identity string, changed int, ok bool) { return "", 0, false }
 
+// StatAll returns the identities of many files one after the other, each with 48 bytes, which are zero if there is no
+// such file. names has their absolute paths, each with a zero byte after it, and starts the places of the second
+// character of each. Several threads ask, so for many files it takes a fraction of the time that Stat does.
+func StatAll(names string, starts []int) (identities string, ok bool) { return "", false }
+
 // Realpath resolves every symbolic link in an absolute path, or returns false if the path does not exist.
 func Realpath(path string) (string, bool) {
 	resolved, err := filepath.EvalSymlinks(path)
@@ -87,6 +92,9 @@ func NowNanos() int64 { return time.Now().UnixNano() }
 // Snapshot writes an executable that starts with this program's current memory and calls the main package's Resume
 // function. It reports whether the file was written. A Go build cannot do this.
 func Snapshot(path string) bool { return false }
+
+// SnapshotLight does the same for an executable that starts faster and is slower at much work.
+func SnapshotLight(path string) bool { return false }
 
 // Fork makes a copy of this process. It returns 0 in the copy and a handle for it in the original, or a negative number
 // when that is not possible, as always in a Go build. Handle 0 is the way back to the original.

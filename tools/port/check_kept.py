@@ -12,6 +12,8 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from check_warm import GRANTS
+
 STRICT = {"compilerOptions": {"noEmit": True, "strict": True, "module": "esnext", "moduleResolution": "bundler", "target": "es2022"}}
 JSX = {"compilerOptions": {**STRICT["compilerOptions"], "jsx": "react"}}
 UNUSED = {"compilerOptions": {**STRICT["compilerOptions"], "noUnusedLocals": True}}
@@ -92,6 +94,76 @@ CASES = [
 ]
 
 
+# Edits inside functions that change errors elsewhere or could seem to. The image with a checker must not answer the
+# first kind, and what it answers must be right. Each is a name, the files before, the edit, and whether it can answer.
+BODY = "export function f(x: string | number, y: string[]) {\n  const a = y.length;\n  return x;\n}\nexport const after = f(1, []);\n"
+NEVER = "function fail(): never {\n  throw new Error();\n}\nfunction check(x: unknown): asserts x is string {}\nexport function f(x: string | number) {\n  void 0;\n  return x;\n}\nexport const after: string | number = f(1);\n"
+GROWS = "export function f() {\n  const list = [];\n  list.push(1);\n  return list;\n}\nexport const after: number[] = f();\n"
+SHAPE = "export function f(a: number) {\n  return { b: a + 1, c: [a], g: () => a };\n}\nexport const first: number = f(1).b;\nexport const second: number = f(1).g();\nexport const third: number[] = f(1).c;\n"
+CIRCLE = "export function f(n: number) {\n  return 1 as number;\n}\nexport function g(n: number) {\n  return f(n);\n}\n"
+METHODS = "export class C {\n  f(n: number) {\n    return 1;\n  }\n  g(n: number) {\n    return this.f(n);\n  }\n}\n"
+INSIDE = [
+    ("a new constant", {"a.ts": BODY}, {"a.ts": BODY.replace("  return", "  const b = a + 1;\n  return")}, True),
+    ("a new error", {"a.ts": BODY}, {"a.ts": BODY.replace("  return", "  const b: string = a;\n  return")}, False),
+    ("a new error that is only found late", {"a.ts": BODY}, {"a.ts": BODY.replace("  return", "  const b = () => { const c: string = a; };\n  return")}, False),
+    ("a parameter that is assigned", {"a.ts": BODY}, {"a.ts": BODY.replace("  return", "  y = [];\n  return")}, None),
+    ("a parameter that is assigned after a function uses it", {"a.ts": "export function f(x: string | number): void {\n  if (typeof x === 'string') {\n    [1].map(() => x.length);\n  }\n}\n"},
+     {"a.ts": "export function f(x: string | number): void {\n  if (typeof x === 'string') {\n    [1].map(() => x.length);\n  }\n  x = 1;\n}\n"}, False),
+    ("a parameter that is no longer assigned", {"a.ts": "export function f(x: string | number): void {\n  if (typeof x === 'string') {\n    [1].map(() => x);\n  }\n  x = 1;\n}\n"},
+     {"a.ts": "export function f(x: string | number): void {\n  if (typeof x === 'string') {\n    [1].map(() => x.length);\n  }\n}\n"}, True),
+    ("a predicate that a body implies", {"a.ts": "export const f = (x: string | null) => {\n  return x !== null;\n};\n", "b.ts": "import { f } from './a';\nconst all: string[] = ['', null].filter(f);\n"},
+     {"a.ts": "export const f = (x: string | null) => {\n  return x !== '';\n};\n"}, False),
+    ("another yield", {"a.ts": "export function* f() {\n  yield 1;\n}\n", "b.ts": "import { f } from './a';\nfor (const n of f()) { const m: number = n; }\n"},
+     {"a.ts": "export function* f() {\n  yield 1;\n  yield '';\n}\n"}, False),
+    ("a variable of the file", {"a.ts": "let x: string | undefined;\nexport function f(): void {\n  void 0;\n}\nx = '';\nf();\nx.length;\n"},
+     {"a.ts": "let x: string | undefined;\nexport function f(): void {\n  x = undefined;\n}\nx = '';\nf();\nx.length;\n"}, None),
+    ("an array of the file that evolves", {"a.ts": "let x;\nexport function f(): void {\n  void 0;\n}\nx = 1;\nexport const y: number = x;\n"},
+     {"a.ts": "let x;\nexport function f(): void {\n  x = '';\n}\nx = 1;\nexport const y: number = x;\n"}, None),
+    ("a type inside", {"a.ts": BODY}, {"a.ts": BODY.replace("  return", "  type T = { [K in 'a' | 'b']: K };\n  const t: T = { a: 'a', b: 'b' };\n  return")}, True),
+    ("a class inside", {"a.ts": BODY}, {"a.ts": BODY.replace("  return", "  class C<T> { constructor(readonly t: T) {} }\n  new C(a).t.toFixed();\n  return")}, True),
+    ("a function inside", {"a.ts": BODY}, {"a.ts": BODY.replace("  return", "  function g(n: number): number { return n ? g(n - 1) : a; }\n  g(a);\n  return")}, True),
+    ("a name that is declared twice", {"a.ts": BODY}, {"a.ts": BODY.replace("  return", "  const a = 1;\n  return")}, False),
+    ("a name that hides an import", {"b.ts": "export const n = 1;\n", "a.ts": "import { n } from './b';\nexport function f(): void {\n  n.toFixed();\n}\n"},
+     {"a.ts": "import { n } from './b';\nexport function f(): void {\n  const n = '';\n  n.length;\n}\n"}, True),
+    ("a method", {"a.ts": "export class C {\n  private n = 1;\n  m(): number {\n    return this.n;\n  }\n}\n"}, {"a.ts": "export class C {\n  private n = 1;\n  m(): number {\n    const k = this.n;\n    return k + 1;\n  }\n}\n"}, True),
+    ("a constructor", {"a.ts": "export class C {\n  n;\n  constructor() {\n    this.n = 1;\n  }\n}\nexport const k: number = new C().n;\n"},
+     {"a.ts": "export class C {\n  n;\n  constructor() {\n    this.n = '';\n  }\n}\nexport const k: number = new C().n;\n"}, False),
+    ("a comment that ignores errors", {"a.ts": BODY}, {"a.ts": BODY.replace("  return", "  // @ts-expect-error\n  return")}, False),
+    ("another import", {"b.ts": "export const n = 1;\n", "a.ts": BODY}, {"a.ts": BODY.replace("  return", "  void import('./missing');\n  return")}, False),
+    ("an unreachable statement", {"tsconfig.json": REACHED, "a.ts": BODY}, {"a.ts": BODY.replace("  return x;", "  return x;\n  void 0;")}, False),
+    ("a body that no longer returns", {"a.ts": "export function f(x: number): number {\n  if (x) return 1;\n  return 2;\n}\n"}, {"a.ts": "export function f(x: number): number {\n  if (x) return 1;\n}\n"}, False),
+    ("a syntax error", {"a.ts": BODY}, {"a.ts": BODY.replace("  return", "  const (\n  return")}, False),
+    ("a use of a later constant", {"a.ts": "export function f() {\n  return 1 as number;\n}\nexport const c = f();\n"}, {"a.ts": "export function f() {\n  c;\n  return 1 as number;\n}\nexport const c = f();\n"}, None),
+    ("a call that never returns", {"a.ts": NEVER}, {"a.ts": NEVER.replace("  void", "  fail();\n  void")}, False),
+    ("a call that no longer never returns", {"a.ts": NEVER.replace("  void", "  fail();\n  void")}, {"a.ts": NEVER}, False),
+    ("a call that narrows", {"a.ts": NEVER}, {"a.ts": NEVER.replace("  void", "  check(x);\n  void")}, False),
+    ("a call that does nothing", {"a.ts": NEVER}, {"a.ts": NEVER.replace("  void", "  String(x);\n  void")}, True),
+    ("an array that grows", {"a.ts": GROWS}, {"a.ts": GROWS.replace("  return", "  list.push('');\n  return")}, False),
+    ("an array that grows in a constant", {"a.ts": GROWS}, {"a.ts": GROWS.replace("  return", "  const n = list.push('');\n  return")}, False),
+    ("another result", {"a.ts": SHAPE}, {"a.ts": SHAPE.replace("a + 1", "`${a}`")}, False),
+    ("another result of a function in the result", {"a.ts": SHAPE}, {"a.ts": SHAPE.replace("() => a", "() => `${a}`")}, False),
+    ("another name in the result", {"a.ts": SHAPE}, {"a.ts": SHAPE.replace("c: [", "d: [")}, False),
+    ("an equal result", {"a.ts": SHAPE}, {"a.ts": SHAPE.replace("a + 1", "a * 2").replace("[a]", "[a, 3]")}, True),
+    ("an equal result with another path", {"a.ts": SHAPE}, {"a.ts": SHAPE.replace("  return", "  if (a > 3) return { b: 1, c: [1], g: () => 5 };\n  return")}, None),
+    ("a circle through another function", {"a.ts": CIRCLE}, {"a.ts": CIRCLE.replace("  return 1", "  if (n) return g(n);\n  return 1")}, False),
+    ("a function that calls itself", {"a.ts": CIRCLE}, {"a.ts": CIRCLE.replace("  return 1", "  if (n) return f(n - 1);\n  return 1")}, True),
+    ("a circle through another file", {"a.ts": "import { g } from './b';\n" + CIRCLE.split("export function g")[0], "b.ts": "import { f } from './a';\nexport function g(n: number) {\n  return f(n);\n}\n"},
+     {"a.ts": "import { g } from './b';\n" + CIRCLE.split("export function g")[0].replace("  return 1", "  if (n) return g(n);\n  return 1")}, False),
+    ("a circle through a method", {"a.ts": METHODS}, {"a.ts": METHODS.replace("return 1", "return n ? this.g(n) : 1")}, False),
+    ("two functions", {"a.ts": BODY + BODY.replace("f(", "g(").replace("after", "later")},
+     {"a.ts": BODY.replace("  return", "  a.toFixed();\n  return") + BODY.replace("f(", "g(").replace("after", "later").replace("  return", "  const z = [a];\n  return")}, True),
+]
+
+
+def settled(cache):
+    """Waits until no process makes an image with a checker, and returns that image if there is one."""
+    deadline = time.monotonic() + 20
+    time.sleep(0.02)
+    while time.monotonic() < deadline and any(path.read_text().isdigit() for path in cache.glob("*.state")):
+        time.sleep(0.01)
+    return next((path for path in cache.glob("*.warm") if path.stat().st_size), None)
+
+
 def images(cache):
     """Waits for a whole image, which is written after the run that it is of."""
     deadline = time.monotonic() + 10
@@ -106,8 +178,9 @@ def images(cache):
 def main():
     compiler = str(Path(sys.argv[1]).resolve() / "ts-goose")
     failed = 0
-    for name, before, edit in CASES:
-        with TemporaryDirectory(prefix="kept") as scratch:
+    # Each edit is made while there is only the image without a checker, or perhaps both, and then when there are both.
+    for name, before, edit, answers, wait in [(*case, None, wait) for case in CASES for wait in (False, True)] + [(*case, True) for case in INSIDE]:
+        with TemporaryDirectory(prefix="kept", ignore_cleanup_errors=True) as scratch:
             project, cache = Path(scratch).resolve() / "parent/project", Path(scratch) / "cache"
             project.mkdir(parents=True)
 
@@ -130,9 +203,17 @@ def main():
             if not images(cache):
                 problem = "no image"
             old = run()
+            warm = settled(cache) if wait else None
             write(edit)
+            if answers is not None:
+                if not warm:
+                    problem = "no image with a checker"
+                else:
+                    direct = [str(warm), *GRANTS, "--check-cache", str(cache), "--check-image", str(warm)[:-len(".warm")], "--noEmit", "--pretty", "false"]
+                    if (subprocess.run(direct, cwd=project, capture_output=True).returncode != 124) != answers:
+                        problem = f"the image with a checker {'gives no' if answers else 'gives an'} answer"
             found, expected = kept(), run()
-            if old == expected and "stay the same" not in name:
+            if old == expected and "stay the same" not in name and (name, before, edit) in CASES:
                 problem = "the edit does not change the output"
             if found != expected:
                 problem = f"found {found}, expected {expected}"
@@ -140,16 +221,18 @@ def main():
             undo = {path: before.get(path, STRICT if path == "tsconfig.json" else None) for path in edit}
             for step, files, expected in ("taken back", undo, old), ("unchanged", {}, old), ("made again", edit, expected):
                 write(files)
+                if wait:
+                    settled(cache)
                 found = kept()
                 if not problem and found != expected:
                     problem = f"{step}: found {found}, expected {expected}"
             if problem:
                 failed += 1
-                print(f"{name}: {problem}")
+                print(f"{name}{' (settled)' if wait else ''}: {problem}")
 
     # An error suggests the extension of a file that exists. The question stays while other files change, and when the edit
     # that led to it was in an earlier run.
-    with TemporaryDirectory(prefix="kept") as scratch:
+    with TemporaryDirectory(prefix="kept", ignore_cleanup_errors=True) as scratch:
         project, cache = Path(scratch) / "project", Path(scratch) / "cache"
         project.mkdir()
         (project / "tsconfig.json").write_text(json.dumps({"compilerOptions": {"noEmit": True, "strict": True, "module": "nodenext"}}))
@@ -175,7 +258,7 @@ def main():
 
     # While a directory is the same, nothing asks again for the files that it did not have. That is only known of one that
     # was last changed well before the first run.
-    with TemporaryDirectory(prefix="kept") as scratch:
+    with TemporaryDirectory(prefix="kept", ignore_cleanup_errors=True) as scratch:
         scratch = Path(scratch)
         project, cache = scratch / "project", scratch / "cache"
         (project / "d").mkdir(parents=True)
@@ -203,7 +286,7 @@ def main():
             last = found
 
     # An image that a crash left empty or cut off is replaced, and what an ended process left behind goes away.
-    with TemporaryDirectory(prefix="kept") as scratch:
+    with TemporaryDirectory(prefix="kept", ignore_cleanup_errors=True) as scratch:
         project, cache = Path(scratch) / "project", Path(scratch) / "cache"
         project.mkdir()
         (project / "a.ts").write_text("const a: string = 1;\n")
@@ -220,19 +303,22 @@ def main():
                         failed += 1
                         print(f"damaged errors of the last run: {found}")
                 for size in 0, 100, 1_000_000:
-                    with open(image, "r+b") as file:
-                        file.truncate(size)
+                    warm = settled(cache)
+                    for damaged in filter(None, (image, warm)):
+                        with open(damaged, "r+b") as file:
+                            file.truncate(size)
                     found = subprocess.run(command, cwd=project, capture_output=True)
                     if (found.returncode, found.stdout) != (expected.returncode, expected.stdout) or not images(cache):
                         failed += 1
                         print(f"an image of {size} bytes: {found}")
             else:
                 # It has no image, so its result is stored.
-                entries = [path for path in cache.iterdir() if path.suffix not in (".image", ".latest") and path.stat().st_size]
+                entries = [path for path in cache.iterdir() if path.suffix not in (".image", ".latest", ".state", ".warm") and path.stat().st_size]
                 if not entries:
                     failed += 1
                     print("a project that cannot be kept has no stored result")
-    print(f"{failed} of {len(CASES) + 15} failed" if failed else f"All {len(CASES) + 15} matched")
+    total = 2 * len(CASES) + len(INSIDE) + 15
+    print(f"{failed} of {total} failed" if failed else f"All {total} matched")
     return 1 if failed else 0
 
 
