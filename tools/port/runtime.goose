@@ -21,7 +21,8 @@ extern fn wt_fork_poll(timeout: i64) -> i64 = "wt_fork_poll";
 extern fn wt_lanes_open(count: i64) -> i32 = "wt_lanes_open";
 extern fn wt_lanes_enter(lane: i64) -> i32 = "wt_lanes_enter";
 extern fn wt_lanes_save(lane: i64) -> i32 = "wt_lanes_save";
-extern fn wt_lanes_close() -> i32 = "wt_lanes_close";
+extern fn wt_lanes_settle(count: i64) -> i32 = "wt_lanes_settle";
+extern fn wt_word_cas(word: const u32[:], old: i64, next: i64) -> i64 = "wt_word_cas";
 extern fn wt_memory_share(words: const u32[:], size: i64) -> i32 = "wt_memory_share";
 
 struct Unit { }
@@ -37,7 +38,8 @@ struct Func { tag: u32 = 0, env: u32 = 0 }
 
 // The hash is 0 in a deleted entry and never in a live one.
 struct Entry<K, V> { k: K, v: V, hash: u32 = 0 }
-struct MapHead { count: i64 = 0, used: u32 = 0, room: u32 = 0, p: u32 = 0, index: u32 = 0, mask: u32 = 0, packed: u32 = 0 }
+// lock is 1 while a process changes a map that others have too. See publish in heap.goose.
+struct MapHead { count: u32 = 0, lock: u32 = 0, used: u32 = 0, room: u32 = 0, p: u32 = 0, index: u32 = 0, mask: u32 = 0, packed: u32 = 0 }
 
 inline fn do_nothing() { }
 
@@ -829,6 +831,8 @@ fn host_ShareWords(count: i64) -> u32 {
     return (p + 0x400) as! u32;
 }
 
+fn host_CompareAndSwap(at: u32, old: u32, next: u32) -> u32 { return wt_word_cas(MEM[at..at+1], old as i64, next as i64) as! u32; }
+
 fn host_Wait(handle: i64) -> i64 { return wt_fork_wait(handle); }
 
 fn host_Detach() -> bool { return wt_fork_detach() == 1; }
@@ -843,9 +847,14 @@ fn host_EnterLane(lane: i64) -> bool {
     spare_end = 0;
     spare_blocks = 0;
     lane_start = MEM.len;
+    my_lane = lane;
     return true;
 }
+fn host_BeginCommon() {
+    in_common = true;
+    slice_lock = new_words(2);
+}
 fn host_SaveLane(lane: i64) -> bool { return wt_lanes_save(lane) == 1; }
-fn host_CloseLanes() -> bool { return wt_lanes_close() == 1; }
+fn host_SettleLanes(count: i64) -> bool { return wt_lanes_settle(count) == 1; }
 fn host_Share(pointer: Iface) -> i64 { return ((pointer.tag as i64) << 32) | pointer.id; }
 fn host_Shared(number: i64) -> Iface { return Iface { tag: (number >> 32) as! u32, id: (number & 0xffffffff) as! u32 }; }

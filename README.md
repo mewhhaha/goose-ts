@@ -59,22 +59,22 @@ give identical output.
 
 ## Speed
 
-Seconds from start to exit with `--noEmit`, on 4 cores, December 24, 2026. `tsc` is the native one of TypeScript 7.1.2.
+Seconds from start to exit with `--noEmit`, on 4 cores, December 25, 2026. `tsc` is the native one of TypeScript 7.1.2.
 [tsc-rs](https://www.npmjs.com/package/tsc-rs) is version 0.9.0 with `--fast`. Both keep a `.tsbuildinfo` file, and
 ts-goose its cache. The projects are those of T3 Code.
 
 | Project | Check | `tsc` | tsc-rs | ts-goose |
 | --- | --- | ---: | ---: | ---: |
-| `packages/shared` | full | 1.05 | 0.32 | 0.31 |
+| `packages/shared` | full | 1.02 | 0.34 | 0.32 |
 | | unchanged | 0.200 | 0.060 | 0.014 |
 | | after an edit | 0.246 | 0.072 | 0.028 |
-| `packages/client-runtime` | full | 2.35 | 0.81 | 0.78 |
+| `packages/client-runtime` | full | 2.72 | 0.86 | 0.61 |
 | | unchanged | 0.274 | 0.084 | 0.016 |
 | | after an edit | 0.344 | 0.115 | 0.043 |
-| `apps/mobile` | full | 4.15 | 1.15 | 1.33 |
+| `apps/mobile` | full | 4.26 | 1.09 | 1.05 |
 | | unchanged | 0.795 | 0.213 | 0.042 |
 | | after an edit | 1.40 | 0.844 | 0.127 |
-| `apps/web` | full | 6.27 | 2.07 | 1.96 |
+| `apps/web` | full | 5.95 | 2.44 | 1.70 |
 | | unchanged | 1.25 | 0.302 | 0.054 |
 | | after an edit | 7.77 | 2.52 | 0.505 |
 
@@ -82,9 +82,11 @@ The edits add a declaration inside random functions, 12, 12, 8 and 7 in this ord
 slowest edit took ts-goose 1.1 s, tsc-rs 2.9 s and `tsc` 11 s, all in `apps/web`. tsc-rs reported 3 errors there that
 `tsc` does not. `tools/port/bench.py` measures this.
 
-Full checks take about a third as long as with `tsc`. Against tsc-rs, `apps/web` is 5% faster, the two packages take
-about the same time, and `apps/mobile` is 16% slower. Small programs are fast, because the executable starts with the standard
-library already parsed and checked: a two-line file takes 0.01 s, and `tsc` needs 0.2 s.
+Full checks take about a quarter to a third as long as with `tsc`. Against tsc-rs, `apps/web` and
+`packages/client-runtime` take 30% less time. `apps/mobile` and `packages/shared` take about 5% less, which is within what
+the times vary. The processes of a check share all types ([how](tools/port/README.md#speed-of-a-run)). Small programs are
+fast, because the executable starts with the standard library already parsed and checked: a two-line file takes 0.01 s, and
+`tsc` needs 0.2 s. A full check that finds a circular type starts over without sharing and takes about a third longer.
 
 ts-rattle has no release to run here. Its authors report full checks 3.5 times faster than TypeScript 7.1.2, and 6.5 times
 with `--fast`, on 8 cores. ts-goose is slower than that.

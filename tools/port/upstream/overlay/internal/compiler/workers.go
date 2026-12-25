@@ -54,6 +54,10 @@ func startWorkers(count int, weight int, files int) *workers {
 	for rank := 1; rank < min(count, maxWorkers); rank++ {
 		handle := host.Fork()
 		if handle == 0 {
+			if checker.InCommon {
+				host.EnterLane(checker.CommonLane + rank)
+				w = &workers{} // not the one of all processes
+			}
 			// The count is not known yet: a later fork can fail.
 			workerRank = rank
 			w.rank = rank
@@ -192,6 +196,10 @@ func (p *checkerPool) ownIndex() int {
 // owner checks it otherwise, as upstream does, and also if the owner has found an error in it from another file.
 func (p *checkerPool) collectTakingOver(results [][]*ast.Diagnostic, collect func(c *checker.Checker, file *ast.SourceFile) []*ast.Diagnostic) {
 	p.tookOver = true
+	if checker.InCommon {
+		p.collectInCommon(results, collect)
+		return
+	}
 	files, w := p.program.files, p.workers
 	own := p.ownIndex()
 	c := p.checker(own)

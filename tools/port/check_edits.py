@@ -3,6 +3,7 @@
 python3 -B tools/port/check_edits.py DIRECTORY-OF-BUILD PROGRAMS... [--edits N] [--seed N] [--jobs N]
 
 A program is a directory with a tsconfig.json. It is copied first, except with --in-place, which restores every file.
+With --against DIRECTORY, the full check is also compared with one of that build, to find faults of the parallel checker.
 """
 
 import argparse
@@ -95,12 +96,13 @@ def main():
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--wait", type=float, default=1, help="seconds to wait for the first image")
     parser.add_argument("--in-place", action="store_true")
+    parser.add_argument("--against", type=Path, help="another build, whose full checks must be the same")
     parser.add_argument("--only", help="edit only files whose path contains this")
     parser.add_argument("--arguments", default="-p tsconfig.json --noEmit --pretty false")
     args = parser.parse_args()
     compiler = str(args.build.resolve() / "ts-goose")
 
-    def run(directory, *more):
+    def run(directory, *more, compiler=compiler):
         try:
             result = subprocess.run([compiler, *more, *args.arguments.split()], cwd=directory, capture_output=True, timeout=300)
         except subprocess.TimeoutExpired:
@@ -141,8 +143,9 @@ def main():
                 before = {path: path.read_bytes() for path in sources(directory)}
                 history.append(edit(chance, files, allowed))
                 kept, full = run(directory, "--check-cache", cache), run(directory)
-                if kept != full:
-                    return "different", program, history, images, kept, full
+                other = run(directory, compiler=str(args.against.resolve() / "ts-goose")) if args.against else full
+                if kept != full or full != other:
+                    return "different", program, history, images, kept, full, other
                 if "error TS1" in full[1]:
                     # After a syntax error, nothing else is checked. Later edits start from the program before it.
                     for path in sources(directory):

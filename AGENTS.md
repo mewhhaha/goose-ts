@@ -3,13 +3,16 @@
 The compiler is TypeScript 7.1.2 translated to Goose by `tools/port`. See the [README](README.md) for the build and
 [tools/port/README.md](tools/port/README.md) for the translator.
 
-- Fix a wrong result in the translator, its runtime, `upstream/patches.py` or `upstream/overlay/`. Never edit the
-  generated Goose, and do not commit it.
+- Fix a wrong result in the translator, its runtime, `upstream/patches.py`, `upstream/common.patch` or
+  `upstream/overlay/`. Never edit the generated Goose, and do not commit it.
 - Take TypeScript 7.1.2 as the reference. If upstream has the behavior, make the translation keep it. Do not add rules.
 - After a change, run `python3 tools/port/check.py`, then `python3 tools/conform.py build ../TypeScript-7.1.2/tsc` and
   `python3 tools/conform.py run`. Both suites must stay at 100%. Compare the five T3 projects before reporting speed.
 - After a change to checks that start from a kept program, also run `tools/port/check_kept.py`, and
   `tools/port/check_edits.py` on multi-file programs of the corpus and on T3 projects. Errors must be the same as those of a full check.
+- After a change to the common checker (`common.patch`, `common.go`), read its rules in
+  [tools/port/README.md](tools/port/README.md#speed-of-a-run), run the conformance cases with `minForkWeight` 0, and
+  compare random edits with a build from before the change: `check_edits.py --against BUILD`.
 - Build with `CHECKED=1` when a program crashes or prints garbage. The normal build has no index or memory checks,
   and uses `wtime-aot --optimize`. If only the normal build is wrong, build once without `--optimize`.
 - Measure on an idle machine, with `tsc` and ts-goose taking turns. Timings here vary by 30% or more under load.

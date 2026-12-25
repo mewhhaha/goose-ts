@@ -1,0 +1,1075 @@
+Changes for a checker that several processes use at the same time: see overlay/internal/checker/common.go. derive.py applies
+them after patches.py.
+--- a/checker/checker.go
++++ b/checker/checker.go
+@@ -725,6 +727,17 @@
+ 	fruitless                                   map[CacheHashKey]uint64 // see invokeOnce
+ 	initialTypes                                []*Type      // by id, until StartSharing
+ 	sharing                                     *typeSharing // nil without other processes
++	callLinks                                   core.LinkStore[*ast.Node, SignatureLinks] // of calls, which other processes must not see: common.go
++	expressionLinks                             core.LinkStore[*ast.Node, ExpressionLinks] // likewise of expressions
++	partialTypes                                map[*Type]*StructuredType // what this process has begun, also below: common.go
++	earlyTypes                                  map[*Type]*StructuredType // with members from before all base types were known
++	partialMembers                              map[*MembersAndExportsLinks]*MembersAndExportsLinks
++	partialDeclared                             map[*Type]*InterfaceType
++	partialBases                                map[*Type]*[]*Type
++	partialDefaults                             map[*Type]*Type // nil, or circularConstraintType after a circle
++	partialVariances                            map[*VarianceLinks]bool
++	declaring                                   map[*DeclaredTypeLinks]*Type
++	idBase, idRank, idStep                      uint32 // for ids that no other process gives
+ 	circularities                               int                     // failures of pushTypeResolution
+ 	reports                                     int                     // of errors
+ 	circles                                     map[string]bool         // see Circles
+@@ -952,6 +965,10 @@
+ 	program.BindSourceFiles()
+ 
+ 	c := &Checker{initialTypes: []*Type{nil}}
++	if InCommon {
++		host.EnterLane(CommonLane) // all that it makes is shared
++		host.BeginCommon()
++	}
+ 	c.id = nextCheckerID.Add(1)
+ 	c.program = program
+ 	c.compilerOptions = program.Options()
+@@ -4611,6 +4628,7 @@
+ 		if len(resolved.getSignatures()) != 0 {
+ 			result := c.newObjectType(ObjectFlagsAnonymous, t.symbol)
+ 			result.objectFlags |= ObjectFlagsMembersResolved
++			result.done = 2
+ 			result.AsObjectType().members = resolved.getMembers()
+ 			result.AsObjectType().properties = resolved.getProperties()
+ 			return result
+@@ -7744,7 +7762,7 @@
+ 	if checkMode != CheckModeNormal {
+ 		return c.checkExpressionEx(node, checkMode)
+ 	}
+-	links := c.typeNodeLinks.Get(node)
++	links := c.expressionLinks.Get(node)
+ 	if links.resolvedType == nil {
+ 		// When computing a type that we're going to cache, we need to ignore any ongoing control flow
+ 		// analysis because variables may have transient types in indeterminable states. Moving flowLoopStart
+@@ -8647,7 +8665,7 @@
+  * @return a signature of the call-like expression or undefined if one can't be found
+  */
+ func (c *Checker) getResolvedSignature(node *ast.Node, candidatesOutArray *[]*Signature, checkMode CheckMode) *Signature {
+-	links := c.signatureLinks.Get(node)
++	links := c.callLinks.Get(node)
+ 	// If getResolvedSignature has already been called, we will have cached the resolvedSignature.
+ 	// However, it is possible that either candidatesOutArray was not passed in the first time,
+ 	// or that a different candidatesOutArray was passed in. Therefore, we need to redo the work
+@@ -8677,8 +8695,8 @@
+ 		// since resolving such signature leads to resolving the potential outer signature, its arguments and thus the very same signature
+ 		// it's possible that this inner resolution sets the resolvedSignature first.
+ 		// In such a case we ignore the local result and reuse the correct one that was cached.
+-		if links.resolvedSignature != c.resolvingSignature {
+-			result = links.resolvedSignature
++		if now := links.resolvedSignature; now != c.resolvingSignature {
++			result = now
+ 		}
+ 		// If signature resolution originated in control flow type analysis (for example to compute the
+ 		// assigned type in a flow assignment) we don't cache the result as it may be based on temporary
+@@ -9193,7 +9211,7 @@
+ 	// don't hit this issue because they only observe this result after it's had a chance to
+ 	// be cached, but the error reporting code below executes before getResolvedSignature sets
+ 	// resolvedSignature.
+-	c.signatureLinks.Get(node).resolvedSignature = result
++	c.callLinks.Get(node).resolvedSignature = result
+ 	// No signatures were applicable. Now report errors based on the last applicable signature with
+ 	// no arguments excluded from assignability checks.
+ 	// If candidate is undefined, it means that no candidates had a suitable arity. In that case,
+@@ -14745,6 +14763,12 @@
+ 			c.getMembersOfSymbol(parent)
+ 		}
+ 	}
++	if links.lateSymbol == nil && InCommon {
++		// Another process has bound the members.
++		if late := c.findLateSymbol(symbol); late != nil {
++			links.lateSymbol = late
++		}
++	}
+ 	if links.lateSymbol == nil {
+ 		links.lateSymbol = symbol
+ 	}
+@@ -16452,6 +16476,17 @@
+ func (c *Checker) getResolvedMembersOrExportsOfSymbol(symbol *ast.Symbol, resolutionKind MembersOrExportsResolutionKind) ast.SymbolTable {
+ 	links := c.membersAndExportsLinksOf(symbol)
+ 	if links[resolutionKind] == nil {
++		partial := c.partialMembers[links]
++		if partial == nil {
++			if c.partialMembers == nil {
++				c.partialMembers = make(map[*MembersAndExportsLinks]*MembersAndExportsLinks)
++			}
++			partial = new(MembersAndExportsLinks)
++			c.partialMembers[links] = partial
++		}
++		if partial[resolutionKind] != nil {
++			return partial[resolutionKind]
++		}
+ 		isStatic := resolutionKind == MembersOrExportsResolutionKindResolvedExports
+ 		earlySymbols := symbol.Exports()
+ 		switch {
+@@ -16460,7 +16495,7 @@
+ 		case symbol.Flags()&ast.SymbolFlagsModule != 0:
+ 			earlySymbols, _ = c.getExportsOfModuleWorker(symbol)
+ 		}
+-		links[resolutionKind] = earlySymbols
++		partial[resolutionKind] = earlySymbols
+ 		// fill in any as-yet-unresolved late-bound members.
+ 		var lateSymbols ast.SymbolTable
+ 		for _, decl := range symbol.Declarations() {
+@@ -16493,7 +16528,19 @@
+ 				}
+ 			}
+ 		}
+-		links[resolutionKind] = c.combineSymbolTables(earlySymbols, lateSymbols)
++		result := c.combineSymbolTables(earlySymbols, lateSymbols)
++		partial[resolutionKind] = nil
++		if words.Publish(&links[resolutionKind], result) != result && lateSymbols != nil {
++			for _, late := range lateSymbols.All() {
++				for _, decl := range late.Declarations() {
++					if symbol := decl.Symbol(); symbol != nil && symbol.Name() == ast.InternalSymbolNameComputed {
++						if known := links[resolutionKind].Get(late.Name()); known != nil {
++							c.lateBoundLinks.Get(symbol).lateSymbol = known
++						}
++					}
++				}
++			}
++		}
+ 	}
+ 	return links[resolutionKind]
+ }
+@@ -16654,8 +16701,8 @@
+ 	links := c.moduleSymbolLinks.Get(moduleSymbol)
+ 	if links.resolvedExports == nil {
+ 		exports, typeOnlyExportStarMap := c.getExportsOfModuleWorker(moduleSymbol)
+-		links.resolvedExports = exports
+ 		links.typeOnlyExportStarMap = typeOnlyExportStarMap
++		words.Publish(&links.resolvedExports, exports)
+ 	}
+ 	return links.resolvedExports
+ }
+@@ -17495,7 +17542,7 @@
+ 	}
+ 	baseTypeNode := getBaseTypeNodeOfClass(t)
+ 	if baseTypeNode == nil {
+-		data.resolvedBaseConstructorType = c.undefinedType
++		words.Publish(&data.resolvedBaseConstructorType, c.undefinedType)
+ 		return data.resolvedBaseConstructorType
+ 	}
+ 	if !c.pushTypeResolution(t, TypeSystemPropertyNameResolvedBaseConstructorType) {
+@@ -17510,7 +17557,7 @@
+ 	if !c.popTypeResolution() {
+ 		c.error(t.symbol.ValueDeclaration(), diagnostics.X_0_is_referenced_directly_or_indirectly_in_its_own_base_expression, c.symbolToString(t.symbol))
+ 		if data.resolvedBaseConstructorType == nil {
+-			data.resolvedBaseConstructorType = c.errorType
++			words.Publish(&data.resolvedBaseConstructorType, c.errorType)
+ 		}
+ 		return data.resolvedBaseConstructorType
+ 	}
+@@ -17530,12 +17577,12 @@
+ 			}
+ 		}
+ 		if data.resolvedBaseConstructorType == nil {
+-			data.resolvedBaseConstructorType = c.errorType
++			words.Publish(&data.resolvedBaseConstructorType, c.errorType)
+ 		}
+ 		return data.resolvedBaseConstructorType
+ 	}
+ 	if data.resolvedBaseConstructorType == nil {
+-		data.resolvedBaseConstructorType = baseConstructorType
++		words.Publish(&data.resolvedBaseConstructorType, baseConstructorType)
+ 	}
+ 	return data.resolvedBaseConstructorType
+ }
+@@ -17866,9 +17913,15 @@
+ func (c *Checker) getDeclaredTypeOfClassOrInterface(symbol *ast.Symbol) *Type {
+ 	links := c.declaredTypeLinksOf(symbol)
+ 	if links.declaredType == nil {
++		if t := c.declaring[links]; t != nil {
++			return t
++		}
+ 		kind := core.IfElse(symbol.Flags()&ast.SymbolFlagsClass != 0, ObjectFlagsClass, ObjectFlagsInterface)
+ 		t := c.newObjectType(kind, symbol)
+-		links.declaredType = t
++		if c.declaring == nil {
++			c.declaring = make(map[*DeclaredTypeLinks]*Type)
++		}
++		c.declaring[links] = t
+ 		outerTypeParameters := c.getOuterTypeParametersOfClassOrInterface(symbol)
+ 		typeParameters := c.appendLocalTypeParametersOfClassOrInterfaceOrTypeAlias(outerTypeParameters, symbol)
+ 		// A class or interface is generic if it has type parameters or a "this" type. We always give classes a "this" type
+@@ -17889,6 +17942,8 @@
+ 			d.instantiations[getTypeListKey(d.resolvedTypeArguments)] = t
+ 			d.target = t
+ 		}
++		delete(c.declaring, links)
++		words.Publish(&links.declaredType, t)
+ 	}
+ 	return links.declaredType
+ }
+@@ -19345,7 +19400,7 @@
+ 	case TypeSystemPropertyNameResolvedTypeArguments:
+ 		return r.target.(*Type).AsTypeReference().resolvedTypeArguments != nil
+ 	case TypeSystemPropertyNameResolvedBaseTypes:
+-		return r.target.(*Type).AsInterfaceType().baseTypesResolved
++		return r.target.(*Type).AsInterfaceType().baseTypesDone == 2
+ 	case TypeSystemPropertyNameResolvedBaseConstructorType:
+ 		return r.target.(*Type).AsInterfaceType().resolvedBaseConstructorType != nil
+ 	case TypeSystemPropertyNameResolvedReturnType:
+@@ -19413,7 +19468,7 @@
+ 	}
+ 	layout := lazy.layout
+ 	if layout.layoutProperties == nil {
+-		layout.layoutProperties = slices.AppendSeq(make([]*ast.Symbol, 0, layout.members.Len()), layout.members.Values())
++		words.PublishSlice(&layout.layoutProperties, slices.AppendSeq(make([]*ast.Symbol, 0, layout.members.Len()), layout.members.Values()))
+ 	}
+ 	return layout.layoutProperties
+ }
+@@ -19470,7 +19525,7 @@
+ 				}
+ 			}
+ 		}
+-		d.resolvedProperties = props
++		words.PublishSlice(&d.resolvedProperties, props)
+ 	}
+ 	return d.resolvedProperties
+ }
+@@ -19720,7 +19775,22 @@
+ }
+ 
+ func (c *Checker) resolveStructuredTypeMembers(t *Type) *StructuredType {
+-	if t.objectFlags&ObjectFlagsMembersResolved == 0 {
++	if t.done != 2 {
++		partial := c.partialTypes[t]
++		if partial != nil && partial.done != 0 {
++			return partial
++		}
++		if early := c.earlyTypes[t]; early != nil {
++			return early
++		}
++		nested := partial != nil
++		if !nested {
++			partial = c.newPartial(t)
++		}
++		if c.partialTypes == nil {
++			c.partialTypes = make(map[*Type]*StructuredType)
++		}
++		c.partialTypes[t] = partial
+ 		switch {
+ 		case t.flags&TypeFlagsObject != 0:
+ 			switch {
+@@ -19742,6 +19812,20 @@
+ 		default:
+ 			panic("Unhandled case in resolveStructuredTypeMembers")
+ 		}
++		if nested {
++			partial.done = 2
++			return partial
++		}
++		delete(c.partialTypes, t)
++		if c.partialBases[t] != nil {
++			// It has to be resolved again once its base types are known.
++			if c.earlyTypes == nil {
++				c.earlyTypes = make(map[*Type]*StructuredType)
++			}
++			c.earlyTypes[t] = partial
++			return partial
++		}
++		c.publishMembers(t, partial)
+ 	}
+ 	return t.AsStructuredType()
+ }
+@@ -19805,7 +19889,7 @@
+ 	lazyState.layout = layout
+ 	lazyState.mapper = mapper
+ 	lazyState.baseTypes = instantiatedBaseTypes
+-	t.AsTypeReference().lazy = lazyState
++	c.partialTypes[t].AsType().AsTypeReference().lazy = lazyState
+ 	c.propagateResolvedDeclaredMembers()
+ 	c.resolvingObjectTypeStack = c.resolvingObjectTypeStack[:len(c.resolvingObjectTypeStack)-1]
+ }
+@@ -19813,13 +19897,14 @@
+ // Propagate members resolved by getDeclaredPropertyOfResolvingType
+ func (c *Checker) propagateResolvedDeclaredMembers() {
+ 	r := &c.resolvingObjectTypeStack[len(c.resolvingObjectTypeStack)-1]
+-	s := r.t.AsTypeReference()
++	into := c.partialTypes[r.t]
++	s := into.AsType().AsTypeReference()
+ 	for symbol := range r.resolvedMembers.Values() {
+ 		if index := s.lazy.layout.members.Find(symbol.Name()); index >= 0 {
+-			if s.properties == nil {
+-				s.properties = make([]*ast.Symbol, s.lazy.layout.members.Len())
++			if into.properties == nil {
++				into.properties = make([]*ast.Symbol, s.lazy.layout.members.Len())
+ 			}
+-			s.properties[index] = symbol
++			into.properties[index] = symbol
+ 		}
+ 	}
+ 	r.resolvedMembers = nil
+@@ -19850,9 +19935,9 @@
+ 	b.writeInt(len(baseTypes))
+ 	for _, baseType := range baseTypes {
+ 		if baseType.objectFlags&ObjectFlagsReference != 0 {
+-			c.resolveStructuredTypeMembers(baseType)
++			lazy := c.resolveStructuredTypeMembers(baseType).getLazyState()
+ 			b.writeByte('+')
+-			b.writeUint32(baseType.AsTypeReference().lazy.layout.id)
++			b.writeUint32(lazy.layout.id)
+ 		} else {
+ 			b.writeByte('-')
+ 			b.writeType(baseType)
+@@ -19882,8 +19967,7 @@
+ 	// Add inherited members
+ 	for baseIndex, baseType := range baseTypes {
+ 		if baseType.objectFlags&(ObjectFlagsReference|ObjectFlagsClassOrInterface) != 0 {
+-			c.resolveStructuredTypeMembers(baseType)
+-			for symbol := range baseType.AsTypeReference().lazy.layout.members.Values() {
++			for symbol := range c.resolveStructuredTypeMembers(baseType).getLazyState().layout.members.Values() {
+ 				if !isStaticPrivateIdentifierProperty(symbol) {
+ 					addMember(symbol, baseIndex)
+ 				}
+@@ -19897,7 +19981,7 @@
+ 		}
+ 	}
+ 	layout := c.memberLayoutArena.New()
+-	layout.id = c.memberLayoutCount
++	layout.id = c.memberLayoutCount*8 + c.idRank
+ 	layout.members = layoutMembers.Clone()
+ 	layout.baseIndices = slices.Clone(layoutBaseIndices)
+ 	c.memberLayoutCount++
+@@ -19921,13 +20005,24 @@
+ 		return nil
+ 	}
+ 	data := t.AsInterfaceType()
+-	if !data.baseTypesResolved {
++	if data.baseTypesDone != 2 {
+ 		if !c.pushTypeResolution(t, TypeSystemPropertyNameResolvedBaseTypes) {
+-			return data.resolvedBaseTypes
++			if partial := c.partialBases[t]; partial != nil {
++				return *partial
++			}
++			return nil
++		}
++		partial := c.partialBases[t]
++		if partial == nil {
++			partial = new([]*Type)
++			if c.partialBases == nil {
++				c.partialBases = make(map[*Type]*[]*Type)
++			}
++			c.partialBases[t] = partial
+ 		}
+ 		switch {
+ 		case t.objectFlags&ObjectFlagsTuple != 0:
+-			data.resolvedBaseTypes = []*Type{c.getTupleBaseType(t)}
++			*partial = []*Type{c.getTupleBaseType(t)}
+ 		case t.symbol.Flags()&(ast.SymbolFlagsClass|ast.SymbolFlagsInterface) != 0:
+ 			if t.symbol.Flags()&ast.SymbolFlagsClass != 0 {
+ 				c.resolveBaseTypesOfClass(t)
+@@ -19949,8 +20044,20 @@
+ 		// for resolution of type parameter defaults to cause circularity errors, possibly leaving
+ 		// members partially resolved. Here we ensure any such partial resolution is reset.
+ 		// See https://github.com/microsoft/TypeScript/issues/16861 for an example.
+-		t.objectFlags &^= ObjectFlagsMembersResolved
+-		data.baseTypesResolved = true
++		delete(c.earlyTypes, t)
++		if unfinished := c.partialTypes[t]; unfinished != nil {
++			unfinished.members, unfinished.properties, unfinished.extra, unfinished.done = nil, nil, nil, 0
++			if unfinished.kind == typeKindTypeReference {
++				unfinished.AsType().AsTypeReference().lazy = nil
++			}
++		}
++		delete(c.partialBases, t)
++		if words.Claim(&data.baseTypesDone) {
++			data.resolvedBaseTypes = *partial
++			words.Finish(&data.baseTypesDone)
++		} else {
++			words.Await(&data.baseTypesDone)
++		}
+ 	}
+ 	return data.resolvedBaseTypes
+ }
+@@ -20013,7 +20120,7 @@
+ 		c.error(t.symbol.ValueDeclaration(), diagnostics.Type_0_recursively_references_itself_as_a_base_type, c.TypeToString(t))
+ 		return
+ 	}
+-	t.AsInterfaceType().resolvedBaseTypes = []*Type{reducedBaseType}
++	*c.partialBases[t] = []*Type{reducedBaseType}
+ }
+ 
+ func getBaseTypeNodeOfClass(t *Type) *ast.Node {
+@@ -20248,7 +20355,7 @@
+ }
+ 
+ func (c *Checker) resolveBaseTypesOfInterface(t *Type) {
+-	data := t.AsInterfaceType()
++	bases := c.partialBases[t]
+ 	for _, declaration := range t.symbol.Declarations() {
+ 		if ast.IsInterfaceDeclaration(declaration) {
+ 			for _, node := range ast.GetExtendsHeritageClauseElements(declaration) {
+@@ -20256,7 +20363,7 @@
+ 				if !c.isErrorType(baseType) {
+ 					if c.isValidBaseType(baseType) {
+ 						if t != baseType && !c.hasBaseType(baseType, t) {
+-							data.resolvedBaseTypes = append(data.resolvedBaseTypes, baseType)
++							*bases = append(*bases, baseType)
+ 						} else {
+ 							c.reportCircularBaseType(declaration, t)
+ 						}
+@@ -20378,13 +20485,33 @@
+ 
+ func (c *Checker) resolveDeclaredMembers(t *Type) *InterfaceType {
+ 	d := t.AsInterfaceType()
+-	if !d.declaredMembersResolved {
++	if d.declaredDone != 2 {
++		if partial := c.partialDeclared[t]; partial != nil {
++			return partial
++		}
+ 		members := c.getMembersOfSymbol(t.symbol)
+-		d.declaredMembersResolved = true
+-		d.declaredMembers = members
+-		d.declaredCallSignatures = c.getSignaturesOfSymbol(d.declaredMembers.Get(ast.InternalSymbolNameCall))
+-		d.declaredConstructSignatures = c.getSignaturesOfSymbol(d.declaredMembers.Get(ast.InternalSymbolNameNew))
+-		d.declaredIndexInfos = c.getIndexInfosOfSymbol(t.symbol)
++		if partial := c.partialDeclared[t]; partial != nil {
++			return partial
++		}
++		partial := &InterfaceType{}
++		if c.partialDeclared == nil {
++			c.partialDeclared = make(map[*Type]*InterfaceType)
++		}
++		c.partialDeclared[t] = partial
++		partial.declaredMembers = members
++		partial.declaredCallSignatures = c.getSignaturesOfSymbol(members.Get(ast.InternalSymbolNameCall))
++		partial.declaredConstructSignatures = c.getSignaturesOfSymbol(members.Get(ast.InternalSymbolNameNew))
++		partial.declaredIndexInfos = c.getIndexInfosOfSymbol(t.symbol)
++		delete(c.partialDeclared, t)
++		if words.Claim(&d.declaredDone) {
++			d.declaredMembers = partial.declaredMembers
++			d.declaredCallSignatures = partial.declaredCallSignatures
++			d.declaredConstructSignatures = partial.declaredConstructSignatures
++			d.declaredIndexInfos = partial.declaredIndexInfos
++			words.Finish(&d.declaredDone)
++		} else {
++			words.Await(&d.declaredDone)
++		}
+ 	}
+ 	return d
+ }
+@@ -21429,6 +21556,7 @@
+ 
+ func (c *Checker) resolveAnonymousTypeMembers(t *Type) {
+ 	d := t.AsObjectType()
++	into := c.partialTypes[t]
+ 	if d.target != nil {
+ 		c.setStructuredTypeMembers(t, nil, nil, nil, nil)
+ 		members := c.createInstantiatedSymbolTable(c.getPropertiesOfObjectType(d.target), d.mapper)
+@@ -21483,14 +21611,14 @@
+ 		if baseConstructorIndexInfo != nil {
+ 			indexInfos = append(indexInfos, baseConstructorIndexInfo)
+ 		}
+-		if symbol.Flags()&ast.SymbolFlagsEnum != 0 && (c.getDeclaredTypeOfSymbol(symbol).flags&TypeFlagsEnum != 0 || core.Some(d.getProperties(), func(prop *ast.Symbol) bool {
++		if symbol.Flags()&ast.SymbolFlagsEnum != 0 && (c.getDeclaredTypeOfSymbol(symbol).flags&TypeFlagsEnum != 0 || core.Some(into.getProperties(), func(prop *ast.Symbol) bool {
+ 			return c.getTypeOfSymbol(prop).flags&TypeFlagsNumberLike != 0
+ 		})) {
+ 			indexInfos = append(indexInfos, c.enumNumberIndexInfo)
+ 		}
+ 	}
+ 	if len(indexInfos) != 0 {
+-		d.ensureExtra().indexInfos = indexInfos
++		into.ensureExtra().indexInfos = indexInfos
+ 	}
+ 	// We resolve the members before computing the signatures because a signature may use
+ 	// typeof with a qualified name expression that circularly references the type we are
+@@ -21499,7 +21627,7 @@
+ 	if symbol.Flags()&(ast.SymbolFlagsFunction|ast.SymbolFlagsMethod) != 0 {
+ 		signatures := c.getSignaturesOfSymbol(symbol)
+ 		if len(signatures) != 0 {
+-			extra := d.ensureExtra()
++			extra := into.ensureExtra()
+ 			extra.signatures = signatures
+ 			extra.callSignatureCount = len(signatures)
+ 		}
+@@ -21512,7 +21640,7 @@
+ 			constructSignatures = c.getDefaultConstructSignatures(classType)
+ 		}
+ 		if len(constructSignatures) != 0 {
+-			extra := d.ensureExtra()
++			extra := into.ensureExtra()
+ 			extra.signatures = append(extra.signatures, constructSignatures...)
+ 		}
+ 	}
+@@ -22202,34 +22330,30 @@
+ // and do not appear to be present in the union type.
+ func (c *Checker) getUnionOrIntersectionProperty(t *Type, name string, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
+ 	data := t.AsUnionOrIntersectionType()
+-	hash := ast.HashKey(name)
+ 	if skipObjectFunctionPropertyAugment {
+-		if prop := data.propertyCacheWithoutFunctionPropertyAugment.GetHashed(name, hash); prop != nil {
++		if prop := data.propertyCacheWithoutFunctionPropertyAugment[name]; prop != nil {
+ 			return prop
+ 		}
+ 	} else {
+-		if prop := data.propertyCache.GetHashed(name, hash); prop != nil {
++		if prop := data.propertyCache[name]; prop != nil {
+ 			return prop
+ 		}
+ 		// Complete non-augmented properties are also valid for augmented
+ 		// lookup. Share the entry instead of retaining it in both tables.
+-		if prop := data.propertyCacheWithoutFunctionPropertyAugment.GetHashed(name, hash); prop != nil && prop.CheckFlags()&ast.CheckFlagsPartial == 0 {
++		if prop := data.propertyCacheWithoutFunctionPropertyAugment[name]; prop != nil && prop.CheckFlags()&ast.CheckFlagsPartial == 0 {
+ 			return prop
+ 		}
+ 	}
+ 	prop := c.createUnionOrIntersectionProperty(t, name, skipObjectFunctionPropertyAugment)
+ 	if prop != nil {
++		cache := &data.propertyCache
+ 		if skipObjectFunctionPropertyAugment {
+-			if data.propertyCacheWithoutFunctionPropertyAugment == nil {
+-				data.propertyCacheWithoutFunctionPropertyAugment = ast.NewSymbolTable()
+-			}
+-			data.propertyCacheWithoutFunctionPropertyAugment.Set(name, prop)
+-		} else {
+-			if data.propertyCache == nil {
+-				data.propertyCache = ast.NewSymbolTable()
+-			}
+-			data.propertyCache.Set(name, prop)
++			cache = &data.propertyCacheWithoutFunctionPropertyAugment
++		}
++		if *cache == nil {
++			words.PublishMap(cache, make(map[string]*ast.Symbol))
+ 		}
++		prop = words.Intern(*cache, name, prop)
+ 	}
+ 	return prop
+ }
+@@ -22813,11 +22937,11 @@
+ 		}
+ 		if c.popTypeResolution() {
+ 			if d.resolvedTypeArguments == nil {
+-				d.resolvedTypeArguments = c.instantiateTypes(typeArguments, d.mapper)
++				words.PublishSlice(&d.resolvedTypeArguments, c.instantiateTypes(typeArguments, d.mapper))
+ 			}
+ 		} else {
+ 			if d.resolvedTypeArguments == nil {
+-				d.resolvedTypeArguments = slices.Repeat([]*Type{c.errorType}, len(n.TypeParameters()))
++				words.PublishSlice(&d.resolvedTypeArguments, slices.Repeat([]*Type{c.errorType}, len(n.TypeParameters())))
+ 			}
+ 			errorNode := core.IfElse(node != nil, node, c.currentNode)
+ 			if d.target.symbol != nil {
+@@ -22907,16 +23031,26 @@
+ func (c *Checker) getResolvedTypeParameterDefault(t *Type) *Type {
+ 	d := t.AsTypeParameter()
+ 	if d.resolvedDefaultType == nil {
++		if state, ok := c.partialDefaults[t]; ok {
++			if state == nil {
++				// If we are called recursively for this type parameter, mark the default as circular.
++				c.partialDefaults[t] = c.circularConstraintType
++			}
++			return c.circularConstraintType
++		}
+ 		if d.target != nil {
+ 			targetDefault := c.getResolvedTypeParameterDefault(d.target)
+ 			if targetDefault != nil {
+-				d.resolvedDefaultType = c.instantiateType(targetDefault, d.mapper)
++				words.Publish(&d.resolvedDefaultType, c.instantiateType(targetDefault, d.mapper))
+ 			} else {
+-				d.resolvedDefaultType = c.noConstraintType
++				words.Publish(&d.resolvedDefaultType, c.noConstraintType)
+ 			}
+ 		} else {
+ 			// To block recursion, set the initial value to the resolvingDefaultType.
+-			d.resolvedDefaultType = c.resolvingDefaultType
++			if c.partialDefaults == nil {
++				c.partialDefaults = make(map[*Type]*Type)
++			}
++			c.partialDefaults[t] = nil
+ 			defaultType := c.noConstraintType
+ 			if t.symbol != nil {
+ 				defaultDeclaration := core.FirstNonNil(t.symbol.Declarations(), func(decl *ast.Node) *ast.Node {
+@@ -22929,14 +23063,12 @@
+ 					defaultType = c.getTypeFromTypeNode(defaultDeclaration)
+ 				}
+ 			}
+-			if d.resolvedDefaultType == c.resolvingDefaultType {
+-				// If we have not been called recursively, set the correct default type.
+-				d.resolvedDefaultType = defaultType
++			if c.partialDefaults[t] != nil {
++				defaultType = c.partialDefaults[t]
+ 			}
++			delete(c.partialDefaults, t)
++			words.Publish(&d.resolvedDefaultType, defaultType)
+ 		}
+-	} else if d.resolvedDefaultType == c.resolvingDefaultType {
+-		// If we are called recursively for this type parameter, mark the default as circular.
+-		d.resolvedDefaultType = c.circularConstraintType
+ 	}
+ 	return d.resolvedDefaultType
+ }
+@@ -23290,13 +23422,14 @@
+ 	data := target.AsObjectType()
+ 	key := getTypeInstantiationKey(typeArguments, newAlias, t.objectFlags&ObjectFlagsSingleSignatureType != 0)
+ 	if data.instantiations == nil {
+-		data.instantiations = make(map[CacheHashKey]*Type)
++		instantiations := make(map[CacheHashKey]*Type)
+ 		// The identity instantiation isn't the declared type itself when the type is declared in a
+ 		// distributive context, as instantiation maps distributed type parameters back to their
+ 		// non-distributed form.
+ 		if !c.isInDistributiveContext(declaration, nil /*symbol*/) {
+-			data.instantiations[getTypeInstantiationKey(typeParameters, target.alias, false)] = target
++			instantiations[getTypeInstantiationKey(typeParameters, target.alias, false)] = target
+ 		}
++		words.PublishMap(&data.instantiations, instantiations)
+ 	}
+ 	result := data.instantiations[key]
+ 	if result == nil {
+@@ -23953,7 +24086,7 @@
+ 				b.WriteByte('@')
+ 				b.WriteString(strconv.FormatUint(uint64(ast.GetSymbolId(symbol)), 10))
+ 				uniqueType = c.newUniqueESSymbolType(symbol, b.String())
+-				c.uniqueESSymbolTypes[symbol] = uniqueType
++				uniqueType = words.Intern(c.uniqueESSymbolTypes, symbol, uniqueType)
+ 			}
+ 			return uniqueType
+ 		}
+@@ -24007,7 +24140,7 @@
+ func (c *Checker) getDistributedTypeFromTypeParameter(t *Type) *Type {
+ 	tp := t.AsTypeParameter()
+ 	if tp.distributedType == nil {
+-		tp.distributedType = c.newTypeParameter(t.symbol)
++		words.Publish(&tp.distributedType, c.newTypeParameter(t.symbol))
+ 		tp.distributedType.AsTypeParameter().isDistributed = true
+ 		tp.distributedType.AsTypeParameter().constraint = t
+ 	}
+@@ -24879,7 +25012,7 @@
+ func (c *Checker) getDeclaredTypeOfTypeParameter(symbol *ast.Symbol) *Type {
+ 	links := c.declaredTypeLinksOf(symbol)
+ 	if links.declaredType == nil {
+-		links.declaredType = c.newTypeParameter(symbol)
++		words.Publish(&links.declaredType, c.newTypeParameter(symbol))
+ 	}
+ 	return links.declaredType
+ }
+@@ -24900,9 +25033,10 @@
+ 			if len(typeParameters) != 0 {
+ 				// Initialize the instantiation cache for generic type aliases. The declared type corresponds to
+ 				// an instantiation of the type alias with the type parameters supplied as type arguments.
+-				links.typeParameters = typeParameters
+-				links.instantiations = make(map[CacheHashKey]*Type)
+-				links.instantiations[getTypeListKey(typeParameters)] = t
++				words.PublishSlice(&links.typeParameters, typeParameters)
++				instantiations := make(map[CacheHashKey]*Type)
++				instantiations[getTypeListKey(typeParameters)] = t
++				words.PublishMap(&links.instantiations, instantiations)
+ 			}
+ 			if t == c.intrinsicMarkerType && symbol.Name() == "BuiltinIteratorReturn" {
+ 				t = c.getBuiltinIteratorReturnType()
+@@ -24916,7 +25050,7 @@
+ 			t = c.errorType
+ 		}
+ 		if links.declaredType == nil {
+-			links.declaredType = t
++			words.Publish(&links.declaredType, t)
+ 		}
+ 	}
+ 	return links.declaredType
+@@ -24938,7 +25072,10 @@
+ 						} else {
+ 							memberType = c.createComputedEnumType(memberSymbol)
+ 						}
+-						c.declaredTypeLinksOf(memberSymbol).declaredType = c.getFreshTypeOfLiteralType(memberType)
++						fresh := words.Publish(&c.declaredTypeLinksOf(memberSymbol).declaredType, c.getFreshTypeOfLiteralType(memberType))
++						if fresh.flags&TypeFlagsEnum != 0 {
++							memberType = c.getRegularTypeOfLiteralType(fresh)
++						}
+ 						memberTypeList = append(memberTypeList, memberType)
+ 					}
+ 				}
+@@ -24954,7 +25091,7 @@
+ 			enumType.flags |= TypeFlagsEnumLiteral
+ 			enumType.symbol = symbol
+ 		}
+-		links.declaredType = enumType
++		words.Publish(&links.declaredType, enumType)
+ 	}
+ 	return links.declaredType
+ }
+@@ -25338,16 +25475,18 @@
+ 			instantiations:      nil,
+ 			alias:               alias,
+ 		}
+-		links.resolvedType = c.getConditionalType(root, nil /*mapper*/, false /*forConstraint*/, nil)
++		t := c.getConditionalType(root, nil /*mapper*/, false /*forConstraint*/, nil)
+ 		if outerTypeParameters != nil {
+-			root.instantiations = make(map[CacheHashKey]*Type)
++			instantiations := make(map[CacheHashKey]*Type)
+ 			// The identity instantiation isn't the declared type itself when the type is declared in a
+ 			// distributive context, as instantiation maps distributed type parameters back to their
+ 			// non-distributed form.
+ 			if !c.isInDistributiveContext(node, nil /*symbol*/) {
+-				root.instantiations[getConditionalTypeKey(outerTypeParameters, nil /*alias*/, false /*forConstraint*/)] = links.resolvedType
++				instantiations[getConditionalTypeKey(outerTypeParameters, nil /*alias*/, false /*forConstraint*/)] = t
+ 			}
++			root.instantiations = instantiations
+ 		}
++		words.Publish(&links.resolvedType, t)
+ 	}
+ 	return links.resolvedType
+ }
+@@ -25815,7 +25954,7 @@
+ 	t := c.tupleTypes[key]
+ 	if t == nil {
+ 		t = c.createTupleTargetType(elementInfos, readonly)
+-		c.tupleTypes[key] = t
++		t = words.Intern(c.tupleTypes, key, t)
+ 	}
+ 	return t
+ }
+@@ -25872,7 +26011,7 @@
+ 	d.instantiations[getTypeListKey(d.TypeParameters())] = t
+ 	d.target = t
+ 	d.resolvedTypeArguments = d.TypeParameters()
+-	d.declaredMembersResolved = true
++	d.declaredDone = 2
+ 	d.declaredMembers = members
+ 	d.elementInfos = elementInfos
+ 	d.minLength = minLength
+@@ -26060,6 +26199,9 @@
+ 	t.flags = flags
+ 	t.objectFlags = objectFlags &^ (ObjectFlagsCouldContainTypeVariablesComputed | ObjectFlagsCouldContainTypeVariables | ObjectFlagsMembersResolved)
+ 	t.id = TypeId(c.TypeCount)
++	if c.idStep != 0 {
++		t.id = TypeId(c.idBase + c.TypeCount*c.idStep + c.idRank)
++	}
+ 	if c.initialTypes != nil {
+ 		c.initialTypes = append(c.initialTypes, t)
+ 	}
+@@ -26177,7 +26319,7 @@
+ 	d := t.AsTypeReference()
+ 	d.target = target
+ 	d.resolvedTypeArguments = typeArguments
+-	intf.instantiations[id] = t
++	t = words.Intern(intf.instantiations, id, t)
+ 	return t
+ }
+ 
+@@ -26206,8 +26348,14 @@
+ }
+ 
+ func (c *Checker) setStructuredTypeMembers(t *Type, members ast.SymbolTable, callSignatures []*Signature, constructSignatures []*Signature, indexInfos []*IndexInfo) {
+-	t.objectFlags |= ObjectFlagsMembersResolved
+ 	data := t.AsStructuredType()
++	if p := c.partialTypes[t]; p != nil {
++		data = p
++		p.done = 2
++	} else {
++		t.objectFlags |= ObjectFlagsMembersResolved
++		t.done = 2
++	}
+ 	data.members = members
+ 	data.properties = c.getNamedMembers(members)
+ 	c.setStructuredTypeSignatures(data, callSignatures, constructSignatures, indexInfos)
+@@ -26318,7 +26466,7 @@
+ func (c *Checker) newSignature(flags SignatureFlags, declaration *ast.Node, typeParameters []*Type, thisParameter *ast.Symbol, parameters []*ast.Symbol, resolvedReturnType *Type, resolvedTypePredicate *TypePredicate, minArgumentCount int) *Signature {
+ 	c.SignatureCount++
+ 	sig := c.signatureArena.New()
+-	sig.id = SignatureId(c.SignatureCount)
++	sig.id = SignatureId(c.SignatureCount*8 + c.idRank)
+ 	sig.flags = flags
+ 	sig.declaration = declaration
+ 	sig.setTypeParameters(c, typeParameters)
+@@ -26362,7 +26510,7 @@
+ 			f := c.newLiteralType(t.flags, d.value, t)
+ 			f.symbol = t.symbol
+ 			f.AsLiteralType().freshType = f
+-			d.freshType = f
++			words.Publish(&d.freshType, f)
+ 		}
+ 		return d.freshType
+ 	}
+@@ -26377,7 +26525,7 @@
+ 	t := c.stringLiteralTypes[value]
+ 	if t == nil {
+ 		t = c.newLiteralType(TypeFlagsStringLiteral, value, nil)
+-		c.stringLiteralTypes[value] = t
++		t = words.Intern(c.stringLiteralTypes, value, t)
+ 	}
+ 	return t
+ }
+@@ -26394,7 +26542,7 @@
+ 	t := c.numberLiteralTypes[value]
+ 	if t == nil {
+ 		t = c.newLiteralType(TypeFlagsNumberLiteral, value, nil)
+-		c.numberLiteralTypes[value] = t
++		t = words.Intern(c.numberLiteralTypes, value, t)
+ 	}
+ 	return t
+ }
+@@ -26403,7 +26551,7 @@
+ 	t := c.bigintLiteralTypes[value]
+ 	if t == nil {
+ 		t = c.newLiteralType(TypeFlagsBigIntLiteral, value, nil)
+-		c.bigintLiteralTypes[value] = t
++		t = words.Intern(c.bigintLiteralTypes, value, t)
+ 	}
+ 	return t
+ }
+@@ -26456,7 +26604,7 @@
+ 	if t == nil {
+ 		t = c.newLiteralType(flags, value, nil)
+ 		t.symbol = symbol
+-		c.enumLiteralTypes[key] = t
++		t = words.Intern(c.enumLiteralTypes, key, t)
+ 	}
+ 	return t
+ }
+@@ -26853,7 +27001,7 @@
+ 		if len(types) == 2 && types[0].flags&TypeFlagsBooleanLiteral != 0 && types[1].flags&TypeFlagsBooleanLiteral != 0 {
+ 			t.flags |= TypeFlagsBoolean
+ 		}
+-		c.unionTypes[key] = t
++		t = words.Intern(c.unionTypes, key, t)
+ 	}
+ 	return t
+ }
+@@ -27118,7 +27266,7 @@
+ 		}
+ 	}
+ 	reduced := c.typeListArena.Clone(types)
+-	c.subtypeReductionCache[key] = reduced
++	reduced = words.Intern(c.subtypeReductionCache, key, reduced)
+ 	return reduced
+ }
+ 
+@@ -27945,7 +28093,7 @@
+ }
+ 
+ func (c *Checker) checkComputedPropertyName(node *ast.Node) *Type {
+-	links := c.typeNodeLinks.Get(node)
++	links := c.expressionLinks.Get(node)
+ 	if links.resolvedType == nil {
+ 		links.resolvedType = c.circularConstraintType
+ 		if isInvalidComputedPropertyName(node) {
+@@ -30419,7 +30567,7 @@
+ 	t := c.templateLiteralTypes[key]
+ 	if t == nil {
+ 		t = c.newTemplateLiteralType(newTexts, newTypes)
+-		c.templateLiteralTypes[key] = t
++		t = words.Intern(c.templateLiteralTypes, key, t)
+ 	}
+ 	return t
+ }
+@@ -30492,7 +30640,7 @@
+ 	result := c.stringMappingTypes[key]
+ 	if result == nil {
+ 		result = c.newStringMappingType(symbol, t)
+-		c.stringMappingTypes[key] = result
++		result = words.Intern(c.stringMappingTypes, key, result)
+ 	}
+ 	return result
+ }
+@@ -30681,7 +30829,7 @@
+ 		if hasDotDotDotToken(parameter) {
+ 			return c.getSpreadArgumentType(args, indexOfParameter, len(args), c.anyType, nil /*context*/, CheckModeNormal)
+ 		}
+-		links := c.signatureLinks.Get(iife)
++		links := c.callLinks.Get(iife)
+ 		cached := links.resolvedSignature
+ 		links.resolvedSignature = c.anySignature
+ 		var t *Type
+@@ -30998,7 +31146,7 @@
+ 	// If we're already in the process of resolving the given signature, don't resolve again as
+ 	// that could cause infinite recursion. Instead, return anySignature.
+ 	var signature *Signature
+-	if c.signatureLinks.Get(callTarget).resolvedSignature == c.resolvingSignature {
++	if c.callLinks.Get(callTarget).resolvedSignature == c.resolvingSignature {
+ 		signature = c.resolvingSignature
+ 	} else {
+ 		signature = c.getResolvedSignature(callTarget, nil, CheckModeNormal)
+@@ -33438,9 +33586,9 @@
+ 		data := t.AsUnionOrIntersectionType()
+ 		var symbol *ast.Symbol
+ 		if t.flags&TypeFlagsUnion != 0 {
+-			symbol = data.propertyCache.GetNamesake(prop)
++			symbol = data.propertyCache[prop.Name()]
+ 		} else {
+-			symbol = data.propertyCacheWithoutFunctionPropertyAugment.GetNamesake(prop)
++			symbol = data.propertyCacheWithoutFunctionPropertyAugment[prop.Name()]
+ 		}
+ 		if symbol != nil && symbol.CheckFlags()&ast.CheckFlagsReadPartial == 0 {
+ 			return symbol
+--- a/checker/flow.go
++++ b/checker/flow.go
+@@ -2277,8 +2277,8 @@
+ 	// Return the cached type if one is available. If the type of the variable was inferred
+ 	// from its initializer, we'll already have cached the type. Otherwise we compute it now
+ 	// without caching such that transient types are reflected.
+-	if c.typeNodeLinks.Has(node) {
+-		t := c.typeNodeLinks.Get(node).resolvedType
++	if c.expressionLinks.Has(node) {
++		t := c.expressionLinks.Get(node).resolvedType
+ 		if t != nil {
+ 			return t
+ 		}
+--- a/checker/relater.go
++++ b/checker/relater.go
+@@ -1369,6 +1370,9 @@
+ // returns an empty slice when invoked recursively for the given generic type.
+ func (c *Checker) getVariancesWorker(symbol *ast.Symbol, typeParameters []*Type) []VarianceFlags {
+ 	links := c.varianceLinksOf(symbol)
++	if links.variances == nil && c.partialVariances[links] {
++		return []VarianceFlags{}
++	}
+ 	if links.variances == nil {
+ 		stackIndex := c.getVarianceStackIndex(symbol)
+ 		if stackIndex < 0 {
+@@ -1424,7 +1428,7 @@
+ 			}
+ 			// Store the results unless a restarted computation has already stored them.
+ 			if len(links.variances) == 0 {
+-				links.variances = variances
++				words.PublishSlice(&links.variances, variances)
+ 			}
+ 			c.varianceStack = c.varianceStack[:len(c.varianceStack)-1]
+ 			if len(c.varianceStack) == 0 {
+@@ -1450,7 +1454,11 @@
+ 			// Store an empty slice to mark that we can't compute variances for this type. We treat type
+ 			// parameters as co-variant in this case.
+ 			if len(links.variances) == 0 {
+-				links.variances = []VarianceFlags{}
++				if c.partialVariances == nil {
++					c.partialVariances = make(map[*VarianceLinks]bool)
++				}
++				c.partialVariances[links] = true
++				return []VarianceFlags{}
+ 			}
+ 		}
+ 	}
+--- a/checker/types.go
++++ b/checker/types.go
+@@ -464,9 +465,10 @@
+ 		return
+ 	}
+ 	if links.outerTypeParameters == nil {
+-		links.outerTypeParameters = c.outerTypeParameterListArena.New()
++		list := c.outerTypeParameterListArena.New()
++		*list = types
++		words.Publish(&links.outerTypeParameters, list)
+ 	}
+-	*links.outerTypeParameters = types
+ }
+ 
+ type ComputedNameNodeLinks struct {
+@@ -802,6 +804,7 @@
+ 	symbol      *ast.Symbol
+ 	alias       *TypeAlias
+ 	checker     *Checker
++	done        uint32 // 2 if the members are resolved: see publishMembers
+ }
+ 
+ func castType[T any](t *Type, kind typeKind) *T {
+@@ -1158,10 +1161,11 @@
+ func (t *StructuredType) getMembers() ast.SymbolTable {
+ 	if t.members == nil {
+ 		if properties := t.getProperties(); len(properties) != 0 {
+-			t.members = ast.NewSymbolTableWithCapacity(len(properties))
++			members := ast.NewSymbolTableWithCapacity(len(properties))
+ 			for _, member := range properties {
+-				t.members.Set(member.Name(), member)
++				members.Set(member.Name(), member)
+ 			}
++			words.Publish(&t.members, members)
+ 		}
+ 	}
+ 	return t.members
+@@ -1173,7 +1177,7 @@
+ 		return t.properties[index]
+ 	}
+ 	if t.properties == nil {
+-		t.properties = make([]*ast.Symbol, lazy.layout.members.Len())
++		words.PublishSlice(&t.properties, make([]*ast.Symbol, lazy.layout.members.Len()))
+ 	}
+ 	member := t.properties[index]
+ 	if member == nil {
+@@ -1184,7 +1188,7 @@
+ 		} else {
+ 			member = t.checker.getNamesakeOfType(lazy.baseTypes[baseIndex], symbol)
+ 		}
+-		t.properties[index] = member
++		member = words.Publish(&t.properties[index], member)
+ 	}
+ 	return member
+ }
+@@ -1316,8 +1320,8 @@
+ 	allTypeParameters           []*Type // Type parameters (outer + local + thisType)
+ 	outerTypeParameterCount     int     // Count of outer type parameters
+ 	thisType                    *Type   // The "this" type (nil if none)
+-	baseTypesResolved           bool
+-	declaredMembersResolved     bool
++	baseTypesDone               uint32 // these are 2 if resolved: see words.Claim
++	declaredDone                uint32
+ 	resolvedBaseConstructorType *Type
+ 	resolvedBaseTypes           []*Type
+ 	declaredMembers             ast.SymbolTable // Declared members
+@@ -1451,8 +1455,8 @@
+ type UnionOrIntersectionType struct {
+ 	StructuredType
+ 	types                                       []*Type
+-	propertyCache                               ast.SymbolTable // Augmented entries, except complete ones already in the non-augmented cache.
+-	propertyCacheWithoutFunctionPropertyAugment ast.SymbolTable
++	propertyCache                               map[string]*ast.Symbol // Augmented entries, except complete ones already in the non-augmented cache.
++	propertyCacheWithoutFunctionPropertyAugment map[string]*ast.Symbol
+ 	resolvedProperties                          []*ast.Symbol
+ }
+ 
+--- a/compiler/checkerpool.go
++++ b/compiler/checkerpool.go
+@@ -33,6 +33,8 @@
+ 	active             []bool // the checkers that have files to check
+ 	owners             []int  // the process of each checker
+ 	workers            *workers
++	common             *checker.Checker // of all processes: see common.go
++	commonLock         *sync.Mutex
+ 	only               map[*ast.SourceFile]bool // if set, other files need no check: see incremental.go
+ 	statements         map[*ast.SourceFile]map[*ast.Node]bool // likewise the other statements of these files
+ 	tookOver           bool // whether the memory for collectTakingOver is used
+@@ -446,8 +448,10 @@
+ 		}
+ 		// Bind first: the processes share what exists when they are made.
+ 		p.program.BindSourceFiles()
++		p.prepareCommon(activeCount, weight)
+ 		p.workers = startWorkers(activeCount, weight, len(p.program.files))
+ 		p.owners = make([]int, checkerCount)
++		p.enterCommon(activeCount)
+ 		next := 0
+ 		for i, active := range p.active {
+ 			if active {
+@@ -473,7 +477,11 @@
+ 
+ func (p *checkerPool) checker(idx int) *checker.Checker {
+ 	if p.checkers[idx] == nil {
+-		p.checkers[idx], p.locks[idx] = checker.NewChecker(p.program)
++		if checker.InCommon {
++			p.checkers[idx], p.locks[idx] = p.common, p.commonLock
++		} else {
++			p.checkers[idx], p.locks[idx] = checker.NewChecker(p.program)
++		}
+ 		p.checkers[idx].Statements = p.statements
+ 		p.checkers[idx].StartSharing(idx, func(file *ast.SourceFile) int { return p.fileAssociations[file] })
+ 	}
+--- a/core/core.go
++++ b/core/core.go
+@@ -394,10 +394,11 @@
+ 
+ func Memoize[T any](create func() T) func() T {
+ 	var value T
++	created := false
+ 	return func() T {
+-		if create != nil {
++		if !created {
+ 			value = create()
+-			create = nil
++			created = true
+ 		}
+ 		return value
+ 	}

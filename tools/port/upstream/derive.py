@@ -4,7 +4,8 @@
   python3 derive.py --source .../tsc --output /home/user/port-src
 
 It copies the packages that cmd/goosetsc needs, replaces the files that have a version in overlay/, adds goosert/ (small
-single-threaded stand-ins for the standard and third-party packages) and applies patches.py. The result still builds as Go.
+single-threaded stand-ins for the standard and third-party packages) and applies patches.py and common.patch. The result
+still builds as Go.
 """
 
 import argparse
@@ -94,6 +95,11 @@ class Source:
             self.fail(f"expected {count} blocks {header!r}, found {found}")
         self.text = "\n".join(kept)
 
+    def apply(self, hunk):
+        """Apply a hunk of a unified diff. Its lines must occur once, wherever that is."""
+        lines = hunk.splitlines(True)[1:]
+        self.sub("".join(line[1:] for line in lines if line[0] != "+"), "".join(line[1:] for line in lines if line[0] != "-"))
+
     def finish(self):
         """Point imports at the stand-ins and remove those that no edit left in use."""
         block = re.search(r'^import (?:\((?:.*?)^\)|(?:\w+ )?"[^"]*")\n', self.text, re.M | re.S)
@@ -144,6 +150,10 @@ def main():
         files[name] = Source(name, path.read_text())
         replaced.add(name)
     patch(files)
+    for change in re.split(r"^--- a/", (HERE / "common.patch").read_text(), flags=re.M)[1:]:
+        names, *hunks = re.split(r"^(?=@@ )", change, flags=re.M)
+        for hunk in hunks:
+            files[names.split("\n")[0]].apply(hunk)
     for file in files.values():
         file.finish()
 

@@ -1,0 +1,151 @@
+package compiler
+
+import (
+	"slices"
+
+	"github.com/microsoft/TypeScript/tsc/internal/ast"
+	"github.com/microsoft/TypeScript/tsc/internal/checker"
+	"github.com/microsoft/TypeScript/tsc/internal/core"
+	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"
+)
+
+// A check with several processes starts with one checker that they all use, see checker/common.go. What it finds can
+// depend on which process comes to a type first, so only its answer that a file has no errors counts. Each file with
+// errors is checked again by a checker of the process that owns it, which works as upstream's do.
+
+const (
+	maxCommonWorkers = 8
+	// What all processes together make while they check, in words for each unit of getCheckerAssociationBaseWeight. The
+	// T3 projects take 57, and a process that checks files again can need as much once more. It must fit into the lanes,
+	// which are equal parts of 2^31 words. Without the common checker, each process has nearly all of its own memory.
+	commonWordsPerWeight = 150
+)
+
+// laneCount is the number of lanes, or 0 if they are not open.
+var laneCount int
+
+// openLanes prepares memory for the parsers and the common checker. It reports whether that is possible.
+func openLanes(options *core.CompilerOptions) bool {
+	workers := 4
+	if options.Checkers != nil {
+		workers = max(1, min(*options.Checkers, maxCommonWorkers))
+	}
+	laneCount = checker.CommonLane + workers
+	if !host.OpenLanes(laneCount) {
+		laneCount = 0
+	}
+	return laneCount != 0
+}
+
+// fitsInCommon reports whether so many processes can keep what they make for the program in their lanes.
+func (p *checkerPool) fitsInCommon(count int) bool {
+	weight := 0
+	for _, file := range p.program.files {
+		weight += getCheckerAssociationBaseWeight(file.NodeCount, len(file.Text()))
+	}
+	return checker.CommonLane+count <= laneCount && weight/count*commonWordsPerWeight < 1<<31/laneCount
+}
+
+// prepareCommon makes the common checker if this check can start with one.
+func (p *checkerPool) prepareCommon(activeCount int, weight int) {
+	options := p.program.Options()
+	if activeCount < 2 || weight < minForkWeight ||
+		!options.NoEmit.IsTrue() || options.GetEmitDeclarations() || p.only != nil || p.statements != nil || p.tookOver {
+		return
+	}
+	if laneCount == 0 {
+		openLanes(options)
+	}
+	checker.InCommon = p.fitsInCommon(activeCount)
+	if checker.InCommon {
+		p.common, p.commonLock = checker.NewChecker(p.program)
+		p.common.PrepareCommon()
+	}
+}
+
+// enterCommon goes on after the fork.
+func (p *checkerPool) enterCommon(activeCount int) {
+	if checker.InCommon && p.workers.count == activeCount {
+		p.common.EnterCommon(p.workers.rank, p.workers.count)
+	} else {
+		p.leaveCommon()
+	}
+}
+
+// leaveCommon lets the processes go on with checkers of their own.
+func (p *checkerPool) leaveCommon() {
+	checker.InCommon = false
+	for i, c := range p.checkers {
+		if c != nil && c == p.common {
+			p.checkers[i], p.locks[i] = nil, nil
+		}
+	}
+	p.common = nil
+}
+
+// collectInCommon sets the diagnostics of every file of the program.
+func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(c *checker.Checker, file *ast.SourceFile) []*ast.Diagnostic) {
+	files, w := p.program.files, p.workers
+	own := p.ownIndex()
+	c := p.common
+	lists := make([][]int, len(p.checkers))
+	for i, file := range files {
+		if !p.skips(file) {
+			owner := p.fileAssociations[file]
+			lists[owner] = append(lists[owner], i)
+		} else if w.rank == 0 {
+			// The callback does not use a checker for these.
+			results[i] = collect(nil, file)
+		}
+	}
+	bad := make([]bool, len(files))
+	reaches := false // whether an error can be the reason that another file has none
+	check := func(i int) {
+		errors := collect(c, files[i])
+		bad[i] = len(errors) > 0
+		if !reaches && slices.ContainsFunc(errors, checker.ReachesOtherFiles) {
+			reaches = true
+			// All files will be checked again, so no process has to begin with another one.
+			for file := range files {
+				checker.TakeFile(file, true)
+			}
+		}
+	}
+	for _, i := range lists[own] {
+		if !checker.TakeFile(i, true) {
+			// The later ones are taken too.
+			break
+		}
+		check(i)
+	}
+	for i := p.lastOfMost(lists); i >= 0; i = p.lastOfMost(lists) {
+		if checker.TakeFile(i, false) {
+			check(i)
+		}
+	}
+
+	e := &ast.Encoder{}
+	e.Bool(reaches || len(c.GetGlobalDiagnostics()) > 0)
+	for i, file := range files {
+		if bad[i] || c.HasErrors(file) && !p.skips(file) {
+			e.Int(i)
+		}
+	}
+	all := false
+	again := make([]bool, len(files))
+	for _, part := range w.exchange(e.String()) {
+		d := ast.NewDecoder(part)
+		all = d.Bool() || all
+		for !d.Done() {
+			again[d.Int()] = true
+		}
+	}
+
+	p.leaveCommon()
+	for _, i := range lists[own] {
+		if all || again[i] {
+			results[i] = collect(p.checker(own), files[i])
+		}
+	}
+	p.program.shareDiagnostics(w, results)
+}

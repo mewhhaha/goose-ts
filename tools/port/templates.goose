@@ -54,25 +54,29 @@ fn runes_of_text(arena: i32[>..]&, s: Str) -> Slice {
     return r;
 }
 
+// The index starts with its mask and the position of the entries, so that another process that finds it has all three.
 fn map_find<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K) -> u32 {
     let head .= MapHead_in_MEM[m];
-    let mask = head.mask;
-    if mask == 0 {
+    let index = head.index;
+    if index == 0 {
+        let used = head.used;
         var at = head.p;
-        let end = at + head.used * WORDS;
+        let end = at + used * WORDS;
         while at < end {
             if entries[at].hash != 0 && same_value(entries[at].k, k) { return at; }
             at += WORDS;
         }
         return 0;
     }
-    return map_find_hash(entries, head.p, head.index, mask, map_hash(k), k);
+    return map_find_hash(entries, index, map_hash(k), k);
 }
 
-fn map_find_hash<K, V>(entries: Entry<K, V>[>..]&, p: u32, index: u32, mask: u32, h: u32, k: K) -> u32 {
+fn map_find_hash<K, V>(entries: Entry<K, V>[>..]&, index: u32, h: u32, k: K) -> u32 {
+    let mask = MEM[index];
+    let p = MEM[index + 1];
     var slot = h & mask;
     loop {
-        let i = MEM[index + slot];
+        let i = MEM[index + 2 + slot];
         if ((i ^ h) & ~mask) == 0 {
             let at = p + ((i & mask) - 1) * WORDS;
             if entries[at].hash == h && same_value(entries[at].k, k) { return at; }
@@ -85,53 +89,63 @@ fn map_find_hash<K, V>(entries: Entry<K, V>[>..]&, p: u32, index: u32, mask: u32
 fn map_grow<K, V>(entries: Entry<K, V>[>..]&, m: u32) {
     let old = MapHead_in_MEM[m];
     let head .= MapHead_in_MEM[m];
-    head.room = if old.count * 2 < old.used { old.room } else if old.room == 0 { 4 } else { old.room * 2 };
-    if old.p != 0 && old.p + old.room * WORDS == free_word && old.count == old.used && extend_words(((head.room - old.room) as i64) * WORDS) {
+    let room = if old.count * 2 < old.used { old.room } else if old.room == 0 { 4 } else { old.room * 2 };
+    var p = old.p;
+    var used = old.used;
+    if old.p != 0 && old.p + old.room * WORDS == free_word && old.count == old.used && extend_words(((room - old.room) as i64) * WORDS) {
     } else {
-        head.p = new_words((head.room as i64) * WORDS);
+        p = new_words((room as i64) * WORDS);
         if old.count * 2 < old.used {
-            head.used = 0;
+            used = 0;
             head.packed += 2;
             for i in 0..old.used {
                 if entries[old.p + i * WORDS].hash != 0 {
-                    entries[head.p + head.used * WORDS] = entries[old.p + i * WORDS];
-                    head.used += 1;
+                    entries[p + used * WORDS] = entries[old.p + i * WORDS];
+                    used += 1;
                 }
             }
         } else {
             // Keep the positions of deleted entries. See map_next.
-            copy_words(head.p, old.p, old.used * WORDS);
-            // A range that has begun can still go through them. See map_next.
-            if old.packed & 1 == 0 { give_words(old.p, old.room * WORDS); }
+            copy_words(p, old.p, old.used * WORDS);
         }
     }
-    if head.room > 8 {
+    if room > 8 {
         var size: u32 = 32;
-        while size < head.room * 2 { size *= 2; }
-        head.index = new_words(size);
-        head.mask = size - 1;
-        for i in 0..head.used {
-            let at = head.p + i * WORDS;
+        while size < room * 2 { size *= 2; }
+        let index = new_words(size + 2);
+        let mask = size - 1;
+        MEM[index] = mask;
+        MEM[index + 1] = p;
+        for i in 0..used {
+            let at = p + i * WORDS;
             var h = entries[at].hash;
             if h == 0 { continue; }
             if old.mask == 0 {
                 h = map_hash(entries[at].k);
                 entries[at].hash = h;
             }
-            map_index_entry(head.index, head.mask, h, i as! u32);
+            map_index_entry(index, mask, h, i as! u32);
         }
-        if old.mask != 0 { give_words(old.index, old.mask + 1); }
+        head.index = index;
+        head.mask = mask;
+        if old.mask != 0 { give_words(old.index, old.mask + 3); }
     }
+    head.p = p;
+    head.used = used;
+    head.room = room;
+    if p != old.p && old.packed & 1 == 0 { give_words(old.p, old.room * WORDS); }
 }
 
-fn map_put<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K, v: V) {
+// Adds an entry unless there is one, and returns the position of that or 0. The caller unlocks the map.
+fn map_add<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K, v: V) -> u32 {
     if m == 0 { abort("assignment to entry in nil map"); }
     let head .= MapHead_in_MEM[m];
+    if in_common { lock_word(m + 1); }
     var h: u32 = 1;
     let mask = head.mask;
     if mask != 0 { h = map_hash(k); }
-    let at = if mask != 0 { map_find_hash(entries, head.p, head.index, mask, h, k) } else { map_find(entries, m, k) };
-    if at != 0 { entries[at].v = v; return; }
+    let at = if mask != 0 { map_find_hash(entries, head.index, h, k) } else { map_find(entries, m, k) };
+    if at != 0 { return at; }
     if head.used == head.room {
         map_grow(entries, m);
         if mask == 0 && head.mask != 0 { h = map_hash(k); }
@@ -140,14 +154,33 @@ fn map_put<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K, v: V) {
     if head.mask != 0 { map_index_entry(head.index, head.mask, h, head.used); }
     head.used += 1;
     head.count += 1;
+    return 0;
+}
+
+fn map_put<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K, v: V) {
+    let at = map_add(entries, m, k, v);
+    if at != 0 { entries[at].v = v; }
+    unlock_word(m + 1);
+}
+
+// Returns the value that the map has then.
+fn map_intern<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K, v: V) -> V {
+    let at = map_add(entries, m, k, v);
+    let kept = if at != 0 { entries[at].v } else { v };
+    unlock_word(m + 1);
+    return kept;
 }
 
 fn map_delete<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K) {
+    if m == 0 { return; }
+    if in_common { lock_word(m + 1); }
     let at = map_find(entries, m, k);
-    if at == 0 { return; }
-    entries[at].hash = 0;
-    entries[at].v = entries[0].v;
-    MapHead_in_MEM[m].count -= 1;
+    if at != 0 {
+        entries[at].hash = 0;
+        entries[at].v = entries[0].v;
+        MapHead_in_MEM[m].count -= 1;
+    }
+    unlock_word(m + 1);
 }
 
 // Returns the position of the next entry, or 0 at the end.

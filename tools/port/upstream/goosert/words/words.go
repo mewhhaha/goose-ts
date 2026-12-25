@@ -6,3 +6,48 @@ func Of[T any](pointer *T) uint32 { panic("words: only the translated program ha
 
 // At returns the pointer with the given number, which must have come from a pointer of the same type.
 func At[T any](number uint32) *T { panic("words: only the translated program has these") }
+
+// The processes that check a program can use the same memory, see checker/common.go. What one of them makes must be
+// finished before the others can find it.
+
+// Publish stores a value unless another process has stored one. It returns the one that is there.
+func Publish[T any](place **T, value *T) *T {
+	if *place == nil {
+		*place = value
+	}
+	return *place
+}
+
+// PublishMap is Publish for maps.
+func PublishMap[K comparable, V any](place *map[K]V, value map[K]V) map[K]V {
+	if *place == nil {
+		*place = value
+	}
+	return *place
+}
+
+// PublishSlice is Publish for slices.
+func PublishSlice[T any](place *[]T, value []T) []T {
+	if *place == nil {
+		*place = value
+	}
+	return *place
+}
+
+// Intern adds an entry to a map unless it has one with this key. It returns the value that the map has.
+func Intern[K comparable, V any](m map[K]V, key K, value V) V {
+	if found, ok := m[key]; ok {
+		return found
+	}
+	m[key] = value
+	return value
+}
+
+// Claim reports whether this process is to fill in what the word stands for, and then call Finish.
+func Claim(word *uint32) bool { *word = 1; return true }
+
+// Finish tells the others that it is filled in.
+func Finish(word *uint32) { *word = 2 }
+
+// Await waits for Finish.
+func Await(word *uint32) {}

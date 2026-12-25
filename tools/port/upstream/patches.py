@@ -543,30 +543,14 @@ func (m *SymbolMap) GetHashed(key string, hash uint32) *Symbol {
 	return nil
 }
 """
-    # Find the links of a symbol without its id. The first checker that asks owns them.
+    # Find the links of a symbol in the symbol itself. The first checker that asks owns them. See checker/links.go in the
+    # overlay.
+    users = [name for name in f if name.startswith("checker/") and name != "checker/links.go"]
     symbols.sub("	hash       uint32 // of the name, or 0 if not computed yet\n",
                 "	hash       uint32 // of the name, or 0 if not computed yet\n	Links      uint32 // the ValueSymbolLinks of the first checker, see linksOf\n")
     f["checker/types.go"].sub("type ValueSymbolLinks struct {\n", "type ValueSymbolLinks struct {\n	owner        *Checker\n")
-    for name in [name for name in f if name.startswith("checker/")]:
-        if "valueSymbolLinks.Get(" in f[name].text:
-            f[name].text = f[name].text.replace("valueSymbolLinks.Get(", "linksOf(")
-    f["checker/links.go"].sub('	"github.com/microsoft/TypeScript/tsc/internal/core"\n',
-                              '	"github.com/microsoft/TypeScript/tsc/internal/core"\n	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"\n')
-    f["checker/links.go"].text += """
-func (c *Checker) linksOf(symbol *ast.Symbol) *ValueSymbolLinks {
-	if symbol.Links != 0 {
-		if links := words.At[ValueSymbolLinks](symbol.Links); links.owner == c {
-			return links
-		}
-	}
-	links := c.valueSymbolLinks.Get(symbol)
-	links.owner = c
-	if symbol.Links == 0 {
-		symbol.Links = words.Of(links)
-	}
-	return links
-}
-"""
+    for name in users:
+        f[name].text = f[name].text.replace("valueSymbolLinks.Get(", "linksOf(")
     # Reach the other links that most programs ask for through the symbol too, instead of a map for each kind. Those of
     # mapped properties go with the rest of the property.
     symbols.sub("	Links      uint32 // the ValueSymbolLinks of the first checker, see linksOf\n",
@@ -581,48 +565,8 @@ func (c *Checker) linksOf(symbol *ast.Symbol) *ValueSymbolLinks {
                                   r"\1otherSymbolLinks core.LinkStore[*ast.Symbol, otherSymbolLinks] // of symbols that another checker owns\n")
     f["checker/emitsupport.go"].sub("		c.mappedSymbolLinks.Has(symbol)\n", "")
     f["checker/services.go"].sub("c.mappedSymbolLinks.Has(symbol)", "c.mappedLinksOf(symbol).syntheticOrigin != nil")
-    for name in [name for name in f if name.startswith("checker/")]:
+    for name in users:
         f[name].text = re.sub(r"\b(mapped|alias|membersAndExports|typeAlias|declaredType|variance)(?:Symbol)?Links\.Get\(", r"\1LinksOf(", f[name].text)
-    f["checker/links.go"].text += """
-func (c *Checker) mappedLinksOf(symbol *ast.Symbol) *MappedSymbolLinks {
-	links := c.linksOf(symbol)
-	if links.extra == nil {
-		links.extra = c.valueSymbolExtraArena.New()
-	}
-	return &links.extra.mapped
-}
-
-type otherSymbolLinks struct {
-	owner *Checker
-"""
-    for store, kind in kinds.items():
-        f["checker/links.go"].text += f"	{store} *{kind}\n"
-    f["checker/links.go"].text += """}
-
-func (c *Checker) othersOf(symbol *ast.Symbol) *otherSymbolLinks {
-	if symbol != nil {
-		if symbol.Others == 0 {
-			links := &otherSymbolLinks{owner: c}
-			symbol.Others = words.Of(links)
-			return links
-		}
-		if links := words.At[otherSymbolLinks](symbol.Others); links.owner == c {
-			return links
-		}
-	}
-	return c.otherSymbolLinks.Get(symbol)
-}
-"""
-    for store, kind in kinds.items():
-        f["checker/links.go"].text += f"""
-func (c *Checker) {store.replace("Symbol", "")}Of(symbol *ast.Symbol) *{kind} {{
-	others := c.othersOf(symbol)
-	if others.{store} == nil {{
-		others.{store} = new({kind})
-	}}
-	return others.{store}
-}}
-"""
     # Most pairs of types lead to no type parameter of the call, and later calls compare the same pairs again. Remember
     # them with the type variables that they do lead to, because another call may ask for one of those.
     f["checker/checker.go"].sub("	valueSymbolLinks                            symbolLinkStore[ValueSymbolLinks]\n",
@@ -1460,7 +1404,7 @@ func (p *fileLoader) parseOptions(t *parseTask) ast.SourceFileParseOptions {
 }
 """)
     loader.sub("wg:       core.NewWorkGroup(core.WorkGroupConcurrency(singleThreaded)),", "wg:       core.NewWorkQueue(),")
-    loader.sub("	loader.filesParser.parse(ctx, &loader, loader.rootTasks)\n", "	startParsers(opts.Host.FS(), singleThreaded)\n	loader.filesParser.parse(ctx, &loader, loader.rootTasks)\n	activeParsers.finish()\n")
+    loader.sub("	loader.filesParser.parse(ctx, &loader, loader.rootTasks)\n", "	startParsers(opts.Host.FS(), compilerOptions, singleThreaded)\n	loader.filesParser.parse(ctx, &loader, loader.rootTasks)\n	activeParsers.finish()\n")
     # Watch mode and the language service update a program after an edit; the command line does not.
     program.drop("Program.UpdateProgram", "Program.ReuseProgram")
     program.sub("	p.collectContentMapperOptionDiagnostics()\n", "")
@@ -1670,6 +1614,22 @@ func (p *checkerPool) checker(idx int) *checker.Checker {
 
 	// collect results from emit, preserving input order
 """)
+
+    # A node or symbol is known by its position in memory. This saves the ids that upstream stores.
+    f["ast/ast.go"].sub("	id     atomic.Uint64\n", "")
+    symbols.sub("	id         atomic.Uint64\n", "")
+    ids = f["ast/utilities.go"]
+    ids.text = re.sub(r"(?s)// Atomic ids\n.*?(?=func GetMembers\()", """// The position of a node or symbol in memory is its id. It is the same in all processes that share the memory.
+
+func GetNodeId(node *Node) NodeId { return NodeId(words.Of(node)) }
+
+func GetSymbolId(symbol *Symbol) SymbolId { return SymbolId(words.Of(symbol)) }
+
+""", ids.text)
+    # common.patch, which derive.py applies next, uses these.
+    f["checker/checker.go"].sub("import (\n", 'import (\n	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"\n')
+    for name in ("ast/utilities.go", "checker/checker.go", "checker/relater.go", "checker/types.go"):
+        f[name].sub("import (\n", 'import (\n	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"\n')
 
     # goosert/fmt has no reflection, so named integers become plain ones.
     f["packagejson/jsonvalue.go"].sub('"unknown(%d)", t)', '"unknown(%d)", int(t))')

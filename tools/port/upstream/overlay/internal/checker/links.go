@@ -1,0 +1,111 @@
+package checker
+
+import (
+	"github.com/microsoft/TypeScript/tsc/internal/ast"
+	"github.com/microsoft/TypeScript/tsc/internal/core"
+	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"
+)
+
+// When possible, nodeLinkStore and symbolLinkStore store Node and Symbol links in an efficient and densely
+// packed paged array store. When a Node or Symbol has not yet been assigned an ID, the store provides one
+// from a generator that produces sequences of IDs in a reserved range of the ID space. The generator grabs
+// chunks of 256 IDs from a central atomic counter, ensuring that each block of 256 IDs is consecutive and
+// causing Node or Symbol links to be densely packed within a single page.
+
+type nodeLinkStore[V any] struct{ core.LinkStore[*ast.Node, V] }
+
+func (s *nodeLinkStore[V]) Get(node *ast.Node) *V    { return s.GetAt(words.Of(node)) }
+func (s *nodeLinkStore[V]) TryGet(node *ast.Node) *V { return s.TryGetAt(words.Of(node)) }
+func (s *nodeLinkStore[V]) Has(node *ast.Node) bool  { return s.TryGetAt(words.Of(node)) != nil }
+
+type symbolLinkStore[V any] struct{ core.LinkStore[*ast.Symbol, V] }
+
+func (s *symbolLinkStore[V]) Get(symbol *ast.Symbol) *V    { return s.GetAt(words.Of(symbol)) }
+func (s *symbolLinkStore[V]) TryGet(symbol *ast.Symbol) *V { return s.TryGetAt(words.Of(symbol)) }
+func (s *symbolLinkStore[V]) Has(symbol *ast.Symbol) bool  { return s.TryGetAt(words.Of(symbol)) != nil }
+
+func (c *Checker) linksOf(symbol *ast.Symbol) *ValueSymbolLinks {
+	if symbol.Links != 0 {
+		if links := words.At[ValueSymbolLinks](symbol.Links); links.owner == c {
+			return links
+		}
+	}
+	links := c.valueSymbolLinks.Get(symbol)
+	links.owner = c
+	if symbol.Links == 0 {
+		symbol.Links = words.Of(links)
+	}
+	return links
+}
+
+func (c *Checker) mappedLinksOf(symbol *ast.Symbol) *MappedSymbolLinks {
+	links := c.linksOf(symbol)
+	if links.extra == nil {
+		words.Publish(&links.extra, c.valueSymbolExtraArena.New())
+	}
+	return &links.extra.mapped
+}
+
+type otherSymbolLinks struct {
+	owner *Checker
+	aliasSymbolLinks *AliasSymbolLinks
+	membersAndExportsLinks *MembersAndExportsLinks
+	typeAliasLinks *TypeAliasLinks
+	declaredTypeLinks *DeclaredTypeLinks
+	varianceLinks *VarianceLinks
+}
+
+func (c *Checker) othersOf(symbol *ast.Symbol) *otherSymbolLinks {
+	if symbol != nil {
+		if symbol.Others == 0 {
+			links := c.otherSymbolLinks.Get(symbol)
+			links.owner = c
+			symbol.Others = words.Of(links)
+			return links
+		}
+		if links := words.At[otherSymbolLinks](symbol.Others); links.owner == c {
+			return links
+		}
+	}
+	return c.otherSymbolLinks.Get(symbol)
+}
+
+func (c *Checker) aliasLinksOf(symbol *ast.Symbol) *AliasSymbolLinks {
+	others := c.othersOf(symbol)
+	if others.aliasSymbolLinks == nil {
+		return words.Publish(&others.aliasSymbolLinks, new(AliasSymbolLinks))
+	}
+	return others.aliasSymbolLinks
+}
+
+func (c *Checker) membersAndExportsLinksOf(symbol *ast.Symbol) *MembersAndExportsLinks {
+	others := c.othersOf(symbol)
+	if others.membersAndExportsLinks == nil {
+		return words.Publish(&others.membersAndExportsLinks, new(MembersAndExportsLinks))
+	}
+	return others.membersAndExportsLinks
+}
+
+func (c *Checker) typeAliasLinksOf(symbol *ast.Symbol) *TypeAliasLinks {
+	others := c.othersOf(symbol)
+	if others.typeAliasLinks == nil {
+		return words.Publish(&others.typeAliasLinks, new(TypeAliasLinks))
+	}
+	return others.typeAliasLinks
+}
+
+func (c *Checker) declaredTypeLinksOf(symbol *ast.Symbol) *DeclaredTypeLinks {
+	others := c.othersOf(symbol)
+	if others.declaredTypeLinks == nil {
+		return words.Publish(&others.declaredTypeLinks, new(DeclaredTypeLinks))
+	}
+	return others.declaredTypeLinks
+}
+
+func (c *Checker) varianceLinksOf(symbol *ast.Symbol) *VarianceLinks {
+	others := c.othersOf(symbol)
+	if others.varianceLinks == nil {
+		return words.Publish(&others.varianceLinks, new(VarianceLinks))
+	}
+	return others.varianceLinks
+}

@@ -6,6 +6,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/binder"
 	"github.com/microsoft/TypeScript/tsc/internal/checkcache"
+	"github.com/microsoft/TypeScript/tsc/internal/checker"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"
 	"github.com/microsoft/TypeScript/tsc/internal/parser"
@@ -24,6 +25,7 @@ type parsers struct {
 	parsers  []*fileParser
 	started  bool
 	disabled bool
+	options  *core.CompilerOptions
 }
 
 type parseRequest struct {
@@ -40,7 +42,7 @@ type fileParser struct {
 }
 
 const (
-	parserCount = 3
+	parserCount = checker.CommonLane
 	// Fewer files are not worth more processes.
 	minParserFiles = 48
 	// Enough to be busy until this process looks again, and few enough that no other parser could have done them sooner.
@@ -51,8 +53,8 @@ const (
 // activeParsers belongs to the program that is being loaded.
 var activeParsers *parsers
 
-func startParsers(fs vfs.FS, singleThreaded bool) {
-	activeParsers = &parsers{fs: fs, requests: make(map[ast.SourceFileParseOptions]*parseRequest), disabled: singleThreaded}
+func startParsers(fs vfs.FS, options *core.CompilerOptions, singleThreaded bool) {
+	activeParsers = &parsers{fs: fs, options: options, requests: make(map[ast.SourceFileParseOptions]*parseRequest), disabled: singleThreaded}
 }
 
 // ahead asks for the file of a new task if it will be parsed. It repeats the decisions of parseTask.load.
@@ -118,7 +120,7 @@ func (p *parsers) send() {
 
 func (p *parsers) start() {
 	p.started = true
-	if !host.OpenLanes(parserCount) {
+	if !openLanes(p.options) {
 		p.disabled = true
 		return
 	}
@@ -135,8 +137,6 @@ func (p *parsers) start() {
 
 // parseForParent is the whole work of a parser.
 func parseForParent(fs vfs.FS, lane int) {
-	// The numbers that the first process gives stay below these.
-	ast.ReserveIds(lane + 1)
 	if !host.EnterLane(lane) {
 		host.Exit(1)
 	}
@@ -232,6 +232,7 @@ func (p *parsers) take(opts ast.SourceFileParseOptions) (*ast.SourceFile, bool) 
 func (p *parsers) finish() {
 	activeParsers = nil
 	if !p.started || p.disabled {
+		laneCount = 0
 		return
 	}
 	for len(p.parsers) > 0 {
@@ -242,5 +243,5 @@ func (p *parsers) finish() {
 			break
 		}
 	}
-	host.CloseLanes()
+	host.SettleLanes(parserCount)
 }

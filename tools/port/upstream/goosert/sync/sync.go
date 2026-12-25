@@ -53,9 +53,23 @@ func OnceValue[T any](f func() T) func() T {
 type Pool struct {
 	New  func() any
 	free []any
+	from int
+}
+
+var forks int
+
+// Forked makes this process leave alone what is in the pools, because other copies of it have the same.
+func Forked() { forks++ }
+
+func (p *Pool) renew() {
+	if p.from != forks {
+		p.free = nil
+		p.from = forks
+	}
 }
 
 func (p *Pool) Get() any {
+	p.renew()
 	if n := len(p.free); n > 0 {
 		x := p.free[n-1]
 		p.free = p.free[:n-1]
@@ -69,6 +83,7 @@ func (p *Pool) Get() any {
 
 func (p *Pool) Put(x any) {
 	if x != nil {
+		p.renew()
 		p.free = append(p.free, x)
 	}
 }
