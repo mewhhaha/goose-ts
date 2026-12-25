@@ -79,6 +79,8 @@ pages in use take memory.
   - Nothing locks while it checks. A process finishes a value and then stores its position with compare and swap
     (`words.Publish`, `Claim`, `Intern`). The first one counts, and the others go on with that. Only a change to a map
     locks that map. Reading never does. This relies on the order of stores that x86 guarantees.
+  - The trees and symbols that the parsers made are common until the fork, and then each process has its own copy. What
+    others should find out about them goes into a link store, not into a field of the node or symbol.
   - What is in progress never goes where others look, or they would take it for a circle or for the result. Upstream
     stores such marks in links and types. `common.patch` moves them into maps of the process, such as `partialTypes`.
   - What a process finds out by checking a node is its own, such as the type of an expression, a resolved call or the
