@@ -10,6 +10,29 @@ func Until3(text string, a, b, c byte) int {
 	return i
 }
 
+// CommentEnd returns the index of the first asterisk with a slash after it, or -1.
+func CommentEnd(text string) int {
+	for i := 1; i < len(text); i++ {
+		if text[i] == '/' && text[i-1] == '*' {
+			return i - 1
+		}
+	}
+	return -1
+}
+
+// LastLineStart returns the index after the last line break, or 0 if there is none.
+func LastLineStart(text string) int {
+	for i := len(text); i > 0; i-- {
+		switch b := text[i-1]; {
+		case b == '\n' || b == '\r':
+			return i
+		case (b == 0xa8 || b == 0xa9) && i > 2 && text[i-2] == 0x80 && text[i-3] == 0xe2: // U+2028 and U+2029
+			return i
+		}
+	}
+	return 0
+}
+
 // UntilJSDocMark returns how many bytes come before the first that is a line break, '`', '{', '@' or not ASCII.
 func UntilJSDocMark(text string) int {
 	i := Until3(text, '\n', '\r', '`')

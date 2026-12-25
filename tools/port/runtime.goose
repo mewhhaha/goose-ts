@@ -433,6 +433,26 @@ fn text_until_3(s: Str, a: u8, b: u8, c: u8) -> i64 {
     return i;
 }
 
+// The index of the first asterisk with a slash after it, or -1.
+fn text_comment_end(s: Str) -> i64 {
+    let p: i64 = s.p;
+    let size: i64 = s.n;
+    var i: i64 = 1;
+    while i + 8 <= size {
+        // Only the lowest mark is sure to be a slash, so go on behind it.
+        let marks = zero_bytes(word_at(p + i) ^ 0x2f2f2f2f2f2f2f2f) & HIGH_BITS;
+        if marks == 0 { i += 8; continue; }
+        i += trailing_zeros(marks) >> 3;
+        if HEAP[p + i - 1] == '*' { return i - 1; }
+        i += 1;
+    }
+    while i < size {
+        if HEAP[p + i] == '/' && HEAP[p + i - 1] == '*' { return i - 1; }
+        i += 1;
+    }
+    return -1;
+}
+
 // The same for a line break, a backquote, an opening brace and an at sign.
 fn text_until_jsdoc_mark(s: Str) -> i64 {
     let p: i64 = s.p;

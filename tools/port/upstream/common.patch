@@ -1014,10 +1014,11 @@ them after patches.py.
  	resolvedBaseConstructorType *Type
  	resolvedBaseTypes           []*Type
  	declaredMembers             ast.SymbolTable // Declared members
-@@ -1451,8 +1455,8 @@
+@@ -1451,9 +1455,9 @@
  type UnionOrIntersectionType struct {
  	StructuredType
  	types                                       []*Type
+ 	kinds                                       TypeFlags // see kindsOf
 -	propertyCache                               ast.SymbolTable // Augmented entries, except complete ones already in the non-augmented cache.
 -	propertyCacheWithoutFunctionPropertyAugment ast.SymbolTable
 +	propertyCache                               map[string]*ast.Symbol // Augmented entries, except complete ones already in the non-augmented cache.

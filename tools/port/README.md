@@ -100,6 +100,9 @@ pages in use take memory.
     projects at random and compare each full check with that of a build without the change:
     `check_edits.py --against BUILD`. The worst fault is an error that nobody reports.
   - See `overlay/internal/checker/common.go` for the rules and `overlay/internal/compiler/common.go` for the runs.
+- **Long files.** Upstream goes back over all earlier flow nodes for each reference and each statement, so the time grows
+  with the square of a file's length. `ast.FlowSkip` lets a reference jump over declarations of other names, and
+  `isReachableFlowNodeWorker` remembers its answer at some of the nodes. Both keep upstream's results.
 - **Separate checkers.** The next two points only matter for runs without the common checker.
 - **Taking files over.** With `--noEmit`, a checker that is done early checks files of the one that has most left, from the
   end of its list. Errors can depend on what a checker did before, so the result only counts if the file has no errors
