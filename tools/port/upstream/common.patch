@@ -632,16 +632,19 @@ them after patches.py.
  			}
  			return uniqueType
  		}
-@@ -24007,7 +24140,7 @@
+@@ -24007,7 +24140,8 @@
  func (c *Checker) getDistributedTypeFromTypeParameter(t *Type) *Type {
  	tp := t.AsTypeParameter()
  	if tp.distributedType == nil {
 -		tp.distributedType = c.newTypeParameter(t.symbol)
-+		words.Publish(&tp.distributedType, c.newTypeParameter(t.symbol))
- 		tp.distributedType.AsTypeParameter().isDistributed = true
- 		tp.distributedType.AsTypeParameter().constraint = t
+-		tp.distributedType.AsTypeParameter().isDistributed = true
+-		tp.distributedType.AsTypeParameter().constraint = t
++		distributed := c.newTypeParameter(t.symbol)
++		distributed.AsTypeParameter().isDistributed = true
++		distributed.AsTypeParameter().constraint = t
++		words.Publish(&tp.distributedType, distributed)
  	}
-@@ -24879,7 +25012,7 @@
+@@ -24879,7 +25013,7 @@
  func (c *Checker) getDeclaredTypeOfTypeParameter(symbol *ast.Symbol) *Type {
  	links := c.declaredTypeLinksOf(symbol)
  	if links.declaredType == nil {
@@ -650,7 +653,7 @@ them after patches.py.
  	}
  	return links.declaredType
  }
-@@ -24900,9 +25033,10 @@
+@@ -24900,9 +25034,10 @@
  			if len(typeParameters) != 0 {
  				// Initialize the instantiation cache for generic type aliases. The declared type corresponds to
  				// an instantiation of the type alias with the type parameters supplied as type arguments.
@@ -664,7 +667,7 @@ them after patches.py.
  			}
  			if t == c.intrinsicMarkerType && symbol.Name() == "BuiltinIteratorReturn" {
  				t = c.getBuiltinIteratorReturnType()
-@@ -24916,7 +25050,7 @@
+@@ -24916,7 +25051,7 @@
  			t = c.errorType
  		}
  		if links.declaredType == nil {
@@ -673,7 +676,7 @@ them after patches.py.
  		}
  	}
  	return links.declaredType
-@@ -24938,7 +25072,10 @@
+@@ -24938,7 +25073,10 @@
  						} else {
  							memberType = c.createComputedEnumType(memberSymbol)
  						}
@@ -685,7 +688,7 @@ them after patches.py.
  						memberTypeList = append(memberTypeList, memberType)
  					}
  				}
-@@ -24954,7 +25091,7 @@
+@@ -24954,7 +25092,7 @@
  			enumType.flags |= TypeFlagsEnumLiteral
  			enumType.symbol = symbol
  		}
@@ -694,7 +697,7 @@ them after patches.py.
  	}
  	return links.declaredType
  }
-@@ -25338,16 +25475,18 @@
+@@ -25338,16 +25476,18 @@
  			instantiations:      nil,
  			alias:               alias,
  		}
@@ -716,7 +719,7 @@ them after patches.py.
  	}
  	return links.resolvedType
  }
-@@ -25815,7 +25954,7 @@
+@@ -25815,7 +25955,7 @@
  	t := c.tupleTypes[key]
  	if t == nil {
  		t = c.createTupleTargetType(elementInfos, readonly)
@@ -725,7 +728,7 @@ them after patches.py.
  	}
  	return t
  }
-@@ -25872,7 +26011,7 @@
+@@ -25872,7 +26012,7 @@
  	d.instantiations[getTypeListKey(d.TypeParameters())] = t
  	d.target = t
  	d.resolvedTypeArguments = d.TypeParameters()
@@ -734,7 +737,7 @@ them after patches.py.
  	d.declaredMembers = members
  	d.elementInfos = elementInfos
  	d.minLength = minLength
-@@ -26060,6 +26199,9 @@
+@@ -26060,6 +26200,9 @@
  	t.flags = flags
  	t.objectFlags = objectFlags &^ (ObjectFlagsCouldContainTypeVariablesComputed | ObjectFlagsCouldContainTypeVariables | ObjectFlagsMembersResolved)
  	t.id = TypeId(c.TypeCount)
@@ -744,7 +747,7 @@ them after patches.py.
  	if c.initialTypes != nil {
  		c.initialTypes = append(c.initialTypes, t)
  	}
-@@ -26177,7 +26319,7 @@
+@@ -26177,7 +26320,7 @@
  	d := t.AsTypeReference()
  	d.target = target
  	d.resolvedTypeArguments = typeArguments
@@ -753,7 +756,7 @@ them after patches.py.
  	return t
  }
  
-@@ -26206,8 +26348,14 @@
+@@ -26206,8 +26349,14 @@
  }
  
  func (c *Checker) setStructuredTypeMembers(t *Type, members ast.SymbolTable, callSignatures []*Signature, constructSignatures []*Signature, indexInfos []*IndexInfo) {
@@ -769,7 +772,7 @@ them after patches.py.
  	data.members = members
  	data.properties = c.getNamedMembers(members)
  	c.setStructuredTypeSignatures(data, callSignatures, constructSignatures, indexInfos)
-@@ -26318,7 +26466,7 @@
+@@ -26318,7 +26467,7 @@
  func (c *Checker) newSignature(flags SignatureFlags, declaration *ast.Node, typeParameters []*Type, thisParameter *ast.Symbol, parameters []*ast.Symbol, resolvedReturnType *Type, resolvedTypePredicate *TypePredicate, minArgumentCount int) *Signature {
  	c.SignatureCount++
  	sig := c.signatureArena.New()
@@ -778,7 +781,7 @@ them after patches.py.
  	sig.flags = flags
  	sig.declaration = declaration
  	sig.setTypeParameters(c, typeParameters)
-@@ -26362,7 +26510,7 @@
+@@ -26362,7 +26511,7 @@
  			f := c.newLiteralType(t.flags, d.value, t)
  			f.symbol = t.symbol
  			f.AsLiteralType().freshType = f
@@ -787,7 +790,7 @@ them after patches.py.
  		}
  		return d.freshType
  	}
-@@ -26377,7 +26525,7 @@
+@@ -26377,7 +26526,7 @@
  	t := c.stringLiteralTypes[value]
  	if t == nil {
  		t = c.newLiteralType(TypeFlagsStringLiteral, value, nil)
@@ -796,7 +799,7 @@ them after patches.py.
  	}
  	return t
  }
-@@ -26394,7 +26542,7 @@
+@@ -26394,7 +26543,7 @@
  	t := c.numberLiteralTypes[value]
  	if t == nil {
  		t = c.newLiteralType(TypeFlagsNumberLiteral, value, nil)
@@ -805,7 +808,7 @@ them after patches.py.
  	}
  	return t
  }
-@@ -26403,7 +26551,7 @@
+@@ -26403,7 +26552,7 @@
  	t := c.bigintLiteralTypes[value]
  	if t == nil {
  		t = c.newLiteralType(TypeFlagsBigIntLiteral, value, nil)
@@ -814,7 +817,7 @@ them after patches.py.
  	}
  	return t
  }
-@@ -26456,7 +26604,7 @@
+@@ -26456,7 +26605,7 @@
  	if t == nil {
  		t = c.newLiteralType(flags, value, nil)
  		t.symbol = symbol
@@ -823,7 +826,7 @@ them after patches.py.
  	}
  	return t
  }
-@@ -26853,7 +27001,7 @@
+@@ -26853,7 +27002,7 @@
  		if len(types) == 2 && types[0].flags&TypeFlagsBooleanLiteral != 0 && types[1].flags&TypeFlagsBooleanLiteral != 0 {
  			t.flags |= TypeFlagsBoolean
  		}
@@ -832,7 +835,7 @@ them after patches.py.
  	}
  	return t
  }
-@@ -27118,7 +27266,7 @@
+@@ -27118,7 +27267,7 @@
  		}
  	}
  	reduced := c.typeListArena.Clone(types)
@@ -841,7 +844,7 @@ them after patches.py.
  	return reduced
  }
  
-@@ -27945,7 +28093,7 @@
+@@ -27945,7 +28094,7 @@
  }
  
  func (c *Checker) checkComputedPropertyName(node *ast.Node) *Type {
@@ -850,7 +853,7 @@ them after patches.py.
  	if links.resolvedType == nil {
  		links.resolvedType = c.circularConstraintType
  		if isInvalidComputedPropertyName(node) {
-@@ -30419,7 +30567,7 @@
+@@ -30419,7 +30568,7 @@
  	t := c.templateLiteralTypes[key]
  	if t == nil {
  		t = c.newTemplateLiteralType(newTexts, newTypes)
@@ -859,7 +862,7 @@ them after patches.py.
  	}
  	return t
  }
-@@ -30492,7 +30640,7 @@
+@@ -30492,7 +30641,7 @@
  	result := c.stringMappingTypes[key]
  	if result == nil {
  		result = c.newStringMappingType(symbol, t)
@@ -868,7 +871,7 @@ them after patches.py.
  	}
  	return result
  }
-@@ -30681,7 +30829,7 @@
+@@ -30681,7 +30830,7 @@
  		if hasDotDotDotToken(parameter) {
  			return c.getSpreadArgumentType(args, indexOfParameter, len(args), c.anyType, nil /*context*/, CheckModeNormal)
  		}
@@ -877,7 +880,7 @@ them after patches.py.
  		cached := links.resolvedSignature
  		links.resolvedSignature = c.anySignature
  		var t *Type
-@@ -30998,7 +31146,7 @@
+@@ -30998,7 +31147,7 @@
  	// If we're already in the process of resolving the given signature, don't resolve again as
  	// that could cause infinite recursion. Instead, return anySignature.
  	var signature *Signature
@@ -886,7 +889,7 @@ them after patches.py.
  		signature = c.resolvingSignature
  	} else {
  		signature = c.getResolvedSignature(callTarget, nil, CheckModeNormal)
-@@ -33438,9 +33586,9 @@
+@@ -33438,9 +33587,9 @@
  		data := t.AsUnionOrIntersectionType()
  		var symbol *ast.Symbol
  		if t.flags&TypeFlagsUnion != 0 {
