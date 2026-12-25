@@ -22,7 +22,7 @@ extern fn wt_lanes_open(count: i64) -> i32 = "wt_lanes_open";
 extern fn wt_lanes_enter(lane: i64) -> i32 = "wt_lanes_enter";
 extern fn wt_lanes_save(lane: i64) -> i32 = "wt_lanes_save";
 extern fn wt_lanes_settle(count: i64) -> i32 = "wt_lanes_settle";
-extern fn wt_word_cas(word: const u32[:], old: i64, next: i64) -> i64 = "wt_word_cas";
+extern fn wt_word_cas(word: u32[:], old: i64, next: i64) -> i64 = "wt_word_cas";
 extern fn wt_memory_share(words: const u32[:], size: i64) -> i32 = "wt_memory_share";
 
 struct Unit { }

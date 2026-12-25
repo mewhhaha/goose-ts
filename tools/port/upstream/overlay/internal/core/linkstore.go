@@ -17,9 +17,9 @@ type LinkStore[K comparable, V any] struct {
 
 // A position counts words. Keys are longer than four of them, so the last two bits of a position do not tell two apart.
 const (
-	linkLowBits    = 8 // above those two
+	linkLowBits    = 6 // above those two. Most tables have few records, so they are small.
 	linkMiddleBits = 11
-	linkTopBits    = 11
+	linkTopBits    = 13
 )
 
 type (
