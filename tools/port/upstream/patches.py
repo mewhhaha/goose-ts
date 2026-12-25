@@ -398,47 +398,81 @@ func (c *Checker) getNamesakeOfObjectType(t *Type, prop *ast.Symbol) *ast.Symbol
 // FlowSkip lets a reference to another variable go from the declaration of one variable back to an earlier flow node.
 // The distances grow as in a skip list, so that a long run of declarations takes few steps.
 type FlowSkip struct {
-	own   uint64    // the bit of the declared name
-	names uint64    // the bits of all names that are declared before reaching to
+	own   uint32   // the hash of the declared name
+	depth int32    // how many such declarations directly precede each other here, with this one
+	names uint64   // a filter of all names that are declared before reaching to
+	more  []uint64 // a larger one instead if they are many
 	to    *FlowNode
-	depth int32     // how many such declarations directly precede each other here, with this one
 }
 
-// FlowNameBit returns one of 64 bits for a name.
-func FlowNameBit(name string) uint64 {
-	n := len(name)
-	if n == 0 {
-		return 1
+// longFlowSkip is the number of names from which on a FlowSkip has a larger filter.
+const longFlowSkip = 32
+
+// NoFlowName is the hash for a reference that no declaration of a variable matches.
+const NoFlowName = 1
+
+// FlowNameHash returns a number for a name that is not 0 or NoFlowName.
+func FlowNameHash(name string) uint32 {
+	hash := uint32(len(name))
+	for i := 0; i < len(name); i++ {
+		hash = (hash ^ uint32(name[i])) * 0x01000193
 	}
-	return 1 << ((uint32(name[0]) + uint32(name[n/2])*5 + uint32(name[n-1])*17 + uint32(n)*9) & 63)
+	return (hash ^ hash>>15) | 1<<31
 }
 
 func NewFlowSkip(name string, before *FlowNode) *FlowSkip {
-	own := FlowNameBit(name)
-	s := &FlowSkip{own: own, names: own, to: before, depth: 1}
-	if p := before.Skip; p != nil {
-		s.depth = p.depth + 1
-		if q := p.to.Skip; q != nil {
-			var rest int32
-			if q.to.Skip != nil {
-				rest = q.to.Skip.depth
+	own := FlowNameHash(name)
+	s := &FlowSkip{own: own, depth: 1, names: 1 << (own & 63), to: before}
+	p := before.Skip
+	if p == nil {
+		return s
+	}
+	s.depth = p.depth + 1
+	q := p.to.Skip
+	if q == nil {
+		return s
+	}
+	var rest int32
+	if q.to.Skip != nil {
+		rest = q.to.Skip.depth
+	}
+	if p.depth-q.depth != q.depth-rest {
+		return s
+	}
+	s.names |= p.names | q.names
+	s.to = q.to
+	if count := s.depth - rest; count >= longFlowSkip {
+		size := uint32(1)
+		for size*4 < uint32(count) {
+			size *= 2
+		}
+		s.more = make([]uint64, size)
+		hash := own
+		for node := before; ; node = node.Antecedent {
+			s.more[hash>>6&(size-1)] |= 1 << (hash & 63)
+			if node == s.to {
+				break
 			}
-			if p.depth-q.depth == q.depth-rest {
-				s.names |= p.names | q.names
-				s.to = q.to
-			}
+			hash = node.Skip.own
 		}
 	}
 	return s
 }
 
-// Before returns the flow node to go to from a declaration that does not declare the name with the given bit, or nil if
+// Before returns the flow node to go to from a declaration that does not declare the name with the given hash, or nil if
 // it may declare that name.
-func (s *FlowSkip) Before(bit uint64, flow *FlowNode) *FlowNode {
-	if s.names&bit == 0 {
+func (s *FlowSkip) Before(hash uint32, flow *FlowNode) *FlowNode {
+	if hash == NoFlowName {
 		return s.to
 	}
-	if s.own&bit == 0 {
+	names := s.names
+	if len(s.more) != 0 {
+		names = s.more[hash>>6&uint32(len(s.more)-1)]
+	}
+	if names&(1<<(hash&63)) == 0 {
+		return s.to
+	}
+	if s.own != hash {
 		return flow.Antecedent
 	}
 	return nil
@@ -458,11 +492,11 @@ func (b *Binder) bindAccessExpressionFlow(""", """		before := b.currentFlow
 
 func (b *Binder) bindAccessExpressionFlow(""")
     flow = f["checker/flow.go"]
-    flow.sub("	refKey          CacheHashKey\n", "	refKey          CacheHashKey\n	nameBit         uint64 // for ast.FlowSkip, or 0 if the reference does not start with a name\n")
+    flow.sub("	refKey          CacheHashKey\n", "	refKey          CacheHashKey\n	nameHash        uint32 // for ast.FlowSkip, or 0 if the reference does not start with a name\n")
     flow.sub("	f.sharedFlowStart = len(c.sharedFlows)\n	c.flowInvocationCount++\n",
-             "	f.nameBit = flowNameBit(reference)\n	f.sharedFlowStart = len(c.sharedFlows)\n	c.flowInvocationCount++\n")
-    flow.sub("			t = c.getTypeAtFlowAssignment(f, flow)\n", """			if flow.Skip != nil && f.nameBit != 0 {
-				if before := flow.Skip.Before(f.nameBit, flow); before != nil {
+             "	f.nameHash = flowNameHash(reference)\n	f.sharedFlowStart = len(c.sharedFlows)\n	c.flowInvocationCount++\n")
+    flow.sub("			t = c.getTypeAtFlowAssignment(f, flow)\n", """			if flow.Skip != nil && f.nameHash != 0 {
+				if before := flow.Skip.Before(f.nameHash, flow); before != nil {
 					flow = before
 					continue
 				}
@@ -470,11 +504,15 @@ func (b *Binder) bindAccessExpressionFlow(""")
 			t = c.getTypeAtFlowAssignment(f, flow)
 """)
     flow.text += """
-func flowNameBit(reference *ast.Node) uint64 {
+func flowNameHash(reference *ast.Node) uint32 {
 	for {
 		switch reference.Kind {
 		case ast.KindIdentifier:
-			return ast.FlowNameBit(reference.Text())
+			return ast.FlowNameHash(reference.Text())
+		case ast.KindThisKeyword, ast.KindSuperKeyword, ast.KindCallExpression, ast.KindNewExpression, ast.KindMetaProperty,
+			ast.KindObjectBindingPattern, ast.KindArrayBindingPattern, ast.KindFunctionExpression, ast.KindArrowFunction,
+			ast.KindMethodDeclaration:
+			return ast.NoFlowName
 		case ast.KindPropertyAccessExpression, ast.KindElementAccessExpression, ast.KindNonNullExpression, ast.KindParenthesizedExpression:
 			reference = reference.Expression()
 		default:
@@ -865,6 +903,19 @@ var cannotFindNameOfNode = &diagnostics.Message{}
 						return b != '\\n' && b != '\\r'
 					})
 """, "					s.pos += textscan.Until3(s.text[s.pos:s.end], '\\n', '\\r', '\\r')\n")
+    scanner.sub("""				lastLineStart := s.tokenStart
+				for {
+""", """				lastLineStart := s.tokenStart
+				if size := textscan.CommentEnd(s.text[s.pos:s.end]); size >= 0 {
+					if start := textscan.LastLineStart(s.text[s.pos : s.pos+size]); start > 0 {
+						lastLineStart = s.pos + start
+						s.tokenFlags |= ast.TokenFlagsPrecedingLineBreak
+					}
+					s.pos += size + 2
+					commentClosed = true
+				}
+				for !commentClosed {
+""")
     scanner.sub("""					s.scanASCIIWhile(func(b byte) bool {
 						return b != '*' && b != '\\n' && b != '\\r'
 					})
@@ -1626,9 +1677,139 @@ func GetNodeId(node *Node) NodeId { return NodeId(words.Of(node)) }
 func GetSymbolId(symbol *Symbol) SymbolId { return SymbolId(words.Of(symbol)) }
 
 """, ids.text)
+    # Nobody asks for suggestions, so do no work that only finds some.
+    checker.body("Checker.checkContextualDeprecations", "")
+    checker.body("Checker.checkDeprecatedSignature", "")
+    grammar = f["checker/grammarchecks.go"]
+    grammar.body("Checker.checkGrammarNumericLiteral", "")
+    grammar.sub('	"github.com/microsoft/TypeScript/tsc/internal/jsnum"\n', "")
+    # Only literals and unions differ with the context.
+    checker.sub("""	t := c.checkExpressionEx(node, checkMode)
+	switch {
+	case c.isConstContext(node):
+""", """	t := c.checkExpressionEx(node, checkMode)
+	if t.flags&(TypeFlagsLiteral|TypeFlagsEnumLike|TypeFlagsUniqueESSymbol|TypeFlagsUnion) == 0 {
+		return t
+	}
+	switch {
+	case c.isConstContext(node):
+""")
+    checker.sub("		isReadonly := c.isConstContext(node)\n",
+                "		isReadonly := (hasComputedStringProperty || hasComputedNumberProperty || hasComputedSymbolProperty) && c.isConstContext(node)\n")
+    # A question about a statement goes back over all earlier ones that no label ends. Remember the answer in some places.
+    flow.sub("""		flags := flow.Flags
+		if flags&ast.FlowFlagsShared != 0 {
+			if !noCacheCheck && len(f.reduceLabels) == 0 {
+""", """		flags := flow.Flags
+		if flags&ast.FlowFlagsShared != 0 || uint32(words.Of(flow))*0x9e3779b1>>27 == 0 {
+			if !noCacheCheck && len(f.reduceLabels) == 0 {
+""")
+    # What kinds of types a union has is asked for every value that it is the context of.
+    f["checker/types.go"].sub("	types                                       []*Type\n	propertyCache ",
+                              "	types                                       []*Type\n	kinds                                       TypeFlags // see kindsOf\n	propertyCache ")
+    checker.body("Checker.maybeTypeOfKind", "	return t.flags&kind != 0 || t.flags&TypeFlagsUnionOrIntersection != 0 && kindsOf(t)&kind != 0")
+    checker.text += """
+// kindsOf returns the flags of a type and, if it is a union or an intersection, of all types in it. Processes that do
+// this at the same time store the same.
+func kindsOf(t *Type) TypeFlags {
+	if t.flags&TypeFlagsUnionOrIntersection == 0 {
+		return t.flags
+	}
+	data := t.AsUnionOrIntersectionType()
+	if data.kinds == 0 {
+		kinds := t.flags
+		for _, s := range data.types {
+			kinds |= kindsOf(s)
+		}
+		data.kinds = kinds
+	}
+	return data.kinds
+}
+"""
+    # Most types that are compared are strings without a name.
+    f["checker/utilities.go"].sub("""	if t1.checker != t2.checker {
+		panic("Cannot compare types from different checkers")
+	}
+""", """	if t1.flags&t2.flags&TypeFlagsStringLiteral != 0 && t1.flags == t2.flags && t1.flags&TypeFlagsEnumLiteral == 0 && t1.alias == nil && t2.alias == nil {
+		if c := strings.Compare(t1.AsLiteralType().value.(string), t2.AsLiteralType().value.(string)); c != 0 {
+			return c
+		}
+		return int(t1.id) - int(t2.id)
+	}
+	if t1.checker != t2.checker {
+		panic("Cannot compare types from different checkers")
+	}
+""")
+    # The types that are being compared are asked for their recursion identity again and again.
+    relater = f["checker/relater.go"]
+    relater.sub("func (c *Checker) isDeeplyNestedType(t *Type, stack []*Type, maxDepth int) bool {",
+                "func (c *Checker) isDeeplyNestedType(t *Type, stack []*Type, maxDepth int, known *[]knownRecursionId) bool {")
+    relater.sub("				if c.isDeeplyNestedType(t, stack, maxDepth) {", "				if c.isDeeplyNestedType(t, stack, maxDepth, known) {")
+    relater.sub("""			for _, t := range stack {
+				if hasMatchingRecursionIdentity(t, identity) {
+""", """			for len(*known) < len(stack) {
+				*known = append(*known, knownRecursionId{})
+			}
+			ids := *known
+			for i, t := range stack {
+				if ids[i].t != t {
+					ids[i] = knownRecursionId{t: t}
+					if target := getRecursionIdentityTarget(t); target.flags&TypeFlagsIntersection == 0 {
+						ids[i].identity = getRecursionIdentityFromTarget(target)
+					}
+				}
+				if ids[i].identity == identity || ids[i].identity.value == nil && hasMatchingRecursionIdentity(t, identity) {
+""")
+    relater.sub("type RecursionId struct {", """// knownRecursionId is the identity of a type on a stack, or none if the type is an intersection.
+type knownRecursionId struct {
+	t        *Type
+	identity RecursionId
+}
+
+type RecursionId struct {""")
+    relater.sub("	sourceStack    []*Type\n	targetStack    []*Type\n",
+                "	sourceStack    []*Type\n	targetStack    []*Type\n	sourceIds      []knownRecursionId\n	targetIds      []knownRecursionId\n")
+    relater.sub("		targetStack:  r.targetStack[:0],\n",
+                "		targetStack:  r.targetStack[:0],\n		sourceIds:    r.sourceIds,\n		targetIds:    r.targetIds,\n")
+    inference = f["checker/inference.go"]
+    inference.sub("	sourceStack       []*Type\n	targetStack       []*Type\n",
+                  "	sourceStack       []*Type\n	targetStack       []*Type\n	sourceIds         []knownRecursionId\n	targetIds         []knownRecursionId\n")
+    inference.sub("		targetStack: n.targetStack[:0],\n",
+                  "		targetStack: n.targetStack[:0],\n		sourceIds:   n.sourceIds,\n		targetIds:   n.targetIds,\n")
+    inference.sub("n.sourceStack, 2)", "n.sourceStack, 2, &n.sourceIds)")
+    inference.sub("n.targetStack, 2)", "n.targetStack, 2, &n.targetIds)")
+    inference.sub("c.reverseMappedSourceStack, 2)", "c.reverseMappedSourceStack, 2, &c.reverseMappedSourceIds)")
+    inference.sub("c.reverseMappedTargetStack, 2)", "c.reverseMappedTargetStack, 2, &c.reverseMappedTargetIds)")
+    checker.regex(r"^(	reverseMapped)(Source|Target)Stack( +)\[\]\*Type$", r"\g<0>\n\1\2Ids\3  []knownRecursionId", 2)
+    for depth, count in (("3", 1), ("10", 1)):
+        relater.sub(f"r.sourceStack, {depth})", f"r.sourceStack, {depth}, &r.sourceIds)", count)
+        relater.sub(f"r.targetStack, {depth})", f"r.targetStack, {depth}, &r.targetIds)", count)
+    # Most numbers in programs are a few digits, and most other names start with a letter.
+    f["jsnum/string.go"].sub("	s = strings.TrimFunc(s, isStrWhiteSpace)\n\n	switch s {\n	case \"\":\n		return 0\n	case \"Infinity\"", """	if len(s) > 0 && len(s) <= 15 {
+		n := 0
+		i := 0
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			n = n*10 + int(s[i]-'0')
+			i++
+		}
+		if i == len(s) {
+			return Number(n)
+		}
+		if first := s[0]; first >= 'a' && first <= 'z' || first == '_' {
+			return NaN()
+		}
+	}
+
+	s = strings.TrimFunc(s, isStrWhiteSpace)
+
+	switch s {
+	case "":
+		return 0
+	case "Infinity\"""")
+
     # common.patch, which derive.py applies next, uses these.
     f["checker/checker.go"].sub("import (\n", 'import (\n	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"\n')
-    for name in ("ast/utilities.go", "checker/checker.go", "checker/relater.go", "checker/types.go"):
+    for name in ("ast/utilities.go", "checker/checker.go", "checker/flow.go", "checker/relater.go", "checker/types.go"):
         f[name].sub("import (\n", 'import (\n	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"\n')
 
     # goosert/fmt has no reflection, so named integers become plain ones.

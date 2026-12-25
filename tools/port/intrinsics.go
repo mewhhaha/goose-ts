@@ -130,18 +130,19 @@ func init() {
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/maphash.String": func(_ *function, _ *ast.CallExpr, a []string, _ []types.Type) string {
 			return "hash_value(" + a[1] + ")"
 		},
-		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Of":                       same,
-		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.At":                       same,
-		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Publish":                  named("publish"),
-		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.PublishMap":               named("publish"),
-		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.PublishSlice":             named("publish_slice"),
-		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Claim":                    named("claim"),
-		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Finish":                   named("finish"),
-		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Await":                    named("await_word"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Of":           same,
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.At":           same,
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Publish":      named("publish"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.PublishMap":   named("publish"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.PublishSlice": named("publish_slice"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Claim":        named("claim"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Finish":       named("finish"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Await":        named("await_word"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Intern": func(f *function, x *ast.CallExpr, a []string, targs []types.Type) string {
 			m := types.Unalias(f.typ(x.Args[0])).Underlying().(*types.Map)
 			return "map_intern(" + f.t.entries(m) + ", " + strings.Join(a, ", ") + ")"
 		},
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.CommentEnd":            named("text_comment_end"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.IdentifierEnd":         named("text_identifier_end"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.LowerASCII":            named("text_lower_ascii"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.SlashBeforeSlashOrDot": named("text_slash_before_slash_or_dot"),
