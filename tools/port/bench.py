@@ -3,7 +3,8 @@
 python3 -B tools/port/bench.py PROJECT --compiler tsc=.../tsc --compiler tsc-rs=".../tsc-rs --fast" --goose build/port
 
 Each edit adds a declaration after a random line of a random file and stays for the next one. The compilers take turns.
-They keep what they know of the last run in a .tsbuildinfo file, and ts-goose in its cache. The project's files are
+They keep what they know of the last run in a .tsbuildinfo file, and ts-goose in its cache. Before each edit, ts-goose may
+finish what it does after a run. The project's files are
 restored at the end. Use an idle machine.
 """
 
@@ -59,9 +60,17 @@ def main():
                     errors = result.stdout.count(": error ")
                     if errors:
                         times[name]["errors"] = errors
+            def settle():
+                # ts-goose writes its images after it ended, within the time that a person needs for the next edit.
+                time.sleep(0.5)
+                deadline = time.monotonic() + 20
+                while not any(path.read_text() == "ready" for path in Path(scratch, "cache").glob("*.state")) and time.monotonic() < deadline:
+                    time.sleep(0.05)
+
             for command in kept.values():
                 run(command)
-            time.sleep(3)  # ts-goose writes its image after it ended.
+            time.sleep(1)
+            settle()
             for _ in range(args.runs):
                 for name, command in kept.items():
                     times[name]["same"].append(run(command)[0])
@@ -77,6 +86,7 @@ def main():
                 place = chance.choice(places)
                 undo.setdefault(path, text)
                 path.write_bytes((text[:place.start() + 1] + place[1] + f"const added{number} = 1;\n" + text[place.start() + 1:]).encode())
+                settle()
                 results = {}
                 for name, command in kept.items():
                     seconds, results[name] = run(command)

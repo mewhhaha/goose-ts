@@ -33,7 +33,10 @@ build/port/ts-goose --check-cache ~/.cache/ts-goose -p path/to/tsconfig.json --n
 
 An unchanged project then repeats its result. After an edit, ts-goose checks only what the edit can affect and prints the
 same errors as a full check. For that it keeps each project, with its parsed files, in an executable in that directory.
-These take about 200 to 700 MB each, and it writes them after it has printed the result. Delete the directory to start over.
+In the background, it then checks the project once more and keeps the types as well, in a second executable. Later runs start
+from that one if nothing changed, or if only the insides of functions did and there are no new errors. For the projects below
+the two together take 430 MB to 1.8 GB on disk, and making the second one keeps one core busy for one to five seconds. An
+edit that comes earlier, or changes what other code sees, takes longer. Delete the directory to start over.
 
 These parts of `tsc` are missing: `--build`, `--watch`, `--init`, `--help`, `--showConfig`, `--explainFiles`,
 `--traceResolution` and the profiling options. They end with an error. Incremental and composite projects are checked in
@@ -59,37 +62,42 @@ give identical output.
 
 ## Speed
 
-Seconds from start to exit with `--noEmit`, on 4 cores, December 25, 2026. `tsc` is the native one of TypeScript 7.1.2.
-[tsc-rs](https://www.npmjs.com/package/tsc-rs) is version 0.9.0 with `--fast`. Both keep a `.tsbuildinfo` file, and
-ts-goose its cache. The projects are those of T3 Code.
+Seconds from start to exit with `--noEmit`, on 4 cores, December 25, 2026, all measured in one session. `tsc` is the native
+one of TypeScript 7.1.2. [tsc-rs](https://www.npmjs.com/package/tsc-rs) is version 0.9.0, and each number is the faster of
+two modes: without options, and with `--fast --checkers 4`. ts-rattle is explained below. These three keep a `.tsbuildinfo`
+file, and ts-goose its cache. The projects are those of T3 Code.
 
-| Project | Check | `tsc` | tsc-rs | ts-goose |
-| --- | --- | ---: | ---: | ---: |
-| `packages/shared` | full | 1.02 | 0.34 | 0.32 |
-| | unchanged | 0.200 | 0.060 | 0.014 |
-| | after an edit | 0.246 | 0.072 | 0.028 |
-| `packages/client-runtime` | full | 2.72 | 0.86 | 0.61 |
-| | unchanged | 0.274 | 0.084 | 0.016 |
-| | after an edit | 0.344 | 0.115 | 0.043 |
-| `apps/mobile` | full | 4.26 | 1.09 | 1.05 |
-| | unchanged | 0.795 | 0.213 | 0.042 |
-| | after an edit | 1.40 | 0.844 | 0.127 |
-| `apps/web` | full | 5.95 | 2.44 | 1.70 |
-| | unchanged | 1.25 | 0.302 | 0.054 |
-| | after an edit | 7.77 | 2.52 | 0.505 |
+| Project | Check | `tsc` | tsc-rs | ts-rattle | ts-goose |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `packages/shared` | full | 0.91 | 0.20 | 0.33 | 0.27 |
+| | unchanged | 0.206 | 0.055 | 0.071 | 0.005 |
+| | after an edit | 0.247 | 0.067 | 0.092 | 0.010 |
+| `packages/client-runtime` | full | 1.95 | 0.45 | 0.75 | 0.52 |
+| | unchanged | 0.264 | 0.083 | 0.096 | 0.006 |
+| | after an edit | 0.409 | 0.113 | 0.148 | 0.018 |
+| `apps/mobile` | full | 3.15 | 0.57 | 0.95 | 0.83 |
+| | unchanged | 0.693 | 0.194 | 0.221 | 0.017 |
+| | after an edit | 0.932 | 0.785 | 0.919 | 0.042 |
+| `apps/web` | full | 5.07 | 2.02 | 2.08 | 1.46 |
+| | unchanged | 1.059 | 0.272 | 0.334 | 0.019 |
+| | after an edit | 6.40 | 2.08 | 2.33 | 0.045 |
 
-The edits add a declaration inside random functions, 12, 12, 8 and 7 in this order, and the numbers are medians. The
-slowest edit took ts-goose 1.1 s, tsc-rs 2.9 s and `tsc` 11 s, all in `apps/web`. tsc-rs reported 3 errors there that
-`tsc` does not. `tools/port/bench.py` measures this.
+Without a change, ts-goose is 11 to 14 times as fast as tsc-rs. After an edit it is 46 times as fast on `apps/web`, 19 times
+on `apps/mobile` and 6 to 7 times on the two packages. Each edit adds a constant inside a random function, 12 per project,
+and the numbers are medians. Before each one, ts-goose had the time to finish its work in the background. Edits that need the
+slower way took up to 0.74 s, and up to 2.97 s with tsc-rs. tsc-rs and ts-rattle report 3 errors in `apps/web` that `tsc`
+does not. `tools/port/bench.py` measures this.
 
-Full checks take about a quarter to a third as long as with `tsc`. Against tsc-rs, `apps/web` and
-`packages/client-runtime` take 30% less time. `apps/mobile` and `packages/shared` take about 5% less, which is within what
-the times vary. The processes of a check share all types ([how](tools/port/README.md#speed-of-a-run)). Small programs are
+Full checks take 26 to 30% as long as with `tsc`. tsc-rs needs less time than ts-goose for `apps/mobile` and the packages,
+and ts-goose less for `apps/web`. Earlier versions of this page said that ts-goose was ahead everywhere, because they ran
+tsc-rs with `--fast` alone, which changes nothing on 4 cores. The processes of a check share all types ([how](tools/port/README.md#speed-of-a-run)). Small programs are
 fast, because the executable starts with the standard library already parsed and checked: a two-line file takes 0.01 s, and
 `tsc` needs 0.2 s. A full check that finds a circular type starts over without sharing and takes about a third longer.
 
-ts-rattle has no release to run here. Its authors report full checks 3.5 times faster than TypeScript 7.1.2, and 6.5 times
-with `--fast`, on 8 cores. ts-goose is slower than that.
+[ts-rattle](https://github.com/pingdotgg/ts-rattle) has no release to run. The numbers are of its `rusty-rattle` branch,
+the same program before it moved to its own language, built here with rustc and without the profile that its authors use. A
+build of their own may be faster: they report full checks 3.5 times faster than TypeScript 7.1.2, and 6.5 times with
+`--fast`, on 8 cores.
 
 ## Releases
 

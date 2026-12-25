@@ -10,6 +10,8 @@ extern fn bits_of_f64(v: f64) -> u64 = "gs_f64_to_bits";
 extern fn getcwd(buffer: u8&, size: i64) -> u64 = "getcwd";
 extern fn realpath(path: const u8[:], output: u8[:]) -> i64 = "gs_os_realpath";
 extern fn wt_snapshot(path: const u8[:]) -> i32 = "wt_snapshot";
+extern fn wt_snapshot_light(path: const u8[:]) -> i32 = "wt_snapshot_light";
+extern fn wt_stat_all(names: const u8[:], starts: const u32&, count: i64, out: u8&) -> i32 = "wt_stat_all";
 extern fn wt_stat(path: const u8[:], out: u8&) -> i32 = "wt_stat"; // out has 48 bytes
 extern fn is_terminal(fd: i64) -> i32 = "gs_os_is_terminal";
 extern fn wt_fork() -> i64 = "wt_fork";
@@ -748,6 +750,14 @@ fn host_Stat(path: Str) -> Str, i64, bool {
     return text_since(p), if times[0] > times[1] { times[0] } else { times[1] }, true;
 }
 
+fn host_StatAll(names: Str, starts: Slice) -> Str, bool {
+    let p = HEAP.len;
+    if starts.n == 0 { return Str {}, true; }
+    HEAP.resize(p + (starts.n as i64) * 48, 0);
+    if wt_stat_all(bytes_in(names), MEM[starts.p], starts.n as i64, HEAP[p]) != 1 { return Str {}, false; }
+    return text_since(p), true;
+}
+
 fn host_DeleteFile(path: Str) -> bool { return delete_file(bytes_in(path)); }
 fn host_WriteStdout(s: Str) { write_stdout(bytes_in(s)); }
 // Writes an integer to stderr for Go's print builtins; signed says how to read the bits.
@@ -799,6 +809,7 @@ fn host_Getwd() -> Str {
 }
 
 fn host_Snapshot(path: Str) -> bool { flush_stdout(); return wt_snapshot(bytes_in(path)) == 1; }
+fn host_SnapshotLight(path: Str) -> bool { flush_stdout(); return wt_snapshot_light(bytes_in(path)) == 1; }
 
 // Flush first: a child would write the parent's pending output again.
 fn host_Fork() -> i64 { flush_stdout(); return wt_fork(); }

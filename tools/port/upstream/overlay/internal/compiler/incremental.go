@@ -157,7 +157,7 @@ type Increment struct {
 
 // StartIncrement prepares the check of a program. Call it before anything makes a checker. With everything, no error of
 // the baseline is used again. keep runs in another process, with the memory of the finished image.
-func StartIncrement(program *Program, everything bool, keep func(records string)) *Increment {
+func StartIncrement(program *Program, everything bool, keep func(records string, result Result)) *Increment {
 	c := &Increment{program: program, started: host.NowNanos(), keeper: -1}
 	program.BindSourceFiles()
 	if baseline.program != program {
@@ -165,8 +165,9 @@ func StartIncrement(program *Program, everything bool, keep func(records string)
 		if c.keeper == 0 {
 			records, ok := host.Receive(0)
 			errors, ok2 := host.Receive(0)
+			rest, ok3 := host.Receive(0)
 			// The original waits for the answer only. The rest takes longer than some checks.
-			if ok && ok2 && host.Detach() && host.Send(0, "") {
+			if ok && ok2 && ok3 && host.Detach() && host.Send(0, "") {
 				if baseline.program != nil {
 					baseline.generation++
 				}
@@ -181,7 +182,8 @@ func StartIncrement(program *Program, everything bool, keep func(records string)
 					baseline.errors[file] = d.Diagnostics(program.files)
 				}
 				keptFiles = nil
-				keep(records)
+				d = ast.NewDecoder(rest)
+				keep(records, Result{Output: d.Text(), Code: d.Int(), Large: d.Int() == 1})
 			}
 			host.Exit(0)
 		}
@@ -283,9 +285,19 @@ func (c *Increment) GetSemanticDiagnostics(ctx context.Context) []*ast.Diagnosti
 	return filterAndSortDiagnostics(slices.Concat(c.results...))
 }
 
-// Finish makes an image if this check took long enough to be worth it, or else a file for Recall. Only the first process calls it, with all
-// diagnostics of the run and the cache that has what the run looked at. It reports whether there will be an image.
-func (c *Increment) Finish(all []*ast.Diagnostic, cache *checkcache.Cache) bool {
+// Result is what a run printed and returned. Large is set if it took long enough that the next one should start from a
+// new image.
+type Result struct {
+	Output string
+	Code   int
+	Large  bool
+}
+
+// Finish makes an image if this check took long enough to be worth it, or else a file for Recall. Only the first process
+// calls it, with all diagnostics of the run and the cache that has what the run looked at. A warm image is made of the
+// program in any case, unless hasWarm says that there is one and this program has errors in the files that changed: until
+// they are fixed, no warm image could answer. It reports whether another process makes an image.
+func (c *Increment) Finish(all []*ast.Diagnostic, cache *checkcache.Cache, result Result, hasWarm bool) bool {
 	const worthwhile = 300_000_000
 	if c.keeper <= 0 || c.results == nil || !cache.Safe() || !CanKeep(c.program) {
 		return false
@@ -318,9 +330,23 @@ func (c *Increment) Finish(all []*ast.Diagnostic, cache *checkcache.Cache) bool 
 	}
 	if inside && baseline.program != nil && host.NowNanos()-c.started+latest.spent < worthwhile {
 		c.remember(e.String())
-		return false
+		if hasWarm && slices.ContainsFunc(latest.replaced, func(name string) bool {
+			return slices.ContainsFunc(all, func(d *ast.Diagnostic) bool { return d.File().FileName().AsString() == name })
+		}) {
+			return false
+		}
+	} else {
+		result.Large = true
 	}
-	if inside && host.Send(c.keeper, cache.Export()) && host.Send(c.keeper, e.String()) {
+	rest := &ast.Encoder{}
+	rest.Text(result.Output)
+	rest.Int(result.Code)
+	if result.Large {
+		rest.Int(1)
+	} else {
+		rest.Int(0)
+	}
+	if inside && host.Send(c.keeper, cache.Export()) && host.Send(c.keeper, e.String()) && host.Send(c.keeper, rest.String()) {
 		// Until then, it ends with this process.
 		_, ok := host.Receive(c.keeper)
 		return ok

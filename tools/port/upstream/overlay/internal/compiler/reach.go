@@ -269,7 +269,7 @@ func (r *reach) compare(p *Program, before, after *ast.SourceFile, jsx []string)
 		return
 	}
 	old, now := before.Statements.Nodes, after.Statements.Nodes
-	compared := alike{p, before, after}
+	compared := alike{program: p, before: before, after: after}
 	start, oldEnd, end := compared.difference(old, now)
 	if start > 0 && ast.IsFunctionDeclaration(now[start-1]) && now[start-1].Body() == nil {
 		// Its implementation must follow.

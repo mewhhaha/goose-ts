@@ -141,6 +141,11 @@ def main():
                     break
                 images += any(cache.glob("*.image"))
                 before = {path: path.read_bytes() for path in sources(directory)}
+                if len(history) % 2:
+                    # Now and then a person waits until there is an image with a checker, too.
+                    deadline = time.monotonic() + 20
+                    while any(path.read_text().isdigit() for path in cache.glob("*.state")) and time.monotonic() < deadline:
+                        time.sleep(0.01)
                 history.append(edit(chance, files, allowed))
                 kept, full = run(directory, "--check-cache", cache), run(directory)
                 other = run(directory, compiler=str(args.against.resolve() / "ts-goose")) if args.against else full

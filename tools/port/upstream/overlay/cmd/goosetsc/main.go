@@ -38,8 +38,30 @@ func main() {
 // An executable with a program in its memory was asked for something else. The launcher runs the compiler instead.
 const exitOther = 125
 
-// latestSuffix names the file for compiler.Recall after the image.
-const latestSuffix = ".latest"
+// An executable that also has a checker cannot tell the result quickly. The launcher runs the one without. To tell a
+// result from a fault, it adds exitWarm to the exit code of a result.
+const (
+	exitCold = 124
+	exitWarm = 100
+)
+
+// What names the files next to an image: that for compiler.Recall, the image with a checker, and the mark of the
+// process that makes that one.
+const (
+	latestSuffix = ".latest"
+	warmSuffix   = ".warm"
+	stateSuffix  = ".state"
+)
+
+// What the file with stateSuffix can say of the warm image, other than which process makes one. launcher.sh reads it too.
+const (
+	stateNone  = ""
+	stateReady = "ready"
+	stateDue   = "due" // so many files differ that the launcher should have a new one made
+)
+
+// manyChanged files that differ from a warm image are a reason for a new one, because every run parses them again.
+const manyChanged = 4
 
 // imageKey says what the program in this executable's memory was made for.
 var imageKey string
@@ -57,6 +79,26 @@ func Resume() {
 			args = args[2:]
 		}
 	}
+	if compiler.IsWarm() {
+		if image == "" || checkcache.ImageKey(args) != imageKey {
+			host.Exit(exitCold)
+		}
+		changed, other, _ := checkcache.Changes()
+		if other {
+			host.Exit(exitCold)
+		}
+		output, code, ok := compiler.CheckWarm(changed, defaultIsPretty())
+		if !ok {
+			host.Exit(exitCold)
+		}
+		host.WriteStdout(output)
+		if len(changed) >= manyChanged {
+			if state, _ := host.ReadFile(image + stateSuffix); state == stateReady {
+				host.WriteFile(image+stateSuffix, stateDue)
+			}
+		}
+		host.Exit(exitWarm + code)
+	}
 	if compiler.HasBaseline() {
 		if image == "" || checkcache.ImageKey(args) != imageKey || !compiler.CanUseBaseline() {
 			host.Exit(exitOther)
@@ -68,8 +110,10 @@ func Resume() {
 		key := []string{strconv.FormatBool(defaultIsPretty())}
 		cache = checkcache.Open(directory, append(key, args...))
 		if image != "" && !host.FileExists(image+latestSuffix) {
-			// Like the entry of the cache, this can be in a directory that the project lists.
+			// Like the entry of the cache, these can be in a directory that the project lists.
 			host.WriteFile(image+latestSuffix, "")
+			host.WriteFile(image+stateSuffix, stateNone)
+			host.WriteFile(image+warmSuffix, "")
 		}
 		if output, code, ok := cache.Find(); ok {
 			host.WriteStdout(output)
@@ -86,7 +130,8 @@ func Resume() {
 	}
 	host.WriteStdout(t.output.String())
 	if cache = checkcache.Active(); cache != nil && compiler.JoinWorkers(cache) {
-		kept := t.increment != nil && t.increment.Finish(t.all, cache)
+		state, _ := host.ReadFile(image + stateSuffix)
+		kept := t.increment != nil && t.increment.Finish(t.all, cache, compiler.Result{Output: t.output.String(), Code: code}, state != stateNone)
 		if !kept && !compiler.HasBaseline() {
 			// Not every program can be kept, but its result can.
 			cache.Store(t.output.String(), code)
@@ -210,11 +255,27 @@ func (t *task) run() int {
 }
 
 // keep writes the image, in the process that has the finished program in its memory.
-func (t *task) keep(records string) {
+func (t *task) keep(records string, result compiler.Result) {
+	// Only the last process that writes its mark goes on with a warm image.
+	mark := strconv.FormatInt(host.NowNanos(), 10)
+	host.WriteFile(t.image+stateSuffix, mark)
+	superseded := func() bool {
+		last, _ := host.ReadFile(t.image + stateSuffix)
+		return last != mark
+	}
 	checkcache.Import(records)
 	checkcache.Settle()
 	imageKey = checkcache.ImageKey(t.args)
-	host.Snapshot(t.image)
+	if result.Large {
+		host.Snapshot(t.image)
+	}
+	state := stateNone
+	if compiler.Warm(result.Output, result.Code, defaultIsPretty(), superseded) && !superseded() && host.SnapshotLight(t.image+warmSuffix) {
+		state = stateReady
+	}
+	if !superseded() {
+		host.WriteFile(t.image+stateSuffix, state)
+	}
 }
 
 // load returns the program that a command line asks for, or the exit code after an error.
