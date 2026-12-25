@@ -171,6 +171,16 @@ func DependsOnOrder(d *ast.Diagnostic) bool {
 	return false
 }
 
+// ReachesOtherFiles reports whether an error like that leaves a type unknown, and which one depends on the order. Another
+// file that uses the type may then have an error or not.
+func ReachesOtherFiles(d *ast.Diagnostic) bool {
+	switch d.Code() {
+	case 2372, 2448, 2449, 2450, 2454, 2719, 9010, 9011:
+		return false // about the place of a use, the wording or the declaration file
+	}
+	return DependsOnOrder(d)
+}
+
 func shareLoad(at uint32) uint32         { return *words.At[uint32](at) }
 func shareStore(at uint32, value uint32) { *words.At[uint32](at) = value }
 
@@ -215,6 +225,9 @@ func (c *Checker) sharesReturnType(function *ast.Node) bool {
 // getSharedType returns the type of the variable or the return type of the function that declaration is, if another
 // process has announced it.
 func (c *Checker) getSharedType(declaration *ast.Node) *Type {
+	if InCommon {
+		return nil
+	}
 	s := c.sharing
 	if file := ast.GetSourceFileOfNode(declaration); s.owner(file) == s.index || file == s.visited {
 		return nil
@@ -232,7 +245,7 @@ func (c *Checker) getSharedType(declaration *ast.Node) *Type {
 }
 
 func (c *Checker) shareType(declaration *ast.Node, t *Type) {
-	if t == c.errorType || t == c.anyType || shareUsed > shareSlots/2 {
+	if InCommon || t == c.errorType || t == c.anyType || shareUsed > shareSlots/2 {
 		return
 	}
 	number := words.Of(declaration)

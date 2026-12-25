@@ -1,8 +1,13 @@
 package ast
 
 import (
+	"maps"
+	"slices"
+
+	"github.com/microsoft/TypeScript/tsc/internal/collections"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/diagnostics"
+	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 )
 
 // Encoder writes values that a Decoder reads back in the same order in another process of the same compilation.
@@ -138,4 +143,23 @@ func (d *Decoder) Diagnostics(files []*SourceFile) []*Diagnostic {
 		list[i] = r
 	}
 	return list
+}
+
+// Forked makes the lists of a collection this process's own. Another copy of the process has the same ones, and both
+// sort them in place and add to them.
+func (c *DiagnosticsCollection) Forked() {
+	c.fileDiagnostics = ownLists(c.fileDiagnostics)
+	c.diagnosticCollisions = ownLists(c.diagnosticCollisions)
+	c.diagnosticIndex = maps.Clone(c.diagnosticIndex)
+	c.nonFileDiagnostics = slices.Clone(c.nonFileDiagnostics)
+	c.fileDiagnosticsSorted = collections.Set[tspath.PathKey]{}
+	c.nonFileDiagnosticsSorted = false
+}
+
+func ownLists[K comparable](lists map[K][]*Diagnostic) map[K][]*Diagnostic {
+	lists = maps.Clone(lists)
+	for key, list := range lists {
+		lists[key] = slices.Clone(list)
+	}
+	return lists
 }

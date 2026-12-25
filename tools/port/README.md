@@ -50,6 +50,9 @@ address below 2 GiB. `heap.go` has the sizes and `heap.goose` the allocator.
 - Goose runs with one thread. Goroutines, channels, `select`, reflection and `recover` are not supported.
 - `intrinsics.go` replaces standard functions that are assembly or slower than the runtime's. `overlay/` replaces
   standard files that need reflection.
+- `upstream/patches.py` changes upstream's files, and `upstream/overlay/` replaces or adds some. `upstream/common.patch`
+  holds what a checker for several processes needs. To change it, edit the derived tree and write the difference to a tree
+  derived without it into the file, without the hunks for imports.
 
 `build.sh` reserves 16 GB of addresses for each array, so `MEM` can use all positions that 32 bits can name. Only the
 pages in use take memory.
@@ -68,6 +71,34 @@ pages in use take memory.
 - **Processes.** With `--allow-fork` the program forks after parsing, and each process owns some of upstream's checkers.
   The number of checkers and the files of each are upstream's. Processes exchange diagnostics wherever upstream waits
   for all checkers, and the first one prints. Small programs stay in one process. See `workers.go` there.
+- **One checker in all processes.** With `--noEmit`, the first process makes a checker in the shared memory before it
+  forks, and all processes use it. A type, signature or relation that one of them has found is there for the others. This
+  is what upstream's checkers, which share nothing, cannot do: they repeat much of the work.
+  - Each process has its own copy of the `Checker` record at the same address, so its stacks, counters, errors and the
+    memory for new values are its own. The maps and link stores in the record lead to the same tables.
+  - Nothing locks while it checks. A process finishes a value and then stores its position with compare and swap
+    (`words.Publish`, `Claim`, `Intern`). The first one counts, and the others go on with that. Only a change to a map
+    locks that map. Reading never does. This relies on the order of stores that x86 guarantees.
+  - What is in progress never goes where others look, or they would take it for a circle or for the result. Upstream
+    stores such marks in links and types. `common.patch` moves them into maps of the process, such as `partialTypes`.
+  - What a process finds out by checking a node is its own, such as the type of an expression, a resolved call or the
+    symbol of a name. Checking an expression also reports errors and leaves function bodies for later. A process that
+    took the type from another one would skip both, and the file would seem to have no errors. The types of symbols,
+    type nodes and signatures are common.
+  - After the fork, no process may append to a list or change an object in place that is from before it, unless it
+    belongs to a common table. `EnterCommon` makes new ones, also for pools.
+  - Which process comes first differs between runs, and with it for example the order of a union's members. So only the
+    answer that a file has no errors counts. Each file with an error is checked again by a new checker of the process
+    that owns the file, as upstream does it. An error without a file, or one that leaves a type unknown because of a circle,
+    makes every file be checked again.
+  - A program too large for the shared memory, or a run with more than eight checkers, gets separate checkers.
+    `fitsInCommon` decides.
+  - To test a change here, set `minForkWeight` to 0 and run the conformance cases several times: every case with several
+    files then uses the common checker, and a fault may need a certain order. The cases are small, so also change real
+    projects at random and compare each full check with that of a build without the change:
+    `check_edits.py --against BUILD`. The worst fault is an error that nobody reports.
+  - See `overlay/internal/checker/common.go` for the rules and `overlay/internal/compiler/common.go` for the runs.
+- **Separate checkers.** The next two points only matter for runs without the common checker.
 - **Taking files over.** With `--noEmit`, a checker that is done early checks files of the one that has most left, from the
   end of its list. Errors can depend on what a checker did before, so the result only counts if the file has no errors
   and both checkers met the same circles. Otherwise the file's own checker checks it, as upstream does. To test a change

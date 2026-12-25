@@ -115,11 +115,15 @@ func OpenLanes(count int) bool { return false }
 
 func EnterLane(lane int) bool { return false }
 
+// BeginCommon makes the maps of this process and its later copies, and what package words stores, safe to use together.
+func BeginCommon() {}
+
 // SaveLane keeps what the copy has made so far.
 func SaveLane(lane int) bool { return false }
 
-// CloseLanes makes what was saved this process's own. No copy may change it any more.
-func CloseLanes() bool { return false }
+// SettleLanes makes what was saved in the first count lanes this process's own, also in later copies of it. No copy may
+// change it any more. The other lanes stay shared by this process and its later copies.
+func SettleLanes(count int) bool { return false }
 
 // ShareWords returns the number (see package words) of the first of count zero words that this process and its later
 // copies share: each one reads what another one wrote. It returns 0 if that is not possible.
@@ -129,3 +133,6 @@ func ShareWords(count int) uint32 { return 0 }
 func Share(pointer any) int { return 0 }
 
 func Shared(number int) any { return nil }
+
+// CompareAndSwap puts next in the word with number at if it still has old. It returns what the word had.
+func CompareAndSwap(at uint32, old uint32, next uint32) uint32 { return old }

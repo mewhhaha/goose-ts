@@ -15,6 +15,9 @@ var end_end: i64 = 0;
 var spare_blocks: u32 = 0;
 // Blocks before this word cannot be filled: a process in a lane keeps only what it makes in the lane.
 var lane_start: i64 = 0;
+var my_lane: i64 = -1;
+var in_common: bool = false; // other processes use what this one makes, see publish
+var slice_lock: u32 = 0;
 
 inline fn new_words(n: i64) -> u32 {
     let p = free_word;
@@ -56,6 +59,7 @@ fn new_words_at_end(n: i64) -> u32 {
         if free_end != MEM.len { free_word = MEM.len; }
         MEM.resize(free_word + n + 0x40000, 0);
         free_end = MEM.len;
+        if in_common { wt_lanes_save(my_lane); }
     }
     let p = free_word;
     free_word = p + n;
@@ -90,7 +94,7 @@ fn extend_words(n: i64) -> bool {
 
 // Give back words that nothing refers to anymore. Small values fill them.
 fn give_words(p: u32, n: u32) {
-    if n < 64 || p < lane_start { return; }
+    if n < 64 || p < lane_start || in_common { return; }
     if spare_end == 0 {
         end_word = free_word;
         end_end = free_end;
@@ -211,16 +215,68 @@ fn words_copy_into(k: u32, to: Slice, from: Slice) -> i64 {
 
 fn words_clear_all(k: u32, s: Slice) { clear_words(s.p, s.n * k); }
 
+// Several processes can use the same memory after host.BeginCommon. What one of them makes is finished before its position
+// is stored where the others look, and the first to store wins. Reading takes no lock. This relies on x86 showing the
+// stores of a process to the others in their order.
+fn lock_word(p: u32) {
+    var tries: i64 = 0;
+    while host_CompareAndSwap(p, 0, 1) != 0 { tries = wait_again(tries); }
+}
+
+fn unlock_word(p: u32) { MEM[p] = 0; }
+
+// Another process has only a few stores to go, unless it has ended.
+fn wait_again(tries: i64) -> i64 {
+    if tries > 3000000000 { abort("another process holds the memory"); }
+    return tries + 1;
+}
+
+fn publish(at: u32, value: u32) -> u32 {
+    if !in_common {
+        if MEM[at] == 0 { MEM[at] = value; }
+        return MEM[at];
+    }
+    let found = host_CompareAndSwap(at, 0, value);
+    return if found != 0 { found } else { value };
+}
+
+fn publish_slice(at: u32, value: Slice) -> Slice {
+    if MEM[at] == 0 {
+        if in_common { lock_word(slice_lock); }
+        if MEM[at] == 0 {
+            // The position is last, because the others look at that.
+            MEM[at + 2] = value.c;
+            MEM[at + 1] = value.n;
+            MEM[at] = value.p;
+        }
+        if in_common { unlock_word(slice_lock); }
+    }
+    return Slice { p: MEM[at], n: MEM[at + 1], c: MEM[at + 2] };
+}
+
+fn claim(at: u32) -> bool {
+    if !in_common { MEM[at] = 1; return true; }
+    return host_CompareAndSwap(at, 0, 1) == 0;
+}
+
+fn finish(at: u32) { MEM[at] = 2; }
+
+fn await_word(at: u32) {
+    var tries: i64 = 0;
+    while host_CompareAndSwap(at, 2, 2) != 2 { tries = wait_again(tries); }
+}
+
 // Maps keep their entries in insertion order. Larger ones add an open-addressed index.
 
 fn map_new(room: i64) -> u32 { return new_words(8); }
 
-inline fn map_size(m: u32) -> i64 { return MapHead_in_MEM[m].count; }
+inline fn map_size(m: u32) -> i64 { return MapHead_in_MEM[m].count as i64; }
 
 // The low bits of a hash choose the slot and the others are kept in the slot, above the number of the entry.
 inline fn map_hash<K>(k: K) -> u32 { return (hash_value(k) as! u32) | 0x80000000; }
 
-fn map_index_entry(index: u32, mask: u32, h: u32, i: u32) {
+fn map_index_entry(at: u32, mask: u32, h: u32, i: u32) {
+    let index = at + 2;
     var slot = h & mask;
     while MEM[index + slot] != 0 { slot = (slot + 1) & mask; }
     MEM[index + slot] = (i + 1) | (h & ~mask);
@@ -237,7 +293,12 @@ fn map_range(m: u32) -> MapRange {
     return MapRange { p: head.p, used: head.used, packed: head.packed };
 }
 
-fn map_clear(m: u32) { MapHead_in_MEM[m] = MapHead { packed: MapHead_in_MEM[m].packed }; }
+fn map_clear(m: u32) {
+    if in_common { lock_word(m + 1); }
+    let lock = MapHead_in_MEM[m].lock;
+    MapHead_in_MEM[m] = MapHead { lock: lock, packed: MapHead_in_MEM[m].packed };
+    unlock_word(m + 1);
+}
 
 fn host_ListDir(path: Str) -> Slice, bool {
     var p = HEAP.len;
