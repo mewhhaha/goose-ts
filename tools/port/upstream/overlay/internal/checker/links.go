@@ -25,6 +25,33 @@ func (s *symbolLinkStore[V]) Get(symbol *ast.Symbol) *V    { return s.GetAt(word
 func (s *symbolLinkStore[V]) TryGet(symbol *ast.Symbol) *V { return s.TryGetAt(words.Of(symbol)) }
 func (s *symbolLinkStore[V]) Has(symbol *ast.Symbol) bool  { return s.TryGetAt(words.Of(symbol)) != nil }
 
+// A symbol that a checker makes is in one piece with its links, so that other processes never see it without them.
+type (
+	wholeSymbol struct {
+		symbol ast.SymbolWithData
+		links  ValueSymbolLinks
+	}
+	partialSymbol struct { // with the data of another symbol
+		symbol ast.Symbol
+		links  ValueSymbolLinks
+	}
+)
+
+func (c *Checker) newWholeSymbol() *ast.Symbol {
+	made := &wholeSymbol{}
+	made.links.owner = c
+	symbol := made.symbol.Initialize()
+	symbol.Links = words.Of(&made.links)
+	return symbol
+}
+
+func (c *Checker) newPartialSymbol() *ast.Symbol {
+	made := &partialSymbol{}
+	made.links.owner = c
+	made.symbol.Links = words.Of(&made.links)
+	return &made.symbol
+}
+
 // linksOf returns the links of a symbol as a value. They are reached through the symbol. Only symbols of a file can be
 // in memory that each process has a copy of, or in use by two checkers, so for those the store decides.
 func (c *Checker) linksOf(symbol *ast.Symbol) *ValueSymbolLinks {
@@ -67,12 +94,12 @@ func (c *Checker) mappedLinksOf(symbol *ast.Symbol) *MappedSymbolLinks {
 }
 
 type otherSymbolLinks struct {
-	owner *Checker
-	aliasSymbolLinks *AliasSymbolLinks
+	owner                  *Checker
+	aliasSymbolLinks       *AliasSymbolLinks
 	membersAndExportsLinks *MembersAndExportsLinks
-	typeAliasLinks *TypeAliasLinks
-	declaredTypeLinks *DeclaredTypeLinks
-	varianceLinks *VarianceLinks
+	typeAliasLinks         *TypeAliasLinks
+	declaredTypeLinks      *DeclaredTypeLinks
+	varianceLinks          *VarianceLinks
 }
 
 func (c *Checker) othersOf(symbol *ast.Symbol) *otherSymbolLinks {

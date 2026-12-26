@@ -922,6 +922,23 @@ fn host_ShareWords(count: i64) -> u32 {
     return (p + 0x400) as! u32;
 }
 
+fn host_StoreText(at: u32, s: Str) {
+    var word: u32 = 0;
+    for i in 0..s.n {
+        word |= (HEAP[s.p + i] as u32) << ((i & 3) * 8);
+        if (i & 3) == 3 || i + 1 == s.n {
+            MEM[at + i / 4] = word;
+            word = 0;
+        }
+    }
+}
+
+fn host_LoadText(at: u32, size: i64) -> Str {
+    let p = HEAP.len;
+    for i in 0..size { HEAP.push((MEM[at + ((i / 4) as! u32)] >> (((i & 3) * 8) as! u32)) as! u8); }
+    return text_since(p);
+}
+
 fn host_CompareAndSwap(at: u32, old: u32, next: u32) -> u32 { return wt_word_cas(MEM[at..at+1], old as i64, next as i64) as! u32; }
 
 fn host_Wait(handle: i64) -> i64 { return wt_fork_wait(handle); }

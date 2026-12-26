@@ -118,8 +118,9 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 		}
 	}
 	bad := make([]bool, len(files))
-	// Files with errors that a comment hides are checked again too, but most often have no other errors then. That can be
-	// known while other processes still check files.
+	// Errors that a comment hides count as much as finding none in other files, unless they depend on the order. Files with
+	// such ones are checked again too, but most often have no other errors then. That can be known while other processes
+	// still check files.
 	clean := make([]bool, len(files))
 	var second *checker.Checker
 	checkHidden := true
@@ -127,7 +128,9 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 	check := func(i int) {
 		errors := collect(c, files[i])
 		bad[i] = len(errors) > 0
-		if checkHidden && !reaches && !bad[i] && p.hasErrors(c, files[i]) {
+		if !bad[i] && p.hasErrors(c, files[i]) && !c.HasErrorsWith(files[i], checker.DependsOnOrder) {
+			clean[i] = true
+		} else if checkHidden && !reaches && !bad[i] && p.hasErrors(c, files[i]) {
 			checker.InCommon = false
 			if second == nil {
 				second, _ = checker.NewChecker(p.program)

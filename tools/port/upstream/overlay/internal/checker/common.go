@@ -238,8 +238,8 @@ func (c *Checker) EnterCommon(rank int, count int) {
 	c.typeToStringNodebuilder = nil
 	c.regExpScanner = nil
 	c.packagesMap = nil
-	c.activeMappers = nil
-	c.activeTypeMappersCaches = nil
+	c.activeMapperCount = 0
+	clear(c.activeTypeMappersCaches[:])
 	c.deferredDiagnosticCallbacks = nil
 	c.flowTypeCache = nil
 	c.symbolTableAliasCache = nil
@@ -308,9 +308,7 @@ func (c *Checker) publishMembers(t *Type, from *StructuredType) {
 		data.members = from.members
 		data.properties = from.properties
 		data.extra = from.extra
-		if from.kind == typeKindTypeReference {
-			t.AsTypeReference().lazy = from.AsType().AsTypeReference().lazy
-		}
+		data.lazy = from.lazy
 		t.objectFlags |= ObjectFlagsMembersResolved
 		words.Finish(&t.done)
 	} else {

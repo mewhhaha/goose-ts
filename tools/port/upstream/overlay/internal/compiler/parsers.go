@@ -10,6 +10,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/context"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"
+	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"
 	"github.com/microsoft/TypeScript/tsc/internal/parser"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs"
@@ -22,9 +23,13 @@ import (
 type parsers struct {
 	fs       vfs.FS
 	requests map[ast.SourceFileParseOptions]*parseRequest
-	queue    []*parseRequest // not sent yet
+	queue    []*parseRequest // not on the board yet
 	arrived  []*parseRequest // done, but maybe not loaded
-	parsers  []*fileParser
+	parsers  []int           // handles, 0 for one that ended
+	board    *board
+	places   []*parseRequest // that are on the board, by place
+	put      uint32          // how many files this process put there
+	finished uint32          // and how many it got back from parsers
 	started  bool
 	disabled bool
 	options  *core.CompilerOptions
@@ -34,25 +39,18 @@ type parseRequest struct {
 	opts    ast.SourceFileParseOptions
 	ctx     context.Context
 	loader  *fileLoader
-	task    *parseTask  // the first one for the file
-	parser  *fileParser // if sent
+	task    *parseTask // the first one for the file
+	number  uint32     // on the board
+	ahead   bool       // on the board, or parsed before its turn
 	done    bool
 	file    *ast.SourceFile
 	records string // what the cache needs to know about the file
-}
-
-type fileParser struct {
-	handle int
-	sent   []*parseRequest // without an answer
 }
 
 const (
 	parserCount = checker.CommonLane
 	// Fewer files are not worth more processes.
 	minParserFiles = 48
-	// Enough to be busy until this process looks again, and few enough that no other parser could have done them sooner.
-	// All messages about them must fit into the buffers of a connection, or two processes could wait for each other.
-	maxSentFiles = 12
 )
 
 // activeParsers belongs to the program that is being loaded.
@@ -93,33 +91,30 @@ func (p *parsers) send() {
 	if !p.started {
 		p.start()
 	}
-	for len(p.queue) > 0 && len(p.parsers) > 0 {
+	added := 0
+	for len(p.queue) > 0 && p.board != nil && len(p.parsers) > 0 {
 		next := p.queue[0]
-		if next.done {
+		if next.done || !fitsOnBoard(next.opts) {
 			p.queue = p.queue[1:]
 			continue
 		}
-		to := p.parsers[0]
-		for _, other := range p.parsers {
-			if len(other.sent) < len(to.sent) {
-				to = other
-			}
-		}
-		if len(to.sent) >= maxSentFiles {
-			return
-		}
-		e := &ast.Encoder{}
-		e.Text(next.opts.FileName.AsString())
-		e.Text(next.opts.PathKey.AsString())
-		e.Bool(next.opts.ExternalModuleIndicatorOptions.JSX)
-		e.Bool(next.opts.ExternalModuleIndicatorOptions.Force)
-		if !host.Send(to.handle, e.String()) {
-			p.lose(to)
-			continue
+		// The parsers have passed the place if they are less than a round behind.
+		if p.places[p.put%boardPlaces] != nil || p.put-p.board.get(boardNext) >= boardPlaces {
+			break
 		}
 		p.queue = p.queue[1:]
-		next.parser = to
-		to.sent = append(to.sent, next)
+		next.ahead = true
+		next.number = p.put
+		p.places[p.put%boardPlaces] = next
+		p.board.put(p.put, next.opts)
+		p.put++
+		added++
+	}
+	for i := 0; i < len(p.parsers) && added > 0; i++ {
+		if p.parsers[i] > 0 && p.board.swap(boardSleepers+uint32(i), 1, 0) {
+			host.Send(p.parsers[i], "more")
+			added--
+		}
 	}
 }
 
@@ -129,71 +124,109 @@ func (p *parsers) start() {
 		p.disabled = true
 		return
 	}
+	p.board = newBoard()
+	if p.board == nil {
+		return
+	}
+	p.places = make([]*parseRequest, boardPlaces)
 	for i := range parserCount {
 		handle := host.Fork()
 		if handle == 0 {
-			parseForParent(p.fs, i)
+			p.board.parse(p.fs, i)
 		}
-		if handle > 0 {
-			p.parsers = append(p.parsers, &fileParser{handle: handle})
+		if handle < 0 {
+			break
 		}
+		p.parsers = append(p.parsers, handle)
 	}
 }
 
-// parseForParent is the whole work of a parser.
-func parseForParent(fs vfs.FS, lane int) {
+// parse is the whole work of a parser.
+func (b *board) parse(fs vfs.FS, lane int) {
 	if !host.EnterLane(lane) {
 		host.Exit(1)
 	}
 	checkcache.Forked()
 	for {
-		message, ok := host.Receive(0)
-		if !ok || message == "" {
-			host.Exit(0)
+		number := b.take(lane)
+		if number < 0 {
+			if !b.wait(lane) {
+				host.Exit(0)
+			}
+			continue
 		}
-		d := ast.NewDecoder(message)
-		opts := ast.SourceFileParseOptions{FileName: tspath.RootedFilePath(d.Text()), PathKey: tspath.PathKey(d.Text())}
-		opts.ExternalModuleIndicatorOptions.JSX = d.Bool()
-		opts.ExternalModuleIndicatorOptions.Force = d.Bool()
+		opts := b.options(uint32(number))
 		var file *ast.SourceFile
 		if text, ok := fs.ReadFile(opts.FileName); ok {
 			file = parser.ParseSourceFile(opts, text, core.EnsureScriptKindFromFileName(opts.FileName))
 			binder.BindSourceFile(file)
 		}
-		e := &ast.Encoder{}
-		e.Int(host.Share(file))
+		records := ""
 		if cache := checkcache.Active(); cache != nil {
-			e.Text(cache.Added())
+			records = cache.Added()
 			checkcache.Forked()
-		} else {
-			e.Text("")
 		}
-		if !host.SaveLane(lane) || !host.Send(0, e.String()) {
+		if !host.SaveLane(lane) {
+			host.Exit(1)
+		}
+		b.finish(uint32(number), file, records)
+		if b.swap(boardSleeping, 1, 0) && !host.Send(0, "done") {
 			host.Exit(1)
 		}
 	}
 }
 
-// receive takes one answer from any parser. If there is none, it can wait for one. It reports whether there was one.
-func (p *parsers) receive(wait bool) bool {
-	handle := host.Poll(wait)
-	at := slices.IndexFunc(p.parsers, func(other *fileParser) bool { return other.handle == handle })
+// receive takes one file that a parser has finished. It reports whether there was one.
+func (p *parsers) receive() bool {
+	if p.board == nil {
+		return false
+	}
+	at := p.board.finished(p.finished)
 	if at < 0 {
 		return false
 	}
-	from := p.parsers[at]
-	message, ok := host.Receive(from.handle)
-	if !ok {
-		p.lose(from)
+	p.finished++
+	r := p.places[at]
+	p.places[at] = nil
+	first := slotAt(uint32(at))
+	r.done = true
+	r.file = words.At[ast.SourceFile](p.board.get(first + slotFile))
+	r.records = *words.At[string](p.board.base + first + slotRecords)
+	p.arrived = append(p.arrived, r)
+	return true
+}
+
+// sleep waits until a parser has finished a file or ended. It reports whether there are parsers.
+func (p *parsers) sleep() bool {
+	ready := func() bool { return p.board.get(boardRing+p.finished%boardPlaces) != 0 }
+	for range boardLooks {
+		if ready() {
+			return true
+		}
+		p.board.swap(boardSleeping, 0, 0) // leaves the other processes a moment
+	}
+	p.board.swap(boardSleeping, 0, 1)
+	if ready() {
+		p.board.swap(boardSleeping, 1, 0)
 		return true
 	}
-	d := ast.NewDecoder(message)
-	r := from.sent[0]
-	from.sent = from.sent[1:]
-	r.done = true
-	r.file, _ = host.Shared(d.Int()).(*ast.SourceFile)
-	r.records = d.Text()
-	p.arrived = append(p.arrived, r)
+	handle := host.Poll(true)
+	at := slices.Index(p.parsers, handle)
+	if at < 0 {
+		return false
+	}
+	if _, ok := host.Receive(handle); !ok {
+		p.lose(at)
+	}
+	return true
+}
+
+// takeBack takes a file that no parser has begun with off the board.
+func (p *parsers) takeBack(r *parseRequest) bool {
+	if !p.board.takeBack(r.number) {
+		return false
+	}
+	p.places[r.number%boardPlaces] = nil
 	return true
 }
 
@@ -220,14 +253,27 @@ func (p *parsers) loadArrived() bool {
 // parseQueued uses the time of waiting to parse the file that the parsers would get to last. It reports whether there was
 // one.
 func (p *parsers) parseQueued() bool {
-	for len(p.queue) > 0 {
-		r := p.queue[len(p.queue)-1]
-		p.queue = p.queue[:len(p.queue)-1]
+	for {
+		var r *parseRequest
+		if len(p.queue) > 0 {
+			r = p.queue[len(p.queue)-1]
+			p.queue = p.queue[:len(p.queue)-1]
+		} else {
+			for number := p.put; r == nil && p.board != nil && int32(number-p.board.get(boardNext)) > 0; {
+				number--
+				if found := p.places[number%boardPlaces]; found != nil && found.number == number && p.takeBack(found) {
+					r = found
+				}
+			}
+			if r == nil {
+				return false
+			}
+		}
 		if r.done {
 			continue
 		}
 		r.done = true
-		r.parser = &fileParser{}
+		r.ahead = true
 		if text, ok := p.fs.ReadFile(r.opts.FileName); ok {
 			r.file = parser.ParseSourceFile(r.opts, text, core.EnsureScriptKindFromFileName(r.opts.FileName))
 			binder.BindSourceFile(r.file)
@@ -235,18 +281,22 @@ func (p *parsers) parseQueued() bool {
 		p.arrived = append(p.arrived, r)
 		return true
 	}
-	return false
 }
 
-// lose goes on without a parser that ended. What it sent is still there.
-func (p *parsers) lose(gone *fileParser) {
-	for _, r := range gone.sent {
-		r.parser = nil
+// lose goes on without a parser that ended. What it finished is still there, and what it had begun with is parsed again.
+func (p *parsers) lose(at int) {
+	for p.receive() {
 	}
-	gone.sent = nil
+	for i, r := range p.places {
+		if r != nil && p.board.get(slotAt(uint32(i))+slotState) == stateTaken+uint32(at) {
+			p.places[i] = nil
+			r.ahead = false
+			r.done = true
+		}
+	}
 	// Or Poll would name it again.
-	host.Wait(gone.handle)
-	p.parsers = core.Filter(p.parsers, func(other *fileParser) bool { return other != gone })
+	host.Wait(p.parsers[at])
+	p.parsers[at] = 0
 }
 
 // take returns the file if a parser has it or works on it. Otherwise the caller has to parse it.
@@ -258,14 +308,19 @@ func (p *parsers) take(opts ast.SourceFileParseOptions) (*ast.SourceFile, bool) 
 	if r == nil {
 		return nil, false
 	}
-	for len(p.queue) > 0 && p.receive(false) || !r.done && r.parser != nil && (p.receive(false) || p.loadArrived() || p.parseQueued() || p.receive(true)) {
-		p.send()
+	for p.receive() {
+	}
+	p.send()
+	if !r.done && r.ahead && !p.takeBack(r) {
+		for !r.done && (p.receive() || p.loadArrived() || p.parseQueued() || p.sleep()) {
+			p.send()
+		}
 	}
 	if !r.done {
 		r.done = true
 		return nil, false
 	}
-	if r.parser == nil {
+	if !r.ahead {
 		// Asked for again.
 		return nil, false
 	}
@@ -283,12 +338,17 @@ func (p *parsers) finish() {
 		laneCount = 0
 		return
 	}
-	for len(p.parsers) > 0 {
-		if last := p.parsers[0]; len(last.sent) == 0 {
-			host.Send(last.handle, "")
-			p.parsers = p.parsers[1:]
-		} else if !p.receive(true) {
-			break
+	if p.board != nil {
+		for _, r := range p.places {
+			// A parser that has begun with a file still writes to memory that will be shared.
+			for r != nil && !r.done && !p.takeBack(r) && (p.receive() || p.sleep()) {
+			}
+		}
+		p.board.swap(boardClosed, 0, 1)
+		for _, handle := range p.parsers {
+			if handle > 0 {
+				host.Send(handle, "")
+			}
 		}
 	}
 	treesShared = true
