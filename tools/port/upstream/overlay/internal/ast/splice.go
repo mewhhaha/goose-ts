@@ -54,6 +54,12 @@ func statementGroups(file *SourceFile) [][]int {
 				if at := positions.of(declaration); at >= 0 && !slices.Contains(group, at) {
 					group = append(group, at)
 				}
+				if depth > 0 && IsVariableDeclaration(declaration) && declaration.Initializer() != nil {
+					// const f = () => {}; f.property = 1;
+					if value := SkipParentheses(declaration.Initializer()).Symbol(); value != nil {
+						visit(value, depth)
+					}
+				}
 			}
 			if depth > 0 {
 				// A property that is assigned to a function is declared where that happens.
