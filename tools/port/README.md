@@ -66,7 +66,8 @@ pages in use take memory.
 - **Loading.** With `--allow-fork` and at least 48 files that are not in the starting image, three more processes read,
   parse and bind ahead of the one that resolves imports. They fill the program's own arrays in memory that all share, so
   the trees need no copy (`wt_lanes_open` in wtime-aot, `host.OpenLanes` here). The order of files stays upstream's.
-  While the first process waits for a file, it finds the imports of others that have arrived (`loadArrived`).
+  While the first process waits for a file, it finds the imports of others that have arrived (`loadArrived`), or parses
+  the last file in the queue itself (`parseQueued`).
   Everything that a parser writes for others must be in such an array or in the message about the file. See
   `overlay/internal/compiler/parsers.go`.
 - **Processes.** With `--allow-fork` the program forks after parsing, and each process owns some of upstream's checkers.

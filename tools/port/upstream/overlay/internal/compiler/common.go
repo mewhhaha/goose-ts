@@ -59,7 +59,7 @@ func (p *checkerPool) prepareCommon(activeCount int, weight int) {
 	checker.InCommon = p.fitsInCommon(activeCount)
 	if checker.InCommon {
 		p.common, p.commonLock = checker.NewChecker(p.program)
-		p.common.PrepareCommon()
+		p.common.PrepareCommon(weight)
 	}
 }
 
