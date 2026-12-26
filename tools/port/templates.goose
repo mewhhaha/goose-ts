@@ -86,10 +86,12 @@ fn map_find_hash<K, V>(entries: Entry<K, V>[>..]&, index: u32, h: u32, k: K) -> 
     return 0;
 }
 
-fn map_grow<K, V>(entries: Entry<K, V>[>..]&, m: u32) {
+fn map_grow<K, V>(entries: Entry<K, V>[>..]&, m: u32, least: u32) {
     let old = MapHead_in_MEM[m];
     let head .= MapHead_in_MEM[m];
-    let room = if old.count * 2 < old.used { old.room } else if old.room == 0 { 4 } else { old.room * 2 };
+    // The others wait while a common map grows, so that happens less often.
+    let factor: u32 = if in_common && old.room >= 1024 { 4 } else { 2 };
+    let room = max(least, if old.count * 2 < old.used { old.room } else if old.room == 0 { 4 } else { old.room * factor });
     var p = old.p;
     var used = old.used;
     if old.p != 0 && old.p + old.room * WORDS == free_word && old.count == old.used && extend_words(((room - old.room) as i64) * WORDS) {
@@ -136,18 +138,24 @@ fn map_grow<K, V>(entries: Entry<K, V>[>..]&, m: u32) {
     if p != old.p && old.packed & 1 == 0 { give_words(old.p, old.room * WORDS); }
 }
 
+// Makes room for as many entries, a power of two, in a map that no other process uses yet.
+fn map_reserve<K, V>(entries: Entry<K, V>[>..]&, m: u32, room: u32) {
+    if MapHead_in_MEM[m].room < room { map_grow(entries, m, room); }
+}
+
 // Adds an entry unless there is one, and returns the position of that or 0. The caller unlocks the map.
 fn map_add<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K, v: V) -> u32 {
     if m == 0 { abort("assignment to entry in nil map"); }
     let head .= MapHead_in_MEM[m];
-    if in_common { lock_word(m + 1); }
-    var h: u32 = 1;
+    var h: u32 = if head.mask != 0 { map_hash(k) } else { 1 };
+    if in_common && h != 1 { map_find_hash(entries, head.index, h, k); } // so that the memory is near while others wait
+    lock_map(m);
     let mask = head.mask;
-    if mask != 0 { h = map_hash(k); }
+    if mask != 0 && h == 1 { h = map_hash(k); }
     let at = if mask != 0 { map_find_hash(entries, head.index, h, k) } else { map_find(entries, m, k) };
     if at != 0 { return at; }
     if head.used == head.room {
-        map_grow(entries, m);
+        map_grow(entries, m, 0);
         if mask == 0 && head.mask != 0 { h = map_hash(k); }
     }
     entries[head.p + head.used * WORDS] = Entry<K, V> { k: k, v: v, hash: h };
@@ -160,27 +168,28 @@ fn map_add<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K, v: V) -> u32 {
 fn map_put<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K, v: V) {
     let at = map_add(entries, m, k, v);
     if at != 0 { entries[at].v = v; }
-    unlock_word(m + 1);
+    unlock_map(m);
 }
 
 // Returns the value that the map has then.
 fn map_intern<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K, v: V) -> V {
     let at = map_add(entries, m, k, v);
     let kept = if at != 0 { entries[at].v } else { v };
-    unlock_word(m + 1);
+    unlock_map(m);
     return kept;
 }
 
 fn map_delete<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K) {
-    if m == 0 { return; }
-    if in_common { lock_word(m + 1); }
+    if MapHead_in_MEM[m].count == 0 { return; }
+    lock_map(m);
     let at = map_find(entries, m, k);
     if at != 0 {
         entries[at].hash = 0;
         entries[at].v = entries[0].v;
         MapHead_in_MEM[m].count -= 1;
+        if MapHead_in_MEM[m].count == 0 && MapHead_in_MEM[m].lock == 2 { map_clear(m); }
     }
-    unlock_word(m + 1);
+    unlock_map(m);
 }
 
 // Returns the position of the next entry, or 0 at the end.

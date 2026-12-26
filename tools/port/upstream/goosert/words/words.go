@@ -43,6 +43,12 @@ func Intern[K comparable, V any](m map[K]V, key K, value V) V {
 	return value
 }
 
+// Own tells that no other process will ever use a map, so that nothing has to lock it.
+func Own[K comparable, V any](m map[K]V) {}
+
+// Reserve makes room for a number of entries, a power of two, in a map that no other process uses yet.
+func Reserve[K comparable, V any](m map[K]V, room int) {}
+
 // Claim reports whether this process is to fill in what the word stands for, and then call Finish.
 func Claim(word *uint32) bool { *word = 1; return true }
 

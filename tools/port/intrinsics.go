@@ -142,6 +142,11 @@ func init() {
 			m := types.Unalias(f.typ(x.Args[0])).Underlying().(*types.Map)
 			return "map_intern(" + f.t.entries(m) + ", " + strings.Join(a, ", ") + ")"
 		},
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Own": named("map_own"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Reserve": func(f *function, x *ast.CallExpr, a []string, targs []types.Type) string {
+			m := types.Unalias(f.typ(x.Args[0])).Underlying().(*types.Map)
+			return "map_reserve(" + f.t.entries(m) + ", " + a[0] + ", (" + a[1] + ") as! u32)"
+		},
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.CommentEnd":            named("text_comment_end"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.IdentifierEnd":         named("text_identifier_end"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.LowerASCII":            named("text_lower_ascii"),
