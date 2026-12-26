@@ -9,8 +9,9 @@ The compiler is TypeScript 7.1.2 translated to Goose by `tools/port`. See the [R
 - After a change, run `python3 tools/port/check.py`, then `python3 tools/conform.py build ../TypeScript-7.1.2/tsc` and
   `python3 tools/conform.py run`. Both suites must stay at 100%. Compare the five T3 projects before reporting speed.
 - After a change to checks that start from a kept program, also run `tools/port/check_kept.py`, and
-  `tools/port/check_edits.py` on multi-file programs of the corpus and on T3 projects. For changes to `warm.go`, `graft.go`,
-  `again.go` or `result.go`, also run `tools/port/check_warm.py` until it has compared a thousand answers. Errors must be the same as those of a full check.
+  `tools/port/check_edits.py` on multi-file programs of the corpus and on T3 projects. For changes to `recheck.go`
+  or what it uses, also run `tools/port/check_warm.py` until it has compared ten thousand answers on the corpus and a
+  thousand on T3 projects. Errors must be the same as those of a full check.
 - After a change to the common checker (`common.patch`, `common.go`), read its rules in
   [tools/port/README.md](tools/port/README.md#speed-of-a-run), run the conformance cases with `minForkWeight` 0, and
   compare random edits with a build from before the change: `check_edits.py --against BUILD`.

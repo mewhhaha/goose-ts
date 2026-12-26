@@ -22,7 +22,6 @@ func (c *Checker) ArgumentsDecideFlow(call *ast.Node) bool {
 // DecidesFlow reports whether a call that is a statement can narrow a variable or never returns.
 func (c *Checker) DecidesFlow(node *ast.Node) bool {
 	c.ctx = context.Background()
-	defer func() { c.ctx = nil }()
 	before := c.reports
 	return c.getEffectsSignature(node) != nil || c.reports != before
 }

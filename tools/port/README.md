@@ -139,18 +139,24 @@ pages in use take memory.
   - If too much is left, the declarations of the changed files are compared as upstream's incremental builds do.
   - A change to the global scope, or to a module from outside it, checks everything.
   - **With a checker.** After that, the same process checks the whole program with one checker, compares the errors, and
-    writes a second executable that also has this checker, `FILE.warm`. `ts-goose` asks it first. It only answers if nothing
-    changed, or if all changes are in bodies of functions, mean nothing outside of them and add no error. Otherwise it exits
-    with 124, and the executable without a checker does the work. It never becomes the parent of another executable, so
-    nothing that it does has to be undone. Do not make it guess: a refusal costs some milliseconds, a wrong answer hides an
-    error. See `warm.go`.
-    - `ast.Graft` puts the new body into the old tree, whose nodes and symbols the checker knows, and `again.go` checks the
-      function again.
-    - If names alone cannot tell that a function without a written result type still returns the same, `result.go` infers the
-      result again and compares it. That is not done where the answer could depend on the function itself: in files that
-      import themselves through others, and for names that lead back to the function.
-    - `FILE.state` says whether this executable is there, being made (a number) or due for replacement. After four changed
-      files `ts-goose` has a new one made in the background.
+    writes a second executable that also has this checker, `FILE.warm`. `ts-goose` asks it first. If an edit leaves the
+    imports of a file as they are and adds nothing to the global scope or another module, this executable usually has the
+    answer. Otherwise it exits with 124, and the executable without a checker does the work. It never becomes the parent
+    of another executable, so nothing that it does has to be undone. Do not make it guess: a refusal costs some
+    milliseconds, a wrong answer hides an error. `recheck.go` has the steps:
+    - Statements with the same text stay, with all that the checker knows of them. `ast.Splice` puts the others into the old
+      file. A symbol that both versions declare stays the same symbol and gets the new contents, so that whoever imports
+      it finds them. Where two versions of a statement differ only in bodies of functions, `ast.Graft` replaces those.
+    - `names.go` has an index of which top-level statement mentions, declares, imports and exports which name. It finds what
+      can depend on a change, and an order for it.
+    - In this order, the checker forgets a statement (`forget.go`) and finds out anew what it declares. If that is the same as
+      before, the change goes no further. `result.go` compares two versions of a type by describing the types that the
+      statement itself makes. All other types are the same if they are the same object.
+    - `again.go` checks what was forgotten. The other errors are kept, and move with their statements.
+    - A symbol that another file adds to has a merged copy in the checker, so a change there is refused. So is an error that
+      depends on the order of checks, as in a circle of inferred types.
+    - `FILE.state` says whether this executable is there, being made (a number) or due for replacement. That is so
+      after four changed files or a run of more than 60 ms: `ts-goose` then has a new one made in the background.
     - `check_warm.py BUILD PROGRAMS...` asks it about random edits and compares each answer with a full check.
   - `check_kept.py BUILD` has edits that once went wrong. `check_edits.py BUILD PROGRAMS...` edits programs at random and
     compares with full checks. Run it after any change here: these rules are not upstream's, so the conformance tests
