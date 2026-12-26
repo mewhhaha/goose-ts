@@ -88,6 +88,7 @@ func Recheck(changed []string) ([]*ast.Diagnostic, bool) {
 		// Without these errors, there would be a search for others.
 		return SortAndDeduplicateDiagnostics(unparsed), true
 	}
+	r.program.notes = nil // these are about the files as they were loaded
 	r.checker.StartAgain()
 	for _, f := range r.files {
 		binder.BindSourceFile(f.after)

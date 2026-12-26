@@ -33,6 +33,26 @@ func ListDir(path string) ([]string, bool) {
 	return names, true
 }
 
+// ListKinds returns the names in a directory in no order, each after what it is: f for a file, d for a directory and ? for
+// a link or anything else. It fails for a very large directory too.
+func ListKinds(path string) ([]string, bool) {
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return nil, false
+	}
+	names := make([]string, len(entries))
+	for i, entry := range entries {
+		kind := "?"
+		if entry.Type().IsRegular() {
+			kind = "f"
+		} else if entry.IsDir() {
+			kind = "d"
+		}
+		names[i] = kind + entry.Name()
+	}
+	return names, true
+}
+
 // IsDir follows symbolic links.
 func IsDir(path string) bool {
 	info, err := os.Stat(path)
@@ -125,6 +145,9 @@ func EnterLane(lane int) bool { return false }
 
 // BeginCommon makes the maps of this process and its later copies, and what package words stores, safe to use together.
 func BeginCommon() {}
+
+// FillLane asks for large pages for words that all copies will use in no order.
+func FillLane(at uint32, words int) {}
 
 // SaveLane keeps what the copy has made so far.
 func SaveLane(lane int) bool { return false }

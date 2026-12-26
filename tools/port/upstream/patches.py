@@ -1012,6 +1012,57 @@ var cannotFindNameOfNode = &diagnostics.Message{}
 			return true
 		}
 	}""")
+    f["tspath/extension.go"].sub("func TryGetExtensionFromPath(p string) string {\n", """func TryGetExtensionFromPath(p string) string {
+	if strings.IndexByte(p[max(0, len(p)-len(ExtensionJson)):], '.') < 0 {
+		return ""
+	}
+""")
+    f["tspath/rooted_path.go"].body("lastDirectorySeparator", "	return strings.LastIndexByte(path, DirectorySeparator)")
+    # Most paths are absolute, and most names are joined to them as they are. These answer that with one look at the name.
+    rooted = f["tspath/rooted_path.go"]
+    rooted.sub('import (\n', 'import (\n	"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan"\n')
+    rooted.sub("func hasURLRoot(path string) bool {\n", "func hasURLRoot(path string) bool {\n	if path != \"\" && path[0] == '/' {\n		return false\n	}\n")
+    for name, result in ("ResolveFile", "RootedFilePath"), ("ResolveDirectory", "RootedDirectoryPath"):
+        rooted.sub(f"func (d RootedDirectoryPath) {name}(path string) {result} {{\n", f"""func (d RootedDirectoryPath) {name}(path string) {result} {{
+	if joined := joinPlainPath(d.AsString(), path); joined != "" {{
+		return {result}(joined)
+	}}
+""")
+    rooted.sub("""	validateFileNameSuffix(s.AsString(), suffix)
+	result := s.AsString() + suffix
+""", """	if name := s.AsString(); len(name) > 1 && len(suffix) > 1 && name[0] == '/' && suffix[0] == '.' &&
+		name[len(name)-1] != '/' && name[len(name)-1] != '.' && textscan.IsPlainRelativePath(suffix[1:]) && strings.IndexByte(suffix, '/') < 0 {
+		return RootedFilePath(name + suffix)
+	}
+	validateFileNameSuffix(s.AsString(), suffix)
+	result := s.AsString() + suffix
+""")
+    rooted.text += """
+// joinPlainPath joins a normalized directory that starts with one slash and a path of plain names, after any "./" and
+// "../" in front. It returns "" if either is something else.
+func joinPlainPath(directory string, path string) string {
+	if directory == "" || directory[0] != '/' || len(directory) > 1 && directory[1] == '/' {
+		return ""
+	}
+	for len(path) > 2 && path[0] == '.' {
+		if path[1] == '/' {
+			path = path[2:]
+		} else if path[1] == '.' && path[2] == '/' && len(directory) > 1 {
+			directory = directory[:max(1, strings.LastIndexByte(directory, '/'))]
+			path = path[3:]
+		} else {
+			break
+		}
+	}
+	if !textscan.IsPlainRelativePath(path) {
+		return ""
+	}
+	if len(directory) == 1 {
+		return directory + path
+	}
+	return directory + "/" + path
+}
+"""
     # goosert/fmt finds the text of a path through this method.
     f["tspath/path.go"].text += '''
 // startsWithRelativeSegment reports whether p is "." or "..", or starts with one of these and a slash.
@@ -1125,7 +1176,7 @@ func asExportsOrImports(value JSONValue) ExportsOrImports { return ExportsOrImpo
     fields = f["packagejson/packagejson.go"]
     fields.drop("typeScriptFields")
     fields.body("Parse", '''
-	root, err := json.Parse(string(data))
+	root, err := json.ParseMembers(string(data), unused)
 	if err != nil {
 		return Fields{}, err
 	}
@@ -1181,6 +1232,16 @@ func asExportsOrImports(value JSONValue) ExportsOrImports { return ExportsOrImpo
 	return fields, nil
 ''')
     fields.text += '''
+// unused reports whether Parse has no field for a member.
+func unused(member string) bool {
+	switch member {
+	case "name", "version", "type", "tsconfig", "main", "types", "typings", "typesVersions", "imports", "exports",
+		"dependencies", "devDependencies", "peerDependencies", "optionalDependencies", "typescript":
+		return false
+	}
+	return true
+}
+
 // clashes reports whether value cannot be decoded over previous, an earlier member of the same name. Decoding a string,
 // number or boolean reuses the type that is there.
 func clashes(previous JSONValue, value *json.Value) bool {
@@ -1437,6 +1498,104 @@ func (t *parseTask) redirect(""")
 	activeParsers.send()
 }
 """)
+    loader.sub('	"github.com/microsoft/TypeScript/tsc/internal/module"\n',
+               '	"github.com/microsoft/TypeScript/tsc/internal/module"\n	"github.com/microsoft/TypeScript/tsc/internal/packagejson"\n')
+    loader.sub("	rootTasks   []*parseTask\n", "	rootTasks   []*parseTask\n	scopes      map[tspath.RootedDirectoryPath]*packagejson.InfoCacheEntry // the package of each directory with files\n")
+    loader.sub("	packageJsonScope := p.resolver.GetResolutionData().NewResolver(p.projectReferences.host).GetPackageScopeForPath(fileName.Directory())\n",
+               """	directory := fileName.Directory()
+	packageJsonScope, known := p.scopes[directory]
+	if !known {
+		packageJsonScope = p.resolver.GetResolutionData().NewResolver(p.projectReferences.host).GetPackageScopeForPath(directory)
+		if p.scopes == nil {
+			p.scopes = make(map[tspath.RootedDirectoryPath]*packagejson.InfoCacheEntry)
+		}
+		p.scopes[directory] = packageJsonScope
+	}
+""")
+    # Four of five imports name a file that is known already.
+    files.sub("""		candidate := getParseTaskData(task)
+		data, loaded := w.taskDataByPath.LoadOrStore(task.path, candidate)
+		if loaded {
+			putParseTaskData(candidate)
+		} else {
+""", """		data, loaded := w.taskDataByPath.Load(task.path)
+		if !loaded {
+			candidate := getParseTaskData(task)
+			if data, loaded = w.taskDataByPath.LoadOrStore(task.path, candidate); loaded {
+				putParseTaskData(candidate)
+			}
+		}
+		task.data = data
+		if !loaded {
+""")
+    files.sub("	loadedTask                  *parseTask\n", "	loadedTask                  *parseTask\n	data                        *parseTaskData // of its path, once started\n")
+    files.sub("	startedSubTasks bool\n	packageId       module.PackageId\n", """	startedSubTasks bool
+	packageId       module.PackageId
+	// For getProcessedFiles, which walks each file once and collects a reason for each import of it.
+	path           tspath.PathKey
+	seenAs         tspath.RootedFilePath
+	includeReasons []*FileIncludeReason
+""")
+    files.sub("			data, _ := w.taskDataByPath.Load(task.path)\n			if !task.loaded {\n				continue\n			}\n",
+              "			if !task.loaded {\n				continue\n			}\n			data := task.data\n")
+    files.sub("if checkedName, ok := seen[data]; ok {", 'if checkedName := data.seenAs; checkedName != "" {')
+    files.sub("				seen[data] = task.normalizedFilePath\n", "				data.seenAs = task.normalizedFilePath\n")
+    files.sub("if !loader.opts.Config.CompilerOptions().ForceConsistentCasingInFileNames.IsFalse() {",
+              "if checkedName != task.normalizedFilePath && !loader.opts.Config.CompilerOptions().ForceConsistentCasingInFileNames.IsFalse() {")
+    files.sub("func(tasks []*parseTask, seen map[*parseTaskData]tspath.RootedFilePath)", "func(tasks []*parseTask, from *parseTaskData)", 2)
+    files.sub("collectFiles(subTasks, seen)", "collectFiles(subTasks, data)")
+    files.sub("	collectFiles(loader.rootTasks, make(map[*parseTaskData]tspath.RootedFilePath, totalFileCount))\n", """	collectFiles(loader.rootTasks, nil)
+	for _, data := range w.included {
+		includeData.fileIncludeReasons[data.path] = data.includeReasons
+	}
+""")
+    files.sub('	"github.com/microsoft/TypeScript/tsc/internal/ast"\n', '	"github.com/microsoft/TypeScript/tsc/internal/ast"\n	"github.com/microsoft/TypeScript/tsc/internal/binder"\n')
+    # What the checker pool asks of each file is noted while the file is at hand: see overlay/internal/compiler/notes.go.
+    files.sub("	hasMetaData                  bool\n", "	hasMetaData                  bool\n	note                         fileNote\n	otherModules                 []*module.ResolvedModule // resolved, but not among the subtasks\n	resolutionDiagnostics        bool\n")
+    files.sub("	loadedTask                  *parseTask\n", "	loadedTask                  *parseTask\n	isImport                    bool // the first of its parent with this name and mode\n")
+    files.sub("	path           tspath.PathKey\n	seenAs ", "	path           tspath.PathKey\n	number         int32 // for programNotes\n	seenAs ")
+    files.sub("	loader.resolveImportsAndModuleAugmentations(ctx, t)\n", "	binder.BindSourceFile(file) // unless a parser did\n	t.note = noteFile(file)\n	loader.resolveImportsAndModuleAugmentations(ctx, t)\n")
+    files.sub("			includeReason := task.includeReason\n			// Exclude", "			includeReason := task.includeReason\n			notes.reached(from, task)\n			// Exclude")
+    files.sub("					filesByPath[task.path] = packageIdFile\n", "					filesByPath[task.path] = packageIdFile\n					notes.replaced(data, packageIdFile)\n")
+    files.sub("				files = append(files, file)\n			}\n			filesByPath[path] = file\n", """				files = append(files, file)
+			}
+			notes.walked(data, task)
+			filesByPath[path] = file
+""")
+    files.sub("	var collectFiles func(", "	notes := newProgramNotes(loader, totalFileCount)\n	var collectFiles func(")
+    files.sub("	allFiles := append(libFiles, files...)\n", "	allFiles := append(libFiles, files...)\n	notes.settle(w, libFiles)\n")
+    files.sub("		files:                                allFiles,\n", "		files:                                allFiles,\n		notes:                                notes,\n")
+    loader.sub("type processedFiles struct {\n	files []*ast.SourceFile\n", "type processedFiles struct {\n	files []*ast.SourceFile\n	notes *programNotes // or nil if files changed\n")
+    loader.sub("""			resolutionsInFile[module.ModeAwareCacheKey{Name: moduleName, Mode: mode}] = resolvedModule
+""", """			before := len(resolutionsInFile)
+			resolutionsInFile[module.ModeAwareCacheKey{Name: moduleName, Mode: mode}] = resolvedModule
+			isImport := len(resolutionsInFile) > before
+			if len(resolvedModule.ResolutionDiagnostics) != 0 {
+				t.resolutionDiagnostics = true
+			}
+""")
+    loader.sub("""					packageId:     packageIdRef(&resolvedModule.PackageId),
+				}, nil)
+""", """					packageId:     packageIdRef(&resolvedModule.PackageId),
+				}, nil)
+				t.subTasks[len(t.subTasks)-1].isImport = isImport
+			} else if isImport {
+				t.otherModules = append(t.otherModules, resolvedModule)
+""")
+    files.sub("	maxDepth       int\n", "	maxDepth       int\n	included       []*parseTaskData // the files with a reason, in the order of the first one\n")
+    files.sub("w.addIncludeReason(includeData, task, includeReason)", "w.addIncludeReason(task, includeReason)")
+    files.sub("addIncludeReason(includeProcessor *fileIncludeData, task", "addIncludeReason(task")
+    files.body("filesParser.addIncludeReason", """
+	if task.redirectedParseTask != nil {
+		w.addIncludeReason(task.redirectedParseTask, reason)
+	} else if task.loaded {
+		if len(task.data.includeReasons) == 0 {
+			task.data.path = task.path
+			w.included = append(w.included, task.data)
+		}
+		task.data.includeReasons = append(task.data.includeReasons, reason)
+	}
+""")
     loader.sub("""	options := p.projectReferences.getCompilerOptionsForFile(t)
 	parseOptions := ast""", """	parseOptions := p.parseOptions(t)
 	config := p.projectReferences.getContentMapperConfigForSource(t.path)
@@ -1476,15 +1635,40 @@ func (p *fileLoader) parseOptions(t *parseTask) ast.SourceFileParseOptions {
     pool.sub("program *Program, tr *tracing.Tracing, assign", "program *Program, assign")
     pool.sub("checker.NewChecker(p.program, tracer)", "checker.NewChecker(p.program)")
 
+    pool.body("checkerPool.getImportAdjacency", """
+	return p.program.importAdjacency()
+""")
+    pool.sub("""			for i, file := range p.program.files {
+				baseWeight := getCheckerAssociationBaseWeight(file.NodeCount, len(file.Text()))
+""", """			for i := range p.program.files {
+				note := p.program.note(i)
+				baseWeight := int(note.weight)
+""")
+    pool.sub("				if file.IsDeclarationFile {\n					declarationBaseWeight", "				if note.declaration {\n					declarationBaseWeight")
+    pool.sub("importCounts[i] = len(file.Imports())", "importCounts[i] = int(note.imports)")
+    pool.sub("isDeclarationFile[i] = file.IsDeclarationFile", "isDeclarationFile[i] = note.declaration")
+    f["compiler/includeprocessor.go"].sub("		for _, resolutions := range p.resolvedModules {\n",
+        "		resolvedModules := p.resolvedModules\n		if p.notes != nil && p.notes.quiet {\n			resolvedModules = nil\n		}\n		for _, resolutions := range resolvedModules {\n")
+    files.sub("		for _, trace := range value.trace {\n", "		notes.quiet = notes.quiet && (value.resolution == nil || len(value.resolution.ResolutionDiagnostics) == 0)\n		for _, trace := range value.trace {\n")
+    checking = f["checker/checker.go"]
+    checking.sub("	SourceFiles() []*ast.SourceFile\n", "	SourceFiles() []*ast.SourceFile\n	AddsNothing(index int) bool\n")
+    checking.sub("	for _, file := range c.files {\n		if !ast.IsExternalOrCommonJSModule(file) {\n",
+                 "	for i, file := range c.files {\n		if c.program.AddsNothing(i) {\n			continue\n		}\n		if !ast.IsExternalOrCommonJSModule(file) {\n")
+    # Files without an error need not be asked for them, nor be bound again.
+    program.sub("	return p.collectDiagnostics(ctx, sourceFile, false /*concurrent*/, func(_ context.Context, file *ast.SourceFile) []*ast.Diagnostic {\n",
+                "	if p.notes != nil && p.notes.clean {\n		return nil\n	}\n	return p.collectDiagnostics(ctx, sourceFile, false /*concurrent*/, func(_ context.Context, file *ast.SourceFile) []*ast.Diagnostic {\n", 2)
+    program.sub("func (p *Program) bindSourceFiles(ctx context.Context) {\n", "func (p *Program) bindSourceFiles(ctx context.Context) {\n	if p.notes != nil && p.notes.clean {\n		return\n	}\n")
     # Checkers belong to processes: see overlay/internal/compiler/workers.go. The assignment of files stays upstream's,
     # but it is made before the checkers, and a checker that has nothing to check is made only if emit needs it.
     pool.sub("	fileAssociations   map[*ast.SourceFile]*checker.Checker\n", """	fileAssociations   map[*ast.SourceFile]int
+	skipped            []bool // skips for each file of the program
 	active             []bool // the checkers that have files to check
 	owners             []int  // the process of each checker
 	workers            *workers
 	only               map[*ast.SourceFile]bool // if set, other files need no check: see incremental.go
 	statements         map[*ast.SourceFile]map[*ast.Node]bool // likewise the other statements of these files
 	tookOver           bool // whether the memory for collectTakingOver is used
+	noGlobals          bool // whether checkers that are not made yet would have no global errors: see common.go
 	cleanLibrary       bool // the prepared library files are known to have no errors: see prepared.go
 """)
     pool.sub("""		checkerCount := len(p.checkers)
@@ -1512,13 +1696,15 @@ func (p *fileLoader) parseOptions(t *parseTask) ast.SourceFileParseOptions {
 }
 """, """		p.fileAssociations = make(map[*ast.SourceFile]int, len(p.program.files))
 		p.active = make([]bool, checkerCount)
+		p.skipped = make([]bool, len(p.program.files))
 		p.cleanLibrary = p.program.hasCleanLibrary()
 		weight := 0
 		for i, file := range p.program.files {
 			p.fileAssociations[file] = associations[i]
-			if !p.skips(file) {
+			p.skipped[i] = p.only != nil && !p.only[file] || p.program.skipsFile(i) || p.cleanLibrary && isPrepared(file)
+			if !p.skipped[i] {
 				p.active[associations[i]] = true
-				weight += getCheckerAssociationBaseWeight(file.NodeCount, len(file.Text()))
+				weight += int(p.program.note(i).weight)
 			}
 		}
 		activeCount := 0
@@ -1585,9 +1771,18 @@ func (p *checkerPool) checker(idx int) *checker.Checker {
     pool.body("checkerPool.GetGlobalDiagnostics", """
 	p.createCheckers()
 	globalDiagnostics := make([][]*ast.Diagnostic, len(p.checkers))
-	p.forEachCheckerParallel(func(idx int, checker *checker.Checker) {
+	collect := func(idx int, checker *checker.Checker) {
 		globalDiagnostics[idx] = checker.GetGlobalDiagnostics()
-	})
+	}
+	if p.noGlobals {
+		for idx, checker := range p.checkers {
+			if checker != nil {
+				collect(idx, checker)
+			}
+		}
+	} else {
+		p.forEachCheckerParallel(collect)
+	}
 	p.program.shareDiagnostics(p.workers, globalDiagnostics)
 	return SortAndDeduplicateDiagnostics(slices.Concat(globalDiagnostics...))
 """)
@@ -1889,6 +2084,46 @@ func (c *Checker) getFlowTypeOfReferenceWorker(reference *ast.Node, declaredType
     f["printer/factory.go"].regex(
         r'"\(generated@%v\)", (ast\.GetNodeId\(.*\))\)$', r'"(generated@%v)", uint64(\1))', 2)
     f["ast/utilities.go"].sub("modifier replaced: %d\", node.Kind)", "modifier replaced: %d\", int(node.Kind))")
+    f["module/resolver.go"].sub("""	isExtraExtension := slices.Contains(r.resolver.allContentMapperExtensions, extension)
+	if !isExtraExtension {
+		extension = tspath.RootedFilePathFromPath(fileName.path).Extension()
+	}
+	if len(r.compilerOptions.ModuleSuffixes) == 0 {
+		candidate := tspath.RootedFilePathFromPath(fileName.path)
+		if r.tryFileLookup(candidate) {
+			return candidate, true
+		}
+		return "", false
+	}
+""", """	if len(r.compilerOptions.ModuleSuffixes) == 0 {
+		candidate := tspath.RootedFilePathFromPath(fileName.path)
+		if r.tryFileLookup(candidate) {
+			return candidate, true
+		}
+		return "", false
+	}
+	isExtraExtension := slices.Contains(r.resolver.allContentMapperExtensions, extension)
+	if !isExtraExtension {
+		extension = tspath.RootedFilePathFromPath(fileName.path).Extension()
+	}
+""")
+    # The peer dependencies of a package are asked for with each of its files.
+    f["packagejson/cache.go"].regex(r"^type InfoCacheEntry struct \{\n", """type InfoCacheEntry struct {
+	PeerDependencies *string // what the resolver found for PackageDirectory, if it looked
+""")
+    f["module/resolver.go"].sub("PeerDependencies: r.readPackageJsonPeerDependencies(packageInfo),", "PeerDependencies: r.peerDependencies(packageInfo),")
+    f["module/resolver.go"].text += """
+func (r *resolutionState) peerDependencies(info *packagejson.InfoCacheEntry) string {
+	if r.tracer != nil {
+		return r.readPackageJsonPeerDependencies(info)
+	}
+	if info.PeerDependencies == nil {
+		found := r.readPackageJsonPeerDependencies(info)
+		info.PeerDependencies = &found
+	}
+	return *info.PeerDependencies
+}
+"""
     f["module/resolver.go"].sub('moduleResolution: %d", moduleResolution)', 'moduleResolution: %d", int(moduleResolution))')
     f["compiler/fileInclude.go"].sub('"unknown reason: %v", r.kind)', '"unknown reason: %v", int(r.kind))', 5)
     printer = f["printer/printer.go"]
@@ -1907,3 +2142,81 @@ def untrace(file):
                    "if tr := loader.tracing; tr != nil {", "if traceDone != nil {"):
         file.drop_blocks(header, file.text.count(header))
     file.text = "".join(line for line in file.text.splitlines(True) if "var traceDone func()" not in line)
+
+
+def share_answers(files):
+    """Keep finished types, signatures and comparisons in one table instead of many maps, see checker/answers.go."""
+    f = files["checker/checker.go"]
+    # Instantiations, by the target and the type arguments.
+    f.sub("	c.emptyGenericType.AsObjectType().instantiations = make(map[CacheHashKey]*Type)\n", "")
+    f.sub("			d.instantiations = make(map[CacheHashKey]*Type)\n"
+          "			d.instantiations[getTypeListKey(d.resolvedTypeArguments)] = t\n",
+          "			c.setInstantiation(words.Of(d), getTypeListKey(d.resolvedTypeArguments), t)\n")
+    f.sub("	d.instantiations = make(map[CacheHashKey]*Type)\n	d.instantiations[getTypeListKey(d.TypeParameters())] = t\n",
+          "	c.setInstantiation(words.Of(d), getTypeListKey(d.TypeParameters()), t)\n")
+    f.sub("	if data.instantiations == nil {\n		instantiations := make(map[CacheHashKey]*Type)\n", "	if !data.instantiated {\n")
+    f.sub("			instantiations[getTypeInstantiationKey(typeParameters, target.alias, false)] = target\n",
+          "			c.setInstantiation(words.Of(data), getTypeInstantiationKey(typeParameters, target.alias, false), target)\n")
+    f.sub("		words.PublishMap(&data.instantiations, instantiations)\n", "		data.instantiated = true\n")
+    f.sub("				words.PublishSlice(&links.typeParameters, typeParameters)\n				instantiations := make(map[CacheHashKey]*Type)\n"
+          "				instantiations[getTypeListKey(typeParameters)] = t\n				words.PublishMap(&links.instantiations, instantiations)\n",
+          "				c.setInstantiation(words.Of(links), getTypeListKey(typeParameters), t)\n"
+          "				words.PublishSlice(&links.typeParameters, typeParameters)\n")
+    f.regex(r"^			instantiations := make\(map\[CacheHashKey\]\*Type\)\n(			// The identity)", r"\1")
+    f.sub("				instantiations[getConditionalTypeKey(outerTypeParameters, nil /*alias*/, false /*forConstraint*/)] = t\n",
+          "				c.setInstantiation(words.Of(root), getConditionalTypeKey(outerTypeParameters, nil /*alias*/, false /*forConstraint*/), t)\n")
+    f.sub("			root.instantiations = instantiations\n", "")
+    f.sub("	if t, ok := intf.instantiations[id]; ok {\n", "	if t := c.getInstantiation(words.Of(intf), id); t != nil {\n")
+    f.sub("	t = words.Intern(intf.instantiations, id, t)\n",
+          "	t = words.At[Type](c.answers.intern(answerKey(words.Of(intf), id), words.Of(t)))\n")
+    f.regex(r"\b(data|root|links)\.instantiations\[key\] = (\w+)$", r"c.setInstantiation(words.Of(\1), key, \2)", 4)
+    f.regex(r"\b(data|root|links)\.instantiations\[key\]$", r"c.getInstantiation(words.Of(\1), key)", 4)
+    types = files["checker/types.go"]
+    types.regex(r"^	instantiations +map\[CacheHashKey\]\*Type // Map of type instantiations$", "	instantiated bool // whether the type itself is among its instantiations")
+    types.regex(r"^	instantiations +map\[CacheHashKey\]\*Type.*\n", "", 2)
+
+    # Types and signatures that belong to another one.
+    for name in ("checker/checker.go", "checker/flow.go"):
+        f = files[name]
+        for kind, count in ("Type", (24, 1)), ("Signature", (4, 0)):
+            count = count[name != "checker/checker.go"]
+            field = rf"c\.cached{kind}s\[(key|Cached{kind}Key\{{.*?\}})\]"
+            if kind == "Type" and count > 1:
+                f.sub("	c.cachedTypes = make(map[CachedTypeKey]*Type)\n", "")
+                f.sub("	c.cachedSignatures = make(map[CachedSignatureKey]*Signature)\n", "	c.answers = newAnswers(1 << 10)\n")
+                f.regex(r"^	cachedTypes +map\[CachedTypeKey\]\*Type$", "	answers *answers")
+                f.regex(r"^	cachedSignatures +map\[CachedSignatureKey\]\*Signature\n", "")
+            f.text = re.sub(rf"\b(\w+), ok := {field}; ok ", rf"\1 := c.getCached{kind}(\2); \1 != nil ", f.text)
+            f.text = re.sub(rf"{field} = (.*)", rf"c.setCached{kind}(\1, \2)", f.text)
+            f.text = re.sub(field, rf"c.getCached{kind}(\1)", f.text)
+    # Types that stand for a list of types, or for a key that has two numbers.
+    f = files["checker/checker.go"]
+    for name, field in ("Intersection", "intersectionTypes"), ("Indexed", "indexedAccessTypes"):
+        f.regex(rf"^	{field} +map\[CacheHashKey\]\*Type\n", "")
+        f.regex(rf"^	c\.{field} = make\(.*\n", "")
+        f.regex(rf"c\.{field}\[key\] = (\w+)$", rf"c.setInstantiation(answers{name}, key, \1)")
+        f.regex(rf"c\.{field}\[key\]$", rf"c.getInstantiation(answers{name}, key)")
+    for name, field in ("Union", "unionTypes"), ("Tuple", "tupleTypes"), ("Error", "errorTypes"), ("Template", "templateLiteralTypes"):
+        f.regex(rf"^	{field} +map\[CacheHashKey\]\*Type\n", "")
+        f.regex(rf"^	c\.{field} = make\(.*\n", "")
+        f.regex(rf"c\.{field}\[key\]$", rf"c.getInstantiation(answers{name}, key)")
+        if name == "Error":
+            f.sub(f"c.{field}[key] = errorType", f"c.setInstantiation(answers{name}, key, errorType)")
+        else:
+            f.sub(f"words.Intern(c.{field}, key, t)", f"c.addInstantiation(answers{name}, key, t)")
+    f.sub("words.At[Type](c.answers.intern(answerKey(words.Of(intf), id), words.Of(t)))", "c.addInstantiation(words.Of(intf), id, t)")
+    f.drop("Checker.UnionTypes")
+    f.regex(r"^	propertiesTypes +map.*\n", "")
+    f.regex(r"^	c\.propertiesTypes = make\(.*\n", "")
+    f.sub("	if cached, ok := c.propertiesTypes[key]; ok {\n", "	if cached := c.getPropertiesType(key); cached != nil {\n")
+    f.sub("	c.propertiesTypes[key] = result\n", "	c.setPropertiesType(key, result)\n")
+    f.regex(r"^	memberLayoutCache +map.*\n", "")
+    f.sub("	layout := c.memberLayoutCache[key]\n", "	layout := words.At[MemberLayout](c.answers.find(answerKey(answersLayout, key)))\n")
+    f.regex(r"^		if c\.memberLayoutCache == nil \{\n.*\n		\}\n", "")
+    f.sub("		c.memberLayoutCache[key] = layout\n", "		c.answers.set(answerKey(answersLayout, key), words.Of(layout))\n")
+    relater = files["checker/relater.go"]
+    relater.sub("		related := relation.get(id)\n", "		related := c.getRelated(relation, id)\n")
+    relater.sub("		relation.set(id, ", "		c.setRelated(relation, id, ")
+    relater.sub("r.relation.get(id)", "r.c.getRelated(r.relation, id)")
+    relater.regex(r"r\.relation\.set\(", "r.c.setRelated(r.relation, ", 2)
+    files["checker/checker.go"].regex(r"^			instantiations: +nil,\n", "")

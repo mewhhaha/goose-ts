@@ -57,3 +57,12 @@ func Finish(word *uint32) { *word = 2 }
 
 // Await waits for Finish.
 func Await(word *uint32) {}
+
+// Take stores a value in a word that is 0. It returns what the word was before.
+func Take(word *uint32, value uint32) uint32 {
+	found := *word
+	if found == 0 {
+		*word = value
+	}
+	return found
+}

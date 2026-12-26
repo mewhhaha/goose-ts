@@ -90,6 +90,12 @@ func (fs *osFS) GetAccessibleEntries(path tspath.RootedDirectoryPath) (entries v
 	if nativepath.IsNetworkPath(path.AsString()) {
 		return entries
 	}
+	// The cache needs a question for each name.
+	if checkcache.Active() == nil {
+		if kinds, ok := host.ListKinds(path.AsString()); ok {
+			return entriesOfKinds(path, kinds)
+		}
+	}
 	names, _ := checkcache.ListDir(path.AsString())
 	slices.Sort(names)
 	for _, name := range names {
@@ -101,6 +107,29 @@ func (fs *osFS) GetAccessibleEntries(path tspath.RootedDirectoryPath) (entries v
 			entries.Directories = append(entries.Directories, name)
 		}
 	}
+	return entries
+}
+
+// entriesOfKinds sorts what host.ListKinds returned.
+func entriesOfKinds(path tspath.RootedDirectoryPath, kinds []string) (entries vfs.Entries) {
+	for _, line := range kinds {
+		kind, name := line[0], line[1:]
+		if kind == '?' {
+			child := path.ResolveFile(name).AsString()
+			if host.FileExists(child) {
+				kind = 'f'
+			} else if host.IsDir(child) {
+				kind = 'd'
+			}
+		}
+		if kind == 'f' {
+			entries.Files = append(entries.Files, name)
+		} else if kind == 'd' {
+			entries.Directories = append(entries.Directories, name)
+		}
+	}
+	slices.Sort(entries.Files)
+	slices.Sort(entries.Directories)
 	return entries
 }
 

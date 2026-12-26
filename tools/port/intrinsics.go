@@ -138,6 +138,7 @@ func init() {
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Claim":        named("claim"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Finish":       named("finish"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Await":        named("await_word"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Take":         named("take"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Intern": func(f *function, x *ast.CallExpr, a []string, targs []types.Type) string {
 			m := types.Unalias(f.typ(x.Args[0])).Underlying().(*types.Map)
 			return "map_intern(" + f.t.entries(m) + ", " + strings.Join(a, ", ") + ")"
@@ -149,7 +150,9 @@ func init() {
 		},
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.CommentEnd":            named("text_comment_end"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.IdentifierEnd":         named("text_identifier_end"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.IsPlainRelativePath":   named("text_is_plain_relative_path"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.LowerASCII":            named("text_lower_ascii"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.PlainJSONString":       named("text_plain_json_string"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.SlashBeforeSlashOrDot": named("text_slash_before_slash_or_dot"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.Until3":                named("text_until_3"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.UntilJSDocMark":        named("text_until_jsdoc_mark"),

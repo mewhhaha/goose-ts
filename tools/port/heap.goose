@@ -263,6 +263,13 @@ fn publish_slice(at: u32, value: Slice) -> Slice {
     return Slice { p: MEM[at], n: MEM[at + 1], c: MEM[at + 2] };
 }
 
+fn take(at: u32, value: u32) -> u32 {
+    if in_common { return host_CompareAndSwap(at, 0, value); }
+    let found = MEM[at];
+    if found == 0 { MEM[at] = value; }
+    return found;
+}
+
 fn claim(at: u32) -> bool {
     if !in_common { MEM[at] = 1; return true; }
     return host_CompareAndSwap(at, 0, 1) == 0;
@@ -322,6 +329,23 @@ fn map_clear(m: u32) {
 fn host_ListDir(path: Str) -> Slice, bool {
     var p = HEAP.len;
     if !list_dir(bytes_in(path), HEAP) { return Slice {}, false; }
+    var r = Slice {};
+    for i in p..HEAP.len {
+        if HEAP[i] == '\n' {
+            r = append_one(Str_in_MEM, r, Str { p: p as! u32, n: (i - p) as! u32 });
+            p = i + 1;
+        }
+    }
+    return r, true;
+}
+
+var kinds: u8[65536] = [0; 65536];
+
+fn host_ListKinds(path: Str) -> Slice, bool {
+    let size = wt_list_kinds(bytes_in(path), kinds[0], kinds.len);
+    if size < 0 { return Slice {}, false; }
+    var p = HEAP.len;
+    HEAP.append(kinds[..size]);
     var r = Slice {};
     for i in p..HEAP.len {
         if HEAP[i] == '\n' {
