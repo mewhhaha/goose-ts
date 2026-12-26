@@ -282,6 +282,10 @@ func (s *splice) pair(old, now *Node, outer bool) bool {
 	if old.Kind != now.Kind {
 		return false
 	}
+	if a, b := old.Symbol(), now.Symbol(); a != nil && b != nil && a.Flags() != b.Flags() {
+		// Whether a namespace is a value depends on what it exports, which another statement can declare.
+		return false
+	}
 	old.Loc = now.Loc
 	old.Flags = now.Flags
 	if _, ok := s.wanted[now]; ok {
