@@ -135,7 +135,7 @@ func appendJson(out []byte, input any) ([]byte, error) {
     symbols.sub("s.data.name = value", "s.name = value")
     symbols.sub("	s.data = other.data\n", "	s.data = other.data\n	s.name = other.name\n")
     symbols.sub("proxy.data.name = key", "proxy.name = key")
-    symbols.sub("	entries []*Symbol\n", "	entries []*Symbol\n	hashes  []uint32 // of the keys of entries\n	near    uint32   // the entry after the last one that FindNamesake returned\n")
+    symbols.sub("	entries []*Symbol\n", "	entries []*Symbol\n	hashes  []uint32 // of the keys of entries\n	seen    uint64   // has a bit for the first six bits of each hash\n	near    uint32   // the entry after the last one that FindNamesake returned\n")
     symbols.sub("		m.entries = make([]*Symbol, 0, capacity)\n",
                 "		m.entries = make([]*Symbol, 0, capacity)\n		m.hashes = make([]uint32, 0, capacity)\n")
     symbols.body("SymbolMap.Find", "	if m == nil {\n		return -1\n	}\n	return m.findHash(key, hashKey(key))")
@@ -157,6 +157,9 @@ func (m *SymbolMap) findHash(key string, hash uint32) int {
 			}
 		}
 	}
+	if m.seen>>(hash>>26)&1 == 0 {
+		return -1
+	}
 	for i, h := range m.hashes {
 		if h == hash && m.KeyAt(i) == key {
 			return i
@@ -168,7 +171,7 @@ func (m *SymbolMap) findHash(key string, hash uint32) int {
     symbols.sub("	if i := m.Find(key); i >= 0 {\n		if replace {", "	hash := hashKey(key)\n	if i := m.findHash(key, hash); i >= 0 {\n		if replace {")
     symbols.sub("		m.entries = make([]*Symbol, 0, 2)\n", "		m.entries = make([]*Symbol, 0, 2)\n		m.hashes = make([]uint32, 0, 2)\n")
     symbols.sub("	m.entries = append(m.entries, makeEntry(key, symbol))\n",
-                "	m.entries = append(m.entries, makeEntry(key, symbol))\n	m.hashes = append(m.hashes, hash)\n")
+                "	m.entries = append(m.entries, makeEntry(key, symbol))\n	m.seen |= 1 << (hash >> 26)\n	m.hashes = append(m.hashes, hash)\n")
     symbols.sub("		m.insertIndex(key, i)\n", "		m.insertIndex(hash, i)\n")
     symbols.sub("		m.insertIndex(m.KeyAt(i), i)\n", "		m.insertIndex(m.hashes[i], i)\n")
     # A slot also keeps the bits of the hash that did not choose it, above the number of the entry.
@@ -179,8 +182,8 @@ func (m *SymbolMap) findHash(key string, hash uint32) int {
     symbols.sub("	m.entries = slices.Delete(m.entries, d, d+1)\n",
                 "	m.entries = slices.Delete(m.entries, d, d+1)\n	m.hashes = slices.Delete(m.hashes, d, d+1)\n")
     symbols.sub("	clone.entries = slices.Clone(m.entries)\n",
-                "	clone.entries = slices.Clone(m.entries)\n	clone.hashes = slices.Clone(m.hashes)\n")
-    symbols.sub("		m.entries = m.entries[:0]\n", "		m.entries = m.entries[:0]\n		m.hashes = m.hashes[:0]\n")
+                "	clone.entries = slices.Clone(m.entries)\n	clone.hashes = slices.Clone(m.hashes)\n	clone.seen = m.seen\n")
+    symbols.sub("		m.entries = m.entries[:0]\n", "		m.entries = m.entries[:0]\n		m.hashes = m.hashes[:0]\n		m.seen = 0\n")
     # Mix each value into the key as it comes, without a buffer. Only the identity of a key matters.
     # The comparison of declarations after an edit needs all types.
     resolver = f["checker/emitresolver.go"]
@@ -589,6 +592,10 @@ func (m *SymbolMap) GetHashed(key string, hash uint32) *Symbol {
     f["checker/types.go"].sub("type ValueSymbolLinks struct {\n", "type ValueSymbolLinks struct {\n	owner        *Checker\n")
     for name in users:
         f[name].text = f[name].text.replace("valueSymbolLinks.Get(", "linksOf(")
+    for name in ("checker/services.go", "checker/exports.go", "checker/nodebuilderimpl.go"):
+        f[name].text = f[name].text.replace("valueSymbolLinks.TryGet(", "knownLinksOf(")
+        f[name].text = re.sub(r"!(b\.ch\.)valueSymbolLinks\.Has\((\w+)\)", r"\1knownLinksOf(\2) == nil", f[name].text)
+        f[name].text = re.sub(r"valueSymbolLinks\.Has\((\w+)\)", r"knownLinksOf(\1) != nil", f[name].text)
     # Reach the other links that most programs ask for through the symbol too, instead of a map for each kind. Those of
     # mapped properties go with the rest of the property.
     symbols.sub("	Links      uint32 // the ValueSymbolLinks of the first checker, see linksOf\n",
@@ -1806,6 +1813,42 @@ type RecursionId struct {""")
 	case "":
 		return 0
 	case "Infinity\"""")
+
+    # What a mapper has for a type parameter is found as quickly as in the cache of the mapper, unless that asks others.
+    f["checker/checker.go"].sub("	index := c.findActiveMapper(m)\n	var key CacheHashKey\n", """	if t.flags&TypeFlagsTypeParameter != 0 && m.kind <= TypeMapperKindArrayToSingle {
+		c.TotalInstantiationCount++
+		c.instantiationCount++
+		return getMappedType(t, m)
+	}
+	index := c.findActiveMapper(m)
+	var key CacheHashKey
+""")
+
+    # Remember the latest answers to some questions, see memo.go.
+    f["checker/checker.go"].sub("	fruitless                                   map", "	memos                                       memos\n	fruitless                                   map")
+    f["checker/checker.go"].sub("	c.languageVersion = ", "	c.memos = newMemos()\n	c.languageVersion = ")
+    f["checker/checker.go"].sub("	return c.getUnionTypeWorker(types, unionReduction, alias, origin)\n", """	if origin == nil {
+		return c.getUnionTypeOnce(types, unionReduction, alias)
+	}
+	return c.getUnionTypeWorker(types, unionReduction, alias, origin)
+""")
+    relater = f["checker/relater.go"]
+    relater.regex(r"(?s)(func \(c \*Checker\) isTypeRelatedTo\(.*?)(\tif source\.flags&TypeFlagsObject != 0 && target\.flags&TypeFlagsObject != 0 \{\n)",
+                  r"""\1	if (source.flags|target.flags)&TypeFlagsStructuredOrInstantiable == 0 {
+		return false
+	}
+	return c.compareStructured(source, target, relation)
+}
+
+func (c *Checker) compareStructuredWorker(source *Type, target *Type, relation *Relation) bool {
+\2""")
+    flow = f["checker/flow.go"]
+    flow.regex(r"(\t\tif flowNode == nil \{\n\t\t\treturn declaredType\n\t\t\}\n\t\}\n)(\tf := c\.getFlowState\(\)\n)",
+               r"""\1	return c.getFlowTypeOnce(reference, declaredType, initialType, flowContainer, flowNode)
+}
+
+func (c *Checker) getFlowTypeOfReferenceWorker(reference *ast.Node, declaredType *Type, initialType *Type, flowContainer *ast.Node, flowNode *ast.FlowNode) *Type {
+\2""")
 
     # common.patch, which derive.py applies next, uses these.
     f["checker/checker.go"].sub("import (\n", 'import (\n	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"\n')

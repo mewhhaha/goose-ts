@@ -103,6 +103,10 @@ pages in use take memory.
 - **Long files.** Upstream goes back over all earlier flow nodes for each reference and each statement, so the time grows
   with the square of a file's length. `ast.FlowSkip` lets a reference jump over declarations of other names, and
   `isReachableFlowNodeWorker` remembers its answer at some of the nodes. Both keep upstream's results.
+- **Repeated questions.** Most unions and comparisons of types that a checker asks for were asked for before, and a third
+  of the references in control flow are followed again when a call checks its arguments again. `memo.go` keeps the latest
+  answers in small tables of each process. An answer that reported something or met a circle is not kept, because
+  whoever asks again needs that too.
 - **Separate checkers.** The next two points only matter for runs without the common checker.
 - **Taking files over.** With `--noEmit`, a checker that is done early checks files of the one that has most left, from the
   end of its list. Errors can depend on what a checker did before, so the result only counts if the file has no errors

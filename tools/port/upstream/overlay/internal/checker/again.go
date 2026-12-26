@@ -22,6 +22,8 @@ func (c *Checker) CheckAgain(file *ast.SourceFile, functions []*ast.Node) bool {
 			}
 		}
 	}
+	// Nodes around the new bodies can get other answers in the new control flow.
+	c.memos.flows = newFlowMemos()
 	links := c.sourceFileLinks.Get(file)
 	links.typeChecked = false
 	links.deferredNodes = collections.OrderedSet[*ast.Node]{}

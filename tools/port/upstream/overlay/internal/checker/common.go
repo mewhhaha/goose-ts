@@ -298,6 +298,7 @@ func (c *Checker) EnterCommon(rank int, count int) {
 	c.freeinferenceState = nil
 	c.freeFlowState = nil
 	c.freeRelater = nil
+	c.memos = newMemos()
 }
 
 // newPartial returns the record of this process that holds the members of a type until all of them are known. It stands

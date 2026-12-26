@@ -17,9 +17,9 @@ type LinkStore[K comparable, V any] struct {
 
 // A position counts words. Keys are longer than four of them, so the last two bits of a position do not tell two apart.
 const (
-	linkLowBits    = 6 // above those two. Most tables have few records, so they are small.
+	linkLowBits    = 4 // above those two. Most tables have one or two records, so they are small.
 	linkMiddleBits = 11
-	linkTopBits    = 13
+	linkTopBits    = 15
 )
 
 type (
@@ -47,6 +47,9 @@ func (s *LinkStore[K, V]) Renew() {
 	s.Forked()
 	s.root = words.Of(&linkTop{})
 }
+
+// New returns a record that the store does not find.
+func (s *LinkStore[K, V]) New() *V { return s.arena.New() }
 
 func (s *LinkStore[K, V]) find(at uint32) uint32 {
 	middle := *words.At[uint32](s.root + linkTopIndex(at))

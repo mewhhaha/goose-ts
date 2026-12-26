@@ -3,6 +3,7 @@ package checker
 import (
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
+	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"
 )
 
@@ -24,11 +25,20 @@ func (s *symbolLinkStore[V]) Get(symbol *ast.Symbol) *V    { return s.GetAt(word
 func (s *symbolLinkStore[V]) TryGet(symbol *ast.Symbol) *V { return s.TryGetAt(words.Of(symbol)) }
 func (s *symbolLinkStore[V]) Has(symbol *ast.Symbol) bool  { return s.TryGetAt(words.Of(symbol)) != nil }
 
+// linksOf returns the links of a symbol as a value. They are reached through the symbol. Only symbols of a file can be
+// in memory that each process has a copy of, or in use by two checkers, so for those the store decides.
 func (c *Checker) linksOf(symbol *ast.Symbol) *ValueSymbolLinks {
 	if symbol.Links != 0 {
 		if links := words.At[ValueSymbolLinks](symbol.Links); links.owner == c {
 			return links
 		}
+	} else if symbol.Flags()&ast.SymbolFlagsTransient != 0 {
+		links := c.valueSymbolLinks.New()
+		links.owner = c
+		if found := host.CompareAndSwap(words.Of(&symbol.Links), 0, words.Of(links)); found != 0 {
+			return words.At[ValueSymbolLinks](found)
+		}
+		return links
 	}
 	links := c.valueSymbolLinks.Get(symbol)
 	links.owner = c
@@ -36,6 +46,16 @@ func (c *Checker) linksOf(symbol *ast.Symbol) *ValueSymbolLinks {
 		symbol.Links = words.Of(links)
 	}
 	return links
+}
+
+// knownLinksOf returns the same links, or nil if nothing has asked for them.
+func (c *Checker) knownLinksOf(symbol *ast.Symbol) *ValueSymbolLinks {
+	if symbol.Links != 0 {
+		if links := words.At[ValueSymbolLinks](symbol.Links); links.owner == c {
+			return links
+		}
+	}
+	return c.valueSymbolLinks.TryGet(symbol)
 }
 
 func (c *Checker) mappedLinksOf(symbol *ast.Symbol) *MappedSymbolLinks {
