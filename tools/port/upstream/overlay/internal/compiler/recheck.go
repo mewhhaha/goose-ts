@@ -1,0 +1,852 @@
+package compiler
+
+import (
+	"cmp"
+	"slices"
+
+	"github.com/microsoft/TypeScript/tsc/internal/ast"
+	"github.com/microsoft/TypeScript/tsc/internal/binder"
+	"github.com/microsoft/TypeScript/tsc/internal/checkcache"
+	"github.com/microsoft/TypeScript/tsc/internal/checker"
+	"github.com/microsoft/TypeScript/tsc/internal/core"
+	"github.com/microsoft/TypeScript/tsc/internal/goosert/context"
+)
+
+// The checker of a warm image knows the types of a whole program. After an edit, most of them are still right. A recheck
+// puts what changed into the files that the checker knows, and lets it forget only what the change reaches:
+//
+//   - A function with another body but the same head stays, and gets the new body.
+//   - Any other statement that differs is replaced. The symbols that it declares stay, with new contents, so that the
+//     statements which import them find them.
+//   - From there, names.go says which statements can depend on the change. They are taken in an order where each comes
+//     after those that it depends on. The checker forgets what it knew of one and finds out anew what it declares. If
+//     others see the same as before, the change goes no further.
+//   - What was reached is checked again. The other errors of the program are still right.
+//
+// The process ends afterwards, so nothing has to be undone, and whenever something is not certain it can give up: then the
+// image without a checker does the work.
+
+// recheck is one such run.
+type recheck struct {
+	program *Program
+	checker *checker.Checker
+	names   *nameIndex
+	files   []*changedFile
+	span    *span
+	origin  map[int32]*origin                     // by place in span: the statements to start from
+	done    map[place]bool                        // the statements that the checker forgot already
+	whole   map[int32]map[*ast.Node]bool          // by file, the statements to check
+	parts   map[int32][]*ast.Node                 // by file, the functions to check in other statements
+	errors  map[*ast.SourceFile][]*ast.Diagnostic // those of the baseline that still hold
+}
+
+// changedFile is a file with other contents than in the image.
+type changedFile struct {
+	index         int32
+	before, after *ast.SourceFile
+	pairs         []int                     // for each new statement, the same one in the old file, or -1
+	grafts        map[int]*functionGraft    // by new position, for those of pairs that differ in the bodies of functions
+	twins         map[int]*checker.Declared // by new position, what an old statement at the same place declared, for others
+	gone          []statementNames          // the old statements without a counterpart
+	flowsFrom     int                       // the first new statement that a statement in gone could end or narrow, or -1
+}
+
+// origin says how a statement changed.
+type origin struct {
+	graft *functionGraft
+	twin  *checker.Declared // of the statement that this one replaces
+	isNew bool              // whether the checker does not know it
+}
+
+// functionGraft has functions of a statement that differ in their bodies only.
+type functionGraft struct {
+	alike
+	old, now []*ast.Node
+	inferred []*ast.Node // those of the old functions whose results can differ
+	asked    []*ast.Node // calls of both versions that must not decide the flow of control: see alike.calls
+	results  []*checker.Result
+}
+
+// Recheck returns the errors of the program after some of its files changed. It reports whether that is certain.
+func Recheck(changed []string) ([]*ast.Diagnostic, bool) {
+	r := &recheck{program: baseline.program, checker: warm.checker, names: warm.names, done: make(map[place]bool),
+		whole: make(map[int32]map[*ast.Node]bool), parts: make(map[int32][]*ast.Node), origin: make(map[int32]*origin)}
+	var unparsed []*ast.Diagnostic
+	for _, name := range changed {
+		f := r.load(name)
+		if f == nil {
+			return nil, false
+		}
+		unparsed = append(unparsed, f.after.Diagnostics()...)
+		r.files = append(r.files, f)
+	}
+	if len(unparsed) > 0 {
+		// Without these errors, there would be a search for others.
+		return SortAndDeduplicateDiagnostics(unparsed), true
+	}
+	r.checker.StartAgain()
+	for _, f := range r.files {
+		binder.BindSourceFile(f.after)
+		if !r.compare(f) {
+			return nil, false
+		}
+	}
+	if !r.keepErrors() {
+		return nil, false
+	}
+	r.span = r.names.newSpan()
+	for _, f := range r.files {
+		if !r.apply(f) {
+			return nil, false
+		}
+	}
+	for _, f := range r.files {
+		r.start(f)
+	}
+	modules := r.changedModules()
+	for _, index := range modules {
+		r.checker.ForgetExports(r.program.files[index].Symbol)
+	}
+	r.startFromErrors(modules)
+	r.span.spread()
+	if r.span.unbounded || !r.follow() {
+		return nil, false
+	}
+	return r.check()
+}
+
+// load reads a changed file. It returns nil if a recheck cannot deal with that.
+func (r *recheck) load(name string) *changedFile {
+	p := r.program
+	index := slices.IndexFunc(p.files, func(file *ast.SourceFile) bool { return file.FileName().AsString() == name })
+	if index < 0 {
+		return nil
+	}
+	before := p.files[index]
+	path := before.PathKey()
+	_, isRedirect := p.redirectFilesByPath[path]
+	_, isRedirectTarget := p.redirectTargetsMap[path]
+	if isRedirect || isRedirectTarget || before.ContentMapper() != "" || ast.IsSourceFileJS(before) || ast.IsJsonSourceFile(before) || !ast.IsExternalModule(before) {
+		return nil
+	}
+	after := p.Host().GetSourceFile(before.ParseOptions())
+	if !p.canReplaceFileInProgram(before, after) || !p.hasSameSyntheticImports(before, after) || !samePragmas(before, after) || slices.ContainsFunc(after.Pragmas, choosesJSX) {
+		return nil
+	}
+	return &changedFile{index: int32(index), before: before, after: after, grafts: make(map[int]*functionGraft), twins: make(map[int]*checker.Declared), flowsFrom: -1}
+}
+
+// compare finds the counterparts of statements in the old file, and asks the checker about those that have none while it
+// still can.
+func (r *recheck) compare(f *changedFile) bool {
+	if r.program.SkipTypeChecking(f.before, false) || r.checker.IsMerged(f.before.AsNode()) {
+		return false
+	}
+	old, now := f.before.Statements.Nodes, f.after.Statements.Nodes
+	compared := alike{program: r.program, before: f.before, after: f.after}
+	f.pairs = compared.pair(old, now)
+	// Between two pairs, statements that differ can be versions of the same one.
+	twins := make(map[int]int)
+	at, last := 0, -1
+	for i := 0; i <= len(now); i++ {
+		end := len(old)
+		if i < len(now) {
+			if f.pairs[i] < 0 {
+				continue
+			}
+			end = f.pairs[i]
+		}
+		for k := last + 1; k < i; k++ {
+			for j := at; j < end; j++ {
+				if old[j].Kind == now[k].Kind && (end-at == i-last-1 && j-at == k-last-1 || sameName(old[j], now[k])) {
+					twins[k] = j
+					at = j + 1
+					break
+				}
+			}
+		}
+		last, at = i, end+1
+	}
+	hasErrors := r.statementsWithErrors(f.before)
+	for k := range now {
+		j, ok := twins[k]
+		if !ok || augments(old[j]) {
+			continue
+		}
+		g := &functionGraft{alike: compared}
+		g.calls = &g.asked
+		if !hasErrors[old[j]] && g.find(old[j], now[k], false) && r.canGraft(f, g, old[j], now[k]) {
+			f.pairs[k] = j
+			f.grafts[k] = g
+		}
+	}
+	ast.Regroup(f.before, f.after, f.pairs)
+	for k := range now {
+		if f.pairs[k] >= 0 {
+			continue
+		}
+		delete(f.grafts, k)
+		if augments(now[k]) || now[k].Kind == ast.KindNamespaceExportDeclaration {
+			return false
+		}
+		if j, ok := twins[k]; ok {
+			f.twins[k] = r.checker.DeclaredBy(old[j])
+		}
+	}
+	known := r.names.files[f.index]
+	for j, statement := range old {
+		if slices.Contains(f.pairs, j) {
+			continue
+		}
+		if augments(statement) || statement.Kind == ast.KindNamespaceExportDeclaration || r.checker.IsMerged(statement) {
+			return false
+		}
+		f.gone = append(f.gone, known.statements[j])
+		if known.statements[j].flows && f.flowsFrom < 0 {
+			f.flowsFrom = 0
+			for k, at := range f.pairs {
+				if at >= 0 && at < j {
+					f.flowsFrom = k + 1
+				}
+			}
+		}
+	}
+	return true
+}
+
+func sameName(a, b *ast.Node) bool {
+	x, y := describe(a, nil).declares, describe(b, nil).declares
+	return len(x) > 0 && slices.Equal(x, y)
+}
+
+// pair returns the position of the same statement in the old list for each new one, or -1. The order is the same in both.
+func (a alike) pair(old, now []*ast.Node) []int {
+	start, oldEnd, end := a.difference(old, now)
+	pairs := make([]int, len(now))
+	next := start
+	for i := range now {
+		pairs[i] = -1
+		if i < start {
+			pairs[i] = i
+		} else if i >= end {
+			pairs[i] = i - end + oldEnd
+		} else {
+			for j := next; j < oldEnd; j++ {
+				if old[j].Kind == now[i].Kind && a.text(old[j], a.before) == a.text(now[i], a.after) {
+					pairs[i] = j
+					next = j + 1
+					break
+				}
+			}
+		}
+	}
+	return pairs
+}
+
+// canGraft asks the checker whether the functions of a graft can be compared afterwards.
+func (r *recheck) canGraft(f *changedFile, g *functionGraft, x, y *ast.Node) bool {
+	if len(g.old) == 0 {
+		return false
+	}
+	for _, statement := range []*ast.Node{x, y} {
+		for name := range assigned(statement) {
+			if f.after.Locals.Get(name) != nil || f.before.Locals.Get(name) != nil {
+				return false
+			}
+		}
+		for name := range describe(statement, nil).written {
+			if f.after.Locals.Get(name) != nil || f.before.Locals.Get(name) != nil {
+				return false
+			}
+		}
+	}
+	var added []*ast.Node
+	for _, call := range g.asked {
+		if ast.GetSourceFileOfNode(call) == g.after {
+			added = append(added, call)
+		} else if r.checker.DecidesFlow(call) {
+			return false
+		}
+	}
+	g.asked = added
+	for _, function := range g.inferred {
+		result := r.checker.ResultOf(function)
+		if result == nil {
+			return false
+		}
+		g.results = append(g.results, result)
+	}
+	return true
+}
+
+// find looks for functions where two versions of a node differ. It returns false if they also differ elsewhere, or if a
+// body can matter outside of its function.
+func (g *functionGraft) find(x, y *ast.Node, inFunction bool) bool {
+	if x.Kind != y.Kind {
+		return false
+	}
+	if g.text(x, g.before) == g.text(y, g.after) {
+		return true
+	}
+	isFunction := ast.IsFunctionLike(x)
+	if isFunction && x.Body() != nil && y.Body() != nil && ast.IsBlock(x.Body()) && ast.IsBlock(y.Body()) {
+		a, b := x.Body(), y.Body()
+		if ast.IsConstructorDeclaration(x) || joinsFlow(x) || inFunction && x.Type() != nil ||
+			g.before.Text()[x.Pos():a.Pos()] != g.after.Text()[y.Pos():b.Pos()] || a.End() != x.End() || b.End() != y.End() {
+			// A constructor decides the types of properties. A function with a written type can assign to variables of the
+			// one around it.
+			return false
+		}
+		asked := len(g.asked)
+		if !g.nodes(a, b) {
+			g.asked = g.asked[:asked]
+			if !canInfer(x) || !canInfer(y) {
+				return false
+			}
+			g.inferred = append(g.inferred, x)
+		}
+		g.old = append(g.old, x)
+		g.now = append(g.now, y)
+		return true
+	}
+	if x.Kind == ast.KindClassStaticBlockDeclaration || ast.IsBlock(x) {
+		return false
+	}
+	xs, ys := ast.ChildrenOf(x), ast.ChildrenOf(y)
+	if len(xs) == 0 || len(xs) != len(ys) {
+		return false
+	}
+	atX, atY := x.Pos(), y.Pos()
+	for i := range xs {
+		if xs[i].Pos() < atX || ys[i].Pos() < atY || g.before.Text()[atX:xs[i].Pos()] != g.after.Text()[atY:ys[i].Pos()] ||
+			!g.find(xs[i], ys[i], inFunction || isFunction) {
+			return false
+		}
+		atX, atY = xs[i].End(), ys[i].End()
+	}
+	return g.before.Text()[atX:x.End()] == g.after.Text()[atY:y.End()]
+}
+
+// canInfer reports whether the checker can find out again what a function without a written result type returns: its type
+// must not take part in an inference around it. In a class, its body must not mention a member that can have its type
+// because of what this function returns: the checker already knows that one, but a check from the start could find a circle.
+func canInfer(function *ast.Node) bool {
+	if function.Type() != nil {
+		return false
+	}
+	parent := function.Parent
+	switch {
+	case ast.IsFunctionDeclaration(function):
+		return ast.IsSourceFile(parent)
+	case ast.IsArrowFunction(function) || ast.IsFunctionExpression(function):
+		return ast.IsVariableDeclaration(parent) && parent.Type() == nil && ast.IsSourceFile(parent.Parent.Parent.Parent)
+	case ast.IsMethodDeclaration(function) && ast.IsClassDeclaration(parent) && ast.IsSourceFile(parent.Parent):
+		names := make(map[string]bool)
+		if name := parent.Name(); name != nil {
+			names[name.Text()] = true
+		}
+		for _, member := range parent.Members() {
+			if name := member.Name(); name != nil && member.Type() == nil {
+				if !ast.IsIdentifier(name) && !ast.IsPrivateIdentifier(name) {
+					return false
+				}
+				names[name.Text()] = true
+			}
+		}
+		return !mentions(function.Body(), names)
+	}
+	return false
+}
+
+// statementOf returns the statement of a file that a position is in, or nil.
+func statementOf(file *ast.SourceFile, position int) *ast.Node {
+	at, found := slices.BinarySearchFunc(file.Statements.Nodes, position, func(statement *ast.Node, position int) int { return cmp.Compare(statement.Pos(), position) })
+	if !found {
+		at--
+	}
+	if at < 0 || position > file.Statements.Nodes[at].End() {
+		return nil
+	}
+	return file.Statements.Nodes[at]
+}
+
+// statementsWithErrors returns the statements of a file where the baseline has an error.
+func (r *recheck) statementsWithErrors(file *ast.SourceFile) map[*ast.Node]bool {
+	result := make(map[*ast.Node]bool)
+	for _, d := range baseline.errors[file] {
+		result[statementOf(file, d.Pos())] = true
+	}
+	return result
+}
+
+// keepErrors moves the errors of the baseline to where they are in the new files. What is not in a statement that stays
+// is dropped.
+func (r *recheck) keepErrors() bool {
+	r.errors = make(map[*ast.SourceFile][]*ast.Diagnostic, len(baseline.errors))
+	for file, errors := range baseline.errors {
+		for _, d := range errors {
+			if d.File() != file || statementOf(file, d.Pos()) == nil {
+				return false
+			}
+		}
+		r.errors[file] = errors
+	}
+	for _, f := range r.files {
+		var kept []*ast.Diagnostic
+		for _, d := range r.errors[f.before] {
+			j := slices.Index(f.before.Statements.Nodes, statementOf(f.before, d.Pos()))
+			if k := slices.Index(f.pairs, j); k >= 0 {
+				moved := d.Clone()
+				distance := f.after.Statements.Nodes[k].Pos() - f.before.Statements.Nodes[j].Pos()
+				moved.SetLocation(core.NewTextRange(d.Pos()+distance, d.End()+distance))
+				kept = append(kept, moved)
+			}
+		}
+		r.errors[f.before] = kept
+	}
+	return true
+}
+
+// apply puts the new version of a file into the old one.
+func (r *recheck) apply(f *changedFile) bool {
+	for _, g := range f.grafts {
+		for i := range g.old {
+			if !ast.Graft(g.old[i], g.now[i]) {
+				return false
+			}
+		}
+	}
+	if !ast.Splice(f.before, f.after, f.pairs) {
+		return false
+	}
+	pairs := slices.Clone(f.pairs)
+	for k := range f.grafts {
+		pairs[k] = -1
+	}
+	r.names.replace(int(f.index), f.before, pairs)
+	// Nodes that stay can be at other places in the flow of control.
+	r.checker.ForgetAssignments(f.before.AsNode())
+	return true
+}
+
+// start marks where the change of a file begins to spread.
+func (r *recheck) start(f *changedFile) {
+	s := r.span
+	begin := func(k int, o *origin) { r.origin[s.reach(place{placeStatement, f.index, int32(k)})] = o }
+	for k := range f.pairs {
+		if g := f.grafts[k]; g != nil {
+			if len(g.inferred) > 0 || len(g.asked) > 0 {
+				begin(k, &origin{graft: g})
+			} else {
+				r.origin[s.at(place{placeStatement, f.index, int32(k)})] = &origin{graft: g}
+			}
+		} else if f.pairs[k] < 0 {
+			begin(k, &origin{twin: f.twins[k], isNew: true})
+		} else if f.flowsFrom >= 0 && k >= f.flowsFrom {
+			begin(k, &origin{})
+		}
+	}
+	now := r.names.files[f.index]
+	for _, statement := range f.gone {
+		for _, name := range statement.declares {
+			if !slices.ContainsFunc(now.statements, func(other statementNames) bool { return slices.Contains(other.declares, name) }) {
+				r.changed(s.name(f.index, name))
+			}
+		}
+		for _, name := range statement.written {
+			r.changed(s.name(f.index, name))
+		}
+		for _, name := range statement.exports {
+			if !slices.ContainsFunc(now.statements, func(other statementNames) bool { return slices.Contains(other.exports, name) }) {
+				r.changed(place{placeExport, f.index, name})
+			}
+		}
+	}
+}
+
+func (r *recheck) changed(p place) { r.origin[r.span.reach(p)] = &origin{} }
+
+// changedModules returns the changed files and those that export everything from them.
+func (r *recheck) changedModules() []int32 {
+	var modules []int32
+	for _, f := range r.files {
+		modules = append(modules, f.index)
+	}
+	for i := 0; i < len(modules); i++ {
+		for _, e := range r.names.into[modules[i]] {
+			if e.star && !slices.Contains(modules, e.file) {
+				modules = append(modules, e.file)
+			}
+		}
+	}
+	return modules
+}
+
+// startFromErrors adds the statements with errors whose text can depend on more than the names that they mention: an
+// error about a name that is missing can say which ones there are.
+func (r *recheck) startFromErrors(modules []int32) {
+	near := make(map[int32]bool)
+	for _, index := range modules {
+		near[index] = true
+		for _, e := range r.names.into[index] {
+			near[e.file] = true
+		}
+	}
+	for file, errors := range r.errors {
+		if len(errors) == 0 {
+			continue
+		}
+		index := int32(r.program.fileIndex(file))
+		for _, d := range errors {
+			if near[index] || slices.ContainsFunc(r.files, func(f *changedFile) bool { return pointsTo(d, f.before) }) {
+				at := r.span.reach(place{placeStatement, index, int32(slices.Index(file.Statements.Nodes, statementOf(file, d.Pos())))})
+				if r.origin[at] == nil {
+					r.origin[at] = &origin{}
+				}
+			}
+		}
+	}
+}
+
+func pointsTo(d *ast.Diagnostic, file *ast.SourceFile) bool {
+	return d.File() == file || slices.ContainsFunc(d.MessageChain(), func(next *ast.Diagnostic) bool { return pointsTo(next, file) }) ||
+		slices.ContainsFunc(d.RelatedInformation(), func(next *ast.Diagnostic) bool { return pointsTo(next, file) })
+}
+
+// arrival is what a change brings to a place.
+type arrival struct {
+	names map[string]bool // that a statement mentions
+	all   bool            // whether all of the statement can differ
+}
+
+// follow goes through the places in order and lets the checker forget what differs. It reports whether that worked.
+func (r *recheck) follow() bool {
+	s := r.span
+	arrivals := make([]*arrival, len(s.places))
+	arrive := func(e placeEdge, from place) {
+		a := arrivals[e.to]
+		if a == nil {
+			a = &arrival{names: make(map[string]bool)}
+			arrivals[e.to] = a
+		}
+		if e.flow || from.kind == placeExport {
+			a.all = true
+		} else if from.kind != placeStatement {
+			a.names[s.names[from.item]] = true
+		}
+	}
+	pass := func(at int32, same map[string]bool) {
+		from := &s.places[at]
+		if same["*"] {
+			return
+		}
+		for _, e := range from.out {
+			to := s.places[e.to].place
+			if !e.flow && to.kind != placeStatement && r.isSame(from.place, to, same) {
+				continue
+			}
+			arrive(e, from.place)
+		}
+	}
+	for _, group := range s.order() {
+		if !slices.ContainsFunc(group, func(at int32) bool { return arrivals[at] != nil || r.origin[at] != nil }) {
+			continue
+		}
+		if len(group) > 1 {
+			// These depend on each other, so that no one of them can be compared before the others are known.
+			for _, at := range group {
+				if !r.forget(at) {
+					return false
+				}
+			}
+			for _, at := range group {
+				pass(at, nil)
+			}
+			continue
+		}
+		at := group[0]
+		if s.places[at].kind != placeStatement {
+			if !r.forget(at) {
+				return false
+			}
+			pass(at, nil)
+			continue
+		}
+		same, ok := r.renew(at, arrivals[at])
+		if !ok {
+			return false
+		}
+		pass(at, same)
+	}
+	return true
+}
+
+// isSame reports whether others see the same of a statement by a name that it declares or exports.
+func (r *recheck) isSame(statement, name place, same map[string]bool) bool {
+	text := r.span.names[name.item]
+	if same[text] {
+		return true
+	}
+	if name.kind == placeExport && name.item == r.names.normal {
+		// export default function name() {}
+		declares := r.names.files[statement.file].statements[statement.item].declares
+		return len(declares) == 1 && same[r.span.names[declares[0]]]
+	}
+	return false
+}
+
+// forget drops what the checker knows of a place.
+func (r *recheck) forget(at int32) bool {
+	p := &r.span.places[at]
+	for _, link := range p.links {
+		if !r.forgetStatement(link) {
+			return false
+		}
+	}
+	switch p.kind {
+	case placeStatement:
+		return r.forgetStatement(p.place)
+	case placeExport:
+		if symbol := r.program.files[p.file].Symbol; symbol != nil {
+			r.checker.ForgetSymbol(symbol)
+		}
+	}
+	return true
+}
+
+func (r *recheck) forgetStatement(p place) bool {
+	if r.done[p] {
+		return true
+	}
+	r.done[p] = true
+	file := r.program.files[p.file]
+	if r.program.IsSourceFileDefaultLibrary(file.PathKey()) {
+		// The checker keeps types of the library for itself.
+		return false
+	}
+	statement := file.Statements.Nodes[p.item]
+	r.checker.Forget(statement)
+	r.checker.Reopen(file)
+	if r.whole[p.file] == nil {
+		r.whole[p.file] = make(map[*ast.Node]bool)
+	}
+	r.whole[p.file][statement] = true
+	if isCallStatement(statement) && !r.names.files[p.file].statements[p.item].flows {
+		return !r.checker.DecidesFlow(ast.SkipParentheses(statement.Expression()))
+	}
+	return true
+}
+
+// renew lets the checker find out again what a statement declares. It returns the names that others see the same by, with
+// "*" for all.
+func (r *recheck) renew(at int32, a *arrival) (map[string]bool, bool) {
+	p := r.span.places[at].place
+	file := r.program.files[p.file]
+	statement := file.Statements.Nodes[p.item]
+	o := r.origin[at]
+	if o == nil {
+		o = &origin{}
+	}
+	if (o.graft != nil || r.origin[at] == nil && !r.hasErrors(file, statement)) && (a == nil || !a.all) {
+		same, ok := r.renewParts(p, statement, o.graft, a)
+		if ok {
+			return map[string]bool{"*": true}, true
+		}
+		if !same {
+			return nil, r.forgetStatement(p)
+		}
+	}
+	declared := o.twin
+	if declared == nil && o.graft == nil && !o.isNew {
+		declared = r.checker.DeclaredBy(statement)
+	}
+	if !r.forgetStatement(p) {
+		return nil, false
+	}
+	if declared == nil {
+		return nil, true
+	}
+	return declared.SameIn(r.checker, statement), true
+}
+
+// renewParts is renew for a statement where the change only matters in some functions. It reports whether others see the
+// same as before. If not, comparable says whether nothing was forgotten yet.
+func (r *recheck) renewParts(p place, statement *ast.Node, g *functionGraft, a *arrival) (comparable bool, ok bool) {
+	var functions []*ast.Node
+	var results []*checker.Result
+	if g != nil {
+		functions = slices.Clone(g.old)
+		results = slices.Clone(g.results)
+	}
+	if a != nil {
+		parts := &functionParts{names: a.names, jsx: slices.ContainsFunc(r.names.jsx, func(name string) bool { return a.names[name] })}
+		if !parts.find(statement) {
+			return g == nil, false
+		}
+		for _, function := range parts.functions {
+			if slices.Contains(functions, function) {
+				continue
+			}
+			if slices.Contains(parts.inferred, function) {
+				result := r.checker.ResultOf(function)
+				if result == nil {
+					return g == nil, false
+				}
+				results = append(results, result)
+			}
+			functions = append(functions, function)
+		}
+	}
+	r.checker.Reopen(r.program.files[p.file])
+	for _, function := range functions {
+		r.checker.ForgetBody(function)
+	}
+	for _, result := range results {
+		result.Forget(r.checker)
+	}
+	for _, result := range results {
+		if !result.Keeps(r.checker) {
+			return false, false
+		}
+	}
+	if g != nil {
+		if slices.ContainsFunc(g.asked, r.checker.DecidesFlow) {
+			return false, false
+		}
+	} else {
+		for _, result := range results {
+			result.Restore()
+		}
+	}
+	r.parts[p.file] = append(r.parts[p.file], functions...)
+	return true, true
+}
+
+// hasErrors reports whether the baseline has an error in a statement.
+func (r *recheck) hasErrors(file *ast.SourceFile, statement *ast.Node) bool {
+	return slices.ContainsFunc(r.errors[file], func(d *ast.Diagnostic) bool { return statementOf(file, d.Pos()) == statement })
+}
+
+// functionParts finds the functions of a statement outside of which some names are not mentioned.
+type functionParts struct {
+	names     map[string]bool
+	jsx       bool // whether JSX syntax mentions one of the names
+	functions []*ast.Node
+	inferred  []*ast.Node // those whose results can differ
+}
+
+func (f *functionParts) find(node *ast.Node) bool {
+	if f.isMention(node) {
+		return false
+	}
+	if isInside(node) && !ast.IsCallExpression(node.Parent) {
+		if f.mentionedIn(node) {
+			f.functions = append(f.functions, node.Parent)
+		}
+		return true
+	}
+	known, inferred := len(f.functions), len(f.inferred)
+	if !node.ForEachChild(func(child *ast.Node) bool { return !f.find(child) }) {
+		return true
+	}
+	f.functions, f.inferred = f.functions[:known], f.inferred[:inferred]
+	if !ast.IsFunctionLike(node) || node.Body() == nil || !ast.IsBlock(node.Body()) || joinsFlow(node) || !canInfer(node) {
+		return false
+	}
+	if node.ForEachChild(func(child *ast.Node) bool { return child != node.Body() && f.mentionedIn(child) }) {
+		return false
+	}
+	f.functions = append(f.functions, node)
+	f.inferred = append(f.inferred, node)
+	return true
+}
+
+func (f *functionParts) mentionedIn(node *ast.Node) bool {
+	return f.isMention(node) || node.ForEachChild(f.mentionedIn)
+}
+
+func (f *functionParts) isMention(node *ast.Node) bool {
+	return ast.IsIdentifier(node) && f.names[node.Text()] || f.jsx && usesJSX(node)
+}
+
+// check checks what was reached, and returns all errors of the program.
+func (r *recheck) check() ([]*ast.Diagnostic, bool) {
+	var files []int32
+	for file := range r.whole {
+		files = append(files, file)
+	}
+	for file := range r.parts {
+		if r.whole[file] == nil {
+			files = append(files, file)
+		}
+	}
+	slices.Sort(files)
+	found := make(map[int32][]*ast.Diagnostic)
+	for _, index := range files {
+		file := r.program.files[index]
+		if r.program.SkipTypeChecking(file, false) {
+			continue
+		}
+		var statements []*ast.Node
+		for _, statement := range file.Statements.Nodes {
+			if r.whole[index][statement] {
+				statements = append(statements, statement)
+			}
+		}
+		functions := slices.DeleteFunc(r.parts[index], func(function *ast.Node) bool {
+			return ast.FindAncestor(function, func(node *ast.Node) bool { return r.whole[index][node] }) != nil
+		})
+		r.checker.CheckAgain(file, statements, functions)
+		found[index] = r.program.getSemanticDiagnosticsWithChecker(context.Background(), r.checker, file)
+	}
+	for _, d := range r.checker.GetAllErrors() {
+		if d.File() == nil {
+			return nil, false
+		}
+		index := int32(r.program.fileIndex(d.File()))
+		if _, checked := found[index]; !checked && !r.program.SkipTypeChecking(d.File(), false) {
+			// It should have been known before.
+			return nil, false
+		}
+	}
+	var all []*ast.Diagnostic
+	for _, index := range files {
+		file := r.program.files[index]
+		if errors, checked := found[index]; checked && len(errors) != len(r.program.getSemanticDiagnosticsWithChecker(context.Background(), r.checker, file)) {
+			// The check of another file found one.
+			return nil, false
+		}
+		for _, d := range found[index] {
+			if checker.DependsOnOrder(d) || inAliasCircle(d) {
+				return nil, false
+			}
+			if d.Code() == unusedDirective && !r.wasChecked(index, d.Pos()) {
+				// What it is for was not looked at.
+				continue
+			}
+			all = append(all, d)
+		}
+	}
+	for file, errors := range r.errors {
+		index := int32(r.program.fileIndex(file))
+		for _, d := range errors {
+			if !r.whole[index][statementOf(file, d.Pos())] {
+				all = append(all, d)
+			} else if checker.DependsOnOrder(d) || inAliasCircle(d) {
+				return nil, false
+			}
+		}
+	}
+	if !checkcache.Active().Safe() {
+		return nil, false
+	}
+	return SortAndDeduplicateDiagnostics(all), true
+}
+
+const unusedDirective = 2578
+
+// wasChecked reports whether a place in a file is in something that check looked at.
+func (r *recheck) wasChecked(file int32, position int) bool {
+	return r.whole[file][statementOf(r.program.files[file], position)] ||
+		slices.ContainsFunc(r.parts[file], func(function *ast.Node) bool { return function.Pos() <= position && position < function.End() })
+}

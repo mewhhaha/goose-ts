@@ -4,31 +4,37 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/collections"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/context"
+	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"
 )
 
-// CheckAgain checks functions of a file that got new bodies after this checker had checked the file. It reports whether
-// it found no error.
-func (c *Checker) CheckAgain(file *ast.SourceFile, functions []*ast.Node) bool {
-	c.ctx = context.Background()
-	defer func() { c.ctx = nil }()
-	for _, function := range functions {
-		// Where variables are assigned to was worked out for a whole function or file at once.
-		for node := function; node != nil; node = node.Parent {
-			if ast.IsFunctionOrSourceFile(node) {
-				c.nodeLinks.Get(node).flags &^= NodeCheckFlagsAssignmentsMarked
-			}
-			for _, symbol := range node.Locals().All() {
-				*c.markedAssignmentSymbolLinks.Get(symbol) = MarkedAssignmentSymbolLinks{}
+// ForgetBody drops what the checker found out about the body of a function, which can be a new one, and about where the
+// variables around it are assigned to: that was worked out for a whole function or file at once.
+func (c *Checker) ForgetBody(function *ast.Node) {
+	c.Forget(function.Body())
+	c.ForgetAssignments(function)
+}
+
+func (c *Checker) ForgetAssignments(node *ast.Node) {
+	for ; node != nil; node = node.Parent {
+		if ast.IsFunctionOrSourceFile(node) {
+			if links := c.nodeLinks.TryGet(node); links != nil {
+				links.flags &^= NodeCheckFlagsAssignmentsMarked
 			}
 		}
+		for _, symbol := range node.Locals().All() {
+			forget(&c.markedAssignmentSymbolLinks, words.Of(symbol))
+		}
 	}
-	// Nodes around the new bodies can get other answers in the new control flow.
-	c.memos.flows = newFlowMemos()
+}
+
+// CheckAgain checks statements and functions of a file after Reopen and Forget or ForgetBody.
+// The errors are then those that the checker has of this file.
+func (c *Checker) CheckAgain(file *ast.SourceFile, statements []*ast.Node, functions []*ast.Node) {
+	c.ctx = context.Background()
 	links := c.sourceFileLinks.Get(file)
-	links.typeChecked = false
-	links.deferredNodes = collections.OrderedSet[*ast.Node]{}
 	c.renamedBindingElementsInTypes = nil
-	before := c.reports
+	c.checkGrammarSourceFile(file)
+	c.checkSourceElements(statements)
 	for _, function := range functions {
 		if ast.IsFunctionExpressionOrArrowFunction(function) || ast.IsObjectLiteralExpression(function.Parent) {
 			// What the expression around it means did not change.
@@ -38,8 +44,27 @@ func (c *Checker) CheckAgain(file *ast.SourceFile, functions []*ast.Node) bool {
 		}
 	}
 	c.checkDeferredNodes(file)
+	if len(statements) > 0 && ast.IsExternalOrCommonJSModule(file) {
+		c.moduleSymbolLinks.Get(c.getSymbolOfDeclaration(file.AsNode())).exportsChecked = false
+		c.checkExternalModuleExports(file.AsNode())
+	}
 	c.checkUnusedRenamedBindingElements()
 	c.produceDeferredDiagnostics()
+	c.reportedUnreachableNodes.Clear()
 	links.typeChecked = true
-	return c.reports == before
 }
+
+// Reopen prepares a file that was checked for CheckAgain. It must come before anything asks for a type of what the checker
+// forgot: that can already leave functions for the end of the check. Where variables are assigned to is worked out anew.
+func (c *Checker) Reopen(file *ast.SourceFile) {
+	if links := c.sourceFileLinks.Get(file); links.typeChecked {
+		links.typeChecked = false
+		links.deferredNodes = collections.OrderedSet[*ast.Node]{}
+	}
+	if links := c.nodeLinks.TryGet(file.AsNode()); links != nil {
+		links.flags &^= NodeCheckFlagsAssignmentsMarked
+	}
+}
+
+// GetAllErrors returns what the checker found since StartAgain.
+func (c *Checker) GetAllErrors() []*ast.Diagnostic { return c.diagnostics.GetDiagnostics() }

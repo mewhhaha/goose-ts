@@ -34,9 +34,10 @@ build/port/ts-goose --check-cache ~/.cache/ts-goose -p path/to/tsconfig.json --n
 An unchanged project then repeats its result. After an edit, ts-goose checks only what the edit can affect and prints the
 same errors as a full check. For that it keeps each project, with its parsed files, in an executable in that directory.
 In the background, it then checks the project once more and keeps the types as well, in a second executable. Later runs start
-from that one if nothing changed, or if only the insides of functions did and there are no new errors. For the projects below
-the two together take 430 MB to 1.8 GB on disk, and making the second one keeps one core busy for one to five seconds. An
-edit that comes earlier, or changes what other code sees, takes longer. Delete the directory to start over.
+from that one, and check again only the statements that a change can reach. If an edit changes the imports of a file or adds
+to the global scope, the first executable does the work, which takes longer. For the projects below the two together take 430 MB
+to 1.8 GB on disk, and making the second one keeps one core busy for one to five seconds. That happens again after four changed
+files, or when a check took more than 60 ms. Delete the directory to start over.
 
 These parts of `tsc` are missing: `--build`, `--watch`, `--init`, `--help`, `--showConfig`, `--explainFiles`,
 `--traceResolution` and the profiling options. They end with an error. Incremental and composite projects are checked in
@@ -85,8 +86,22 @@ file, and ts-goose its cache. The projects are those of T3 Code.
 Without a change, ts-goose is 11 to 14 times as fast as tsc-rs. After an edit it is 46 times as fast on `apps/web`, 19 times
 on `apps/mobile` and 6 to 7 times on the two packages. Each edit adds a constant inside a random function, 12 per project,
 and the numbers are medians. Before each one, ts-goose had the time to finish its work in the background. Edits that need the
-slower way took up to 0.74 s, and up to 2.97 s with tsc-rs. tsc-rs and ts-rattle report 3 errors in `apps/web` that `tsc`
+slower way took up to 0.74 s, and up to 2.97 s with tsc-rs. These numbers are of release 7.1-16. tsc-rs and ts-rattle report 3 errors in `apps/web` that `tsc`
 does not. `tools/port/bench.py` measures this.
+
+Since then, edits that add an error or change what other files see are as quick. Medians of 12 edits each, in another session on
+the same machine, with the longest in parentheses:
+
+| Project | Edit | tsc-rs | ts-goose |
+| --- | --- | ---: | ---: |
+| `packages/shared` | a line with an error | 0.073 (0.09) | 0.010 (0.02) |
+| | another member in an interface | 0.074 (0.10) | 0.012 (0.02) |
+| `packages/client-runtime` | a line with an error | 0.116 (0.58) | 0.011 (0.03) |
+| | another member in an interface | 0.304 (1.02) | 0.022 (0.37) |
+| `apps/mobile` | a line with an error | 0.759 (0.78) | 0.021 (0.03) |
+| | another member in an interface | 0.769 (0.97) | 0.035 (0.39) |
+| `apps/web` | a line with an error | 2.451 (3.56) | 0.035 (0.24) |
+| | another member in an interface | 2.334 (5.06) | 0.061 (0.47) |
 
 Full checks take 26 to 30% as long as with `tsc`. tsc-rs needs less time than ts-goose for `apps/mobile` and the packages,
 and ts-goose less for `apps/web`. Earlier versions of this page said that ts-goose was ahead everywhere, because they ran

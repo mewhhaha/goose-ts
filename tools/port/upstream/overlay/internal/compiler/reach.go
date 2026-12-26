@@ -84,6 +84,11 @@ func isDottedName(node *ast.Node) bool {
 	return ast.IsIdentifier(node)
 }
 
+// usesJSX reports whether a node is JSX syntax, which can use jsxNames.
+func usesJSX(node *ast.Node) bool {
+	return node.Kind == ast.KindJsxElement || node.Kind == ast.KindJsxSelfClosingElement || node.Kind == ast.KindJsxFragment
+}
+
 func describe(statement *ast.Node, jsx []string) statementInfo {
 	s := statementInfo{node: statement, mentions: make(map[string]bool), outside: make(map[string]bool), written: make(map[string]bool)}
 	inside, called := false, false

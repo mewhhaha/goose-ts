@@ -57,14 +57,47 @@ const (
 const (
 	stateNone  = ""
 	stateReady = "ready"
-	stateDue   = "due" // so many files differ that the launcher should have a new one made
+	stateDue   = "due" // runs became slower, so that the launcher should have a new one made
 )
 
-// manyChanged files that differ from a warm image are a reason for a new one, because every run parses them again.
-const manyChanged = 4
+// Every run starts from the warm image and does all work again for what changed since that was made. It is due for
+// replacement if that means manyChanged files or takes longer than slowRepeat.
+const (
+	manyChanged = 4
+	slowRepeat  = 60_000_000 // nanoseconds
+)
 
 // imageKey says what the program in this executable's memory was made for.
 var imageKey string
+
+// warmTask is the run that a warm image was made by.
+var warmTask *task
+
+// repeat prints the result of the task for a program where only some files changed, and returns the exit code. If it is
+// not certain, it ends the process.
+func (t *task) repeat(changed []string) int {
+	if defaultIsPretty() != t.isPretty {
+		host.Exit(exitCold)
+	}
+	if len(changed) == 0 {
+		host.WriteStdout(t.output.String())
+		return t.code
+	}
+	all, ok := compiler.Recheck(changed)
+	if !ok {
+		host.Exit(exitCold)
+	}
+	t.output.Reset()
+	t.reportAll(all)
+	host.WriteStdout(t.output.String())
+	if len(all) > 0 {
+		return exitErrors
+	}
+	return 0
+}
+
+// exitErrors is the exit code of a run with errors that writes no files.
+const exitErrors = 2
 
 // Resume is the program after initialization. An executable written by host.Snapshot starts here.
 func Resume() {
@@ -83,16 +116,13 @@ func Resume() {
 		if image == "" || checkcache.ImageKey(args) != imageKey {
 			host.Exit(exitCold)
 		}
+		started := host.NowNanos()
 		changed, other, _ := checkcache.Changes()
 		if other {
 			host.Exit(exitCold)
 		}
-		output, code, ok := compiler.CheckWarm(changed, defaultIsPretty())
-		if !ok {
-			host.Exit(exitCold)
-		}
-		host.WriteStdout(output)
-		if len(changed) >= manyChanged {
+		code := warmTask.repeat(changed)
+		if len(changed) >= manyChanged || len(changed) > 0 && host.NowNanos()-started > slowRepeat {
 			if state, _ := host.ReadFile(image + stateSuffix); state == stateReady {
 				host.WriteFile(image+stateSuffix, stateDue)
 			}
@@ -147,6 +177,9 @@ type task struct {
 	output    strings.Builder
 	all       []*ast.Diagnostic
 	increment *compiler.Increment
+	code      int
+	isPretty  bool                        // what defaultIsPretty said
+	reportAll func(all []*ast.Diagnostic) // prints errors, and nothing else that a run prints
 }
 
 func (t *task) run() int {
@@ -207,6 +240,16 @@ func (t *task) run() int {
 		}
 	}
 	options := program.Options()
+	t.isPretty = defaultIsPretty()
+	summary := options.Pretty
+	t.reportAll = func(all []*ast.Diagnostic) {
+		for _, d := range all {
+			report(d)
+		}
+		if summary.IsTrue() || summary.IsUnknown() && t.isPretty {
+			diagnosticwriter.WriteErrorSummaryText(output, diagnosticwriter.FromASTDiagnostics(all), format)
+		}
+	}
 	getSemanticDiagnostics := program.GetSemanticDiagnostics
 	getBindDiagnostics := program.GetBindDiagnostics
 	if t.image != "" {
@@ -242,7 +285,7 @@ func (t *task) run() int {
 			output.WriteString(file.FileName().AsString() + "\n")
 		}
 	}
-	if summary := options.Pretty; summary.IsTrue() || summary.IsUnknown() && defaultIsPretty() {
+	if summary.IsTrue() || summary.IsUnknown() && t.isPretty {
 		diagnosticwriter.WriteErrorSummaryText(output, diagnosticwriter.FromASTDiagnostics(all), format)
 	}
 	if len(all) == 0 {
@@ -270,7 +313,11 @@ func (t *task) keep(records string, result compiler.Result) {
 		host.Snapshot(t.image)
 	}
 	state := stateNone
-	if compiler.Warm(result.Output, result.Code, defaultIsPretty(), superseded) && !superseded() && host.SnapshotLight(t.image+warmSuffix) {
+	t.output.Reset()
+	t.reportAll(compiler.BaselineErrors())
+	t.code = result.Code
+	warmTask = t
+	if t.output.String() == result.Output && compiler.Warm(superseded) && !superseded() && host.SnapshotLight(t.image+warmSuffix) {
 		state = stateReady
 	}
 	if !superseded() {
