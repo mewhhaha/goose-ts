@@ -13,6 +13,7 @@ extern fn wt_snapshot(path: const u8[:]) -> i32 = "wt_snapshot";
 extern fn wt_snapshot_light(path: const u8[:]) -> i32 = "wt_snapshot_light";
 extern fn wt_stat_all(names: const u8[:], starts: const u32&, count: i64, out: u8&) -> i32 = "wt_stat_all";
 extern fn wt_stat(path: const u8[:], out: u8&) -> i32 = "wt_stat"; // out has 48 bytes
+extern fn wt_list_kinds(path: const u8[:], out: u8&, size: i64) -> i64 = "wt_list_kinds";
 extern fn is_terminal(fd: i64) -> i32 = "gs_os_is_terminal";
 extern fn wt_fork() -> i64 = "wt_fork";
 extern fn wt_fork_send(handle: i64, data: const u8[:]) -> i32 = "wt_fork_send";

@@ -1485,6 +1485,7 @@ func (p *fileLoader) parseOptions(t *parseTask) ast.SourceFileParseOptions {
 	only               map[*ast.SourceFile]bool // if set, other files need no check: see incremental.go
 	statements         map[*ast.SourceFile]map[*ast.Node]bool // likewise the other statements of these files
 	tookOver           bool // whether the memory for collectTakingOver is used
+	noGlobals          bool // whether checkers that are not made yet would have no global errors: see common.go
 	cleanLibrary       bool // the prepared library files are known to have no errors: see prepared.go
 """)
     pool.sub("""		checkerCount := len(p.checkers)
@@ -1585,9 +1586,18 @@ func (p *checkerPool) checker(idx int) *checker.Checker {
     pool.body("checkerPool.GetGlobalDiagnostics", """
 	p.createCheckers()
 	globalDiagnostics := make([][]*ast.Diagnostic, len(p.checkers))
-	p.forEachCheckerParallel(func(idx int, checker *checker.Checker) {
+	collect := func(idx int, checker *checker.Checker) {
 		globalDiagnostics[idx] = checker.GetGlobalDiagnostics()
-	})
+	}
+	if p.noGlobals {
+		for idx, checker := range p.checkers {
+			if checker != nil {
+				collect(idx, checker)
+			}
+		}
+	} else {
+		p.forEachCheckerParallel(collect)
+	}
 	p.program.shareDiagnostics(p.workers, globalDiagnostics)
 	return SortAndDeduplicateDiagnostics(slices.Concat(globalDiagnostics...))
 """)

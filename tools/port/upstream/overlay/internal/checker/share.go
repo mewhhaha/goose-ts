@@ -160,6 +160,22 @@ func (c *Checker) HasErrors(file *ast.SourceFile) bool {
 	return len(c.diagnostics.GetDiagnosticsForFile(file)) != 0
 }
 
+// FilesWithErrors returns the files for which HasErrors is true.
+func (c *Checker) FilesWithErrors() map[*ast.SourceFile]bool {
+	files := make(map[*ast.SourceFile]bool)
+	for _, d := range c.diagnostics.GetDiagnostics() {
+		if d.File() != nil {
+			files[d.File()] = true
+		}
+	}
+	return files
+}
+
+// HasErrorsWith reports whether the checker has found an error in the file that counts.
+func (c *Checker) HasErrorsWith(file *ast.SourceFile, counts func(d *ast.Diagnostic) bool) bool {
+	return slices.ContainsFunc(c.diagnostics.GetDiagnosticsForFile(file), counts)
+}
+
 // DependsOnOrder reports whether an error can depend on what else was checked: which of the declarations in a circle
 // is met first, or how much work was done before.
 func DependsOnOrder(d *ast.Diagnostic) bool {

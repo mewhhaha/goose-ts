@@ -332,6 +332,23 @@ fn host_ListDir(path: Str) -> Slice, bool {
     return r, true;
 }
 
+var kinds: u8[65536] = [0; 65536];
+
+fn host_ListKinds(path: Str) -> Slice, bool {
+    let size = wt_list_kinds(bytes_in(path), kinds[0], kinds.len);
+    if size < 0 { return Slice {}, false; }
+    var p = HEAP.len;
+    HEAP.append(kinds[..size]);
+    var r = Slice {};
+    for i in p..HEAP.len {
+        if HEAP[i] == '\n' {
+            r = append_one(Str_in_MEM, r, Str { p: p as! u32, n: (i - p) as! u32 });
+            p = i + 1;
+        }
+    }
+    return r, true;
+}
+
 fn host_Args() -> Slice {
     var r = Slice {};
     for i in 1..arg_count() {

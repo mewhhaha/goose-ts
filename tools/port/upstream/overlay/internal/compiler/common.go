@@ -37,6 +37,19 @@ func openLanes(options *core.CompilerOptions) bool {
 	return laneCount != 0
 }
 
+// treesShared is set while the trees from the parsers are in memory that all processes write to.
+var treesShared bool
+
+// ownTrees gives this process its own copy of the trees from the parsers. The common checker works with the shared ones,
+// because each page that a process writes to would be copied otherwise. All that a checker writes there is a position that
+// words.Publish or a link store has chosen, or a value that is the same in every process.
+func ownTrees() {
+	if treesShared {
+		treesShared = false
+		host.SettleLanes(parserCount)
+	}
+}
+
 // fitsInCommon reports whether so many processes can keep what they make for the program in their lanes.
 func (p *checkerPool) fitsInCommon(count int) bool {
 	weight := 0
@@ -48,6 +61,11 @@ func (p *checkerPool) fitsInCommon(count int) bool {
 
 // prepareCommon makes the common checker if this check can start with one.
 func (p *checkerPool) prepareCommon(activeCount int, weight int) {
+	defer func() {
+		if !checker.InCommon {
+			ownTrees()
+		}
+	}()
 	options := p.program.Options()
 	if activeCount < 2 || weight < minForkWeight ||
 		!options.NoEmit.IsTrue() || options.GetEmitDeclarations() || p.only != nil || p.statements != nil || p.tookOver {
@@ -72,7 +90,8 @@ func (p *checkerPool) enterCommon(activeCount int) {
 	}
 }
 
-// leaveCommon lets the processes go on with checkers of their own.
+// leaveCommon lets the processes go on with checkers of their own. Those can use the shared trees, as the checkers of
+// upstream's threads do.
 func (p *checkerPool) leaveCommon() {
 	checker.InCommon = false
 	for i, c := range p.checkers {
@@ -99,10 +118,25 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 		}
 	}
 	bad := make([]bool, len(files))
+	// Files with errors that a comment hides are checked again too, but most often have no other errors then. That can be
+	// known while other processes still check files.
+	clean := make([]bool, len(files))
+	var second *checker.Checker
+	checkHidden := true
 	reaches := false // whether an error can be the reason that another file has none
 	check := func(i int) {
 		errors := collect(c, files[i])
 		bad[i] = len(errors) > 0
+		if checkHidden && !reaches && !bad[i] && p.hasErrors(c, files[i]) {
+			checker.InCommon = false
+			if second == nil {
+				second, _ = checker.NewChecker(p.program)
+			}
+			clean[i] = len(collect(second, files[i])) == 0
+			// The owners check all files that do have errors, in their order.
+			checkHidden = clean[i]
+			checker.InCommon = true
+		}
 		if !reaches && slices.ContainsFunc(errors, checker.ReachesOtherFiles) {
 			reaches = true
 			// All files will be checked again, so no process has to begin with another one.
@@ -126,8 +160,9 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 
 	e := &ast.Encoder{}
 	e.Bool(reaches || len(c.GetGlobalDiagnostics()) > 0)
+	withErrors := c.FilesWithErrors()
 	for i, file := range files {
-		if bad[i] || c.HasErrors(file) && !p.skips(file) {
+		if bad[i] || !clean[i] && withErrors[file] && p.hasErrors(c, file) && !p.skips(file) {
 			e.Int(i)
 		}
 	}
@@ -142,10 +177,19 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 	}
 
 	p.leaveCommon()
+	p.noGlobals = !all
 	for _, i := range lists[own] {
 		if all || again[i] {
 			results[i] = collect(p.checker(own), files[i])
 		}
 	}
 	p.program.shareDiagnostics(w, results)
+}
+
+// hasErrors reports whether the checker has found errors in the file, except those that nobody looks at in JavaScript.
+func (p *checkerPool) hasErrors(c *checker.Checker, file *ast.SourceFile) bool {
+	if ast.IsPlainJSFile(file, p.program.Options().CheckJs) {
+		return c.HasErrorsWith(file, func(d *ast.Diagnostic) bool { return plainJSErrors.Has(d.Code()) })
+	}
+	return c.HasErrors(file)
 }

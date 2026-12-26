@@ -276,7 +276,7 @@ func (p *parsers) take(opts ast.SourceFileParseOptions) (*ast.SourceFile, bool) 
 	return r.file, true
 }
 
-// finish ends the parsers and makes their files this process's own.
+// finish ends the parsers. Their files stay in shared memory until ownTrees.
 func (p *parsers) finish() {
 	activeParsers = nil
 	if !p.started || p.disabled {
@@ -291,5 +291,5 @@ func (p *parsers) finish() {
 			break
 		}
 	}
-	host.SettleLanes(parserCount)
+	treesShared = true
 }

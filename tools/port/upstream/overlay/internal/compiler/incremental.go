@@ -160,6 +160,7 @@ type Increment struct {
 func StartIncrement(program *Program, everything bool, keep func(records string, result Result)) *Increment {
 	c := &Increment{program: program, started: host.NowNanos(), keeper: -1}
 	program.BindSourceFiles()
+	ownTrees() // for the images
 	if baseline.program != program {
 		c.keeper = host.Fork()
 		if c.keeper == 0 {
