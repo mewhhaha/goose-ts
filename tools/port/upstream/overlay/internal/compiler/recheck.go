@@ -51,6 +51,8 @@ type changedFile struct {
 	twins         map[int]*checker.Declared // by new position, what an old statement at the same place declared, for others
 	gone          []statementNames          // the old statements without a counterpart
 	flowsFrom     int                       // the first new statement that a statement in gone could end or narrow, or -1
+	renames       bool                      // whether errors can name a module that it imports in another way
+	reexports     bool                      // whether it exports other names than before
 }
 
 // origin says how a statement changed.
@@ -107,7 +109,12 @@ func Recheck(changed []string) ([]*ast.Diagnostic, bool) {
 	}
 	modules := r.changedModules()
 	for _, index := range modules {
-		r.checker.ForgetExports(r.program.files[index].Symbol)
+		module := r.program.files[index].Symbol
+		r.checker.ForgetExports(module)
+		if module != nil && slices.ContainsFunc(r.files, func(f *changedFile) bool { return f.reexports }) {
+			// What an import of the whole module stands for can depend on its members, before any of them is met.
+			r.checker.ForgetSymbol(module)
+		}
 	}
 	r.startFromErrors(modules)
 	r.span.spread()
@@ -135,10 +142,11 @@ func (r *recheck) load(name string) *changedFile {
 	if !isSameBesidesImports(before, after) || !p.hasSameSyntheticImports(before, after) || !samePragmas(before, after) || slices.ContainsFunc(after.Pragmas, choosesJSX) {
 		return nil
 	}
+	named := p.specifiers(before)
 	if !p.canReplaceFileInProgram(before, after) && !r.takeImports(int32(index), after) {
 		return nil
 	}
-	return &changedFile{index: int32(index), before: before, after: after, grafts: make(map[int]*functionGraft), twins: make(map[int]*checker.Declared), flowsFrom: -1}
+	return &changedFile{renames: !sameSpecifiers(named, p.specifiers(after)), index: int32(index), before: before, after: after, grafts: make(map[int]*functionGraft), twins: make(map[int]*checker.Declared), flowsFrom: -1}
 }
 
 // compare finds the counterparts of statements in the old file, and asks the checker about those that have none while it
@@ -146,6 +154,11 @@ func (r *recheck) load(name string) *changedFile {
 func (r *recheck) compare(f *changedFile) bool {
 	if r.program.SkipTypeChecking(f.before, false) || r.checker.IsMerged(f.before.AsNode()) || r.names.augmented[f.index] {
 		return false
+	}
+	exports, others := f.before.Symbol.Exports(), f.after.Symbol.Exports()
+	f.reexports = exports.Len() != others.Len()
+	for name := range exports.All() {
+		f.reexports = f.reexports || others.Get(name) == nil
 	}
 	old, now := f.before.Statements.Nodes, f.after.Statements.Nodes
 	compared := alike{program: r.program, before: f.before, after: f.after}
@@ -397,6 +410,9 @@ func (r *recheck) keepErrors() bool {
 		r.errors[file] = errors
 	}
 	for _, f := range r.files {
+		if f.renames && len(r.errors[f.before]) > 0 {
+			return false
+		}
 		var kept []*ast.Diagnostic
 		for _, d := range r.errors[f.before] {
 			j := slices.Index(f.before.Statements.Nodes, statementOf(f.before, d.Pos()))
@@ -899,6 +915,9 @@ func isAboutExports(d *ast.Diagnostic) bool { return d.Code() == 2309 || d.Code(
 
 // wasChecked reports whether a place in a file is in something that check looked at.
 func (r *recheck) wasChecked(file int32, position int) bool {
+	if position >= r.program.files[file].EndOfFileToken.Pos() {
+		return true
+	}
 	return r.whole[file][statementOf(r.program.files[file], position)] ||
 		slices.ContainsFunc(r.parts[file], func(function *ast.Node) bool { return function.Pos() <= position && position < function.End() })
 }

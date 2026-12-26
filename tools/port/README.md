@@ -161,8 +161,9 @@ pages in use take memory.
     - `check_warm.py BUILD PROGRAMS...` asks it about random edits and compares each answer with a full check.
       Edits of real projects find few mistakes. Edits of every conformance program with modules find most: write each
       into a directory of its own with a `tsconfig.json`, and add `export {};` to those with one file.
-    - Known difference: whether TypeScript reports some errors depends on what it compared before. In
-      `nestedGenericArrayAssignabilityAfterErrors.ts` an unrelated edit makes a full check find one error more.
+    - Known difference: whether TypeScript reports some errors depends on which types it compared before. In
+      `nestedGenericArrayAssignabilityAfterErrors.ts`, `relationMaybeCheckOrder.ts` and programs with circles of modules, an
+      edit elsewhere can make a full check find another error than this executable.
   - `check_kept.py BUILD` has edits that once went wrong. `check_edits.py BUILD PROGRAMS...` edits programs at random and
     compares with full checks. Run it after any change here: these rules are not upstream's, so the conformance tests
     alone do not cover them.

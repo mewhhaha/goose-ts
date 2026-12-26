@@ -37,6 +37,28 @@ func (p *Program) importedFiles(file *ast.SourceFile) (targets []int32, more boo
 	return targets, len(file.ReferencedFiles)+len(file.TypeReferenceDirectives)+len(file.LibReferenceDirectives) > 0
 }
 
+// specifiers returns how a file names each file that it imports.
+func (p *Program) specifiers(file *ast.SourceFile) map[*ast.SourceFile][]string {
+	result := make(map[*ast.SourceFile][]string)
+	for _, name := range file.Imports() {
+		if target := p.importedFile(file, name); target != nil && !slices.Contains(result[target], name.Text()) {
+			result[target] = append(result[target], name.Text())
+		}
+	}
+	return result
+}
+
+// sameSpecifiers reports whether two versions of a file name the modules that both import in the same way. Errors use the
+// first name.
+func sameSpecifiers(a, b map[*ast.SourceFile][]string) bool {
+	for target, names := range a {
+		if others, ok := b[target]; ok && !slices.Equal(names, others) {
+			return false
+		}
+	}
+	return true
+}
+
 func (p *Program) jsxRuntime(file *ast.SourceFile) *ast.Node {
 	if found := p.jsxRuntimeImportSpecifiers[file.PathKey()]; found != nil {
 		return found.specifier

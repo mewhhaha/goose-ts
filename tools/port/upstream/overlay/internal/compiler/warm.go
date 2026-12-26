@@ -1,6 +1,8 @@
 package compiler
 
 import (
+	"slices"
+
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/checker"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/context"
@@ -42,7 +44,7 @@ func Warm(superseded func() bool) bool {
 	index := func(file *ast.SourceFile) int { return p.fileIndex(file) }
 	found, expected := &ast.Encoder{}, &ast.Encoder{}
 	for i, file := range p.files {
-		if i%64 == 0 && superseded() {
+		if i%64 == 0 && superseded() || slices.ContainsFunc(baseline.errors[file], checker.ReportedOnce) {
 			return false
 		}
 		found.Diagnostics(p.getSemanticDiagnosticsWithChecker(context.Background(), c, file), index)

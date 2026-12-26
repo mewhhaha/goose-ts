@@ -298,7 +298,7 @@ func (s *splice) pair(old, now *Node, outer bool) bool {
 		case KindClassStaticBlockDeclaration:
 			old.AsClassStaticBlockDeclaration().ReturnFlowNode = now.AsClassStaticBlockDeclaration().ReturnFlowNode
 		}
-		if IsFunctionLike(old) {
+		if hasOwnFlow(old) {
 			if GetImmediatelyInvokedFunctionExpression(old) == nil {
 				outer = false
 			} else if data := old.BodyData(); data != nil {
@@ -323,6 +323,10 @@ func (s *splice) pair(old, now *Node, outer bool) bool {
 	}
 	return true
 }
+
+// hasOwnFlow reports whether the flow of control around a node does not go through it. It does for an index signature,
+// which counts as a function otherwise.
+func hasOwnFlow(node *Node) bool { return IsFunctionLike(node) && !IsIndexSignatureDeclaration(node) }
 
 // partsOf returns the children of a node and the lists that hold them.
 func (s *splice) partsOf(node *Node) ([]*Node, []*NodeList) {
@@ -365,7 +369,7 @@ func (s *splice) flows(node *Node) {
 
 // keptFlows visits those of a kept node that pair replaced.
 func (s *splice) keptFlows(node *Node) {
-	if IsFunctionLike(node) && GetImmediatelyInvokedFunctionExpression(node) == nil {
+	if hasOwnFlow(node) && GetImmediatelyInvokedFunctionExpression(node) == nil {
 		if data := node.FlowNodeData(); data != nil {
 			s.flow(data.FlowNode)
 		}
@@ -481,7 +485,11 @@ func (s *splice) take(old, now *Symbol) {
 			}
 		}
 	}
-	// Members with a computed name are in no table.
+	if extra := old.data.extra; extra != nil {
+		extra.members = renamePrivate(extra.members, old, now)
+		extra.exports = renamePrivate(extra.exports, old, now)
+	}
+	// Members with a computed name are in no table, nor are those that conflict with another.
 	for _, declaration := range old.Declarations() {
 		if !IsClassLike(declaration) && !IsInterfaceDeclaration(declaration) {
 			continue
@@ -489,22 +497,22 @@ func (s *splice) take(old, now *Symbol) {
 		for _, member := range declaration.Members() {
 			if symbol := member.Symbol(); symbol != nil && symbol.Parent() == now {
 				symbol.SetParent(old)
+				if rest, ok := strings.CutPrefix(symbol.Name(), privatePrefix(now)); ok {
+					symbol.SetName(privatePrefix(old) + rest)
+				}
 			}
 		}
 	}
-	if extra := old.data.extra; extra != nil {
-		extra.members = renamePrivate(extra.members, old, now)
-		extra.exports = renamePrivate(extra.exports, old, now)
-	}
+}
+
+func privatePrefix(class *Symbol) string {
+	return InternalSymbolNamePrefix + "#" + strconv.Itoa(int(GetSymbolId(class))) + "@"
 }
 
 // renamePrivate gives the members of a class with a name like #name the names that they have in a class with another
 // symbol, because that is part of the name: see binder.GetSymbolNameForPrivateIdentifier.
 func renamePrivate(table SymbolTable, to, from *Symbol) SymbolTable {
-	prefix := func(class *Symbol) string {
-		return InternalSymbolNamePrefix + "#" + strconv.Itoa(int(GetSymbolId(class))) + "@"
-	}
-	before := prefix(from)
+	before := privatePrefix(from)
 	found := false
 	for name := range table.All() {
 		found = found || strings.HasPrefix(name, before)
@@ -515,7 +523,7 @@ func renamePrivate(table SymbolTable, to, from *Symbol) SymbolTable {
 	result := NewSymbolTableWithCapacity(table.Len())
 	for name, symbol := range table.All() {
 		if rest, ok := strings.CutPrefix(name, before); ok {
-			name = prefix(to) + rest
+			name = privatePrefix(to) + rest
 			symbol.SetName(name)
 		}
 		result.Set(name, symbol)
