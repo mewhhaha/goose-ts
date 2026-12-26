@@ -161,11 +161,21 @@ func (c *Checker) HasErrors(file *ast.SourceFile) bool {
 }
 
 // DependsOnOrder reports whether an error can depend on what else was checked: which of the declarations in a circle
-// is met first, or how much work was done before.
+// is met first, how much work was done before, or which use of a type has the error, if only the first one does.
 func DependsOnOrder(d *ast.Diagnostic) bool {
 	switch d.Code() {
-	case 2310, 2313, 2321, 2372, 2448, 2449, 2450, 2454, 2456, 2502, 2506, 2577, 2589, 2590, 2615, 2716, 2719, 2799, 2800, 2859,
-		7022, 7023, 7024, 7056, 9010, 9011:
+	case 1062, 2310, 2313, 2321, 2372, 2448, 2449, 2450, 2454, 2456, 2502, 2506, 2577, 2589, 2590, 2615, 2716,
+		2719, 2799, 2800, 2859, 5114, 7022, 7023, 7024, 7056, 9010, 9011:
+		return true
+	}
+	return ReportedOnce(d)
+}
+
+// ReportedOnce reports whether an error can be about a type or function as a whole and is at the first use of it. The
+// checker does not find it again.
+func ReportedOnce(d *ast.Diagnostic) bool {
+	switch d.Code() {
+	case 1320, 1321, 1322, 2489, 2490, 2519, 2547, 2563, 2767, 2768:
 		return true
 	}
 	return false

@@ -38,6 +38,8 @@ type recheck struct {
 	whole   map[int32]map[*ast.Node]bool          // by file, the statements to check
 	parts   map[int32][]*ast.Node                 // by file, the functions to check in other statements
 	errors  map[*ast.SourceFile][]*ast.Diagnostic // those of the baseline that still hold
+	// Whether a file imports other files than before.
+	hasMoved bool
 }
 
 // changedFile is a file with other contents than in the image.
@@ -49,6 +51,8 @@ type changedFile struct {
 	twins         map[int]*checker.Declared // by new position, what an old statement at the same place declared, for others
 	gone          []statementNames          // the old statements without a counterpart
 	flowsFrom     int                       // the first new statement that a statement in gone could end or narrow, or -1
+	renames       bool                      // whether errors can name a module that it imports in another way
+	reexports     bool                      // whether it exports other names than before
 }
 
 // origin says how a statement changed.
@@ -105,7 +109,12 @@ func Recheck(changed []string) ([]*ast.Diagnostic, bool) {
 	}
 	modules := r.changedModules()
 	for _, index := range modules {
-		r.checker.ForgetExports(r.program.files[index].Symbol)
+		module := r.program.files[index].Symbol
+		r.checker.ForgetExports(module)
+		if module != nil && slices.ContainsFunc(r.files, func(f *changedFile) bool { return f.reexports }) {
+			// What an import of the whole module stands for can depend on its members, before any of them is met.
+			r.checker.ForgetSymbol(module)
+		}
 	}
 	r.startFromErrors(modules)
 	r.span.spread()
@@ -130,17 +139,26 @@ func (r *recheck) load(name string) *changedFile {
 		return nil
 	}
 	after := p.Host().GetSourceFile(before.ParseOptions())
-	if !p.canReplaceFileInProgram(before, after) || !p.hasSameSyntheticImports(before, after) || !samePragmas(before, after) || slices.ContainsFunc(after.Pragmas, choosesJSX) {
+	if !isSameBesidesImports(before, after) || !p.hasSameSyntheticImports(before, after) || !samePragmas(before, after) || slices.ContainsFunc(after.Pragmas, choosesJSX) {
 		return nil
 	}
-	return &changedFile{index: int32(index), before: before, after: after, grafts: make(map[int]*functionGraft), twins: make(map[int]*checker.Declared), flowsFrom: -1}
+	named := p.specifiers(before)
+	if !p.canReplaceFileInProgram(before, after) && !r.takeImports(int32(index), after) {
+		return nil
+	}
+	return &changedFile{renames: !sameSpecifiers(named, p.specifiers(after)), index: int32(index), before: before, after: after, grafts: make(map[int]*functionGraft), twins: make(map[int]*checker.Declared), flowsFrom: -1}
 }
 
 // compare finds the counterparts of statements in the old file, and asks the checker about those that have none while it
 // still can.
 func (r *recheck) compare(f *changedFile) bool {
-	if r.program.SkipTypeChecking(f.before, false) || r.checker.IsMerged(f.before.AsNode()) {
+	if r.program.SkipTypeChecking(f.before, false) || r.checker.IsMerged(f.before.AsNode()) || r.names.augmented[f.index] {
 		return false
+	}
+	exports, others := f.before.Symbol.Exports(), f.after.Symbol.Exports()
+	f.reexports = exports.Len() != others.Len()
+	for name := range exports.All() {
+		f.reexports = f.reexports || others.Get(name) == nil
 	}
 	old, now := f.before.Statements.Nodes, f.after.Statements.Nodes
 	compared := alike{program: r.program, before: f.before, after: f.after}
@@ -392,6 +410,9 @@ func (r *recheck) keepErrors() bool {
 		r.errors[file] = errors
 	}
 	for _, f := range r.files {
+		if f.renames && len(r.errors[f.before]) > 0 {
+			return false
+		}
 		var kept []*ast.Diagnostic
 		for _, d := range r.errors[f.before] {
 			j := slices.Index(f.before.Statements.Nodes, statementOf(f.before, d.Pos()))
@@ -400,6 +421,8 @@ func (r *recheck) keepErrors() bool {
 				distance := f.after.Statements.Nodes[k].Pos() - f.before.Statements.Nodes[j].Pos()
 				moved.SetLocation(core.NewTextRange(d.Pos()+distance, d.End()+distance))
 				kept = append(kept, moved)
+			} else if isAboutFile(d) {
+				return false
 			}
 		}
 		r.errors[f.before] = kept
@@ -583,6 +606,9 @@ func (r *recheck) follow() bool {
 
 // isSame reports whether others see the same of a statement by a name that it declares or exports.
 func (r *recheck) isSame(statement, name place, same map[string]bool) bool {
+	if statement.kind != placeStatement {
+		return false
+	}
 	text := r.span.names[name.item]
 	if same[text] {
 		return true
@@ -625,7 +651,9 @@ func (r *recheck) forgetStatement(p place) bool {
 		return false
 	}
 	statement := file.Statements.Nodes[p.item]
-	r.checker.Forget(statement)
+	if !r.checker.Forget(statement) {
+		return false
+	}
 	r.checker.Reopen(file)
 	if r.whole[p.file] == nil {
 		r.whole[p.file] = make(map[*ast.Node]bool)
@@ -643,6 +671,10 @@ func (r *recheck) renew(at int32, a *arrival) (map[string]bool, bool) {
 	p := r.span.places[at].place
 	file := r.program.files[p.file]
 	statement := file.Statements.Nodes[p.item]
+	if r.done[p] {
+		// What it declared before is not known any more.
+		return nil, true
+	}
 	o := r.origin[at]
 	if o == nil {
 		o = &origin{}
@@ -699,7 +731,10 @@ func (r *recheck) renewParts(p place, statement *ast.Node, g *functionGraft, a *
 	}
 	r.checker.Reopen(r.program.files[p.file])
 	for _, function := range functions {
-		r.checker.ForgetBody(function)
+		if !r.checker.ForgetBody(function) {
+			// Nothing is known about it now, so its statement has to be looked at as a whole, which fails as well.
+			return false, false
+		}
 	}
 	for _, result := range results {
 		result.Forget(r.checker)
@@ -780,6 +815,11 @@ func (r *recheck) check() ([]*ast.Diagnostic, bool) {
 			files = append(files, file)
 		}
 	}
+	for _, f := range r.files {
+		if !slices.Contains(files, f.index) {
+			files = append(files, f.index)
+		}
+	}
 	slices.Sort(files)
 	found := make(map[int32][]*ast.Diagnostic)
 	for _, index := range files {
@@ -817,7 +857,7 @@ func (r *recheck) check() ([]*ast.Diagnostic, bool) {
 			return nil, false
 		}
 		for _, d := range found[index] {
-			if checker.DependsOnOrder(d) || inAliasCircle(d) {
+			if checker.DependsOnOrder(d) || inAliasCircle(d) || isAboutFile(d) {
 				return nil, false
 			}
 			if d.Code() == unusedDirective && !r.wasChecked(index, d.Pos()) {
@@ -829,7 +869,15 @@ func (r *recheck) check() ([]*ast.Diagnostic, bool) {
 	}
 	for file, errors := range r.errors {
 		index := int32(r.program.fileIndex(file))
+		_, checked := found[index]
 		for _, d := range errors {
+			if checked && isAboutExports(d) {
+				// That was looked at again for the whole file.
+				continue
+			}
+			if checked && isAboutFile(d) {
+				return nil, false
+			}
 			if !r.whole[index][statementOf(file, d.Pos())] {
 				all = append(all, d)
 			} else if checker.DependsOnOrder(d) || inAliasCircle(d) {
@@ -843,10 +891,33 @@ func (r *recheck) check() ([]*ast.Diagnostic, bool) {
 	return SortAndDeduplicateDiagnostics(all), true
 }
 
-const unusedDirective = 2578
+const (
+	unusedDirective   = 2578
+	importHidesGlobal = 2866
+	withoutJSXRuntime = 2875
+	otherFunctionName = 2389
+)
+
+// isAboutFile reports whether an error can come from another statement than the one where it is: it is where the import
+// is, where the first JSX syntax of the file is, at the function after an overload, or right behind a statement that is
+// not complete.
+func isAboutFile(d *ast.Diagnostic) bool {
+	switch d.Code() {
+	case importHidesGlobal, withoutJSXRuntime, otherFunctionName:
+		return true
+	}
+	statement := statementOf(d.File(), d.Pos())
+	return statement != nil && statement.Pos() == d.Pos() && d.Pos() > 0
+}
+
+// isAboutExports reports whether an error comes from checkExternalModuleExports.
+func isAboutExports(d *ast.Diagnostic) bool { return d.Code() == 2309 || d.Code() == 2323 }
 
 // wasChecked reports whether a place in a file is in something that check looked at.
 func (r *recheck) wasChecked(file int32, position int) bool {
+	if position >= r.program.files[file].EndOfFileToken.Pos() {
+		return true
+	}
 	return r.whole[file][statementOf(r.program.files[file], position)] ||
 		slices.ContainsFunc(r.parts[file], func(function *ast.Node) bool { return function.Pos() <= position && position < function.End() })
 }

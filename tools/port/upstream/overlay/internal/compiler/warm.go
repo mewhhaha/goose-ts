@@ -1,6 +1,8 @@
 package compiler
 
 import (
+	"slices"
+
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/checker"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/context"
@@ -27,14 +29,22 @@ func Warm(superseded func() bool) bool {
 		// What a body uses then matters outside of it.
 		return false
 	}
+	if options.ImportHelpers.IsTrue() {
+		// Only the first syntax that needs a helper has the error.
+		return false
+	}
 	p.initCheckerPool(nil, func(files []*ast.SourceFile) []int { return make([]int, len(files)) })
 	pool := p.compilerCheckerPool
 	pool.createCheckers()
 	c := pool.checker(0)
+	if slices.ContainsFunc(c.GetAllErrors(), func(d *ast.Diagnostic) bool { return d.File() == nil || !p.SkipTypeChecking(d.File(), false) }) {
+		// These are from merging declarations of several files, which is only done here.
+		return false
+	}
 	index := func(file *ast.SourceFile) int { return p.fileIndex(file) }
 	found, expected := &ast.Encoder{}, &ast.Encoder{}
 	for i, file := range p.files {
-		if i%64 == 0 && superseded() {
+		if i%64 == 0 && superseded() || slices.ContainsFunc(baseline.errors[file], checker.ReportedOnce) {
 			return false
 		}
 		found.Diagnostics(p.getSemanticDiagnosticsWithChecker(context.Background(), c, file), index)
