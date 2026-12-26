@@ -70,6 +70,10 @@ pages in use take memory.
   the last file in the queue itself (`parseQueued`).
   Everything that a parser writes for others must be in such an array or in the message about the file. See
   `overlay/internal/compiler/parsers.go`.
+- **Between loading and checking.** Only one process has work then, and it would mostly wait for memory: files and
+  resolved imports lie all over what the parsers made. So the first process notes what this step asks of a file while it
+  loads that file, in lists that lie together (`programNotes` in `overlay/internal/compiler/notes.go`). The notes are
+  about the files as they were loaded: a program that gets other files must set `notes` to nil.
 - **Processes.** With `--allow-fork` the program forks after parsing, and each process owns some of upstream's checkers.
   The number of checkers and the files of each are upstream's. Processes exchange diagnostics wherever upstream waits
   for all checkers, and the first one prints. Small programs stay in one process. See `workers.go` there.
@@ -117,7 +121,7 @@ pages in use take memory.
   whoever asks again needs that too.
 - **Separate checkers.** The next two points only matter for runs without the common checker.
 - **Taking files over.** With `--noEmit`, a checker that is done early checks files of the one that has most left, from the
-  end of its list. Errors can depend on what a checker did before, so the result only counts if the file has no errors
+  end of its list, and near the end of the run the largest file that is left. Errors can depend on what a checker did before, so the result only counts if the file has no errors
   and both checkers met the same circles. Otherwise the file's own checker checks it, as upstream does. To test a change
   here, let every process take files over before its own, set `minForkWeight` to 0, give files to checkers in turn, and
   run the conformance cases. See `collectTakingOver` in `workers.go`.
