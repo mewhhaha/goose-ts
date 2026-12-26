@@ -10,7 +10,8 @@ import (
 
 // Forget drops what the checker found out about everything below a node: its nodes and the symbols that they declare.
 // What others know of these symbols is only right if they are the same afterwards. See compiler/recheck.go.
-func (c *Checker) Forget(node *ast.Node) {
+// It reports whether that is possible: a member can be merged for good with one that has a computed name.
+func (c *Checker) Forget(node *ast.Node) bool {
 	at := words.Of(node)
 	forget(&c.nodeLinks, at)
 	forget(&c.signatureLinks.LinkStore, at)
@@ -39,9 +40,9 @@ func (c *Checker) Forget(node *ast.Node) {
 			c.ForgetSymbol(symbol)
 		}
 	}
-	node.ForEachChild(func(child *ast.Node) bool {
-		c.Forget(child)
-		return false
+	return !node.ForEachChild(func(child *ast.Node) bool {
+		symbol := child.Symbol()
+		return symbol != nil && c.getMergedSymbol(symbol) != symbol || !c.Forget(child)
 	})
 }
 
@@ -74,6 +75,26 @@ func (c *Checker) forgetSymbol(symbol *ast.Symbol) {
 	forget(&c.exportTypeLinks, at)
 	forget(&c.spreadLinks, at)
 	forget(&c.markedAssignmentSymbolLinks, at)
+	// A member with a computed name is only added to the members of a class while its own symbol is not known.
+	for _, declaration := range symbol.Declarations() {
+		c.forgetComputed(getMembersOfDeclaration(declaration))
+	}
+	if assigned := symbol.Exports().Get(ast.InternalSymbolNameAssignmentDeclaration); assigned != nil {
+		c.forgetComputed(assigned.Declarations())
+	}
+	if symbol.Flags()&ast.SymbolFlagsClass != 0 {
+		// The binder makes this symbol without a declaration.
+		if prototype := symbol.Exports().Get("prototype"); prototype != nil {
+			c.forgetSymbol(prototype)
+		}
+	}
+	if symbol.Flags()&ast.SymbolFlagsEnum != 0 {
+		for key := range c.enumLiteralTypes {
+			if key.enumSymbol == symbol {
+				delete(c.enumLiteralTypes, key)
+			}
+		}
+	}
 	delete(c.uniqueESSymbolTypes, symbol)
 	delete(c.enumNaNLiteralTypes, symbol)
 	delete(c.thisExpandoKinds, symbol)
@@ -82,6 +103,15 @@ func (c *Checker) forgetSymbol(symbol *ast.Symbol) {
 	delete(c.moduleImportAttributesTypes, symbol)
 	c.constructorOrFunctionChecked.Delete(symbol)
 	c.mergedExportsChecked.Delete(symbol)
+}
+
+// forgetComputed drops the symbols of the members whose names have to be worked out: [name] = 1 and f[name] = 1.
+func (c *Checker) forgetComputed(members []*ast.Node) {
+	for _, member := range members {
+		if name := ast.GetNameOfDeclaration(member); name != nil && (ast.IsComputedPropertyName(name) || !ast.IsPropertyName(name)) {
+			forget(&c.symbolNodeLinks.LinkStore, words.Of(member))
+		}
+	}
 }
 
 // ForgetExports drops which names a module exports.
@@ -141,8 +171,16 @@ type declaredValue struct {
 	links  ValueSymbolLinks
 }
 
-// DeclaredBy returns what a statement declares.
+// DeclaredBy returns what a statement declares, before Forget.
 func (c *Checker) DeclaredBy(statement *ast.Node) *Declared {
+	// An error that is found here is about the old version.
+	errors := c.diagnostics
+	c.diagnostics = ast.DiagnosticsCollection{}
+	defer func() { c.diagnostics = errors }()
+	return c.declaredBy(statement)
+}
+
+func (c *Checker) declaredBy(statement *ast.Node) *Declared {
 	c.ctx = context.Background()
 	d := &Declared{statement: statement}
 	add := func(declaration *ast.Node) {
@@ -174,7 +212,7 @@ func (c *Checker) DeclaredBy(statement *ast.Node) *Declared {
 // itself after Forget. If it is the statement itself, they become what they were before.
 func (d *Declared) SameIn(c *Checker, statement *ast.Node) map[string]bool {
 	result := make(map[string]bool)
-	now := c.DeclaredBy(statement)
+	now := c.declaredBy(statement)
 	for _, value := range now.values {
 		for _, old := range d.values {
 			if old.symbol != value.symbol || old.text != value.text || old.text == "" {

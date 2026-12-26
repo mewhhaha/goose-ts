@@ -21,6 +21,7 @@ type statementInfo struct {
 	outside  map[string]bool // the names that can matter to other statements: see isInside
 	written  map[string]bool // the names of which it sets a property, which can add one to a function
 	flows    bool            // whether later statements can depend on it without mentioning a name of it
+	isVague  bool            // whether declares has names that it only mentions
 }
 
 // reach is how far a change goes in one file.
@@ -171,8 +172,9 @@ func describe(statement *ast.Node, jsx []string) statementInfo {
 	case ast.KindExpressionStatement:
 		s.flows = true
 	default:
-		// It can hold any declaration.
+		// It can hold any declaration. names.go looks for them.
 		s.flows = true
+		s.isVague = true
 		for name := range s.mentions {
 			s.declares = append(s.declares, name)
 		}

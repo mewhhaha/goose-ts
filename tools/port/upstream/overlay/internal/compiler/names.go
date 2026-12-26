@@ -17,8 +17,13 @@ type nameIndex struct {
 	names   []string // by id
 	files   []*fileNames
 	into    [][]importEdge // for each file, the statements that import it
-	star    int32          // stands for all names of a module
-	normal  int32          // default
+	imports [][]int32      // for each file, those that it imports
+	// For each file, whether its place among the others matters: it adds to something that others also add to, or the
+	// program has a reason for others that is not in imports.
+	isOrdered []bool
+	augmented map[int32]bool // the files that others add to
+	star      int32          // stands for all names of a module
+	normal    int32          // default
 }
 
 type fileNames struct {
@@ -68,12 +73,20 @@ func (x *nameIndex) id(name string) int32 {
 
 // newNameIndex looks at all files of a program that the checker has checked.
 func newNameIndex(p *Program, c *checker.Checker) *nameIndex {
-	x := &nameIndex{program: p, jsx: p.jsxNames(), ids: make(map[string]int32)}
+	x := &nameIndex{program: p, jsx: p.jsxNames(), ids: make(map[string]int32), augmented: make(map[int32]bool)}
 	x.star = x.id("*")
 	x.normal = x.id("default")
 	x.files = make([]*fileNames, len(p.files))
 	x.into = make([][]importEdge, len(p.files))
+	x.imports = make([][]int32, len(p.files))
+	x.isOrdered = make([]bool, len(p.files))
+	for _, file := range p.globalFiles() {
+		x.isOrdered[p.fileIndex(file)] = true
+	}
 	for i, file := range p.files {
+		targets, more := p.importedFiles(file)
+		x.imports[i] = targets
+		x.isOrdered[i] = x.isOrdered[i] || more || augmentsModules(file)
 		x.files[i] = x.describeFile(file, c)
 		x.addImports(i, file)
 	}
@@ -176,6 +189,23 @@ func assigned(node *ast.Node) map[string]bool {
 	return result
 }
 
+// declaredBelow returns the names that are declared in a statement such as a loop, without those in functions.
+func declaredBelow(statement *ast.Node) []string {
+	var result []string
+	var visit func(node *ast.Node) bool
+	visit = func(node *ast.Node) bool {
+		if name := node.Name(); ast.IsDeclaration(node) && name != nil && ast.IsIdentifier(name) && !slices.Contains(result, name.Text()) {
+			result = append(result, name.Text())
+		}
+		if !ast.IsFunctionLike(node) && !ast.IsClassLike(node) {
+			node.ForEachChild(visit)
+		}
+		return false
+	}
+	visit(statement)
+	return result
+}
+
 // joins reports whether a function in an expression runs as part of the code around it.
 func joins(node *ast.Node) bool {
 	return node.ForEachChild(func(child *ast.Node) bool {
@@ -189,6 +219,9 @@ func (x *nameIndex) describeStatement(statement *ast.Node, index int32) (stateme
 	uses := make([]nameUse, 0, len(info.mentions))
 	for name := range info.mentions {
 		uses = append(uses, nameUse{x.id(name), index, !info.outside[name]})
+	}
+	if info.isVague {
+		info.declares = declaredBelow(statement)
 	}
 	for _, name := range info.declares {
 		s.declares = append(s.declares, x.id(name))
@@ -235,6 +268,7 @@ func (x *nameIndex) describeStatement(statement *ast.Node, index int32) (stateme
 			if target := x.program.importedFile(ast.GetSourceFileOfNode(statement), statement.Name()); target != nil {
 				s.target = int32(x.program.fileIndex(target))
 				s.unknown = false
+				x.augmented[s.target] = true
 			}
 		}
 	}
@@ -322,12 +356,12 @@ func (x *nameIndex) replace(index int, file *ast.SourceFile, pairs []int) {
 	}
 	f.finish()
 	x.files[index] = f
-	for _, name := range file.Imports() {
-		if target := x.program.importedFile(file, name); target != nil {
-			at := x.program.fileIndex(target)
+	for at := range x.into {
+		if slices.ContainsFunc(x.into[at], func(e importEdge) bool { return e.file == int32(index) }) {
 			x.into[at] = slices.DeleteFunc(x.into[at], func(e importEdge) bool { return e.file == int32(index) })
 		}
 	}
+	x.imports[index], _ = x.program.importedFiles(file)
 	x.addImports(index, file)
 }
 

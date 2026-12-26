@@ -38,9 +38,19 @@ TOP = ["export const added = 1;", "const added: number = '';", "export type Adde
        "throw 1;", "let later: string; later;", "export let grows = []; grows.push(1);", "import * as everything from './index';", "import { nothing } from './nothing';", "const a = ;", "function (", "}", "/*"]
 
 
-def edit(chance, text):
+def edit(chance, text, siblings):
     lines = text.split("\n")
-    kind = chance.choice(["inside", "more", "more", "word", "name", "name", "drop line", "copy line", "move line", "top", "top", "any name", "any name", "drop any line", "export", "member", "parameter"])
+    kind = chance.choice(["inside", "more", "more", "word", "name", "name", "drop line", "copy line", "move line", "top", "top", "any name", "any name", "drop any line", "export", "member", "parameter", "import", "import", "drop import"])
+    if kind == "import":
+        other = chance.choice(siblings)
+        names = re.findall(r"^export (?:const|let|function|class|interface|type|enum) (\w+)", other.read_text(errors="replace"), re.M) or ["nothing"]
+        line = f"import {{ {chance.choice(names)} }} from './{other.name.rpartition('.')[0]}';"
+        return "\n".join([line, *lines]) if chance.random() < 0.7 else "\n".join([*lines, line])
+    if kind == "drop import":
+        places = [i for i, line in enumerate(lines) if line.startswith("import ") and line.endswith(";")]
+        if places:
+            del lines[chance.choice(places)]
+        return "\n".join(lines)
     inner = [i for i, line in enumerate(lines) if line.startswith("  ") and line.strip()]
     if not inner:
         return text
@@ -117,7 +127,7 @@ def main():
             result = subprocess.run([*command, *args.arguments.split()], cwd=program, capture_output=True, timeout=300)
             return result.returncode, result.stdout.decode(errors="replace"), result.stderr.decode(errors="replace")
 
-        with TemporaryDirectory(prefix="warm") as cache:
+        with TemporaryDirectory(prefix="warm", ignore_cleanup_errors=True) as cache:
             run(compiler, "--check-cache", cache)
             start = time.monotonic()
             while not (found := [path for path in Path(cache).glob("*.warm") if path.stat().st_size]):
@@ -137,7 +147,8 @@ def main():
                     # Often the same file again: its functions then differ from the image in several places.
                     path = chance.choice(list(original)) if original and chance.random() < 0.3 else chance.choice(files)
                     before = path.read_bytes()
-                    text = edit(chance, before.decode(errors="surrogateescape")).encode(errors="surrogateescape")
+                    siblings = [other for other in files if other.parent == path.parent]
+                    text = edit(chance, before.decode(errors="surrogateescape"), siblings).encode(errors="surrogateescape")
                     if text == before:
                         continue
                     path.write_bytes(text)
