@@ -1422,7 +1422,7 @@ func (t *parseTask) redirect(""")
 		}
 """, """			putParseTaskData(candidate)
 		} else {
-			activeParsers.ahead(loader, task)
+			activeParsers.ahead(ctx, loader, task)
 		}
 """)
     files.sub("""				}
@@ -1833,6 +1833,8 @@ type RecursionId struct {""")
 	return c.getUnionTypeWorker(types, unionReduction, alias, origin)
 """)
     relater = f["checker/relater.go"]
+    # See relation.go.
+    relater.regex(r"(?s)type Relation struct \{\n.*?(?=func \(c \*Checker\) isTypeIdenticalTo)", "")
     relater.regex(r"(?s)(func \(c \*Checker\) isTypeRelatedTo\(.*?)(\tif source\.flags&TypeFlagsObject != 0 && target\.flags&TypeFlagsObject != 0 \{\n)",
                   r"""\1	if (source.flags|target.flags)&TypeFlagsStructuredOrInstantiable == 0 {
 		return false
@@ -1842,6 +1844,10 @@ type RecursionId struct {""")
 
 func (c *Checker) compareStructuredWorker(source *Type, target *Type, relation *Relation) bool {
 \2""")
+    # These maps never leave the process.
+    relater.sub("		r = &Relater{c: c}\n", "		r = &Relater{c: c, maybeKeysSet: collections.Set[CacheHashKey]{M: make(map[CacheHashKey]struct{})}}\n		words.Own(r.maybeKeysSet.M)\n")
+    f["checker/utilities.go"].sub("		s.valuesByKey = make(map[T]struct{}, len(s.values))\n", "		s.valuesByKey = make(map[T]struct{}, len(s.values))\n		words.Own(s.valuesByKey)\n")
+    f["checker/utilities.go"].sub("import (\n", 'import (\n	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"\n')
     flow = f["checker/flow.go"]
     flow.regex(r"(\t\tif flowNode == nil \{\n\t\t\treturn declaredType\n\t\t\}\n\t\}\n)(\tf := c\.getFlowState\(\)\n)",
                r"""\1	return c.getFlowTypeOnce(reference, declaredType, initialType, flowContainer, flowNode)

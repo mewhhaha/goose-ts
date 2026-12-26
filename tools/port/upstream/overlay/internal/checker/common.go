@@ -165,21 +165,19 @@ func (c *Checker) PrepareCommon() {
 	if c.enumRelation == nil {
 		c.enumRelation = make(map[EnumRelationKey]RelationComparisonResult)
 	}
-	if c.subtypeRelation.results == nil {
-		c.subtypeRelation.results = make(map[CacheHashKey]RelationComparisonResult)
-	}
-	if c.strictSubtypeRelation.results == nil {
-		c.strictSubtypeRelation.results = make(map[CacheHashKey]RelationComparisonResult)
-	}
-	if c.assignableRelation.results == nil {
-		c.assignableRelation.results = make(map[CacheHashKey]RelationComparisonResult)
-	}
-	if c.comparableRelation.results == nil {
-		c.comparableRelation.results = make(map[CacheHashKey]RelationComparisonResult)
-	}
-	if c.identityRelation.results == nil {
-		c.identityRelation.results = make(map[CacheHashKey]RelationComparisonResult)
-	}
+	// All processes add to these all the time, and wait while one of them grows.
+	c.assignableRelation.prepare(1 << 13)
+	c.comparableRelation.prepare(1 << 11)
+	c.strictSubtypeRelation.prepare(1 << 11)
+	c.subtypeRelation.prepare(1 << 8)
+	c.identityRelation.prepare(1 << 11)
+	words.Reserve(c.stringLiteralTypes, 1<<16)
+	words.Reserve(c.memberLayoutCache, 1<<15)
+	words.Reserve(c.unionTypes, 1<<15)
+	words.Reserve(c.intersectionTypes, 1<<15)
+	words.Reserve(c.propertiesTypes, 1<<15)
+	words.Reserve(c.cachedTypes, 1<<15)
+	words.Reserve(c.cachedSignatures, 1<<15)
 }
 
 // EnterCommon gives a process its own state after the fork.
@@ -263,13 +261,8 @@ func (c *Checker) EnterCommon(rank int, count int) {
 	c.constructorOrFunctionChecked = collections.Set[*ast.Symbol]{}
 	c.layoutMembers = nil
 	c.partialMembers = nil
-	c.partialDeclared = nil
-	c.partialBases = nil
 	c.partialDefaults = nil
-	c.partialTypes = nil
-	c.earlyTypes = nil
 	c.partialVariances = nil
-	c.declaring = nil
 	c.typeToStringNodebuilder = nil
 	c.regExpScanner = nil
 	c.packagesMap = nil
@@ -299,6 +292,23 @@ func (c *Checker) EnterCommon(rank int, count int) {
 	c.freeFlowState = nil
 	c.freeRelater = nil
 	c.memos = newMemos()
+
+	// No other process gets to these.
+	c.partialTypes = make(map[*Type]*StructuredType)
+	c.earlyTypes = make(map[*Type]*StructuredType)
+	c.partialDeclared = make(map[*Type]*InterfaceType)
+	c.partialBases = make(map[*Type]*[]*Type)
+	c.declaring = make(map[*DeclaredTypeLinks]*Type)
+	words.Own(c.partialTypes)
+	words.Own(c.earlyTypes)
+	words.Own(c.partialDeclared)
+	words.Own(c.partialBases)
+	words.Own(c.declaring)
+	words.Own(c.contextFreeTypes)
+	words.Own(c.flowLoopCache)
+	words.Own(c.flowNodeReachable)
+	words.Own(c.flowNodePostSuper)
+	words.Own(c.fruitless)
 }
 
 // newPartial returns the record of this process that holds the members of a type until all of them are known. It stands

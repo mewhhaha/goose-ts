@@ -229,6 +229,11 @@ fn lock_word(p: u32) {
 
 fn unlock_word(p: u32) { MEM[p] = 0; }
 
+// A map with the lock 2 belongs to one process, see words.Own.
+inline fn lock_map(m: u32) { if in_common && MEM[m + 1] != 2 { lock_word(m + 1); } }
+
+inline fn unlock_map(m: u32) { if MEM[m + 1] == 1 { MEM[m + 1] = 0; } }
+
 // Another process has only a few stores to go, unless it has ended.
 fn wait_again(tries: i64) -> i64 {
     if tries > 3000000000 { abort("another process holds the memory"); }
@@ -297,11 +302,21 @@ fn map_range(m: u32) -> MapRange {
     return MapRange { p: head.p, used: head.used, packed: head.packed };
 }
 
+fn map_own(m: u32) { MEM[m + 1] = 2; }
+
 fn map_clear(m: u32) {
-    if in_common { lock_word(m + 1); }
-    let lock = MapHead_in_MEM[m].lock;
-    MapHead_in_MEM[m] = MapHead { lock: lock, packed: MapHead_in_MEM[m].packed };
-    unlock_word(m + 1);
+    if MapHead_in_MEM[m].used == 0 { return; }
+    lock_map(m);
+    let head = MapHead_in_MEM[m];
+    if head.lock == 2 && head.packed & 1 == 0 && head.mask < 256 {
+        // Nobody looks at the entries anymore, so the next ones can have their place.
+        if head.mask != 0 { clear_words(head.index + 2, head.mask + 1); }
+        MapHead_in_MEM[m].count = 0;
+        MapHead_in_MEM[m].used = 0;
+        return;
+    }
+    MapHead_in_MEM[m] = MapHead { lock: head.lock, packed: head.packed };
+    unlock_map(m);
 }
 
 fn host_ListDir(path: Str) -> Slice, bool {

@@ -66,6 +66,7 @@ pages in use take memory.
 - **Loading.** With `--allow-fork` and at least 48 files that are not in the starting image, three more processes read,
   parse and bind ahead of the one that resolves imports. They fill the program's own arrays in memory that all share, so
   the trees need no copy (`wt_lanes_open` in wtime-aot, `host.OpenLanes` here). The order of files stays upstream's.
+  While the first process waits for a file, it finds the imports of others that have arrived (`loadArrived`).
   Everything that a parser writes for others must be in such an array or in the message about the file. See
   `overlay/internal/compiler/parsers.go`.
 - **Processes.** With `--allow-fork` the program forks after parsing, and each process owns some of upstream's checkers.
@@ -79,6 +80,9 @@ pages in use take memory.
   - Nothing locks while it checks. A process finishes a value and then stores its position with compare and swap
     (`words.Publish`, `Claim`, `Intern`). The first one counts, and the others go on with that. Only a change to a map
     locks that map. Reading never does. This relies on the order of stores that x86 guarantees.
+  - Waiting for each other's locks costs time on large projects. Maps that all processes add to get room for many
+    entries before the fork, and a relation is split into 16 maps (`relation.go`). A map that never leaves a process is
+    marked with `words.Own` and needs no lock. Never mark one that another process can reach.
   - The trees and symbols that the parsers made are common until the fork, and then each process has its own copy. What
     others should find out about them goes into a link store, not into a field of the node or symbol.
   - What is in progress never goes where others look, or they would take it for a circle or for the result. Upstream

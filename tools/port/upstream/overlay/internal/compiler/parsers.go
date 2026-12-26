@@ -8,6 +8,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/checkcache"
 	"github.com/microsoft/TypeScript/tsc/internal/checker"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
+	"github.com/microsoft/TypeScript/tsc/internal/goosert/context"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"
 	"github.com/microsoft/TypeScript/tsc/internal/parser"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
@@ -22,6 +23,7 @@ type parsers struct {
 	fs       vfs.FS
 	requests map[ast.SourceFileParseOptions]*parseRequest
 	queue    []*parseRequest // not sent yet
+	arrived  []*parseRequest // done, but maybe not loaded
 	parsers  []*fileParser
 	started  bool
 	disabled bool
@@ -30,6 +32,9 @@ type parsers struct {
 
 type parseRequest struct {
 	opts    ast.SourceFileParseOptions
+	ctx     context.Context
+	loader  *fileLoader
+	task    *parseTask  // the first one for the file
 	parser  *fileParser // if sent
 	done    bool
 	file    *ast.SourceFile
@@ -58,8 +63,8 @@ func startParsers(fs vfs.FS, options *core.CompilerOptions, singleThreaded bool)
 }
 
 // ahead asks for the file of a new task if it will be parsed. It repeats the decisions of parseTask.load.
-func (p *parsers) ahead(loader *fileLoader, t *parseTask) {
-	if p == nil || p.disabled || t.isForAutomaticTypeDirective || t.failedLookup || t.isContentMapperSupplemental || t.file != nil || t.elideOnDepth {
+func (p *parsers) ahead(ctx context.Context, loader *fileLoader, t *parseTask) {
+	if p == nil || p.disabled || t.parseTaskResult != nil || t.isForAutomaticTypeDirective || t.failedLookup || t.isContentMapperSupplemental || t.file != nil || t.elideOnDepth {
 		return
 	}
 	if redirect, _ := loader.projectReferences.getParseFileRedirect(t); redirect != "" {
@@ -75,7 +80,7 @@ func (p *parsers) ahead(loader *fileLoader, t *parseTask) {
 	if preparedFiles[opts] != nil || keptFiles[opts] != nil || p.requests[opts] != nil {
 		return
 	}
-	request := &parseRequest{opts: opts}
+	request := &parseRequest{opts: opts, ctx: ctx, loader: loader, task: t}
 	p.requests[opts] = request
 	p.queue = append(p.queue, request)
 }
@@ -188,7 +193,28 @@ func (p *parsers) receive(wait bool) bool {
 	r.done = true
 	r.file, _ = host.Shared(d.Int()).(*ast.SourceFile)
 	r.records = d.Text()
+	p.arrived = append(p.arrived, r)
 	return true
+}
+
+// loadArrived uses the time of waiting for a file to find the imports of another one, so that the parsers can go on with
+// those. Loading a task does not depend on the order: upstream does it on threads. It reports whether there was one.
+func (p *parsers) loadArrived() bool {
+	for len(p.arrived) > 0 {
+		r := p.arrived[0]
+		p.arrived = p.arrived[1:]
+		if r.task.loaded || r.file == nil {
+			continue
+		}
+		r.task.load(r.ctx, r.loader)
+		for _, t := range r.task.subTasks {
+			if _, known := r.loader.filesParser.taskDataByPath.Load(t.path); !known {
+				p.ahead(r.ctx, r.loader, t)
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // lose goes on without a parser that ended. What it sent is still there.
@@ -211,7 +237,7 @@ func (p *parsers) take(opts ast.SourceFileParseOptions) (*ast.SourceFile, bool) 
 	if r == nil {
 		return nil, false
 	}
-	for len(p.queue) > 0 && p.receive(false) || !r.done && r.parser != nil && p.receive(true) {
+	for len(p.queue) > 0 && p.receive(false) || !r.done && r.parser != nil && (p.receive(false) || p.loadArrived() || p.receive(true)) {
 		p.send()
 	}
 	if !r.done {
@@ -224,6 +250,7 @@ func (p *parsers) take(opts ast.SourceFileParseOptions) (*ast.SourceFile, bool) 
 	}
 	if cache := checkcache.Active(); cache != nil && r.records != "" {
 		cache.Merge(r.records)
+		r.records = ""
 	}
 	return r.file, true
 }

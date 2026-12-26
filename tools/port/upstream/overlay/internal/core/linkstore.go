@@ -12,6 +12,7 @@ import (
 // table or record that has been stored stays where it is, and the first one counts.
 type LinkStore[K comparable, V any] struct {
 	root  uint32
+	own   bool // by one process
 	arena Arena[V]
 }
 
@@ -46,6 +47,7 @@ func (s *LinkStore[K, V]) Forked() { s.arena = Arena[V]{} }
 func (s *LinkStore[K, V]) Renew() {
 	s.Forked()
 	s.root = words.Of(&linkTop{})
+	s.own = true
 }
 
 // New returns a record that the store does not find.
@@ -71,13 +73,13 @@ func (s *LinkStore[K, V]) GetAt(at uint32) *V {
 	}
 	middle := s.root + linkTopIndex(at)
 	if *words.At[uint32](middle) == 0 {
-		announce(middle, words.Of(&linkMiddle{}))
+		s.announce(middle, words.Of(&linkMiddle{}))
 	}
 	low := *words.At[uint32](middle) + linkMiddleIndex(at)
 	if *words.At[uint32](low) == 0 {
-		announce(low, words.Of(&linkLow{}))
+		s.announce(low, words.Of(&linkLow{}))
 	}
-	return words.At[V](announce(*words.At[uint32](low)+linkLowIndex(at), words.Of(s.arena.New())))
+	return words.At[V](s.announce(*words.At[uint32](low)+linkLowIndex(at), words.Of(s.arena.New())))
 }
 
 // TryGetAt returns the record of the key at a position, or nil.
@@ -95,7 +97,11 @@ func (s *LinkStore[K, V]) TryGet(key K) *V { return s.TryGetAt(position(key)) }
 func position(key any) uint32 { return uint32(host.Share(key)) }
 
 // announce stores a position in a word that is still 0. It returns what the word has then.
-func announce(at uint32, value uint32) uint32 {
+func (s *LinkStore[K, V]) announce(at uint32, value uint32) uint32 {
+	if s.own {
+		*words.At[uint32](at) = value
+		return value
+	}
 	if found := host.CompareAndSwap(at, 0, value); found != 0 {
 		return found
 	}
