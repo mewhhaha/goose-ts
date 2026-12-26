@@ -81,11 +81,14 @@ pages in use take memory.
   - Nothing locks while it checks. A process finishes a value and then stores its position with compare and swap
     (`words.Publish`, `Claim`, `Intern`). The first one counts, and the others go on with that. Only a change to a map
     locks that map. Reading never does. This relies on the order of stores that x86 guarantees.
-  - Waiting for each other's locks costs time on large projects. Maps that all processes add to get room for many
-    entries before the fork, and a relation is split into 16 maps (`relation.go`). A map that never leaves a process is
-    marked with `words.Own` and needs no lock. Never mark one that another process can reach.
-  - The trees and symbols that the parsers made are common until the fork, and then each process has its own copy. What
-    others should find out about them goes into a link store, not into a field of the node or symbol.
+  - Waiting for each other's locks costs time on large projects. So instantiations, unions, cached types and signatures
+    and the results of relations are in one table that no process ever locks (`answers.go`). It has room for a large
+    program before the fork, and further tables next to it if that is not enough. Other maps that all processes add to
+    get room for many entries before the fork. A map that never leaves a process is marked with `words.Own` and needs no
+    lock. Never mark one that another process can reach.
+  - The trees and symbols that the parsers made stay common until the processes go on with checkers of their own
+    (`ownTrees`). A checker may store there only the position of links that all agree on, or a value that is the same in
+    each process. What others should find out about a node or symbol goes into a link store.
   - What is in progress never goes where others look, or they would take it for a circle or for the result. Upstream
     stores such marks in links and types. `common.patch` moves them into maps of the process, such as `partialTypes`.
   - What a process finds out by checking a node is its own, such as the type of an expression, a resolved call or the
