@@ -139,8 +139,8 @@ pages in use take memory.
   - If too much is left, the declarations of the changed files are compared as upstream's incremental builds do.
   - A change to the global scope, or to a module from outside it, checks everything.
   - **With a checker.** After that, the same process checks the whole program with one checker, compares the errors, and
-    writes a second executable that also has this checker, `FILE.warm`. `ts-goose` asks it first. If an edit leaves the
-    imports of a file as they are and adds nothing to the global scope or another module, this executable usually has the
+    writes a second executable that also has this checker, `FILE.warm`. `ts-goose` asks it first. If an edit brings
+    no new file into the program and adds nothing to the global scope or another module, this executable usually has the
     answer. Otherwise it exits with 124, and the executable without a checker does the work. It never becomes the parent
     of another executable, so nothing that it does has to be undone. Do not make it guess: a refusal costs some
     milliseconds, a wrong answer hides an error. `recheck.go` has the steps:
@@ -148,7 +148,8 @@ pages in use take memory.
       file. A symbol that both versions declare stays the same symbol and gets the new contents, so that whoever imports
       it finds them. Where two versions of a statement differ only in bodies of functions, `ast.Graft` replaces those.
     - `names.go` has an index of which top-level statement mentions, declares, imports and exports which name. It finds what
-      can depend on a change, and an order for it.
+      can depend on a change, and an order for it. `imports.go` resolves new imports. One that needs a file that is not in
+      the program is refused, and so is one that changes the order of the files.
     - In this order, the checker forgets a statement (`forget.go`) and finds out anew what it declares. If that is the same as
       before, the change goes no further. `result.go` compares two versions of a type by describing the types that the
       statement itself makes. All other types are the same if they are the same object.
@@ -158,6 +159,10 @@ pages in use take memory.
     - `FILE.state` says whether this executable is there, being made (a number) or due for replacement. That is so
       after four changed files or a run of more than 60 ms: `ts-goose` then has a new one made in the background.
     - `check_warm.py BUILD PROGRAMS...` asks it about random edits and compares each answer with a full check.
+      Edits of real projects find few mistakes. Edits of every conformance program with modules find most: write each
+      into a directory of its own with a `tsconfig.json`, and add `export {};` to those with one file.
+    - Known difference: whether TypeScript reports some errors depends on what it compared before. In
+      `nestedGenericArrayAssignabilityAfterErrors.ts` an unrelated edit makes a full check find one error more.
   - `check_kept.py BUILD` has edits that once went wrong. `check_edits.py BUILD PROGRAMS...` edits programs at random and
     compares with full checks. Run it after any change here: these rules are not upstream's, so the conformance tests
     alone do not cover them.

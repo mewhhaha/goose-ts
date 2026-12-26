@@ -27,10 +27,18 @@ func Warm(superseded func() bool) bool {
 		// What a body uses then matters outside of it.
 		return false
 	}
+	if options.ImportHelpers.IsTrue() {
+		// Only the first syntax that needs a helper has the error.
+		return false
+	}
 	p.initCheckerPool(nil, func(files []*ast.SourceFile) []int { return make([]int, len(files)) })
 	pool := p.compilerCheckerPool
 	pool.createCheckers()
 	c := pool.checker(0)
+	if len(c.GetAllErrors()) > 0 {
+		// These are from merging declarations of several files, which is only done here.
+		return false
+	}
 	index := func(file *ast.SourceFile) int { return p.fileIndex(file) }
 	found, expected := &ast.Encoder{}, &ast.Encoder{}
 	for i, file := range p.files {

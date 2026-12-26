@@ -1,6 +1,10 @@
 package ast
 
-import "slices"
+import (
+	"slices"
+	"strconv"
+	"strings"
+)
 
 // Regroup says that a statement has no counterpart in another version of its file if one that shares a declared name with
 // it has none, because a checker sees them as one. pairs has, for each statement of now, the position of its counterpart
@@ -15,6 +19,15 @@ func Regroup(old, now *SourceFile, pairs []int) {
 	groups, oldGroups := statementGroups(now), statementGroups(old)
 	for again := true; again; {
 		again = false
+		for i, at := range pairs {
+			// Whether something is wrong with an overload depends on what is next to it.
+			if at >= 0 && isOverload(now, i) &&
+				((i+1 < len(pairs)) != (at+1 < len(old.Statements.Nodes)) || i+1 < len(pairs) && pairs[i+1] != at+1) {
+				paired[at] = false
+				pairs[i] = -1
+				again = true
+			}
+		}
 		for _, group := range groups {
 			if !slices.ContainsFunc(group, func(i int) bool { return pairs[i] < 0 }) {
 				continue
@@ -40,6 +53,12 @@ func Regroup(old, now *SourceFile, pairs []int) {
 			}
 		}
 	}
+}
+
+// isOverload reports whether a statement is a function without a body.
+func isOverload(file *SourceFile, at int) bool {
+	statement := file.Statements.Nodes[at]
+	return IsFunctionDeclaration(statement) && statement.Body() == nil
 }
 
 // statementGroups returns the positions of the statements that declare the same symbol, if they are several.
@@ -72,6 +91,18 @@ func statementGroups(file *SourceFile) [][]int {
 		if len(group) > 1 {
 			result = append(result, group)
 		}
+	}
+	// A name that is declared twice in a way that cannot be merged gets several symbols, and an error for each.
+	var conflicting []int
+	for _, d := range file.bindDiagnostics {
+		for i, statement := range file.Statements.Nodes {
+			if statement.Pos() <= d.Pos() && d.Pos() < statement.End() && !slices.Contains(conflicting, i) {
+				conflicting = append(conflicting, i)
+			}
+		}
+	}
+	if len(conflicting) > 1 {
+		result = append(result, conflicting)
 	}
 	for _, symbol := range file.Locals.All() {
 		add(symbol)
@@ -450,4 +481,44 @@ func (s *splice) take(old, now *Symbol) {
 			}
 		}
 	}
+	// Members with a computed name are in no table.
+	for _, declaration := range old.Declarations() {
+		if !IsClassLike(declaration) && !IsInterfaceDeclaration(declaration) {
+			continue
+		}
+		for _, member := range declaration.Members() {
+			if symbol := member.Symbol(); symbol != nil && symbol.Parent() == now {
+				symbol.SetParent(old)
+			}
+		}
+	}
+	if extra := old.data.extra; extra != nil {
+		extra.members = renamePrivate(extra.members, old, now)
+		extra.exports = renamePrivate(extra.exports, old, now)
+	}
+}
+
+// renamePrivate gives the members of a class with a name like #name the names that they have in a class with another
+// symbol, because that is part of the name: see binder.GetSymbolNameForPrivateIdentifier.
+func renamePrivate(table SymbolTable, to, from *Symbol) SymbolTable {
+	prefix := func(class *Symbol) string {
+		return InternalSymbolNamePrefix + "#" + strconv.Itoa(int(GetSymbolId(class))) + "@"
+	}
+	before := prefix(from)
+	found := false
+	for name := range table.All() {
+		found = found || strings.HasPrefix(name, before)
+	}
+	if !found {
+		return table
+	}
+	result := NewSymbolTableWithCapacity(table.Len())
+	for name, symbol := range table.All() {
+		if rest, ok := strings.CutPrefix(name, before); ok {
+			name = prefix(to) + rest
+			symbol.SetName(name)
+		}
+		result.Set(name, symbol)
+	}
+	return result
 }

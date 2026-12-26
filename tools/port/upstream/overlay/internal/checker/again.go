@@ -8,10 +8,11 @@ import (
 )
 
 // ForgetBody drops what the checker found out about the body of a function, which can be a new one, and about where the
-// variables around it are assigned to: that was worked out for a whole function or file at once.
-func (c *Checker) ForgetBody(function *ast.Node) {
-	c.Forget(function.Body())
+// variables around it are assigned to: that was worked out for a whole function or file at once. It reports
+// whether that is possible, see Forget.
+func (c *Checker) ForgetBody(function *ast.Node) bool {
 	c.ForgetAssignments(function)
+	return c.Forget(function.Body())
 }
 
 func (c *Checker) ForgetAssignments(node *ast.Node) {
@@ -44,7 +45,7 @@ func (c *Checker) CheckAgain(file *ast.SourceFile, statements []*ast.Node, funct
 		}
 	}
 	c.checkDeferredNodes(file)
-	if len(statements) > 0 && ast.IsExternalOrCommonJSModule(file) {
+	if ast.IsExternalOrCommonJSModule(file) {
 		c.moduleSymbolLinks.Get(c.getSymbolOfDeclaration(file.AsNode())).exportsChecked = false
 		c.checkExternalModuleExports(file.AsNode())
 	}

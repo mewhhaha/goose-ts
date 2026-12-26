@@ -31,13 +31,14 @@ To check a project again and again, name a cache directory first:
 build/port/ts-goose --check-cache ~/.cache/ts-goose -p path/to/tsconfig.json --noEmit
 ```
 
-An unchanged project then repeats its result. After an edit, ts-goose checks only what the edit can affect and prints the
-same errors as a full check. For that it keeps each project, with its parsed files, in an executable in that directory.
-In the background, it then checks the project once more and keeps the types as well, in a second executable. Later runs start
-from that one, and check again only the statements that a change can reach. If an edit changes the imports of a file or adds
-to the global scope, the first executable does the work, which takes longer. For the projects below the two together take 430 MB
-to 1.8 GB on disk, and making the second one keeps one core busy for one to five seconds. That happens again after four changed
-files, or when a check took more than 60 ms. Delete the directory to start over.
+An unchanged project then repeats its result. After an edit, ts-goose checks only what the edit can affect and prints
+the same errors as a full check. For that it keeps each project, with its parsed files, in an executable in that
+directory. In the background, it then checks the project once more and keeps the types as well, in a second executable.
+Later runs start from that one, and check again only the statements that a change can reach. If an edit imports a file
+that was not in the program or adds to the global scope, the first executable does the work, which takes longer. For the
+projects below the two together take 430 MB to 1.8 GB on disk, and making the second one keeps one core busy for one to
+five seconds. That happens again after four changed files, or when a check took more than 60 ms. Delete the directory to
+start over.
 
 These parts of `tsc` are missing: `--build`, `--watch`, `--init`, `--help`, `--showConfig`, `--explainFiles`,
 `--traceResolution` and the profiling options. They end with an error. Incremental and composite projects are checked in
