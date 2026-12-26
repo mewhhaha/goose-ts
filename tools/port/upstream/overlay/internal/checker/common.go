@@ -75,12 +75,6 @@ func (c *Checker) PrepareCommon(weight int) {
 	if c.enumNaNLiteralTypes == nil {
 		c.enumNaNLiteralTypes = make(map[*ast.Symbol]*Type)
 	}
-	if c.indexedAccessTypes == nil {
-		c.indexedAccessTypes = make(map[CacheHashKey]*Type)
-	}
-	if c.templateLiteralTypes == nil {
-		c.templateLiteralTypes = make(map[CacheHashKey]*Type)
-	}
 	if c.stringMappingTypes == nil {
 		c.stringMappingTypes = make(map[StringMappingKey]*Type)
 	}
@@ -95,12 +89,6 @@ func (c *Checker) PrepareCommon(weight int) {
 	}
 	if c.subtypeReductionCache == nil {
 		c.subtypeReductionCache = make(map[CacheHashKey][]*Type)
-	}
-	if c.cachedTypes == nil {
-		c.cachedTypes = make(map[CachedTypeKey]*Type)
-	}
-	if c.cachedSignatures == nil {
-		c.cachedSignatures = make(map[CachedSignatureKey]*Signature)
 	}
 	if c.undefinedProperties == nil {
 		c.undefinedProperties = make(map[*ast.Symbol]*ast.Symbol)
@@ -129,32 +117,14 @@ func (c *Checker) PrepareCommon(weight int) {
 	if c.iterationTypesCache == nil {
 		c.iterationTypesCache = make(map[IterationTypesKey]IterationTypes)
 	}
-	if c.memberLayoutCache == nil {
-		c.memberLayoutCache = make(map[CacheHashKey]*MemberLayout)
-	}
 	if c.unresolvedSymbols == nil {
 		c.unresolvedSymbols = make(map[string]*ast.Symbol)
-	}
-	if c.errorTypes == nil {
-		c.errorTypes = make(map[CacheHashKey]*Type)
 	}
 	if c.moduleSymbols == nil {
 		c.moduleSymbols = make(map[*ast.Node]*ast.Symbol)
 	}
-	if c.tupleTypes == nil {
-		c.tupleTypes = make(map[CacheHashKey]*Type)
-	}
-	if c.unionTypes == nil {
-		c.unionTypes = make(map[CacheHashKey]*Type)
-	}
 	if c.unionOfUnionTypes == nil {
 		c.unionOfUnionTypes = make(map[UnionOfUnionKey]*Type)
-	}
-	if c.intersectionTypes == nil {
-		c.intersectionTypes = make(map[CacheHashKey]*Type)
-	}
-	if c.propertiesTypes == nil {
-		c.propertiesTypes = make(map[PropertiesTypesKey]*Type)
 	}
 	if c.patternForType == nil {
 		c.patternForType = make(map[*Type]*ast.Node)
@@ -172,23 +142,19 @@ func (c *Checker) PrepareCommon(weight int) {
 	less := 0
 	for ; less < 3 && weight<<less < fullRoomWeight; less++ {
 	}
-	c.assignableRelation.prepare(1 << 13 >> less)
-	c.comparableRelation.prepare(1 << 11 >> less)
-	c.strictSubtypeRelation.prepare(1 << 11 >> less)
-	c.subtypeRelation.prepare(1 << 8 >> less)
-	c.identityRelation.prepare(1 << 11 >> less)
+	// A program needs about half as many answers as its weight.
+	places := 1 << 16
+	for places < weight && places < 1<<23 {
+		places *= 2
+	}
+	c.answers = c.answers.copy(places)
 	words.Reserve(c.stringLiteralTypes, 1<<16>>less)
-	words.Reserve(c.memberLayoutCache, 1<<15>>less)
-	words.Reserve(c.unionTypes, 1<<15>>less)
-	words.Reserve(c.intersectionTypes, 1<<15>>less)
-	words.Reserve(c.propertiesTypes, 1<<15>>less)
-	words.Reserve(c.cachedTypes, 1<<15>>less)
-	words.Reserve(c.cachedSignatures, 1<<15>>less)
 }
 
 // EnterCommon gives a process its own state after the fork.
 func (c *Checker) EnterCommon(rank int, count int) {
 	sync.Forked()
+	c.answers.forked(rank, count)
 	c.diagnostics.Forked()
 	c.suggestionDiagnostics.Forked()
 

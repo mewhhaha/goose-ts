@@ -146,6 +146,9 @@ func EnterLane(lane int) bool { return false }
 // BeginCommon makes the maps of this process and its later copies, and what package words stores, safe to use together.
 func BeginCommon() {}
 
+// FillLane asks for large pages for words that all copies will use in no order.
+func FillLane(at uint32, words int) {}
+
 // SaveLane keeps what the copy has made so far.
 func SaveLane(lane int) bool { return false }
 

@@ -1917,3 +1917,81 @@ def untrace(file):
                    "if tr := loader.tracing; tr != nil {", "if traceDone != nil {"):
         file.drop_blocks(header, file.text.count(header))
     file.text = "".join(line for line in file.text.splitlines(True) if "var traceDone func()" not in line)
+
+
+def share_answers(files):
+    """Keep finished types, signatures and comparisons in one table instead of many maps, see checker/answers.go."""
+    f = files["checker/checker.go"]
+    # Instantiations, by the target and the type arguments.
+    f.sub("	c.emptyGenericType.AsObjectType().instantiations = make(map[CacheHashKey]*Type)\n", "")
+    f.sub("			d.instantiations = make(map[CacheHashKey]*Type)\n"
+          "			d.instantiations[getTypeListKey(d.resolvedTypeArguments)] = t\n",
+          "			c.setInstantiation(words.Of(d), getTypeListKey(d.resolvedTypeArguments), t)\n")
+    f.sub("	d.instantiations = make(map[CacheHashKey]*Type)\n	d.instantiations[getTypeListKey(d.TypeParameters())] = t\n",
+          "	c.setInstantiation(words.Of(d), getTypeListKey(d.TypeParameters()), t)\n")
+    f.sub("	if data.instantiations == nil {\n		instantiations := make(map[CacheHashKey]*Type)\n", "	if !data.instantiated {\n")
+    f.sub("			instantiations[getTypeInstantiationKey(typeParameters, target.alias, false)] = target\n",
+          "			c.setInstantiation(words.Of(data), getTypeInstantiationKey(typeParameters, target.alias, false), target)\n")
+    f.sub("		words.PublishMap(&data.instantiations, instantiations)\n", "		data.instantiated = true\n")
+    f.sub("				words.PublishSlice(&links.typeParameters, typeParameters)\n				instantiations := make(map[CacheHashKey]*Type)\n"
+          "				instantiations[getTypeListKey(typeParameters)] = t\n				words.PublishMap(&links.instantiations, instantiations)\n",
+          "				c.setInstantiation(words.Of(links), getTypeListKey(typeParameters), t)\n"
+          "				words.PublishSlice(&links.typeParameters, typeParameters)\n")
+    f.regex(r"^			instantiations := make\(map\[CacheHashKey\]\*Type\)\n(			// The identity)", r"\1")
+    f.sub("				instantiations[getConditionalTypeKey(outerTypeParameters, nil /*alias*/, false /*forConstraint*/)] = t\n",
+          "				c.setInstantiation(words.Of(root), getConditionalTypeKey(outerTypeParameters, nil /*alias*/, false /*forConstraint*/), t)\n")
+    f.sub("			root.instantiations = instantiations\n", "")
+    f.sub("	if t, ok := intf.instantiations[id]; ok {\n", "	if t := c.getInstantiation(words.Of(intf), id); t != nil {\n")
+    f.sub("	t = words.Intern(intf.instantiations, id, t)\n",
+          "	t = words.At[Type](c.answers.intern(answerKey(words.Of(intf), id), words.Of(t)))\n")
+    f.regex(r"\b(data|root|links)\.instantiations\[key\] = (\w+)$", r"c.setInstantiation(words.Of(\1), key, \2)", 4)
+    f.regex(r"\b(data|root|links)\.instantiations\[key\]$", r"c.getInstantiation(words.Of(\1), key)", 4)
+    types = files["checker/types.go"]
+    types.regex(r"^	instantiations +map\[CacheHashKey\]\*Type // Map of type instantiations$", "	instantiated bool // whether the type itself is among its instantiations")
+    types.regex(r"^	instantiations +map\[CacheHashKey\]\*Type.*\n", "", 2)
+
+    # Types and signatures that belong to another one.
+    for name in ("checker/checker.go", "checker/flow.go"):
+        f = files[name]
+        for kind, count in ("Type", (24, 1)), ("Signature", (4, 0)):
+            count = count[name != "checker/checker.go"]
+            field = rf"c\.cached{kind}s\[(key|Cached{kind}Key\{{.*?\}})\]"
+            if kind == "Type" and count > 1:
+                f.sub("	c.cachedTypes = make(map[CachedTypeKey]*Type)\n", "")
+                f.sub("	c.cachedSignatures = make(map[CachedSignatureKey]*Signature)\n", "	c.answers = newAnswers(1 << 10)\n")
+                f.regex(r"^	cachedTypes +map\[CachedTypeKey\]\*Type$", "	answers *answers")
+                f.regex(r"^	cachedSignatures +map\[CachedSignatureKey\]\*Signature\n", "")
+            f.text = re.sub(rf"\b(\w+), ok := {field}; ok ", rf"\1 := c.getCached{kind}(\2); \1 != nil ", f.text)
+            f.text = re.sub(rf"{field} = (.*)", rf"c.setCached{kind}(\1, \2)", f.text)
+            f.text = re.sub(field, rf"c.getCached{kind}(\1)", f.text)
+    # Types that stand for a list of types, or for a key that has two numbers.
+    f = files["checker/checker.go"]
+    for name, field in ("Intersection", "intersectionTypes"), ("Indexed", "indexedAccessTypes"):
+        f.regex(rf"^	{field} +map\[CacheHashKey\]\*Type\n", "")
+        f.regex(rf"^	c\.{field} = make\(.*\n", "")
+        f.regex(rf"c\.{field}\[key\] = (\w+)$", rf"c.setInstantiation(answers{name}, key, \1)")
+        f.regex(rf"c\.{field}\[key\]$", rf"c.getInstantiation(answers{name}, key)")
+    for name, field in ("Union", "unionTypes"), ("Tuple", "tupleTypes"), ("Error", "errorTypes"), ("Template", "templateLiteralTypes"):
+        f.regex(rf"^	{field} +map\[CacheHashKey\]\*Type\n", "")
+        f.regex(rf"^	c\.{field} = make\(.*\n", "")
+        f.regex(rf"c\.{field}\[key\]$", rf"c.getInstantiation(answers{name}, key)")
+        if name == "Error":
+            f.sub(f"c.{field}[key] = errorType", f"c.setInstantiation(answers{name}, key, errorType)")
+        else:
+            f.sub(f"words.Intern(c.{field}, key, t)", f"c.addInstantiation(answers{name}, key, t)")
+    f.sub("words.At[Type](c.answers.intern(answerKey(words.Of(intf), id), words.Of(t)))", "c.addInstantiation(words.Of(intf), id, t)")
+    f.drop("Checker.UnionTypes")
+    f.regex(r"^	propertiesTypes +map.*\n", "")
+    f.regex(r"^	c\.propertiesTypes = make\(.*\n", "")
+    f.sub("	if cached, ok := c.propertiesTypes[key]; ok {\n", "	if cached := c.getPropertiesType(key); cached != nil {\n")
+    f.sub("	c.propertiesTypes[key] = result\n", "	c.setPropertiesType(key, result)\n")
+    f.regex(r"^	memberLayoutCache +map.*\n", "")
+    f.sub("	layout := c.memberLayoutCache[key]\n", "	layout := words.At[MemberLayout](c.answers.find(answerKey(answersLayout, key)))\n")
+    f.regex(r"^		if c\.memberLayoutCache == nil \{\n.*\n		\}\n", "")
+    f.sub("		c.memberLayoutCache[key] = layout\n", "		c.answers.set(answerKey(answersLayout, key), words.Of(layout))\n")
+    relater = files["checker/relater.go"]
+    relater.sub("		related := relation.get(id)\n", "		related := c.getRelated(relation, id)\n")
+    relater.sub("		relation.set(id, ", "		c.setRelated(relation, id, ")
+    relater.sub("r.relation.get(id)", "r.c.getRelated(r.relation, id)")
+    relater.regex(r"r\.relation\.set\(", "r.c.setRelated(r.relation, ", 2)
+    files["checker/checker.go"].regex(r"^			instantiations: +nil,\n", "")

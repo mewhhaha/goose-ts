@@ -263,6 +263,13 @@ fn publish_slice(at: u32, value: Slice) -> Slice {
     return Slice { p: MEM[at], n: MEM[at + 1], c: MEM[at + 2] };
 }
 
+fn take(at: u32, value: u32) -> u32 {
+    if in_common { return host_CompareAndSwap(at, 0, value); }
+    let found = MEM[at];
+    if found == 0 { MEM[at] = value; }
+    return found;
+}
+
 fn claim(at: u32) -> bool {
     if !in_common { MEM[at] = 1; return true; }
     return host_CompareAndSwap(at, 0, 1) == 0;
