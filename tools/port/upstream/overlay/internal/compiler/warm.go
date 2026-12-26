@@ -37,7 +37,7 @@ func Warm(superseded func() bool) bool {
 	pool := p.compilerCheckerPool
 	pool.createCheckers()
 	c := pool.checker(0)
-	if len(c.GetAllErrors()) > 0 {
+	if slices.ContainsFunc(c.GetAllErrors(), func(d *ast.Diagnostic) bool { return d.File() == nil || !p.SkipTypeChecking(d.File(), false) }) {
 		// These are from merging declarations of several files, which is only done here.
 		return false
 	}
