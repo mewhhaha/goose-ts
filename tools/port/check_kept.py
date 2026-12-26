@@ -206,6 +206,7 @@ DECLARED = [
      {"a.ts": "export const f = () => {};\nf.a = '';\nf.b = f.a;\n"}, True),
     ("a new property on a constant function", {"a.ts": "export const f = () => {};\n", "b.ts": "import { f } from './a';\nexport const s: string = f.b;\n"},
      {"a.ts": "export const f = () => {};\nf.b = 1;\n"}, True),
+    ("a name that is gone and gets a property", {"a.ts": "export let b = 1;\n", "b.ts": "import * as x from './a';\nx.b = 1;\n"}, {"b.ts": "import * as y from './a';\nx.b = 1;\n"}, True),
     ("JSX that a namespace describes", {"tsconfig.json": {"compilerOptions": {**JSX["compilerOptions"], "jsxFactory": "lib.h"}}, "lib.ts": "export function h(): any {}\nnamespace JSX { export interface IntrinsicElements { [name: string]: {} } }\nexport { JSX };\n",
       "a.tsx": "import * as lib from './lib';\nexport const a = <div />;\n"},
      {"lib.ts": "export function h(): any {}\nnamespace JSX { export interface IntrinsicElements { p: {} } }\nexport { JSX };\n"}, True),

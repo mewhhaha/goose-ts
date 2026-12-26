@@ -449,7 +449,7 @@ func (r *recheck) start(f *changedFile) {
 	now := r.names.files[f.index]
 	for _, statement := range f.gone {
 		for _, name := range statement.declares {
-			if now.declared[name] == 0 {
+			if !slices.ContainsFunc(now.statements, func(other statementNames) bool { return slices.Contains(other.declares, name) }) {
 				r.changed(s.name(f.index, name))
 			}
 		}
