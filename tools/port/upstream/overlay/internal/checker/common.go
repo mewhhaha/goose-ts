@@ -34,8 +34,11 @@ type ExpressionLinks struct {
 // CommonLane is the lane of the first process. The others have the next ones. Parsers have those before.
 const CommonLane = 3
 
-// PrepareCommon makes the tables that the processes share.
-func (c *Checker) PrepareCommon() {
+// fullRoomWeight is the size of a program, in units of getCheckerAssociationBaseWeight, that fills the largest tables.
+const fullRoomWeight = 1000000
+
+// PrepareCommon makes the tables that the processes share, for a program of some weight.
+func (c *Checker) PrepareCommon(weight int) {
 	// A set makes its map when something is added.
 	c.markerTypes.Add(c.anyType)
 	c.markerTypes.Delete(c.anyType)
@@ -165,19 +168,22 @@ func (c *Checker) PrepareCommon() {
 	if c.enumRelation == nil {
 		c.enumRelation = make(map[EnumRelationKey]RelationComparisonResult)
 	}
-	// All processes add to these all the time, and wait while one of them grows.
-	c.assignableRelation.prepare(1 << 13)
-	c.comparableRelation.prepare(1 << 11)
-	c.strictSubtypeRelation.prepare(1 << 11)
-	c.subtypeRelation.prepare(1 << 8)
-	c.identityRelation.prepare(1 << 11)
-	words.Reserve(c.stringLiteralTypes, 1<<16)
-	words.Reserve(c.memberLayoutCache, 1<<15)
-	words.Reserve(c.unionTypes, 1<<15)
-	words.Reserve(c.intersectionTypes, 1<<15)
-	words.Reserve(c.propertiesTypes, 1<<15)
-	words.Reserve(c.cachedTypes, 1<<15)
-	words.Reserve(c.cachedSignatures, 1<<15)
+	// All processes add to these all the time, and wait while one of them grows. Smaller programs need less.
+	less := 0
+	for ; less < 3 && weight<<less < fullRoomWeight; less++ {
+	}
+	c.assignableRelation.prepare(1 << 13 >> less)
+	c.comparableRelation.prepare(1 << 11 >> less)
+	c.strictSubtypeRelation.prepare(1 << 11 >> less)
+	c.subtypeRelation.prepare(1 << 8 >> less)
+	c.identityRelation.prepare(1 << 11 >> less)
+	words.Reserve(c.stringLiteralTypes, 1<<16>>less)
+	words.Reserve(c.memberLayoutCache, 1<<15>>less)
+	words.Reserve(c.unionTypes, 1<<15>>less)
+	words.Reserve(c.intersectionTypes, 1<<15>>less)
+	words.Reserve(c.propertiesTypes, 1<<15>>less)
+	words.Reserve(c.cachedTypes, 1<<15>>less)
+	words.Reserve(c.cachedSignatures, 1<<15>>less)
 }
 
 // EnterCommon gives a process its own state after the fork.

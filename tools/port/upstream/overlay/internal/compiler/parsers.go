@@ -217,6 +217,27 @@ func (p *parsers) loadArrived() bool {
 	return false
 }
 
+// parseQueued uses the time of waiting to parse the file that the parsers would get to last. It reports whether there was
+// one.
+func (p *parsers) parseQueued() bool {
+	for len(p.queue) > 0 {
+		r := p.queue[len(p.queue)-1]
+		p.queue = p.queue[:len(p.queue)-1]
+		if r.done {
+			continue
+		}
+		r.done = true
+		r.parser = &fileParser{}
+		if text, ok := p.fs.ReadFile(r.opts.FileName); ok {
+			r.file = parser.ParseSourceFile(r.opts, text, core.EnsureScriptKindFromFileName(r.opts.FileName))
+			binder.BindSourceFile(r.file)
+		}
+		p.arrived = append(p.arrived, r)
+		return true
+	}
+	return false
+}
+
 // lose goes on without a parser that ended. What it sent is still there.
 func (p *parsers) lose(gone *fileParser) {
 	for _, r := range gone.sent {
@@ -237,7 +258,7 @@ func (p *parsers) take(opts ast.SourceFileParseOptions) (*ast.SourceFile, bool) 
 	if r == nil {
 		return nil, false
 	}
-	for len(p.queue) > 0 && p.receive(false) || !r.done && r.parser != nil && (p.receive(false) || p.loadArrived() || p.receive(true)) {
+	for len(p.queue) > 0 && p.receive(false) || !r.done && r.parser != nil && (p.receive(false) || p.loadArrived() || p.parseQueued() || p.receive(true)) {
 		p.send()
 	}
 	if !r.done {
