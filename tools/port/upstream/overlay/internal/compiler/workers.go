@@ -227,7 +227,7 @@ func (p *checkerPool) collectTakingOver(results [][]*ast.Diagnostic, collect fun
 		if _, ok := c.Circles(); !ok {
 			break
 		}
-		i := p.lastOfMost(lists)
+		i := p.nextOfOthers(lists)
 		if i < 0 {
 			break
 		}
@@ -273,20 +273,31 @@ func (p *checkerPool) collectTakingOver(results [][]*ast.Diagnostic, collect fun
 	p.program.shareDiagnostics(w, results)
 }
 
-// lastOfMost returns the last free file of the checker that has most left, or -1.
-func (p *checkerPool) lastOfMost(lists [][]int) int {
+// nextOfOthers returns a free file for a process that is done with its own, or -1: the last one of the checker that has
+// most left, or near the end the largest one of all, so that the others do not have to wait for it later. The weight tells
+// little about the time, so this begins well before the rest is too little to keep all processes busy as long as that file.
+func (p *checkerPool) nextOfOthers(lists [][]int) int {
 	found, most := -1, 0
+	largest, size, total := -1, 0, 0
 	for _, list := range lists {
-		last, weight := -1, 0
+		last, sum := -1, 0
 		for _, i := range list {
 			if checker.IsFree(i) {
+				weight := int(p.program.note(i).weight)
+				if weight > size {
+					largest, size = i, weight
+				}
 				last = i
-				weight += p.program.files[i].NodeCount
+				sum += weight
 			}
 		}
-		if weight > most {
-			found, most = last, weight
+		if sum > most {
+			found, most = last, sum
 		}
+		total += sum
+	}
+	if 4*size*p.workers.count >= total {
+		return largest
 	}
 	return found
 }

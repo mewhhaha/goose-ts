@@ -152,7 +152,7 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 		}
 		check(i)
 	}
-	for i := p.lastOfMost(lists); i >= 0; i = p.lastOfMost(lists) {
+	for i := p.nextOfOthers(lists); i >= 0; i = p.nextOfOthers(lists) {
 		if checker.TakeFile(i, false) {
 			check(i)
 		}
