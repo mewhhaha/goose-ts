@@ -1861,6 +1861,27 @@ func (c *Checker) getFlowTypeOfReferenceWorker(reference *ast.Node, declaredType
     for name in ("ast/utilities.go", "checker/checker.go", "checker/flow.go", "checker/relater.go", "checker/types.go"):
         f[name].sub("import (\n", 'import (\n	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"\n')
 
+    # The processes that check a program can add the rare parts of a common record at the same moment. All of them have to
+    # go on with the same part, or one loses what another has stored.
+    types = f["checker/types.go"]
+    types.sub("		links.extra = c.valueSymbolExtraArena.New()\n", "		words.Publish(&links.extra, c.valueSymbolExtraArena.New())\n", 3)
+    types.sub("		s.extra = c.signatureExtraArena.New()\n", "		words.Publish(&s.extra, c.signatureExtraArena.New())\n")
+    types.sub("		t.extra = t.checker.structuredTypeExtraArena.New()\n", "		words.Publish(&t.extra, t.checker.structuredTypeExtraArena.New())\n")
+    # A signature gets a parameter for `this` when its type is known, because others can see it from then on.
+    f["checker/checker.go"].sub("""			if parameter == nil {
+				sig.setThisParameter(c, c.createSymbolWithType(context.ThisParameter(), nil /*type*/))
+			}
+			c.assignParameterType(sig.ThisParameter(), c.getTypeOfSymbol(context.ThisParameter()))
+""", """			added := parameter == nil
+			if added {
+				parameter = c.createSymbolWithType(context.ThisParameter(), nil /*type*/)
+			}
+			c.assignParameterType(parameter, c.getTypeOfSymbol(context.ThisParameter()))
+			if added {
+				sig.setThisParameter(c, parameter)
+			}
+""")
+
     # goosert/fmt has no reflection, so named integers become plain ones.
     f["packagejson/jsonvalue.go"].sub('"unknown(%d)", t)', '"unknown(%d)", int(t))')
     f["printer/namegenerator.go"].sub('"_%d", count-26)', '"_%d", int(count-26))')
