@@ -148,8 +148,8 @@ func (p *Program) hasCleanLibrary() bool {
 	if len(cleanLibraries) == 0 || !cleanLibraries[p.libraryKey()] {
 		return false
 	}
-	for _, file := range p.files {
-		if isPrepared(file) {
+	for i, file := range p.files {
+		if isPrepared(file) || p.AddsNothing(i) {
 			continue
 		}
 		if ast.IsSourceFileJS(file) {

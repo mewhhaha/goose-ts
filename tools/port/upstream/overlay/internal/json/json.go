@@ -8,6 +8,8 @@ import (
 	"math"
 	"strconv"
 	"unicode/utf8"
+
+	"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan"
 )
 
 type Kind byte
@@ -62,11 +64,16 @@ var errSyntax = errors.New("invalid JSON")
 type reader struct {
 	text string
 	pos  int
+	skip func(name string) bool // the members of the outermost object whose value is not wanted, or nil
 }
 
 // Parse reads a text that holds exactly one JSON value.
-func Parse(text string) (*Value, error) {
-	r := reader{text: text}
+func Parse(text string) (*Value, error) { return ParseMembers(text, nil) }
+
+// ParseMembers is Parse, except that an outermost object comes without the members that skip reports. These are still read,
+// so a mistake in one is an error.
+func ParseMembers(text string, skip func(name string) bool) (*Value, error) {
+	r := reader{text: text, skip: skip}
 	value := r.value(0)
 	r.space()
 	if value == nil || r.pos != len(text) {
@@ -163,11 +170,17 @@ func (r *reader) value(depth int) *Value {
 				return nil
 			}
 			r.pos++
-			value := r.value(depth + 1)
-			if value == nil {
-				return nil
+			if depth == 0 && r.skip != nil && r.skip(name) {
+				if !r.pass(1) {
+					return nil
+				}
+			} else {
+				value := r.value(depth + 1)
+				if value == nil {
+					return nil
+				}
+				object.Members = append(object.Members, Member{name, value})
 			}
-			object.Members = append(object.Members, Member{name, value})
 			switch r.next() {
 			case ',':
 				r.pos++
@@ -184,6 +197,47 @@ func (r *reader) value(depth int) *Value {
 		}
 	}
 	return nil
+}
+
+// pass reads a value without keeping it.
+func (r *reader) pass(depth int) bool {
+	c := r.next()
+	if c == '"' {
+		_, ok := r.string()
+		return ok
+	}
+	if c != '[' && c != '{' || depth > 10000 {
+		return r.value(depth) != nil
+	}
+	end := c + 2
+	r.pos++
+	if r.next() == end {
+		r.pos++
+		return true
+	}
+	for {
+		if c == '{' {
+			if r.next() != '"' {
+				return false
+			}
+			if _, ok := r.string(); !ok || r.next() != ':' {
+				return false
+			}
+			r.pos++
+		}
+		if !r.pass(depth + 1) {
+			return false
+		}
+		switch r.next() {
+		case ',':
+			r.pos++
+		case end:
+			r.pos++
+			return true
+		default:
+			return false
+		}
+	}
 }
 
 func (r *reader) digits() bool {
@@ -218,16 +272,10 @@ func (r *reader) number() *Value {
 func (r *reader) string() (string, bool) {
 	r.pos++
 	start := r.pos
-	for r.pos < len(r.text) {
-		c := r.text[r.pos]
-		if c == '"' {
-			r.pos++
-			return r.text[start : r.pos-1], true
-		}
-		if c == '\\' || c < ' ' || c >= utf8.RuneSelf {
-			break
-		}
+	r.pos += textscan.PlainJSONString(r.text[start:])
+	if r.pos < len(r.text) && r.text[r.pos] == '"' {
 		r.pos++
+		return r.text[start : r.pos-1], true
 	}
 	out := []byte(r.text[start:r.pos])
 	for r.pos < len(r.text) {

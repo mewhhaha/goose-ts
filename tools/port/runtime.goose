@@ -556,11 +556,69 @@ fn text_slash_before_slash_or_dot(s: Str) -> i64 {
     return -1;
 }
 
+// Whether the text is names with one slash between them, none of which starts with a dot, in plain ASCII without \\ : ? # ^.
+fn text_is_plain_relative_path(s: Str) -> bool {
+    let p: i64 = s.p;
+    let size: i64 = s.n;
+    var i: i64 = 0;
+    var before: u64 = 0x80; // marks a slash before the next byte
+    while i + 8 <= size {
+        // In ASCII these marks are exact, because no sum of a byte carries into the next one.
+        let word = word_at(p + i);
+        if (word & HIGH_BITS) != 0 { return false; }
+        let slashes = ascii_marks(word, 0x2f2f2f2f2f2f2f2f);
+        let ends = slashes | ascii_marks(word, 0x2e2e2e2e2e2e2e2e);
+        let others = ascii_marks(word, 0x5c5c5c5c5c5c5c5c) | ascii_marks(word, 0x3a3a3a3a3a3a3a3a) | ascii_marks(word, 0x3f3f3f3f3f3f3f3f) |
+            ascii_marks(word, 0x2323232323232323) | ascii_marks(word, 0x5e5e5e5e5e5e5e5e);
+        if ((((slashes << 8) | before) & ends) | others) != 0 { return false; }
+        before = slashes >> 56;
+        i += 8;
+    }
+    while i < size {
+        let c = HEAP[p + i];
+        if c >= 0x80 || (before != 0 && (c == '/' || c == '.')) || c == '\\' || c == ':' || c == '?' || c == '#' || c == '^' { return false; }
+        before = if c == '/' { 0x80 } else { 0 };
+        i += 1;
+    }
+    return before == 0;
+}
+
+// How many bytes come before the first that is a quote, a backslash, a control character or not ASCII.
+fn text_plain_json_string(s: Str) -> i64 {
+    let p: i64 = s.p;
+    let size: i64 = s.n;
+    var i: i64 = 0;
+    while i + 8 <= size {
+        // The lowest mark is always right.
+        let word = word_at(p + i);
+        let marks = (zero_bytes(word ^ 0x2222222222222222) | zero_bytes(word ^ 0x5c5c5c5c5c5c5c5c) | (word - 0x2020202020202020) | word) & HIGH_BITS;
+        if marks != 0 { return i + (trailing_zeros(marks) >> 3); }
+        i += 8;
+    }
+    while i < size {
+        let c = HEAP[p + i];
+        if c < ' ' || c >= 0x80 || c == '"' || c == '\\' { break; }
+        i += 1;
+    }
+    return i;
+}
+
+// The high bit of each byte of an ASCII word that equals the one in same.
+inline fn ascii_marks(w: u64, same: u64) -> u64 { return ~((w ^ same) + 0x7f7f7f7f7f7f7f7f) & HIGH_BITS; }
+
 fn text_index_byte(s: Str, c: u8) -> i64 { return byte_index(s.p, s.n, c); }
 fn bytes_index_byte(s: Slice, c: u8) -> i64 { return byte_index(s.p, s.n, c); }
 
 fn text_last_index_byte(s: Str, c: u8) -> i64 {
     var i: i64 = s.n;
+    let same = (c as u64) * EACH_BYTE;
+    while i >= 8 {
+        // The highest mark counts, so none may be wrong, unlike in zero_bytes.
+        let other = word_at(s.p as i64 + i - 8) ^ same;
+        let marks = ~(((other & ~HIGH_BITS) + ~HIGH_BITS) | other) & HIGH_BITS;
+        if marks != 0 { return i - 1 - (leading_zeros(marks) >> 3); }
+        i -= 8;
+    }
     while i > 0 {
         i -= 1;
         if HEAP[s.p + i] == c { return i; }

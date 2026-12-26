@@ -105,6 +105,7 @@ func ReplaceFiles(changed []string, texts map[string]string) *Program {
 		hasEmitBlockingDiagnostics:  p.hasEmitBlockingDiagnostics,
 	}
 	result.files = slices.Clone(p.files)
+	result.notes = nil
 	result.filesByPath = make(map[tspath.PathKey]*ast.SourceFile, len(p.filesByPath))
 	for path, file := range p.filesByPath {
 		result.filesByPath[path] = file

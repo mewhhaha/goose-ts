@@ -63,6 +63,29 @@ func SlashBeforeSlashOrDot(text string) int {
 	return -1
 }
 
+// IsPlainRelativePath reports whether path is names with one slash between them, none of which starts with a dot, and has
+// no byte that means something else in some kind of path. The answer can be false for a path with bytes above 0x7f.
+func IsPlainRelativePath(path string) bool {
+	before := byte('/')
+	for i := 0; i < len(path); i++ {
+		c := path[i]
+		if c >= 0x80 || before == '/' && (c == '/' || c == '.') || c == '\\' || c == ':' || c == '?' || c == '#' || c == '^' {
+			return false
+		}
+		before = c
+	}
+	return before != '/'
+}
+
+// PlainJSONString returns how many bytes come before the first that is a quote, a backslash, a control character or not ASCII.
+func PlainJSONString(text string) int {
+	i := 0
+	for i < len(text) && text[i] >= ' ' && text[i] < 0x80 && text[i] != '"' && text[i] != '\\' {
+		i++
+	}
+	return i
+}
+
 // LowerASCII returns text with small letters if it is ASCII. Otherwise it returns false.
 func LowerASCII(text string) (string, bool) {
 	b := []byte(text)

@@ -109,10 +109,10 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 	c := p.common
 	lists := make([][]int, len(p.checkers))
 	for i, file := range files {
-		if !p.skips(file) {
+		if !p.skipped[i] {
 			owner := p.fileAssociations[file]
 			lists[owner] = append(lists[owner], i)
-		} else if w.rank == 0 {
+		} else if w.rank == 0 && !p.program.skipsFile(i) {
 			// The callback does not use a checker for these.
 			results[i] = collect(nil, file)
 		}
@@ -162,7 +162,7 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 	e.Bool(reaches || len(c.GetGlobalDiagnostics()) > 0)
 	withErrors := c.FilesWithErrors()
 	for i, file := range files {
-		if bad[i] || !clean[i] && withErrors[file] && p.hasErrors(c, file) && !p.skips(file) {
+		if bad[i] || !clean[i] && withErrors[file] && p.hasErrors(c, file) && !p.skipped[i] {
 			e.Int(i)
 		}
 	}
