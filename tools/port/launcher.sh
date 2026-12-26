@@ -24,7 +24,7 @@ if [ "${1-}" = --check-cache ] && [ $# -ge 2 ]; then
   case $image in /*) ;; *) image=$PWD/$image ;; esac
   for left in "$directory"/.goose-tmp-*; do
     # Something ended the process that wrote it.
-    if [ -e "$left" ]; then find "$directory" -maxdepth 1 -name '.goose-tmp-*' -mmin +10 -exec rm -f {} +; break; fi
+    if [ -e "$left" ]; then find "$directory" -maxdepth 1 -name '.goose-tmp-*' -mmin +10 -exec rm -f {} + 2>/dev/null; break; fi
   done
   if [ -x "$image.warm" ] && [ -s "$image.warm" ]; then
     # This one also has a checker, but can only tell the result of small changes. It adds 100 to the exit code of a result.

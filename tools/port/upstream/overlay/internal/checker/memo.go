@@ -1,0 +1,102 @@
+package checker
+
+import (
+	"github.com/microsoft/TypeScript/tsc/internal/ast"
+	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"
+)
+
+// Most questions between types are asked many times, and half of the references in control flow are followed again when
+// the arguments of a call are checked again. These small tables have the latest answers. An entry gives way to any other
+// one with the same place, so that the tables never grow. Each process has its own.
+type memos struct {
+	related []relatedMemo
+	unions  []unionMemo
+	flows   []flowMemo
+}
+
+type relatedMemo struct {
+	source, target *Type
+	relation       *Relation
+	result         RelationComparisonResult // with the reliability flags of the comparison
+}
+
+type unionMemo struct {
+	key CacheHashKey
+	t   *Type
+}
+
+type flowMemo struct {
+	reference                 *ast.Node
+	flowNode                  *ast.FlowNode
+	container                 *ast.Node
+	declaredType, initialType *Type
+	t                         *Type
+}
+
+const memoBits = 12
+
+func newMemos() memos {
+	return memos{
+		related: make([]relatedMemo, 1<<memoBits),
+		unions:  make([]unionMemo, 1<<memoBits),
+		flows:   newFlowMemos(),
+	}
+}
+
+func newFlowMemos() []flowMemo { return make([]flowMemo, 1<<memoBits) }
+
+// compareStructured is the part of isTypeRelatedTo for types that are not both simple.
+func (c *Checker) compareStructured(source *Type, target *Type, relation *Relation) bool {
+	memo := &c.memos.related[(words.Of(source)*0x9e3779b1^words.Of(target)*0x85ebca6b^words.Of(relation))*0x9e3779b1>>(32-memoBits)]
+	if memo.source == source && memo.target == target && memo.relation == relation {
+		c.reliabilityFlags |= memo.result & (RelationComparisonResultReportsUnmeasurable | RelationComparisonResultReportsUnreliable)
+		return memo.result&RelationComparisonResultSucceeded != 0
+	}
+	flags, reports, circularities := c.reliabilityFlags, c.reports, c.circularities
+	c.reliabilityFlags = 0
+	result := c.compareStructuredWorker(source, target, relation)
+	found := c.reliabilityFlags & (RelationComparisonResultReportsUnmeasurable | RelationComparisonResultReportsUnreliable)
+	c.reliabilityFlags |= flags
+	if reports == c.reports && circularities == c.circularities {
+		if result {
+			found |= RelationComparisonResultSucceeded
+		}
+		*memo = relatedMemo{source: source, target: target, relation: relation, result: found}
+	}
+	return result
+}
+
+// getUnionTypeOnce is getUnionTypeWorker without an origin.
+func (c *Checker) getUnionTypeOnce(types []*Type, unionReduction UnionReduction, alias *TypeAlias) *Type {
+	if unionReduction&UnionReductionSubtype != 0 || len(types) > 32 {
+		return c.getUnionTypeWorker(types, unionReduction, alias, nil /*origin*/)
+	}
+	b := newKey()
+	b.writeTypes(types)
+	b.writeUint32(uint32(unionReduction))
+	b.writeAlias(alias)
+	key := b.hash()
+	memo := &c.memos.unions[key.Lo&(1<<memoBits-1)]
+	if memo.key == key && memo.t != nil {
+		return memo.t
+	}
+	t := c.getUnionTypeWorker(types, unionReduction, alias, nil /*origin*/)
+	*memo = unionMemo{key: key, t: t}
+	return t
+}
+
+// getFlowTypeOnce is getFlowTypeOfReferenceWorker. The answer can be for now only: in a loop, or if it goes round in a
+// circle. The first answer that has to work out the type at the start of a loop can also differ from later ones, which
+// find that type in flowLoopCache, so it is not kept either.
+func (c *Checker) getFlowTypeOnce(reference *ast.Node, declaredType *Type, initialType *Type, flowContainer *ast.Node, flowNode *ast.FlowNode) *Type {
+	memo := &c.memos.flows[words.Of(reference)*0x9e3779b1>>(32-memoBits)]
+	if memo.reference == reference && memo.flowNode == flowNode && memo.container == flowContainer && memo.declaredType == declaredType && memo.initialType == initialType {
+		return memo.t
+	}
+	reports, circularities, loops := c.reports, c.circularities, len(c.flowLoopCache)
+	t := c.getFlowTypeOfReferenceWorker(reference, declaredType, initialType, flowContainer, flowNode)
+	if len(c.flowLoopStack) == 0 && loops == len(c.flowLoopCache) && reports == c.reports && circularities == c.circularities {
+		*memo = flowMemo{reference: reference, flowNode: flowNode, container: flowContainer, declaredType: declaredType, initialType: initialType, t: t}
+	}
+	return t
+}
