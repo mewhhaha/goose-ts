@@ -1,8 +1,10 @@
-"""Times compilers on a project: a full check, a repeat without a change, and checks after edits inside functions.
+"""Times compilers on a project: a full check, a repeat without a change, and checks after edits.
 
 python3 -B tools/port/bench.py PROJECT --compiler tsc=.../tsc --compiler tsc-rs=".../tsc-rs --fast" --goose build/port
 
-Each edit adds a declaration after a random line of a random file and stays for the next one. The compilers take turns.
+There are three kinds of edits. The first adds a constant inside a random function and stays for the next one. The second
+adds one with an error, and the third a member to a random exported interface. These two are taken back, which is not timed.
+The compilers take turns.
 They keep what they know of the last run in a .tsbuildinfo file, and ts-goose in its cache. Before each edit, ts-goose may
 finish what it does after a run. The project's files are
 restored at the end. Use an idle machine.
@@ -19,6 +21,22 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 PLACE = re.compile(r"\n( +)(?:return |const )[^\n]*;\r?\n")
+INTERFACE = re.compile(r"\nexport interface \w+[^{\n]*\{\r?\n")
+
+
+def add_constant(place, number):
+    return place.start() + 1, place[1] + f"const added{number} = 1;\n"
+
+
+def add_error(place, number):
+    return place.start() + 1, place[1] + f"const added{number}: string = 1;\n"
+
+
+def add_member(place, number):
+    return place.end(), f"  added{number}?: number;\n"
+
+
+KINDS = {"edit": (PLACE, add_constant), "error": (PLACE, add_error), "member": (INTERFACE, add_member)}
 
 
 def main():
@@ -52,7 +70,7 @@ def main():
                 name, _, command = item.partition("=")
                 full[name] = [*shlex.split(command), *shared, "--incremental", "false"]
                 kept[name] = [*shlex.split(command), *shared, "--incremental", "--tsBuildInfoFile", f"{scratch}/{name}.tsbuildinfo"]
-            times = {name: {"full": [], "same": [], "edit": []} for name in full}
+            times = {name: {"full": [], "same": [], **{kind: [] for kind in KINDS}} for name in full}
             for _ in range(args.runs):
                 for name, command in full.items():
                     seconds, result = run(command)
@@ -64,7 +82,7 @@ def main():
                 # ts-goose writes its images after it ended, within the time that a person needs for the next edit.
                 time.sleep(0.5)
                 deadline = time.monotonic() + 20
-                while not any(path.read_text() == "ready" for path in Path(scratch, "cache").glob("*.state")) and time.monotonic() < deadline:
+                while not any(path.read_text() in ("ready", "due") for path in Path(scratch, "cache").glob("*.state")) and time.monotonic() < deadline:
                     time.sleep(0.05)
 
             for command in kept.values():
@@ -77,27 +95,34 @@ def main():
 
             chance = random.Random(args.seed)
             files = [path for path in sorted((project / "src").rglob("*.ts*")) if not re.search(r"\.(test|d)\.tsx?$", path.name)]
-            for number in range(args.edits):
-                places = []
-                while not places:
-                    path = chance.choice(files)
-                    text = path.read_bytes().decode()
-                    places = list(PLACE.finditer(text))
-                place = chance.choice(places)
-                undo.setdefault(path, text)
-                path.write_bytes((text[:place.start() + 1] + place[1] + f"const added{number} = 1;\n" + text[place.start() + 1:]).encode())
-                settle()
-                results = {}
-                for name, command in kept.items():
-                    seconds, results[name] = run(command)
-                    times[name]["edit"].append(seconds)
-                if any(result.returncode > 2 for result in results.values()):
-                    print("a compiler failed", path)
+            for kind, (pattern, add) in KINDS.items():
+                for number in range(args.edits):
+                    places = []
+                    while not places:
+                        path = chance.choice(files)
+                        text = path.read_bytes().decode()
+                        places = list(pattern.finditer(text))
+                    at, line = add(chance.choice(places), number)
+                    undo.setdefault(path, text)
+                    path.write_bytes((text[:at] + line + text[at:]).encode())
+                    settle()
+                    results = {}
+                    for name, command in kept.items():
+                        seconds, results[name] = run(command)
+                        times[name][kind].append(seconds)
+                    if any(result.returncode > 2 for result in results.values()):
+                        print("a compiler failed", path)
+                    if kind != "edit":
+                        path.write_bytes(text.encode())
+                        settle()
+                        for command in kept.values():
+                            run(command)
             print(project.name)
             for name in [*names, "ts-goose"]:
                 row = times[name]
                 print(f"  {name:12} full {statistics.median(row['full']):.2f}  same {statistics.median(row['same']):.3f}  "
-                      f"edit {statistics.median(row['edit']):.3f}  slowest edit {max(row['edit']):.2f}  errors {row.get('errors', 0)}")
+                      + "  ".join(f"{kind} {statistics.median(row[kind]):.3f} (at most {max(row[kind]):.2f})" for kind in KINDS)
+                      + f"  errors {row.get('errors', 0)}")
     finally:
         config.unlink()
         for path, text in undo.items():

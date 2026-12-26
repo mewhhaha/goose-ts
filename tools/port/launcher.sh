@@ -27,7 +27,7 @@ if [ "${1-}" = --check-cache ] && [ $# -ge 2 ]; then
     if [ -e "$left" ]; then find "$directory" -maxdepth 1 -name '.goose-tmp-*' -mmin +10 -exec rm -f {} + 2>/dev/null; break; fi
   done
   if [ -x "$image.warm" ] && [ -s "$image.warm" ]; then
-    # This one also has a checker, but can only tell the result of small changes. It adds 100 to the exit code of a result.
+    # This one also has a checker, but cannot tell the result of every change. It adds 100 to the exit code of a result.
     # 124: it cannot tell. Anything else is a fault, and it is not used again.
     "$image.warm" $grants -- --check-cache "$directory" --check-image "$image" "$@" 2> /dev/null
     code=$?
@@ -36,7 +36,7 @@ if [ "${1-}" = --check-cache ] && [ $# -ge 2 ]; then
         state=
         { read -r state < "$image.state"; } 2> /dev/null
         if [ "$state" = due ]; then
-          # Many files changed since it was made, and it parses them in every run. The other image makes a new one.
+          # Runs became slower, because each does the work for all changes since it was made. The other image makes a new one.
           echo started > "$image.state"
           "$image" $grants -- --check-cache "$directory" --check-image "$image" "$@" < /dev/null > /dev/null 2>&1 &
         fi

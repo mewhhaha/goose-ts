@@ -94,8 +94,8 @@ CASES = [
 ]
 
 
-# Edits inside functions that change errors elsewhere or could seem to. The image with a checker must not answer the
-# first kind, and what it answers must be right. Each is a name, the files before, the edit, and whether it can answer.
+# Edits for the image with a checker. Each is a name, the files before, the edit, and whether this image must answer. None:
+# it can. These are inside functions.
 BODY = "export function f(x: string | number, y: string[]) {\n  const a = y.length;\n  return x;\n}\nexport const after = f(1, []);\n"
 NEVER = "function fail(): never {\n  throw new Error();\n}\nfunction check(x: unknown): asserts x is string {}\nexport function f(x: string | number) {\n  void 0;\n  return x;\n}\nexport const after: string | number = f(1);\n"
 GROWS = "export function f() {\n  const list = [];\n  list.push(1);\n  return list;\n}\nexport const after: number[] = f();\n"
@@ -104,17 +104,17 @@ CIRCLE = "export function f(n: number) {\n  return 1 as number;\n}\nexport funct
 METHODS = "export class C {\n  f(n: number) {\n    return 1;\n  }\n  g(n: number) {\n    return this.f(n);\n  }\n}\n"
 INSIDE = [
     ("a new constant", {"a.ts": BODY}, {"a.ts": BODY.replace("  return", "  const b = a + 1;\n  return")}, True),
-    ("a new error", {"a.ts": BODY}, {"a.ts": BODY.replace("  return", "  const b: string = a;\n  return")}, False),
-    ("a new error that is only found late", {"a.ts": BODY}, {"a.ts": BODY.replace("  return", "  const b = () => { const c: string = a; };\n  return")}, False),
+    ("a new error", {"a.ts": BODY}, {"a.ts": BODY.replace("  return", "  const b: string = a;\n  return")}, True),
+    ("a new error that is only found late", {"a.ts": BODY}, {"a.ts": BODY.replace("  return", "  const b = () => { const c: string = a; };\n  return")}, True),
     ("a parameter that is assigned", {"a.ts": BODY}, {"a.ts": BODY.replace("  return", "  y = [];\n  return")}, None),
     ("a parameter that is assigned after a function uses it", {"a.ts": "export function f(x: string | number): void {\n  if (typeof x === 'string') {\n    [1].map(() => x.length);\n  }\n}\n"},
-     {"a.ts": "export function f(x: string | number): void {\n  if (typeof x === 'string') {\n    [1].map(() => x.length);\n  }\n  x = 1;\n}\n"}, False),
+     {"a.ts": "export function f(x: string | number): void {\n  if (typeof x === 'string') {\n    [1].map(() => x.length);\n  }\n  x = 1;\n}\n"}, True),
     ("a parameter that is no longer assigned", {"a.ts": "export function f(x: string | number): void {\n  if (typeof x === 'string') {\n    [1].map(() => x);\n  }\n  x = 1;\n}\n"},
      {"a.ts": "export function f(x: string | number): void {\n  if (typeof x === 'string') {\n    [1].map(() => x.length);\n  }\n}\n"}, True),
     ("a predicate that a body implies", {"a.ts": "export const f = (x: string | null) => {\n  return x !== null;\n};\n", "b.ts": "import { f } from './a';\nconst all: string[] = ['', null].filter(f);\n"},
-     {"a.ts": "export const f = (x: string | null) => {\n  return x !== '';\n};\n"}, False),
+     {"a.ts": "export const f = (x: string | null) => {\n  return x !== '';\n};\n"}, True),
     ("another yield", {"a.ts": "export function* f() {\n  yield 1;\n}\n", "b.ts": "import { f } from './a';\nfor (const n of f()) { const m: number = n; }\n"},
-     {"a.ts": "export function* f() {\n  yield 1;\n  yield '';\n}\n"}, False),
+     {"a.ts": "export function* f() {\n  yield 1;\n  yield '';\n}\n"}, True),
     ("a variable of the file", {"a.ts": "let x: string | undefined;\nexport function f(): void {\n  void 0;\n}\nx = '';\nf();\nx.length;\n"},
      {"a.ts": "let x: string | undefined;\nexport function f(): void {\n  x = undefined;\n}\nx = '';\nf();\nx.length;\n"}, None),
     ("an array of the file that evolves", {"a.ts": "let x;\nexport function f(): void {\n  void 0;\n}\nx = 1;\nexport const y: number = x;\n"},
@@ -122,27 +122,27 @@ INSIDE = [
     ("a type inside", {"a.ts": BODY}, {"a.ts": BODY.replace("  return", "  type T = { [K in 'a' | 'b']: K };\n  const t: T = { a: 'a', b: 'b' };\n  return")}, True),
     ("a class inside", {"a.ts": BODY}, {"a.ts": BODY.replace("  return", "  class C<T> { constructor(readonly t: T) {} }\n  new C(a).t.toFixed();\n  return")}, True),
     ("a function inside", {"a.ts": BODY}, {"a.ts": BODY.replace("  return", "  function g(n: number): number { return n ? g(n - 1) : a; }\n  g(a);\n  return")}, True),
-    ("a name that is declared twice", {"a.ts": BODY}, {"a.ts": BODY.replace("  return", "  const a = 1;\n  return")}, False),
+    ("a name that is declared twice", {"a.ts": BODY}, {"a.ts": BODY.replace("  return", "  const a = 1;\n  return")}, True),
     ("a name that hides an import", {"b.ts": "export const n = 1;\n", "a.ts": "import { n } from './b';\nexport function f(): void {\n  n.toFixed();\n}\n"},
      {"a.ts": "import { n } from './b';\nexport function f(): void {\n  const n = '';\n  n.length;\n}\n"}, True),
     ("a method", {"a.ts": "export class C {\n  private n = 1;\n  m(): number {\n    return this.n;\n  }\n}\n"}, {"a.ts": "export class C {\n  private n = 1;\n  m(): number {\n    const k = this.n;\n    return k + 1;\n  }\n}\n"}, True),
     ("a constructor", {"a.ts": "export class C {\n  n;\n  constructor() {\n    this.n = 1;\n  }\n}\nexport const k: number = new C().n;\n"},
-     {"a.ts": "export class C {\n  n;\n  constructor() {\n    this.n = '';\n  }\n}\nexport const k: number = new C().n;\n"}, False),
-    ("a comment that ignores errors", {"a.ts": BODY}, {"a.ts": BODY.replace("  return", "  // @ts-expect-error\n  return")}, False),
+     {"a.ts": "export class C {\n  n;\n  constructor() {\n    this.n = '';\n  }\n}\nexport const k: number = new C().n;\n"}, True),
+    ("a comment that ignores errors", {"a.ts": BODY}, {"a.ts": BODY.replace("  return", "  // @ts-expect-error\n  return")}, True),
     ("another import", {"b.ts": "export const n = 1;\n", "a.ts": BODY}, {"a.ts": BODY.replace("  return", "  void import('./missing');\n  return")}, False),
-    ("an unreachable statement", {"tsconfig.json": REACHED, "a.ts": BODY}, {"a.ts": BODY.replace("  return x;", "  return x;\n  void 0;")}, False),
-    ("a body that no longer returns", {"a.ts": "export function f(x: number): number {\n  if (x) return 1;\n  return 2;\n}\n"}, {"a.ts": "export function f(x: number): number {\n  if (x) return 1;\n}\n"}, False),
-    ("a syntax error", {"a.ts": BODY}, {"a.ts": BODY.replace("  return", "  const (\n  return")}, False),
+    ("an unreachable statement", {"tsconfig.json": REACHED, "a.ts": BODY}, {"a.ts": BODY.replace("  return x;", "  return x;\n  void 0;")}, True),
+    ("a body that no longer returns", {"a.ts": "export function f(x: number): number {\n  if (x) return 1;\n  return 2;\n}\n"}, {"a.ts": "export function f(x: number): number {\n  if (x) return 1;\n}\n"}, True),
+    ("a syntax error", {"a.ts": BODY}, {"a.ts": BODY.replace("  return", "  const (\n  return")}, True),
     ("a use of a later constant", {"a.ts": "export function f() {\n  return 1 as number;\n}\nexport const c = f();\n"}, {"a.ts": "export function f() {\n  c;\n  return 1 as number;\n}\nexport const c = f();\n"}, None),
-    ("a call that never returns", {"a.ts": NEVER}, {"a.ts": NEVER.replace("  void", "  fail();\n  void")}, False),
-    ("a call that no longer never returns", {"a.ts": NEVER.replace("  void", "  fail();\n  void")}, {"a.ts": NEVER}, False),
-    ("a call that narrows", {"a.ts": NEVER}, {"a.ts": NEVER.replace("  void", "  check(x);\n  void")}, False),
+    ("a call that never returns", {"a.ts": NEVER}, {"a.ts": NEVER.replace("  void", "  fail();\n  void")}, True),
+    ("a call that no longer never returns", {"a.ts": NEVER.replace("  void", "  fail();\n  void")}, {"a.ts": NEVER}, True),
+    ("a call that narrows", {"a.ts": NEVER}, {"a.ts": NEVER.replace("  void", "  check(x);\n  void")}, True),
     ("a call that does nothing", {"a.ts": NEVER}, {"a.ts": NEVER.replace("  void", "  String(x);\n  void")}, True),
-    ("an array that grows", {"a.ts": GROWS}, {"a.ts": GROWS.replace("  return", "  list.push('');\n  return")}, False),
-    ("an array that grows in a constant", {"a.ts": GROWS}, {"a.ts": GROWS.replace("  return", "  const n = list.push('');\n  return")}, False),
-    ("another result", {"a.ts": SHAPE}, {"a.ts": SHAPE.replace("a + 1", "`${a}`")}, False),
-    ("another result of a function in the result", {"a.ts": SHAPE}, {"a.ts": SHAPE.replace("() => a", "() => `${a}`")}, False),
-    ("another name in the result", {"a.ts": SHAPE}, {"a.ts": SHAPE.replace("c: [", "d: [")}, False),
+    ("an array that grows", {"a.ts": GROWS}, {"a.ts": GROWS.replace("  return", "  list.push('');\n  return")}, True),
+    ("an array that grows in a constant", {"a.ts": GROWS}, {"a.ts": GROWS.replace("  return", "  const n = list.push('');\n  return")}, True),
+    ("another result", {"a.ts": SHAPE}, {"a.ts": SHAPE.replace("a + 1", "`${a}`")}, True),
+    ("another result of a function in the result", {"a.ts": SHAPE}, {"a.ts": SHAPE.replace("() => a", "() => `${a}`")}, True),
+    ("another name in the result", {"a.ts": SHAPE}, {"a.ts": SHAPE.replace("c: [", "d: [")}, True),
     ("an equal result", {"a.ts": SHAPE}, {"a.ts": SHAPE.replace("a + 1", "a * 2").replace("[a]", "[a, 3]")}, True),
     ("an equal result with another path", {"a.ts": SHAPE}, {"a.ts": SHAPE.replace("  return", "  if (a > 3) return { b: 1, c: [1], g: () => 5 };\n  return")}, None),
     ("a circle through another function", {"a.ts": CIRCLE}, {"a.ts": CIRCLE.replace("  return 1", "  if (n) return g(n);\n  return 1")}, False),
@@ -152,6 +152,59 @@ INSIDE = [
     ("a circle through a method", {"a.ts": METHODS}, {"a.ts": METHODS.replace("return 1", "return n ? this.g(n) : 1")}, False),
     ("two functions", {"a.ts": BODY + BODY.replace("f(", "g(").replace("after", "later")},
      {"a.ts": BODY.replace("  return", "  a.toFixed();\n  return") + BODY.replace("f(", "g(").replace("after", "later").replace("  return", "  const z = [a];\n  return")}, True),
+]
+
+# These change what other statements see.
+DECLARED = [
+    ("a member that is used through a variable", {"a.ts": "export class C { m = 1; }\n", "b.ts": "import { C } from './a';\nexport const c = new C();\n", "c.ts": "import { c } from './b';\nexport const n: number = c.m;\n"},
+     {"a.ts": "export class C { m = ''; }\n"}, True),
+    ("a member that a new class has", {"a.ts": "export class C { m = 1; }\n", "b.ts": "import { C } from './a';\nexport const f = () => new C();\n", "c.ts": "import { f } from './b';\nexport const n: number = f().k;\n"},
+     {"a.ts": "export class C { k = 1; }\n"}, True),
+    ("the value of a constant in an enum", {"a.ts": "export const one = 1;\n", "b.ts": "import { one } from './a';\nexport enum E { A = one, B = 2 }\n", "c.ts": "import { E } from './b';\nexport const x: E.A = 1;\n"},
+     {"a.ts": "export const one = 3;\n"}, True),
+    ("the value of an enum", {"a.ts": "export enum E { A = 1 }\n", "b.ts": "import { E } from './a';\nexport const t: `${E.A}` = '1';\n"}, {"a.ts": "export enum E { A = 2 }\n"}, True),
+    ("a type parameter's variance", {"a.ts": "export interface Box<T> { f: () => T }\n", "b.ts": "import { Box } from './a';\nexport type B<T> = Box<T>;\n",
+      "c.ts": "import { B } from './b';\nexport const f = (x: B<1>): B<number> => x;\n"}, {"a.ts": "export interface Box<T> { f: (x: T) => void }\n"}, True),
+    ("a type through inferred results", {"a.ts": "export type T = { a: 1 };\n", "b.ts": "import { T } from './a';\nexport const f = () => null! as T;\n",
+      "c.ts": "import { f } from './b';\nexport const g = () => [f()];\n", "d.ts": "import { g } from './c';\nexport const x: 1 = g()[0].a;\n"}, {"a.ts": "export type T = { a: 2 };\n"}, True),
+    ("an overload", {"a.ts": "export function f(a: number): 1;\nexport function f(a: any) { return a; }\n", "b.ts": "import { f } from './a';\nf('');\n"},
+     {"a.ts": "export function f(a: string): 2;\nexport function f(a: number): 1;\nexport function f(a: any) { return a; }\n"}, True),
+    ("one of two interfaces", {"a.ts": "export interface I { a: 1 }\nexport interface I { b: 1 }\n", "b.ts": "import { I } from './a';\nexport const f = (i: I) => [i.a, i.b, i.c];\n"},
+     {"a.ts": "export interface I { a: 1 }\nexport interface I { c: 1 }\n"}, True),
+    ("two exports of one name", {"a.ts": "export const a = 1;\n", "b.ts": "export const b = 1;\n", "c.ts": "export * from './a';\nexport * from './b';\n", "d.ts": "import { a } from './c';\nexport const d = a;\n"},
+     {"b.ts": "export const a = 1;\n"}, True),
+    ("a name of a namespace", {"a.ts": "export const a = 1;\n", "b.ts": "export * as ns from './a';\n", "c.ts": "import { ns } from './b';\nexport const { a } = ns;\nexport const c = () => ns.b;\n"},
+     {"a.ts": "export const b = 1;\n"}, True),
+    ("an error that is expected in another file", {"a.ts": "export const a = 1;\n", "b.ts": "import { a } from './a';\n// @ts-expect-error\nexport const b: string = a;\n"}, {"a.ts": "export const a = '';\n"}, True),
+    ("an error that goes away", {"a.ts": "export const a: string = 1;\nexport const b = 1;\n", "b.ts": "import { b } from './a';\nexport const c: string = b;\n"},
+     {"a.ts": "export const a: string = '';\nexport const b = '';\n"}, True),
+    ("an error that moves", {"a.ts": "export const a: string = 1;\n"}, {"a.ts": "export const b = 1;\n/** more */\nexport const a: string = 1;\n"}, True),
+    ("a unique symbol", {"a.ts": "export const s: unique symbol = Symbol();\n", "b.ts": "import { s } from './a';\nexport interface I { [s]: 1 }\n", "c.ts": "import { I } from './b';\nimport { s } from './a';\nexport const f = (i: I): 1 => i[s];\n"},
+     {"a.ts": "export const s: symbol = Symbol();\n"}, True),
+    ("a private member", {"a.ts": "export class A { private x = 1; }\nexport class B { x = 1; }\n", "b.ts": "import { A, B } from './a';\nexport const f = (a: A): B => a;\n"},
+     {"a.ts": "export class A { x = 1; }\nexport class B { x = 1; }\n"}, True),
+    ("a condition in a constant", {"a.ts": "export const f = (x: string | number) => {\n  const is = typeof x === 'string';\n  return is ? x : 0;\n};\n", "b.ts": "import { f } from './a';\nexport const n: 0 = f(1);\n"},
+     {"a.ts": "export const f = (x: string | number) => {\n  const is = typeof x === 'number';\n  return is ? 0 : x;\n};\n"}, True),
+    ("a base class", {"a.ts": "export class A { m() { return 1; } }\n", "b.ts": "import { A } from './a';\nexport class B extends A { override m() { return 2; } }\n", "c.ts": "import { B } from './b';\nexport const n: number = new B().k;\n"},
+     {"a.ts": "export class A { k = 1; m() { return ''; } }\n"}, True),
+    ("a type that becomes a value", {"a.ts": "export type A = number;\n", "b.ts": "import { A } from './a';\nexport const b = A;\nexport const c: A = 1;\n"}, {"a.ts": "export const A = 1;\n"}, True),
+    ("a circle of types", {"a.ts": "import { B } from './b';\nexport interface A { b: B }\n", "b.ts": "import { A } from './a';\nexport interface B { a: A; n: 1 }\n", "c.ts": "import { A } from './a';\nexport const f = (a: A): 1 => a.b.a.b.n;\n"},
+     {"b.ts": "import { A } from './a';\nexport interface B { a: A; n: 2 }\n"}, True),
+    ("a constant that others narrow", {"a.ts": "export const kinds = ['a', 'b'] as const;\n", "b.ts": "import { kinds } from './a';\nexport type K = (typeof kinds)[number];\n",
+      "c.ts": "import { K } from './b';\nexport const f = (k: K) => {\n  switch (k) {\n    case 'a': return 1;\n    case 'b': return 2;\n    default: { const never: never = k; return never; }\n  }\n};\n"},
+     {"a.ts": "export const kinds = ['a', 'b', 'c'] as const;\n"}, True),
+    ("a call that ends a file", {"tsconfig.json": REACHED, "a.ts": "export function f(): void {}\n", "b.ts": "import { f } from './a';\nf();\nexport const b = 1;\n"}, {"a.ts": "export function f(): never { throw 1; }\n"}, None),
+    ("a variable that a statement narrows", {"a.ts": "let x: string | number = 1 as string | number;\nx = 1;\nexport const n: number = x;\n"}, {"a.ts": "let x: string | number = 1 as string | number;\nx = '';\nexport const n: number = x;\n"}, True),
+    ("a statement that ends the file", {"tsconfig.json": REACHED, "a.ts": "export const a = 1;\nexport const b = 1;\n"}, {"a.ts": "export const a = 1;\nthrow 1;\nexport const b = 1;\n"}, True),
+    ("two files", {"a.ts": "export const a = 1;\n", "b.ts": "import { a } from './a';\nexport const b: number = a;\n", "c.ts": "import { b } from './b';\nexport const c: number = b;\n"},
+     {"a.ts": "export const a = '';\n", "b.ts": "import { a } from './a';\nexport const b: string = a;\n"}, True),
+    ("a declaration that moves", {"a.ts": "export const a = 1;\nexport const b = 2;\nexport const c: string = b;\n"}, {"a.ts": "export const b = 2;\nexport const c: string = b;\nexport const a = 1;\n"}, True),
+    ("a list with a comma at its end", {"a.ts": "export const a = 1;\nexport function f(a: number, b: number, ) { return [a, b, ]; }\nf(1, 2, );\n"}, {"a.ts": "export const a = 10000;\nexport function f(a: number, b: number, ) { return [a, b, ]; }\nf(1, 2, );\n"}, True),
+    ("an error in a function that another file asks for", {"a.ts": "export const f = <T,>(run: () => T): T => run();\nexport const g = f(() => {\n  const x: number = 1;\n  return x;\n});\n", "0.ts": "import { g } from './a';\nexport const n: number = g;\n"},
+     {"a.ts": "export const f = <T,>(run: () => T): T => run();\nexport const g = f(() => {\n  const x: number = '';\n  return x;\n});\n"}, True),
+    ("JSX that a namespace describes", {"tsconfig.json": {"compilerOptions": {**JSX["compilerOptions"], "jsxFactory": "lib.h"}}, "lib.ts": "export function h(): any {}\nnamespace JSX { export interface IntrinsicElements { [name: string]: {} } }\nexport { JSX };\n",
+      "a.tsx": "import * as lib from './lib';\nexport const a = <div />;\n"},
+     {"lib.ts": "export function h(): any {}\nnamespace JSX { export interface IntrinsicElements { p: {} } }\nexport { JSX };\n"}, True),
 ]
 
 
@@ -179,7 +232,7 @@ def main():
     compiler = str(Path(sys.argv[1]).resolve() / "ts-goose")
     failed = 0
     # Each edit is made while there is only the image without a checker, or perhaps both, and then when there are both.
-    for name, before, edit, answers, wait in [(*case, None, wait) for case in CASES for wait in (False, True)] + [(*case, True) for case in INSIDE]:
+    for name, before, edit, answers, wait in [(*case, None, wait) for case in CASES for wait in (False, True)] + [(*case, True) for case in INSIDE + DECLARED]:
         with TemporaryDirectory(prefix="kept", ignore_cleanup_errors=True) as scratch:
             project, cache = Path(scratch).resolve() / "parent/project", Path(scratch) / "cache"
             project.mkdir(parents=True)
@@ -317,7 +370,7 @@ def main():
                 if not entries:
                     failed += 1
                     print("a project that cannot be kept has no stored result")
-    total = 2 * len(CASES) + len(INSIDE) + 15
+    total = 2 * len(CASES) + len(INSIDE) + len(DECLARED) + 15
     print(f"{failed} of {total} failed" if failed else f"All {total} matched")
     return 1 if failed else 0
 
