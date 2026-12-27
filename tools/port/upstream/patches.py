@@ -206,10 +206,25 @@ func (m *SymbolMap) findHash(key string, hash uint32) int {
 	return -1
 }
 '''
-    symbols.sub("	if i := m.Find(key); i >= 0 {\n		if replace {", "	hash := hashKey(key)\n	if i := m.findHash(key, hash); i >= 0 {\n		if replace {")
+    # The key is nearly always the name of the symbol.
+    symbols.sub("	if i := m.Find(key); i >= 0 {\n		if replace {\n			m.entries[i] = makeEntry(key, symbol)\n", """	hash, entry := symbol.hash, symbol
+	if key != symbol.name {
+		hash, entry = hashKey(key), nil
+	} else if hash == 0 {
+		hash = hashKey(key)
+		symbol.hash = hash
+	}
+	if i := m.findHash(key, hash); i >= 0 {
+		if replace {
+			if entry == nil {
+				entry = makeEntry(key, symbol)
+			}
+			m.entries[i] = entry
+""")
+    symbols.sub("	m.entries = append(m.entries, makeEntry(key, symbol))\n", "	if entry == nil {\n		entry = makeEntry(key, symbol)\n	}\n	m.entries = append(m.entries, entry)\n")
     symbols.sub("		m.entries = make([]*Symbol, 0, 2)\n", "		m.entries = make([]*Symbol, 0, 2)\n		m.hashes = make([]uint32, 0, 2)\n")
-    symbols.sub("	m.entries = append(m.entries, makeEntry(key, symbol))\n",
-                "	m.entries = append(m.entries, makeEntry(key, symbol))\n	m.seen |= 1 << (hash >> 26)\n	m.hashes = append(m.hashes, hash)\n")
+    symbols.sub("	m.entries = append(m.entries, entry)\n",
+                "	m.entries = append(m.entries, entry)\n	m.seen |= 1 << (hash >> 26)\n	m.hashes = append(m.hashes, hash)\n")
     symbols.sub("		m.insertIndex(key, i)\n", "		m.insertIndex(hash, i)\n")
     symbols.sub("		m.insertIndex(m.KeyAt(i), i)\n", "		m.insertIndex(m.hashes[i], i)\n")
     # A slot also keeps the bits of the hash that did not choose it, above the number of the entry.
@@ -812,7 +827,7 @@ func (m *SymbolMap) GetHashed(key string, hash uint32) *Symbol {
 """, """				return inference
 			}
 		}
-		n.reached |= variableBitOf(t)
+		n.reached |= identityBitOf(t)
 	}
 	return nil
 """)
@@ -2302,6 +2317,44 @@ type RecursionId struct {""")
 func (c *Checker) compareStructuredWorker(source *Type, target *Type, relation *Relation) bool {
 \2""")
     # These maps never leave the process.
+    # Few comparisons are in progress at a time, so looking through them costs less than a set.
+    relater.sub("	if r.maybeKeysSet.Has(id) {", "	if r.isMaybe(id) {")
+    relater.sub("r.maybeKeysSet.Has(broadestEquivalentId)", "r.isMaybe(broadestEquivalentId)")
+    relater.sub("	r.maybeKeysSet.Add(id)\n", "	r.keepMaybe(id)\n")
+    relater.sub("		r.maybeKeysSet.Delete(r.maybeKeys[i])\n", "")
+    relater.sub("	r.maybeKeys = r.maybeKeys[:maybeStart]\n", "	r.dropMaybe(maybeStart)\n")
+    relater.sub("	r.maybeKeysSet.Clear()\n", "	if len(r.maybeKeys) > maybeScan {\n		r.maybeKeysSet.Clear()\n	}\n")
+    # Types are the same only if they are one object.
+    f["checker/checker.go"].body("containsType", """
+	if len(types) <= 32 {
+		return slices.Index(types, t) >= 0
+	}
+	_, ok := slices.BinarySearchFunc(types, t, CompareTypes)
+	return ok
+""")
+    f["checker/checker.go"].sub("""			return
+		}
+		types = append(types, t)
+	}
+	var lastType *Type
+	for _, t := range sourceTypes {
+		if t != lastType {
+			if t.flags&TypeFlagsUnion != 0 {
+""", """			return
+		}
+		// A sort would compare the same ones many times.
+		if earlier <= 16 && slices.Index(types[:earlier], t) >= 0 {
+			return
+		}
+		types = append(types, t)
+	}
+	var lastType *Type
+	for _, t := range sourceTypes {
+		if t != lastType {
+			earlier = len(types)
+			if t.flags&TypeFlagsUnion != 0 {
+""")
+    f["checker/checker.go"].sub("	var includes TypeFlags\n	addType := func(t *Type) {\n		flags := t.flags\n		// We ignore 'never' types in unions\n", "	var includes TypeFlags\n	earlier := 0\n	addType := func(t *Type) {\n		flags := t.flags\n		// We ignore 'never' types in unions\n")
     relater.sub("		r = &Relater{c: c}\n", "		r = &Relater{c: c, maybeKeysSet: collections.Set[CacheHashKey]{M: make(map[CacheHashKey]struct{})}}\n		words.Own(r.maybeKeysSet.M)\n")
     f["checker/utilities.go"].sub("		s.valuesByKey = make(map[T]struct{}, len(s.values))\n", "		s.valuesByKey = make(map[T]struct{}, len(s.values))\n		words.Own(s.valuesByKey)\n")
     f["checker/utilities.go"].sub("import (\n", 'import (\n	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"\n')

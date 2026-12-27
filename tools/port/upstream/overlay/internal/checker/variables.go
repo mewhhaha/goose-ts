@@ -18,6 +18,12 @@ func variableBitOf(t *Type) uint32 {
 	if t.flags&TypeFlagsTypeParameter == 0 {
 		return variableBits
 	}
+	return identityBitOf(t)
+}
+
+// identityBitOf returns a bit for a type that a target led to. Whoever looks for one that is no type parameter looks for
+// all bits.
+func identityBitOf(t *Type) uint32 {
 	return 1 << ((uint32(t.id) * 2654435761 >> 16) * 29 >> 16)
 }
 
