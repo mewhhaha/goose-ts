@@ -160,6 +160,10 @@ func SaveLane(lane int) bool { return false }
 // change it any more. The other lanes stay shared by this process and its later copies.
 func SettleLanes(count int) bool { return false }
 
+// RenewLanes makes the lanes from first on empty and shared by this process and its later copies. In a program that
+// started from a snapshot, those of the original can be used again in this way.
+func RenewLanes(first int) bool { return false }
+
 // ShareWords returns the number (see package words) of the first of count zero words that this process and its later
 // copies share: each one reads what another one wrote. It returns 0 if that is not possible.
 func ShareWords(count int) uint32 { return 0 }

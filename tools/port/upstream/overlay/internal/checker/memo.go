@@ -92,6 +92,23 @@ func newMemos() memos {
 
 func newFlowMemos() []flowMemo { return make([]flowMemo, 1<<memoBits) }
 
+// forget drops what is known of a node.
+func (m *memos) forget(node *ast.Node) {
+	hash := words.Of(node) * 0x9e3779b1
+	if memo := &m.flows[hash>>(32-memoBits)]; memo.reference == node {
+		*memo = flowMemo{}
+	}
+	if memo := &m.names[hash>>(32-memoBits)]; memo.node == node {
+		*memo = nameMemo{}
+	}
+	if memo := &m.members[hash>>(32-memoBits)]; memo.node == node {
+		*memo = memberMemo{}
+	}
+	if memo := &m.modules[hash>>(32-moduleMemoBits)]; memo.specifier == node {
+		*memo = moduleMemo{}
+	}
+}
+
 // compareStructured is the part of isTypeRelatedTo for types that are not both simple.
 func (c *Checker) compareStructured(source *Type, target *Type, relation *Relation) bool {
 	memo := &c.memos.related[(words.Of(source)*0x9e3779b1^words.Of(target)*0x85ebca6b^words.Of(relation))*0x9e3779b1>>(32-memoBits)]

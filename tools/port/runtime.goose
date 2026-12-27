@@ -25,6 +25,7 @@ extern fn wt_lanes_open(count: i64) -> i32 = "wt_lanes_open";
 extern fn wt_lanes_enter(lane: i64) -> i32 = "wt_lanes_enter";
 extern fn wt_lanes_save(lane: i64) -> i32 = "wt_lanes_save";
 extern fn wt_lanes_settle(count: i64) -> i32 = "wt_lanes_settle";
+extern fn wt_lanes_renew(first: i64) -> i32 = "wt_lanes_renew";
 extern fn wt_lanes_warm(words: const u32[:], lane: i64, page: i64) -> i32 = "wt_lanes_warm";
 extern fn wt_lanes_fill(words: const u32[:], size: i64) -> i32 = "wt_lanes_fill";
 extern fn wt_word_cas(word: u32[:], old: i64, next: i64) -> i64 = "wt_word_cas";
@@ -967,5 +968,6 @@ fn host_FillLane(at: u32, count: i64) { wt_lanes_fill(MEM[at..at + count], 4); }
 fn host_WarmLane(lane: i64, page: i64) -> bool { return wt_lanes_warm(MEM[1..2], lane, page) == 1; }
 fn host_SaveLane(lane: i64) -> bool { return wt_lanes_save(lane) == 1; }
 fn host_SettleLanes(count: i64) -> bool { return wt_lanes_settle(count) == 1; }
+fn host_RenewLanes(first: i64) -> bool { return wt_lanes_renew(first) == 1; }
 fn host_Share(pointer: Iface) -> i64 { return ((pointer.tag as i64) << 32) | pointer.id; }
 fn host_Shared(number: i64) -> Iface { return Iface { tag: (number >> 32) as! u32, id: (number & 0xffffffff) as! u32 }; }

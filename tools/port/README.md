@@ -168,7 +168,12 @@ pages in use take memory.
     A deep type expansion can hide errors in later statements. The workers send its file index alongside
     diagnostics. An empty entry in the baseline keeps the file marked even when there were no errors.
   - `alike.go` finds that a change inside a function cannot alter its result.
-  - If too much is left, the declarations of the changed files are compared as upstream's incremental builds do.
+  - If too much is left, the declarations of the changed files are compared as upstream's incremental builds do. That needs
+    a checker which works out most types of the program, so with several processes everything is checked instead, up to
+    `fastWeight`. The common checker then gets the memory of the lanes anew (`wt_lanes_renew`), because the lanes of the
+    process that made the executable hold its trees.
+  - If no failed lookup or listing changed, the imports of new and changed files lead where they led before
+    (`KeepResolutions`).
   - A change to the global scope, or to a module from outside it, checks everything.
   - **With a checker.** After that, the same process checks the whole program with one checker, compares the errors, and
     writes a second executable that also has this checker, `FILE.warm`. `ts-goose` asks it first. If an edit brings
@@ -186,8 +191,12 @@ pages in use take memory.
     - In this order, the checker forgets a statement (`forget.go`) and finds out anew what it declares. If that is the same as
       before, the change goes no further. `result.go` compares two versions of a type by describing the types that the
       statement itself makes. All other types are the same if they are the same object.
-    - `again.go` checks what was forgotten. The other errors are kept, and move with their statements.
-    - A symbol that another file adds to has a merged copy in the checker, so a change there is refused. So is an error that
+    - An application that adds its own types to a library makes most of both depend on each other. So what a statement adds to
+      another module only counts if it did change, and then the change is followed once more from there
+      (`followJoined`). A change that may reach more than `maxPlaces` is refused.
+    - `again.go` checks what was forgotten, from `parallelWeight` in several processes that each have a copy of the checker.
+      The other errors are kept, and move with their statements.
+    - A symbol that another file adds to has a merged copy in the checker, so an edit of either is refused. So is an error that
       depends on the order of checks, as in a circle of inferred types.
     - `FILE.state` says whether this executable is there, being made (a number) or due for replacement. That is so
       after four changed files or a run of more than 60 ms: `ts-goose` then has a new one made in the background.

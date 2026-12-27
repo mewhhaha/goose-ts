@@ -130,7 +130,7 @@ func (p *parsers) send() {
 
 func (p *parsers) start() {
 	p.started = true
-	if !openLanes(p.options) {
+	if lanesInImage || !openLanes(p.options) {
 		p.disabled = true
 		return
 	}
@@ -373,7 +373,6 @@ func (p *parsers) take(opts ast.SourceFileParseOptions) (*ast.SourceFile, bool) 
 func (p *parsers) finish() {
 	activeParsers = nil
 	if !p.started || p.disabled {
-		laneCount = 0
 		return
 	}
 	if p.board != nil {

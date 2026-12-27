@@ -46,10 +46,14 @@ type statementNames struct {
 	globals  []int32 // what it adds to the global scope
 	adds     []int32 // what it adds to another module
 	target   int32   // that module, or -1
+	// Where others find what it adds to, besides that module, which can have it from others by export *. An application
+	// often adds its own types to a library, and then most of both depend on each other. So this only counts if what it
+	// adds did change: see span.joins.
+	joined []place
 	written  []int32 // variables that it assigns to or adds a property to
 	flows    bool    // whether later statements can depend on it without mentioning a name of it
 	isLink   bool    // whether it is an import or export declaration, which only passes names on
-	unknown  bool    // whether it adds to a module that is no file
+	unknown  bool    // whether it adds to a module that is no file, so that a change of it goes where nothing here follows
 }
 
 // importEdge is a statement that imports a module.
@@ -98,6 +102,20 @@ func (x *nameIndex) describeFile(file *ast.SourceFile, c *checker.Checker) *file
 	f.opaque = ast.IsSourceFileJS(file) || ast.IsJsonSourceFile(file) || slices.ContainsFunc(file.Pragmas, choosesJSX)
 	for i, statement := range file.Statements.Nodes {
 		s, uses := x.describeStatement(statement, int32(i))
+		if len(s.adds) > 0 {
+			for _, other := range c.Additions(statement) {
+				if parent := other.Parent; ast.IsSourceFile(parent) && ast.IsExternalModule(parent.AsSourceFile()) && other.Name() != nil {
+					index, name := int32(x.program.fileIndex(parent.AsSourceFile())), x.id(other.Name().Text())
+					s.joined = append(s.joined, place{placeName, index, name})
+					if ast.HasSyntacticModifier(other, ast.ModifierFlagsDefault) {
+						name = x.normal
+					}
+					s.joined = append(s.joined, place{placeExport, index, name})
+				} else if !ast.IsModuleBlock(parent) || !ast.IsExternalModuleAugmentation(parent.Parent) {
+					s.unknown = true
+				}
+			}
+		}
 		if s.flows && isCallStatement(statement) && !file.IsDeclarationFile {
 			s.flows = joins(statement) || evolves(ast.SkipParentheses(statement.Expression()).Expression()) || c.DecidesFlow(ast.SkipParentheses(statement.Expression()))
 			if s.flows {
@@ -404,10 +422,10 @@ type placeEdge struct {
 // span is all that a change can reach.
 type span struct {
 	*nameIndex
-	places    []placeInfo
-	known     map[place]int32
-	queue     []int32
-	unbounded bool // whether it goes where the index does not follow
+	places []placeInfo
+	known  map[place]int32
+	queue  []int32
+	joins  bool // whether it goes on where statementNames.joined says
 }
 
 func (x *nameIndex) newSpan() *span { return &span{nameIndex: x, known: make(map[place]int32)} }
@@ -450,8 +468,14 @@ func (s *span) edge(from int32, to place) {
 	s.places[from].out = append(s.places[from].out, edge)
 }
 
-func (s *span) spread() {
-	for len(s.queue) > 0 && !s.unbounded {
+// maxPlaces is how far a change is followed. A change that may reach more takes longer to follow than checking everything.
+const maxPlaces = 20_000
+
+func (s *span) spread() bool {
+	for len(s.queue) > 0 {
+		if len(s.places) > maxPlaces {
+			return false
+		}
 		at := s.queue[len(s.queue)-1]
 		s.queue = s.queue[:len(s.queue)-1]
 		p := s.places[at].place
@@ -468,6 +492,7 @@ func (s *span) spread() {
 			s.spreadExport(at, p)
 		}
 	}
+	return true
 }
 
 func (s *span) spreadStatement(at int32, p place) {
@@ -485,13 +510,17 @@ func (s *span) spreadStatement(at int32, p place) {
 	for _, name := range statement.globals {
 		s.edge(at, place{placeGlobal, -1, name})
 	}
+	if s.joins {
+		for _, name := range statement.joined {
+			s.edge(at, name)
+		}
+	}
 	for _, name := range statement.adds {
 		if statement.target >= 0 {
 			s.edge(at, place{placeExport, statement.target, name})
 			s.edge(at, s.name(statement.target, name))
 		}
 	}
-	s.unbounded = s.unbounded || statement.unknown
 	if f.opaque {
 		s.edge(at, place{placeExport, p.file, s.star})
 	}
@@ -603,7 +632,10 @@ func (s *span) order() [][]int32 {
 		if lowest[at] != number[at] {
 			return
 		}
-		start := slices.Index(stack, at)
+		start := len(stack) - 1
+		for stack[start] != at {
+			start--
+		}
 		group := slices.Clone(stack[start:])
 		for _, member := range group {
 			open[member] = false

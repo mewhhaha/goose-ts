@@ -37,6 +37,19 @@ func openLanes(options *core.CompilerOptions) bool {
 	return laneCount != 0
 }
 
+// lanesInImage is set in the memory of an image that was made when the lanes were open.
+var lanesInImage bool
+
+// reopenLanes prepares memory for the common checker again, in a program that started from such an image. The trees that
+// the original's parsers made stay in the lanes before.
+func reopenLanes() bool {
+	lanesInImage = false
+	if !host.RenewLanes(checker.CommonLane) {
+		laneCount = 0
+	}
+	return laneCount != 0
+}
+
 // treesShared is set while the trees from the parsers are in memory that all processes write to.
 var treesShared bool
 
@@ -68,13 +81,13 @@ func (p *checkerPool) prepareCommon(activeCount int, weight int) {
 	}()
 	options := p.program.Options()
 	if activeCount < 2 || weight < minForkWeight ||
-		!options.NoEmit.IsTrue() || options.GetEmitDeclarations() || p.only != nil || p.statements != nil || p.tookOver {
+		!options.NoEmit.IsTrue() || options.GetEmitDeclarations() || p.statements != nil || p.tookOver {
 		return
 	}
 	if laneCount == 0 {
 		openLanes(options)
 	}
-	checker.InCommon = p.fitsInCommon(activeCount)
+	checker.InCommon = p.fitsInCommon(activeCount) && (!lanesInImage || reopenLanes())
 	if checker.InCommon {
 		p.common, p.commonLock = checker.NewChecker(p.program)
 		p.common.PrepareCommon(weight)
