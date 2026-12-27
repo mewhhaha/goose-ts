@@ -104,16 +104,19 @@ the same machine, with the longest in parentheses:
 | `apps/web` | a line with an error | 2.451 (3.56) | 0.035 (0.24) |
 | | another member in an interface | 2.334 (5.06) | 0.061 (0.47) |
 
-Full checks are faster since then, and now take less time than with tsc-rs on all five projects. Medians in seconds, with
-`--incremental false`, both programs in turns on the same machine, December 27, 2026:
+Full checks are faster since then. ts-goose now takes less time than tsc-rs on four of the five projects, and about 5% more on
+`apps/mobile`. Medians in seconds of release 7.1-22, with `--incremental false`, in turns on the same machine, December 27, 2026:
 
 | Project | tsc-rs | ts-goose |
 | --- | ---: | ---: |
-| `packages/contracts` | 0.192 | 0.174 |
-| `packages/shared` | 0.271 | 0.239 |
-| `packages/client-runtime` | 0.565 | 0.382 |
-| `apps/mobile` | 0.761 | 0.726 |
-| `apps/web` | 2.140 | 1.183 |
+| `packages/contracts` | 0.128 | 0.123 |
+| `packages/shared` | 0.164 | 0.159 |
+| `packages/client-runtime` | 0.367 | 0.270 |
+| `apps/mobile` | 0.460 | 0.482 |
+| `apps/web` | 1.486 | 0.826 |
+
+An earlier version of this page had ts-goose ahead on `apps/mobile` too. That was measured while the machine was slow, and did
+not hold in 290 pairs of runs.
 
 The processes of a check share all types ([how](tools/port/README.md#speed-of-a-run)). Small programs
 are fast, because the executable starts with the standard library already parsed and checked: a two-line file takes 0.01 s,
