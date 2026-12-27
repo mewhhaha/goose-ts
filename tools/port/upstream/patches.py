@@ -2623,3 +2623,122 @@ def share_answers(files):
     relater.sub("r.relation.get(id)", "r.c.getRelated(r.relation, id)")
     relater.regex(r"r\.relation\.set\(", "r.c.setRelated(r.relation, ", 2)
     files["checker/checker.go"].regex(r"^			instantiations: +nil,\n", "")
+
+
+def split_checker(files):
+    # The most common answers of these are ready, so they are worth a small function of their own.
+    split = files["checker/checker.go"]
+    split.sub("func (c *Checker) resolveStructuredTypeMembers(t *Type) *StructuredType {\n", """func (c *Checker) resolveStructuredTypeMembers(t *Type) *StructuredType {
+	if t.done == 2 {
+		return t.AsStructuredType()
+	}
+	return c.resolveMembersNow(t)
+}
+
+func (c *Checker) resolveMembersNow(t *Type) *StructuredType {
+""")
+    split.sub("func (c *Checker) isConstTypeVariable(t *Type, depth int) bool {\n	if depth >= 5 || t == nil {\n", """func (c *Checker) isConstTypeVariable(t *Type, depth int) bool {
+	if t == nil || !c.couldContainTypeVariablesWorker(t) {
+		return false
+	}
+	return c.isConstVariable(t, depth)
+}
+
+func (c *Checker) isConstVariable(t *Type, depth int) bool {
+	if depth >= 5 {
+""")
+    split.sub("func (c *Checker) instantiateTypeWithAlias(t *Type, m *TypeMapper, alias *TypeAlias) *Type {\n", """func (c *Checker) instantiateTypeWithAlias(t *Type, m *TypeMapper, alias *TypeAlias) *Type {
+	if t == nil || m == nil || t.flags&TypeFlagsObject != 0 && t.objectFlags&ObjectFlagsNoOuterTypeParameters != 0 {
+		return t
+	}
+	if t.flags&TypeFlagsTypeParameter != 0 && m.kind <= TypeMapperKindArrayToSingle && c.instantiationDepth != 100 && c.instantiationCount < 5_000_000 {
+		c.TotalInstantiationCount++
+		c.instantiationCount++
+		return getMappedType(t, m)
+	}
+	return c.instantiateTypeNow(t, m, alias)
+}
+
+func (c *Checker) instantiateTypeNow(t *Type, m *TypeMapper, alias *TypeAlias) *Type {
+""")
+
+
+def visit_children(files):
+    """The parser sets the parents of all children of each node, and the binder binds them, so both get their own copy of
+    ForEachChild without a call through a variable for each child."""
+    text = files["ast/ast.go"].text + files["ast/ast_generated.go"].text
+    children = {}
+    for name, body in re.findall(r"^func \(node \*(\w+)\) ForEachChild\(v Visitor\) bool \{\n(.*?)\n\}\n", text, re.M | re.S):
+        body = re.sub(r"^\treturn |\s*\|\|\s*", "\n\t\t", body)
+        for old, new in ("visitModifiers", "Modifiers"), ("visitNodeList", "List"), ("visitNodes", "All"), ("visit", "One"):
+            body = re.sub(rf"\b{old}\(v, ([\w.()]+)\)", rf"@{new}(parent, \1@)", body)
+        children[name] = body
+    cases = re.search(r"^func \(n \*Node\) ForEachChild\(v Visitor\) bool \{\n(.*?)^\}\n", text, re.M | re.S)[1]
+
+    def case(match):
+        kinds, name = match.groups()
+        body = children[name]
+        if "(v" in body or "v)" in body:
+            return ""  # left to ForEachChild
+        return f"\tcase {kinds}:\n\t\tnode := (*{name})(unsafe.Pointer(parent)){body}\n"
+
+    cases = re.sub(r"^\tcase ([\w, ]+):\n\t\t// SAFETY.*\n\t\treturn \(\*(\w+)\)\(unsafe\.Pointer\(n\)\)\.ForEachChild\(v\)\n", case, cases, flags=re.M)
+    cases = cases.replace("switch n.Kind", "switch parent.Kind").rsplit("\tdefault:", 1)[0]
+
+    def copy(name, comment, parameters, types, argument, action):
+        visits = cases.replace("@)", argument + ")").replace("@", name)
+        head = f"[{types}]" if types else ""
+        loop = f"for _, child := range children {{\n\t\t{action}\n\t}}"
+        return f"""
+// {comment}
+func {name}Children{head}(parent *Node{parameters}) {{
+	if parent.Kind < KindFirstNode {{
+		return
+	}}
+{visits}	default:
+		parent.ForEachChild(func(child *Node) bool {{
+			{action}
+			return false
+		}})
+	}}
+}}
+
+func {name}One{head}(parent *Node, child *Node{parameters}) {{
+	if child != nil {{
+		{action}
+	}}
+}}
+
+func {name}All{head}(parent *Node, children []*Node{parameters}) {{
+	{loop}
+}}
+
+func {name}List{head}(parent *Node, list *NodeList{parameters}) {{
+	if list != nil {{
+		{name}All(parent, list.Nodes{argument})
+	}}
+}}
+
+func {name}Modifiers{head}(parent *Node, list *ModifierList{parameters}) {{
+	if list != nil {{
+		{name}All(parent, list.Nodes{argument})
+	}}
+}}
+"""
+
+    files["ast/ast_generated.go"].text += copy(
+        "Adopt", "AdoptChildren makes a node the parent of its children.", "", "", "", "child.Parent = parent") + copy(
+        "Bind", "BindChildren gives all children of a node to a binder.", ", b B", "B ChildBinder", ", b", "b.BindChild(child)") + """
+type ChildBinder interface {
+	BindChild(node *Node)
+}
+"""
+    files["parser/parser.go"].sub(
+        "	p.currentParent = node\n	node.ForEachChild(p.setParentFromContext)\n	p.currentParent = nil\n", "	ast.AdoptChildren(node)\n")
+    files["binder/binder.go"].sub("	node.ForEachChild(b.bindFunc)\n}\n", """	ast.BindChildren(node, b)
+}
+
+func (b *Binder) BindChild(node *ast.Node) {
+	b.bind(node)
+}
+""")
