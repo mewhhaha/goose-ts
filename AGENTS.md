@@ -1,6 +1,6 @@
 # Working on ts-goose
 
-The compiler is TypeScript 7.1.2 translated to Goose by `tools/port`. See the [README](README.md) for the build and
+The compiler is TypeScript 7.1.2 translated to Goose by `tools/port`. See [docs/usage.md](docs/usage.md) for the build and
 [tools/port/README.md](tools/port/README.md) for the translator.
 
 - Fix a wrong result in the translator, its runtime, `upstream/patches.py`, `upstream/common.patch` or
@@ -18,6 +18,8 @@ The compiler is TypeScript 7.1.2 translated to Goose by `tools/port`. See the [R
 - Build with `CHECKED=1` when a program crashes or prints garbage. The normal build has no index or memory checks,
   and uses `wtime-aot --optimize`. If only the normal build is wrong, build once without `--optimize`.
 - Measure on an idle machine, with `tsc` and ts-goose taking turns. Timings here vary by 30% or more under load.
+- Keep the README short: intent, prior art and the latest charts. It is not a log, so replace results and never add
+  older ones. To renew the charts, run `docs/speed/bench.py` for all tools in one session, then `docs/speed/charts.py`.
 
 ## The first compiler in `src/`
 

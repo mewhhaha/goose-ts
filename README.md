@@ -1,121 +1,84 @@
 # ts-goose
 
-ts-goose is TypeScript 7.1.2 compiled through [Goose](https://github.com/mewhhaha/goose-to-wasm). `tools/port`
-translates the source of TypeScript's Go compiler to Goose, `goosew` compiles that to WebAssembly and `wtime-aot` makes
-a Linux x86-64 executable. It reports the same errors and writes the same files as `tsc`.
+**A faster `tsc`, written in [Goose](https://github.com/aardappel/goose) and compiled through WebAssembly.**
 
-## Build it
-
-You need Go, Python 3, and `goosew` and `wtime-aot` from the latest sibling checkouts.
-
-```sh
-git clone --depth 1 --branch v7.1.2 https://github.com/microsoft/TypeScript ../TypeScript-7.1.2
-GOOSEW=../goose-to-wasm/build/bin/goosew WTIME_AOT=../wtime/build/wtime-aot \
-  sh tools/port/build.sh ../TypeScript-7.1.2/tsc build/port
-```
-
-The build takes about a minute and writes about 14 MB of Goose to `build/port/goose`. That source is not in the
-repository, because the build derives it.
+ts-goose is an experiment: how fast can TypeScript 7 get when its own compiler, written in Go, is translated to Goose?
+[`tools/port`](tools/port/README.md) translates it, [`goosew`](https://github.com/mewhhaha/goose-to-wasm) compiles the result
+to WebAssembly, and [`wtime-aot`](https://github.com/mewhhaha/wtime) turns that into a Linux executable. It should report
+exactly what `tsc` reports, and it matches TypeScript 7.1.2 on [all 14,230 of its test programs](docs/usage.md#conformance).
 
 ## Use it
 
-`build/port/ts-goose` takes the arguments of `tsc`:
+Download the [latest release](https://github.com/mewhhaha/ts-goose/releases/latest) for Linux x86-64. It takes the arguments of
+`tsc`:
 
 ```sh
-build/port/ts-goose -p path/to/tsconfig.json --noEmit
+ts-goose -p path/to/tsconfig.json --noEmit
 ```
 
-To check a project again and again, name a cache directory first:
-
-```sh
-build/port/ts-goose --check-cache ~/.cache/ts-goose -p path/to/tsconfig.json --noEmit
-```
-
-An unchanged project then repeats its result. After an edit, ts-goose checks only what the edit can affect and prints
-the same errors as a full check. For that it keeps each project, with its parsed files, in an executable in that
-directory. In the background, it then checks the project once more and keeps the types as well, in a second executable.
-Later runs start from that one, and check again only the statements that a change can reach. If an edit imports a file
-that was not in the program or adds to the global scope, the first executable does the work, which takes longer. For the
-projects below the two together take 430 MB to 1.8 GB on disk, and making the second one keeps one core busy for one to
-five seconds. That happens again after four changed files, or when a check took more than 60 ms. Delete the directory to
-start over.
-
-These parts of `tsc` are missing: `--build`, `--watch`, `--init`, `--help`, `--showConfig`, `--explainFiles`,
-`--traceResolution` and the profiling options. They end with an error. Incremental and composite projects are checked in
-full, without a `.tsbuildinfo` file, and there is no language server.
-
-The executable runs in a sandbox. `ts-goose` is a script that gives it access to files, worker processes and the color
-variables of the terminal. [`tools/port/build.sh`](tools/port/build.sh) shows how to give it less.
-
-## Conformance
-
-`tools/conform.py` compares exit code, diagnostics and stderr with TypeScript 7.1.2 on the test inputs of TypeScript
-commit `c3bd12d888b86f676718b16e64d7d2abcb423514`.
-
-| Inputs | Exact matches |
-| --- | ---: |
-| Standalone files | 10,893 of 10,893 |
-| Multi-file tests | 3,337 of 3,337 |
-
-In 18 of these the output names a library file. `tsc` prints the folder it is installed in and ts-goose prints
-`bundled:///libs`, so the comparison leaves out that folder and the order it gives to those lines. It covers checking with `--noEmit`. Written files were
-compared on 400 inputs and were identical. The five [T3 Code](https://github.com/pingdotgg/t3code) projects below also
-give identical output.
+Add `--check-cache DIR` in front, and later runs check only what an edit can affect.
+[More on that, on what is missing, and how to build it](docs/usage.md)
 
 ## Speed
 
-Seconds from start to exit with `--noEmit`, on 4 cores, December 25, 2026, both measured in one session with release 7.1-16.
-`tsc` is the native one of TypeScript 7.1.2. It keeps a `.tsbuildinfo` file, and ts-goose its cache. The projects are those
-of T3 Code.
+Full checks of the projects in [T3 Code](https://github.com/pingdotgg/t3code), from start to exit.
 
-| Project | Check | `tsc` | ts-goose |
-| --- | --- | ---: | ---: |
-| `packages/shared` | full | 0.91 | 0.27 |
-| | unchanged | 0.206 | 0.005 |
-| | after an edit | 0.247 | 0.010 |
-| `packages/client-runtime` | full | 1.95 | 0.52 |
-| | unchanged | 0.264 | 0.006 |
-| | after an edit | 0.409 | 0.018 |
-| `apps/mobile` | full | 3.15 | 0.83 |
-| | unchanged | 0.693 | 0.017 |
-| | after an edit | 0.932 | 0.042 |
-| `apps/web` | full | 5.07 | 1.46 |
-| | unchanged | 1.059 | 0.019 |
-| | after an edit | 6.40 | 0.045 |
+<!-- speed:checks -->
+<p>
+<img width="49%" src="docs/speed/contracts.svg" alt="Full check of packages/contracts: tsc-rs 0.11 s, ts-rattle 0.12 s, ts-goose 0.14 s, tsrs 0.21 s, bun check 0.26 s, tsc 1.01 s">
+<img width="49%" src="docs/speed/shared.svg" alt="Full check of packages/shared: tsc-rs 0.16 s, ts-rattle 0.16 s, ts-goose 0.17 s, tsrs 0.28 s, bun check 0.34 s, tsc 1.13 s">
+<img width="49%" src="docs/speed/client-runtime.svg" alt="Full check of packages/client-runtime: ts-goose 0.32 s, tsc-rs 0.32 s, ts-rattle 0.36 s, tsrs 0.67 s, bun check 0.84 s, tsc 2.87 s">
+<img width="49%" src="docs/speed/mobile.svg" alt="Full check of apps/mobile: tsc-rs 0.54 s, ts-goose 0.56 s, ts-rattle 0.58 s, tsrs 1.05 s, bun check 1.10 s, tsc 4.32 s">
+<img width="49%" src="docs/speed/web.svg" alt="Full check of apps/web: ts-rattle 0.93 s, tsc-rs 0.97 s, ts-goose 1.04 s, tsrs 1.72 s, bun check 1.85 s, tsc 6.15 s">
+<img width="49%" src="docs/speed/server.svg" alt="Full check of apps/server: ts-rattle 1.17 s, tsc-rs 1.20 s, ts-goose 1.34 s, tsrs 1.59 s, bun check 2.42 s, tsc 9.65 s">
+</p>
 
-Each edit adds a constant inside a random function, 12 per project, and the numbers are medians. Before each one, ts-goose
-had the time to finish its work in the background. `tools/port/bench.py` measures this.
+<sub>tsc 7.1.2, ts-goose 7.1-23, tsc-rs 0.9.1, ts-rattle 8b3c354, tsrs 7.1.0, bun check 1.5.0. [T3 Code cd41c4a](https://github.com/pingdotgg/t3code/tree/cd41c4ada0c70cc2eec95ecd7266f3dab010c58c). Intel(R) Xeon(R) Processor @ 2.30GHz, 4 threads. 2026-12-27.</sub>
+<!-- /speed:checks -->
 
-An earlier version of this page also compared ts-goose with [tsc-rs](https://www.npmjs.com/package/tsc-rs) and
-[ts-rattle](https://github.com/pingdotgg/ts-rattle), and said that ts-goose is faster on all these projects. That was wrong:
-on most of them tsc-rs also checked the rules of Effect, which ts-goose does not have. New times with the same work for all
-will follow.
+All tools do the same work: the Effect plugin is off, because some rewrites also check its rules and `tsc` does not. For tools with a
+`--fast` mode, the chart has the faster of their two modes. ts-rattle has no release, so this is
+[its Rust version](https://github.com/pingdotgg/ts-rattle/tree/rusty-rattle), built here.
+[tsz](https://github.com/tsz-org/tsz) 0.1.75 is not in the charts, because it did not finish the smallest project in two minutes.
 
-The processes of a check share all types ([how](tools/port/README.md#speed-of-a-run)). Small programs
-are fast, because the executable starts with the standard library already parsed and checked: a two-line file takes 0.01 s,
-and `tsc` needs 0.2 s. A full check that finds a circular type starts over without sharing and takes about a third longer.
+## WebAssembly in V8 and wtime-aot
 
-## Releases
+The same check by the same WebAssembly, run by V8 in Node.js and compiled ahead of time by `wtime-aot`.
 
-Releases are named after TypeScript's version and a counter: 7.1-1, 7.1-2 and so on. Each has the executable for Linux
-x86-64 and the `ts-goose` script. It needs a processor with AVX2, which most have since 2013. By mistake, 7.1-1, 7.1-2,
-7.1-4 and 7.1-6 to 7.1-8 also need AVX-512.
+<!-- speed:wasm -->
+<p>
+<img width="49%" src="docs/speed/wasm-contracts.svg" alt="ts-goose on packages/contracts: wtime-aot, release 0.15 s, wtime-aot, 1 process 0.64 s, V8, 1 process 1.99 s">
+<img width="49%" src="docs/speed/wasm-shared.svg" alt="ts-goose on packages/shared: wtime-aot, release 0.20 s, wtime-aot, 1 process 0.79 s, V8, 1 process 2.31 s">
+<img width="49%" src="docs/speed/wasm-client-runtime.svg" alt="ts-goose on packages/client-runtime: wtime-aot, release 0.34 s, wtime-aot, 1 process 1.81 s, V8, 1 process 4.57 s">
+<img width="49%" src="docs/speed/wasm-mobile.svg" alt="ts-goose on apps/mobile: wtime-aot, release 0.61 s, wtime-aot, 1 process 3.02 s, V8, 1 process 7.49 s">
+<img width="49%" src="docs/speed/wasm-web.svg" alt="ts-goose on apps/web: wtime-aot, release 0.94 s, wtime-aot, 1 process 4.46 s, V8, 1 process 10.3 s">
+</p>
 
-Do not use 7.1-14. Its processes share one checker, and one of them could use a type before another had finished it, so in
-rare cases a check could miss an error. No run has shown this. 7.1-13 and the releases after 7.1-14 do not have the fault.
+<sub>ts-goose 7.1-23, V8 14.6.202.34 (Node.js 26.15.1). [T3 Code cd41c4a](https://github.com/pingdotgg/t3code/tree/cd41c4ada0c70cc2eec95ecd7266f3dab010c58c). Intel(R) Xeon(R) Processor @ 2.30GHz, 4 threads. 2026-12-27.</sub>
+<!-- /speed:wasm -->
 
-To make a release, run the conformance tests, then start the `Release` workflow on `main` with the next version. It
-builds everything from source with pinned tools and runs the short checks before it publishes.
+V8 compiles the module during each run, and that time counts. The release also uses four processes and starts with the
+standard library already checked, which V8 can't do. `apps/server` is missing, because it needs more memory than V8 gives a module.
 
-## Work on it
+[How to measure this again](docs/speed/bench.py)
 
-- [`tools/port/README.md`](tools/port/README.md) explains the translator, its memory model and the changes to upstream.
-- [`docs/first-compiler.md`](docs/first-compiler.md) covers the earlier handwritten compiler in `src/`, which still
-  provides ts-rust compatibility and Effect diagnostics.
+## Prior art
+
+- [TypeScript 7](https://github.com/microsoft/TypeScript): Microsoft's own compiler in Go, which ts-goose is translated from.
+- [tsc-rs](https://github.com/pingdotgg/ts-rust): a port of it to Rust.
+- [ts-rattle](https://github.com/pingdotgg/ts-rattle): tsc-rs, ported on to Rattle.
+- [tsrs](https://github.com/oxc-project/tsrs): another port to Rust, by the Oxc project.
+- [`bun check`](https://bun.com): the type checker in Bun.
+- [tsz](https://github.com/tsz-org/tsz): a compiler written anew in Rust.
+- [Goose](https://github.com/aardappel/goose): the language that ts-goose is written in.
+
+## More
+
+[Use and build](docs/usage.md) · [Releases](docs/releases.md) · [How the translation works](tools/port/README.md) ·
+[The earlier handwritten compiler](docs/first-compiler.md)
 
 ## License
 
-The code in this repository is under the [MIT license](LICENSE), except that `tools/port/upstream` contains parts of
-TypeScript, which is under the [Apache License 2.0](tools/port/upstream/LICENSE). A built compiler contains TypeScript
-and its library files. `build.sh` puts TypeScript's license and notices next to it, and they must stay with copies that
-you pass on.
+[MIT](LICENSE), except that `tools/port/upstream` contains parts of TypeScript, which is under the
+[Apache License 2.0](tools/port/upstream/LICENSE). A built compiler contains TypeScript and its library files, so keep the license
+and notices that come with it when you pass it on.
