@@ -13,14 +13,34 @@ const (
 	variablesSeen  uint32 = 1 << 31 // whether the bits are known
 )
 
-func variableBitOf(t *Type) uint32 { return 1 << ((uint32(t.id) * 2654435761 >> 16) * 29 >> 16) }
+// variableBitOf returns the bit of a type parameter. Mapped types backwards look for other types.
+func variableBitOf(t *Type) uint32 {
+	if t.flags&TypeFlagsTypeParameter == 0 {
+		return variableBits
+	}
+	return 1 << ((uint32(t.id) * 2654435761 >> 16) * 29 >> 16)
+}
 
 // variablesOf returns the bits for a type, or 0 if they are not known yet.
 func (c *Checker) variablesOf(t *Type) uint32 {
-	if t.variables == 0 {
-		t.variables = c.findVariables(t)
+	if t.variables&variablesSeen != 0 {
+		return t.variables
 	}
-	return t.variables
+	return c.askVariables(t)
+}
+
+func (c *Checker) askVariables(t *Type) uint32 {
+	// Asking again helps only after another list of type parameters became known. Until then the type keeps how many
+	// there were, or types within types would be asked many times over.
+	if t.variables == c.parameterLists+1 {
+		return 0
+	}
+	if result := c.findVariables(t); result != 0 {
+		t.variables = result
+		return result
+	}
+	t.variables = c.parameterLists + 1
+	return 0
 }
 
 func (c *Checker) findVariables(t *Type) uint32 {

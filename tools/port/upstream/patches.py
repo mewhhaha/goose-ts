@@ -2265,6 +2265,8 @@ type RecursionId struct {""")
 	index := c.findActiveMapper(m)
 	var key CacheHashKey
 """)
+    f["checker/checker.go"].sub("		links.setOuterTypeParameters(c, typeParameters)\n", "		links.setOuterTypeParameters(c, typeParameters)\n		c.parameterLists++\n")
+    f["checker/checker.go"].sub("	valueSymbolLinks   ", "	parameterLists                              uint32 // how often one was found, see variablesOf\n	valueSymbolLinks   ")
     f["checker/checker.go"].sub("	result := c.instantiateTypeWorker(t, m, alias)\n", """	result := c.instantiateTypeWorker(t, m, alias)
 	if alias == nil && result == t && c.variablesOf(t) != 0 && t.variables&variablesOfMapper(m)&variableBits == 0 {
 		t.variables |= variablesKept
