@@ -87,8 +87,8 @@ file, and ts-goose its cache. The projects are those of T3 Code.
 Without a change, ts-goose is 11 to 14 times as fast as tsc-rs. After an edit it is 46 times as fast on `apps/web`, 19 times
 on `apps/mobile` and 6 to 7 times on the two packages. Each edit adds a constant inside a random function, 12 per project,
 and the numbers are medians. Before each one, ts-goose had the time to finish its work in the background. Edits that need the
-slower way took up to 0.74 s, and up to 2.97 s with tsc-rs. These numbers are of release 7.1-16. tsc-rs and ts-rattle report 3 errors in `apps/web` that `tsc`
-does not. `tools/port/bench.py` measures this.
+slower way took up to 0.74 s, and up to 2.97 s with tsc-rs. These numbers are of release 7.1-16.
+tsc-rs and ts-rattle report 3 errors in `apps/web` that `tsc` does not. `tools/port/bench.py` measures this.
 
 Since then, edits that add an error or change what other files see are as quick. Medians of 12 edits each, in another session on
 the same machine, with the longest in parentheses:
@@ -104,11 +104,20 @@ the same machine, with the longest in parentheses:
 | `apps/web` | a line with an error | 2.451 (3.56) | 0.035 (0.24) |
 | | another member in an interface | 2.334 (5.06) | 0.061 (0.47) |
 
-Full checks take 26 to 30% as long as with `tsc`. tsc-rs needs less time than ts-goose for `apps/mobile` and the packages,
-and ts-goose less for `apps/web`. Earlier versions of this page said that ts-goose was ahead everywhere, because they ran
-tsc-rs with `--fast` alone, which changes nothing on 4 cores. The processes of a check share all types ([how](tools/port/README.md#speed-of-a-run)). Small programs are
-fast, because the executable starts with the standard library already parsed and checked: a two-line file takes 0.01 s, and
-`tsc` needs 0.2 s. A full check that finds a circular type starts over without sharing and takes about a third longer.
+Full checks are faster since then, and now take less time than with tsc-rs on all five projects. Medians in seconds, with
+`--incremental false`, both programs in turns on the same machine, December 27, 2026:
+
+| Project | tsc-rs | ts-goose |
+| --- | ---: | ---: |
+| `packages/contracts` | 0.192 | 0.174 |
+| `packages/shared` | 0.271 | 0.239 |
+| `packages/client-runtime` | 0.565 | 0.382 |
+| `apps/mobile` | 0.761 | 0.726 |
+| `apps/web` | 2.140 | 1.183 |
+
+The processes of a check share all types ([how](tools/port/README.md#speed-of-a-run)). Small programs
+are fast, because the executable starts with the standard library already parsed and checked: a two-line file takes 0.01 s,
+and `tsc` needs 0.2 s. A full check that finds a circular type starts over without sharing and takes about a third longer.
 
 [ts-rattle](https://github.com/pingdotgg/ts-rattle) has no release to run. The numbers are of its `rusty-rattle` branch,
 the same program before it moved to its own language, built here with rustc and without the profile that its authors use. A
