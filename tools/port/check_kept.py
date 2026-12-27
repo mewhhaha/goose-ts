@@ -220,6 +220,8 @@ ADDS = {"lib.ts": "export interface Register {}\nexport type Router = Register e
 DECLARED = IMPORT_ORDER + COMPARISONS + [
     ("a class that goes away below a new statement", {"a.ts": "declare class A {}\nfunction f(x: A) {\n  return x instanceof A;\n}\nexport {};\n"},
      {"a.ts": "const b = 1;\nfunction f(x: A) {\n  return x instanceof A;\n}\nexport {};\n"}, True),
+    ("a name that a module only has as a type, used in a module before it", {"a.ts": "import * as all from './b';\nexport const x = [\n" + "  1,\n" * 25000 + "];\nall.c;\n", "b.ts": "import './a';\nexport type * from './c';\n", "c.ts": "export const c = 1;\n"},
+     {"b.ts": "import './a';\nexport type * from './c';\nimport { c } from './c';\n"}, True),
     ("an import with an error in a file that also gets a new one", {"a.ts": "export class A { a!: string }\n", "b.ts": "import * as types from './a';\nexport { types as default };\n",
       "c.ts": "import types from './b';\nnew types.B();\nexport const a: types.A = {};\n"},
      {"b.ts": "export { types as default };\n", "c.ts": "import * as other from './b';\nimport types from './b';\nnew types.B();\nexport const a: types.A = {};\n"}, None),

@@ -2318,6 +2318,8 @@ type RecursionId struct {""")
 			return c.resolveModuleOnce(location, moduleReferenceExpression, moduleNotFoundError, importAttributesType)
 		}
 		return c.resolveExternalModule(location, moduleReferenceExpression.Text(), moduleNotFoundError,""")
+    # A recheck can have forgotten the exports of a module whose type is known: see ForgetExports.
+    f["checker/checker.go"].sub("c.moduleSymbolLinks.Get(t.symbol).typeOnlyExportStarMap[name] != nil", "c.typeOnlyExportsOf(t.symbol)[name] != nil")
     f["checker/checker.go"].sub("	c.languageVersion = ", "	c.memos = newMemos()\n	c.languageVersion = ")
     f["checker/checker.go"].sub("	return c.getUnionTypeWorker(types, unionReduction, alias, origin)\n", """	if origin == nil {
 		return c.getUnionTypeOnce(types, unionReduction, alias)

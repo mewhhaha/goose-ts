@@ -126,6 +126,12 @@ func (c *Checker) ForgetExports(module *ast.Symbol) {
 	}
 }
 
+// typeOnlyExportsOf returns the names that a module has from export type *.
+func (c *Checker) typeOnlyExportsOf(module *ast.Symbol) map[string]*ast.Node {
+	c.getExportsOfModule(module)
+	return c.moduleSymbolLinks.Get(module).typeOnlyExportStarMap
+}
+
 // IsMerged reports whether another file adds to what a statement or file declares. The checker then has a copy of the
 // symbol with the contents of both.
 func (c *Checker) IsMerged(node *ast.Node) bool {
