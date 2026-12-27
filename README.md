@@ -38,7 +38,7 @@ Full checks of the projects in [T3 Code](https://github.com/pingdotgg/t3code), f
 
 All tools do the same work: the Effect plugin is off, because some rewrites also check its rules and `tsc` does not. For tools with a
 `--fast` mode, the chart has the faster of their two modes. ts-rattle has no release, so this is
-[its Rust version](https://github.com/pingdotgg/ts-rattle/tree/rusty-rattle), built here.
+[its Rust version](https://github.com/pingdotgg/ts-rattle/tree/rusty-rattle), built here and optimized with runs on some of these projects.
 [tsz](https://github.com/tsz-org/tsz) 0.1.75 is not in the charts, because it did not finish the smallest project in two minutes.
 
 ## WebAssembly in V8 and wtime-aot
