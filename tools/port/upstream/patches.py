@@ -2292,6 +2292,7 @@ type RecursionId struct {""")
     # Remember the latest answers to some questions, see memo.go.
     f["checker/checker.go"].sub("	fruitless                                   map", "	memos                                       memos\n	contextualReferences                        int // see checkIdentifier\n	fruitless                                   map")
     f["checker/checker.go"].sub("func (c *Checker) checkIdentifier(", "func (c *Checker) checkIdentifierWorker(")
+    f["checker/checker.go"].sub("func (c *Checker) checkPropertyAccessExpressionOrQualifiedName(", "func (c *Checker) checkMemberWorker(")
     f["checker/checker.go"].sub("substituteConstraints := checkMode&CheckModeInferential == 0 && someType(t, c.isGenericTypeWithUnionConstraint) &&",
                                 "substituteConstraints := c.dependsOnContext(t, checkMode) &&")
     f["checker/checker.go"].sub("""		return c.resolveExternalModule(location, moduleReferenceExpression.Text(), moduleNotFoundError,""", """		if !ignoreErrors && !isForAugmentation {

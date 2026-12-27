@@ -14,6 +14,7 @@ type memos struct {
 	unions  []unionMemo
 	flows   []flowMemo
 	names   []nameMemo
+	members []memberMemo
 	modules []moduleMemo
 }
 
@@ -43,6 +44,15 @@ type nameMemo struct {
 	t            *Type
 }
 
+type memberMemo struct {
+	node         *ast.Node
+	leftType     *Type
+	symbol       *ast.Symbol
+	resolvedType *Type // of the symbol
+	t            *Type
+	writeOnly    bool
+}
+
 type moduleMemo struct {
 	location, specifier *ast.Node
 	symbol              *ast.Symbol
@@ -59,6 +69,7 @@ func newMemos() memos {
 		unions:  make([]unionMemo, 1<<memoBits),
 		flows:   newFlowMemos(),
 		names:   make([]nameMemo, 1<<memoBits),
+		members: make([]memberMemo, 1<<memoBits),
 		modules: make([]moduleMemo, 1<<moduleMemoBits),
 	}
 }
@@ -134,6 +145,23 @@ func (c *Checker) checkIdentifier(node *ast.Node, checkMode CheckMode) *Type {
 		contextual == c.contextualReferences && len(c.contextualBindingPatterns) == 0 {
 		if symbol := c.symbolNodeLinks.Get(node).resolvedSymbol; symbol != nil {
 			*memo = nameMemo{node: node, symbol: symbol, resolvedType: c.linksOf(symbol).resolvedType, t: t}
+		}
+	}
+	return t
+}
+
+// checkPropertyAccessExpressionOrQualifiedName does the same for a property once the type on its left is known.
+func (c *Checker) checkPropertyAccessExpressionOrQualifiedName(node *ast.Node, left *ast.Node, leftType *Type, right *ast.Node, checkMode CheckMode, writeOnly bool) *Type {
+	memo := &c.memos.members[words.Of(node)*0x9e3779b1>>(32-memoBits)]
+	if memo.node == node && memo.leftType == leftType && memo.writeOnly == writeOnly && c.linksOf(memo.symbol).resolvedType == memo.resolvedType && len(c.contextualBindingPatterns) == 0 {
+		return memo.t
+	}
+	reports, circularities, loops, contextual := c.reports, c.circularities, len(c.flowLoopCache), c.contextualReferences
+	t := c.checkMemberWorker(node, left, leftType, right, checkMode, writeOnly)
+	if len(c.flowLoopStack) == 0 && loops == len(c.flowLoopCache) && reports == c.reports && circularities == c.circularities &&
+		contextual == c.contextualReferences && len(c.contextualBindingPatterns) == 0 && t != c.errorType {
+		if symbol := c.symbolNodeLinks.Get(node).resolvedSymbol; symbol != nil {
+			*memo = memberMemo{node: node, leftType: leftType, symbol: symbol, resolvedType: c.linksOf(symbol).resolvedType, t: t, writeOnly: writeOnly}
 		}
 	}
 	return t
