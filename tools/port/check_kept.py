@@ -218,6 +218,8 @@ ADDS = {"lib.ts": "export interface Register {}\nexport type Router = Register e
         "app.ts": "import { router } from './r';\ndeclare module './index' {\n  interface Register { router: typeof router }\n}\n",
         "use.ts": "import { path } from './index';\nexport const p: string = path.path;\n"}
 DECLARED = IMPORT_ORDER + COMPARISONS + [
+    ("a type assertion in a function that is looked at twice", {"a.ts": "export {};\nconst load = async () => {\n  const { U } = (null! as any) as { U: { themes: string[] } };\n  return U as typeof U & { init: () => void };\n};\nconst use = (f: () => void) => f();\nuse(async () => {\n  const U = await load();\n  U.themes.length;\n});\n"},
+     {"a.ts": "export {};\nconst load = async () => {\n  const { U } = (null! as any) as { U: { same: string[] } };\n  return U as typeof U & { init: () => void };\n};\nconst use = (f: () => void) => f();\nuse(async () => {\n  const U = await load();\n  U.themes.length;\n});\n"}, True),
     ("a class that goes away below a new statement", {"a.ts": "declare class A {}\nfunction f(x: A) {\n  return x instanceof A;\n}\nexport {};\n"},
      {"a.ts": "const b = 1;\nfunction f(x: A) {\n  return x instanceof A;\n}\nexport {};\n"}, True),
     ("a name that a module only has as a type, used in a module before it", {"a.ts": "import * as all from './b';\nexport const x = [\n" + "  1,\n" * 25000 + "];\nall.c;\n", "b.ts": "import './a';\nexport type * from './c';\n", "c.ts": "export const c = 1;\n"},
@@ -283,13 +285,13 @@ DECLARED = IMPORT_ORDER + COMPARISONS + [
     ("a new import of a file that is missing", {"b.ts": "export const b: number = 1;\n"}, {"b.ts": "import { a } from './a';\nexport const b: number = a;\n"}, True),
     ("an import that is gone", {"a.ts": "export const a = '';\n", "b.ts": "import { a } from './a';\nexport const b: string = a;\n"}, {"b.ts": "export const b: string = a;\n"}, True),
     ("an import that is gone and led to a file", {"tsconfig.json": {**STRICT, "files": ["b.ts"]}, "a.ts": "export const a: string = 1;\n", "b.ts": "import { a } from './a';\nexport const b: string = a;\n"},
-     {"b.ts": "export const b: string = '';\n"}, False),
+     {"b.ts": "export const b: string = '';\n"}, True),
     ("a new import that leads to a file", {"tsconfig.json": {**STRICT, "files": ["b.ts"]}, "a.ts": "export const a: string = 1;\n", "b.ts": "export const b: string = '';\n"},
-     {"b.ts": "import { a } from './a';\nexport const b: string = a;\n"}, False),
+     {"b.ts": "import { a } from './a';\nexport const b: string = a;\n"}, True),
     ("two files that lead to one", {"tsconfig.json": {**STRICT, "files": ["b.ts", "c.ts"]}, "a.ts": "export const a: string = 1;\n", "b.ts": "import { a } from './a';\nexport const b = a;\n", "c.ts": "import { a } from './a';\nexport const c = a;\n"},
-     {"b.ts": "export const b = 1;\n", "c.ts": "export const c = 1;\n"}, False),
+     {"b.ts": "export const b = 1;\n", "c.ts": "export const c = 1;\n"}, True),
     ("a circle that no import leads to", {"tsconfig.json": {**STRICT, "files": ["b.ts"]}, "a.ts": "import './c';\nexport const a: string = 1;\n", "c.ts": "import './a';\nexport {};\n", "b.ts": "import { a } from './a';\nexport const b = a;\n"},
-     {"b.ts": "export const b = 1;\n"}, False),
+     {"b.ts": "export const b = 1;\n"}, True),
     ("an import that changes the order of global declarations", {"tsconfig.json": {**STRICT, "files": ["b.ts", "g.ts", "h.ts"]}, "b.ts": "export const b: 2 = (null! as G).m('');\n",
       "g.ts": "export {};\ndeclare global { interface G { m(x: string): 1 } }\n", "h.ts": "export {};\ndeclare global { interface G { m(x: string): 2 } }\n"},
      {"b.ts": "import './h';\nexport const b: 2 = (null! as G).m('');\n"}, False),
@@ -321,6 +323,68 @@ DECLARED = IMPORT_ORDER + COMPARISONS + [
     ("an incomplete statement", {"a.ts": "const\nexport {};\n"}, {"a.ts": "const\nexport {};\nexport const a = 1;\n"}, None),
     ("a gone export with the name of a keyword", {"a.ts": "const x = 1;\nexport { x as await };\n", "b.ts": "import { await as y } from './a';\nexport const z = y;\n"}, {"a.ts": "const x = 1;\nexport { x as x };\n"}, None),
     ("a name that is declared twice and exported", {"a.ts": "import { x } from './b';\nexport import x = N.y;\nnamespace N { export const y = 1; }\n", "b.ts": "export const x = 1;\n"}, {"a.ts": "import { x } from './b';\n\nnamespace N { export const y = 1; }\n"}, None),
+]
+
+
+# The same for files that come, go or import other files than before. False means that the image must refuse the edit.
+OVERLOADS = {"tsconfig.json": {**STRICT, "files": ["main.ts"]}, "m.ts": "export interface Box { x: number }\n",
+             "one.ts": "import './m';\ndeclare module './m' { interface Box { get(): number } }\n",
+             "two.ts": "import './m';\ndeclare module './m' { interface Box { get(): string } }\n",
+             "main.ts": "import './one';\nimport './two';\nimport { Box } from './m';\nexport const n: number = (null! as Box).get();\n"}
+UNION = {"tsconfig.json": {**STRICT, "files": ["main.ts"]}, "p.ts": "export interface P { p: 1 }\n", "q.ts": "export interface Q { q: 1 }\n",
+         "u.ts": "import { P } from './p';\nimport { Q } from './q';\nexport declare const p: P, q: Q;\nexport const u = Math.random() ? p : q;\n"}
+PACKAGE = {"name": "lib", "version": "1.0.0", "exports": {"./a": "./a.ts"}}
+FILES = [
+    ("a new file and its import", {"a.ts": "export const a = 1;\n"}, {"b.ts": "export const b = '';\n", "a.ts": "import { b } from './b';\nexport const a: number = b;\n"}, True),
+    ("a new file with an error", {"a.ts": "export const a = 1;\n"}, {"b.ts": "import { a } from './a';\nexport const b: string = a;\n"}, True),
+    ("a new file that leads to another", {"a.ts": "export const a = 1;\n"},
+     {"b.ts": "import { c } from './c';\nexport const b: string = c;\n", "c.ts": "import { a } from './a';\nexport const c = a;\n"}, True),
+    ("new files that import each other", {"a.ts": "export const a = 1;\n"},
+     {"b.ts": "import { c } from './c';\nexport const b = () => c;\n", "c.ts": "import { b } from './b';\nexport const c: number = b.x;\n"}, True),
+    ("a new file outside of the project's directory", {"tsconfig.json": {**STRICT, "files": ["a.ts"]}, "a.ts": "export const a = 1;\n"},
+     {"../b.ts": "export const b: string = 1;\n", "a.ts": "import { b } from '../b';\nexport const a: number = b;\n"}, True),
+    ("a new file that nothing imports", {"tsconfig.json": {**STRICT, "files": ["a.ts"]}, "a.ts": "export const a: string = 1;\n"}, {"b.ts": "export const b: string = 1;\n"}, True),
+    ("a new file that is not complete", {"a.ts": "export const a: string = 1;\n"}, {"b.ts": "export const b = ;\n"}, True),
+    ("a new file of declarations", {"a.ts": "export const a = 1;\n"}, {"b.d.ts": "export const b: Missing;\nexport const c: string;\n", "a.ts": "import { c } from './b';\nexport const a: number = c;\n"}, True),
+    ("a new file without a check", {"a.ts": "export const a = 1;\n"}, {"b.ts": "// @ts-nocheck\nexport const b: string = 1;\n", "a.ts": "import { b } from './b';\nexport const a: number = b;\n"}, True),
+    ("a new file that a statement which stays uses", {"a.ts": "import { x } from './x';\nexport const a: number = x.y;\n", "x.ts": "export const x = { y: 1 };\n"},
+     {"y.ts": "export const y = '';\n", "x.ts": "import { y } from './y';\nexport const x = { y };\n"}, True),
+    ("a new file with the same name in other letters", {"a.ts": "export const a = 1;\n"}, {"A.ts": "export const b: string = 1;\n"}, False),
+    ("a new file of global declarations", {"a.ts": "export const a: string = 1;\n"}, {"b.ts": "const b: string = 1;\n"}, False),
+    ("a new file that adds to a module", {"m.ts": "export interface M { m: 1 }\n", "a.ts": "import { M } from './m';\nexport const a: M = { m: 1 };\n"},
+     {"b.ts": "import './m';\ndeclare module './m' { interface M { b: 1 } }\n"}, False),
+    ("a new file that resolves an import", {"a.ts": "import { x } from './x';\nexport const n: number = x;\n"}, {"x.ts": "export const x = '';\n"}, False),
+    ("a new file that comes before another", {"a.ts": "import { x } from './x';\nexport const n: number = x;\n", "x.d.ts": "export const x: number;\n"}, {"x.ts": "export const x = '';\n"}, False),
+    ("a removed file and its import", {"a.ts": "import { x } from './x';\nexport const n = x;\n", "x.ts": "export const x: string = 1;\n"}, {"x.ts": None, "a.ts": "export const n: string = 1;\n"}, True),
+    ("a removed file that nothing imports", {"a.ts": "export const a: string = 1;\n", "x.ts": "import { a } from './a';\nexport const x: number = a;\n"}, {"x.ts": None}, True),
+    ("a removed file that is still imported", {"a.ts": "import { x } from './x';\nexport const n: number = x;\n", "x.ts": "export const x = 1;\n"}, {"x.ts": None}, False),
+    ("a removed file and a change of what it imported", {"a.ts": "export const a = 1;\n", "x.ts": "import { a } from './a';\nexport const x: number = a;\n"},
+     {"x.ts": None, "a.ts": "export const a = '';\nexport const b: number = a;\n"}, True),
+    ("a removed file of global declarations", {"a.ts": "export const a = g;\n", "g.ts": "const g = 1;\n"}, {"g.ts": None}, False),
+    ("a file with another name", {"a.ts": "import { x } from './x';\nexport const n: string = x;\n", "x.ts": "export const x = 1;\n"},
+     {"x.ts": None, "y.ts": "export const x = 1;\n", "a.ts": "import { x } from './y';\nexport const n: string = x;\n"}, True),
+    ("a file that nothing leads to any more", {"tsconfig.json": {**STRICT, "files": ["a.ts"]}, "a.ts": "import { x } from './x';\nexport const n = x;\n", "x.ts": "import { y } from './y';\nexport const x: string = y;\n",
+      "y.ts": "export const y: number = '';\n"}, {"a.ts": "export const n: string = 1;\n"}, True),
+    ("a file that leads elsewhere and is changed", {"tsconfig.json": {**STRICT, "files": ["a.ts"]}, "a.ts": "import { x } from './x';\nexport const n = x;\n", "x.ts": "export const x = 1;\n"},
+     {"a.ts": "export const n: string = 1;\n", "x.ts": "export const x: string = 1;\n"}, True),
+    ("several files with other imports", {"a.ts": "export const a = 1;\n", "b.ts": "export const b = '';\n", "c.ts": "import { a } from './a';\nexport const c: number = a;\n", "d.ts": "import { b } from './b';\nexport const d: string = b;\n"},
+     {"c.ts": "import { b } from './b';\nexport const c: number = b;\n", "d.ts": "import { a } from './a';\nexport const d: string = a;\n"}, True),
+    ("another order of files that add to a type", OVERLOADS, {"main.ts": OVERLOADS["main.ts"].replace("one", "0").replace("two", "one").replace("0", "two")}, False),
+    ("another order of files that add to different types", {**OVERLOADS, "two.ts": "import './m';\ndeclare module './m' { interface Other { get(): string } }\n"},
+     {"main.ts": OVERLOADS["main.ts"].replace("one", "0").replace("two", "one").replace("0", "two").replace("n: number", "n: string")}, True),
+    ("another order of the types in an error", {**UNION, "main.ts": "import './p';\nimport './q';\nimport { u } from './u';\nexport const n: number = 1;\n"},
+     {"main.ts": "import './q';\nimport './p';\nimport { u } from './u';\nexport const n: number = u;\n"}, False),
+    ("a new file's type in an error", {**UNION, "q.ts": "export {};\n", "u.ts": "export const u = 1;\n", "main.ts": "import { u } from './u';\nexport const n: number = u;\n"},
+     {"o.ts": "export interface O { o: 1 }\n", "q.ts": "export interface Q { q: 1 }\n", "main.ts": "import { u } from './u';\nexport const n: number = u;\n",
+      "u.ts": "import { O } from './o';\nimport { P } from './p';\nexport declare const p: P, o: O;\nexport const u = Math.random() ? p : o;\n"}, True),
+    ("another export of a package", {"node_modules/lib/package.json": PACKAGE, "node_modules/lib/a.ts": "export const a = 1;\n", "a.ts": "import { a } from 'lib/a';\nexport const n: number = a;\n"},
+     {"node_modules/lib/package.json": {**PACKAGE, "exports": {"./a": "./a.ts", "./b": "./b.ts"}}, "node_modules/lib/b.ts": "export const b = '';\n", "a.ts": "import { a } from 'lib/a';\nimport { b } from 'lib/b';\nexport const n: number = b;\n"}, True),
+    ("a package whose name leads elsewhere", {"node_modules/lib/package.json": PACKAGE, "node_modules/lib/a.ts": "export const a = 1;\n", "node_modules/lib/b.ts": "export const a = '';\n", "a.ts": "import { a } from 'lib/a';\nexport const n: number = a;\n"},
+     {"node_modules/lib/package.json": {**PACKAGE, "exports": {"./a": "./b.ts"}}}, False),
+    ("a package of another kind", {"tsconfig.json": {"compilerOptions": {**STRICT["compilerOptions"], "module": "nodenext", "moduleResolution": "nodenext"}}, "package.json": {"name": "p", "type": "module"}, "a.ts": "export const a: string = 1;\n"},
+     {"package.json": {"name": "p", "type": "commonjs"}}, False),
+    ("a package with another script", {"package.json": {"name": "p"}, "a.ts": "export const a = 1;\n", "b.ts": "import { a } from './a';\nexport const b: string = a;\n"},
+     {"package.json": {"name": "p", "scripts": {"x": "y"}}, "a.ts": "export const a = '';\n"}, True),
 ]
 
 
@@ -378,7 +442,7 @@ def main():
         print("parsed image missed the nested-array error in a previously clean file")
         failed += 1
     # Each edit is made while there is only the image without a checker, or perhaps both, and then when there are both.
-    for name, before, edit, answers, wait in [(*case, None, wait) for case in CASES for wait in (False, True)] + [(*case, True) for case in INSIDE + DECLARED]:
+    for name, before, edit, answers, wait in [(*case, None, wait) for case in CASES for wait in (False, True)] + [(*case, True) for case in INSIDE + DECLARED + FILES]:
         with TemporaryDirectory(prefix="kept", ignore_cleanup_errors=True) as scratch:
             project, cache = Path(scratch).resolve() / "parent/project", Path(scratch) / "cache"
             project.mkdir(parents=True)
@@ -388,6 +452,7 @@ def main():
                     if text is None:
                         (project / path).unlink(missing_ok=True)
                     else:
+                        (project / path).parent.mkdir(parents=True, exist_ok=True)
                         (project / path).write_text(text if isinstance(text, str) else json.dumps(text))
 
             def run(*more):
@@ -520,7 +585,7 @@ def main():
                 if not entries:
                     failed += 1
                     print("a project that cannot be kept has no stored result")
-    total = 2 * len(CASES) + len(INSIDE) + len(DECLARED) + 16
+    total = 2 * len(CASES) + len(INSIDE) + len(DECLARED) + len(FILES) + 16
     print(f"{failed} of {total} failed" if failed else f"All {total} matched")
     return 1 if failed else 0
 

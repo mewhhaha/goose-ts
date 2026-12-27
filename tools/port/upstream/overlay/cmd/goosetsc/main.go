@@ -75,17 +75,17 @@ var imageKey string
 // warmTask is the run that a warm image was made by.
 var warmTask *task
 
-// repeat prints the result of the task for a program where only some files changed, and returns the exit code. If it is
+// repeat prints the result of the task for a program where some files changed, and returns the exit code. If it is
 // not certain, it ends the process.
-func (t *task) repeat(changed []string) int {
+func (t *task) repeat(change checkcache.Change) int {
 	if defaultIsPretty() != t.isPretty {
 		host.Exit(exitCold)
 	}
-	if len(changed) == 0 {
+	if change.IsEmpty() {
 		host.WriteStdout(t.output.String())
 		return t.code
 	}
-	all, ok := compiler.Recheck(changed)
+	all, ok := compiler.Recheck(change)
 	if !ok {
 		if compiler.NeedsFullCheck() {
 			host.Exit(exitFull)
@@ -122,12 +122,12 @@ func Resume() {
 			host.Exit(exitCold)
 		}
 		started := host.NowNanos()
-		changed, other, _, _ := checkcache.Changes()
-		if other {
+		change := checkcache.Changes()
+		if change.Unclear {
 			host.Exit(exitCold)
 		}
-		code := warmTask.repeat(changed)
-		if len(changed) >= manyChanged || len(changed) > 0 && host.NowNanos()-started > slowRepeat {
+		code := warmTask.repeat(change)
+		if len(change.Files)+len(change.Gone) >= manyChanged || !change.IsEmpty() && host.NowNanos()-started > slowRepeat {
 			if state, _ := host.ReadFile(image + stateSuffix); state == stateReady {
 				host.WriteFile(image+stateSuffix, stateDue)
 			}
@@ -194,14 +194,14 @@ func (t *task) run() int {
 	var program *compiler.Program
 	everything := false
 	if compiler.HasBaseline() {
-		files, other, configuration, lookups := checkcache.Changes()
-		changed = files
-		if !other {
+		change := checkcache.Changes()
+		changed = change.Files
+		if !change.Other {
 			program = compiler.ReplaceFiles(changed, nil)
 		}
 		if program == nil {
-			everything = !compiler.KeepFiles(changed) || configuration
-			if lookups || !compiler.KeepResolutions() {
+			everything = !compiler.KeepFiles(changed) || change.Configuration
+			if change.Lookups || !compiler.KeepResolutions() {
 				checkcache.Restart()
 			}
 		}

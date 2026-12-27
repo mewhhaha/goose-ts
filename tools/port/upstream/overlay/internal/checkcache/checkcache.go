@@ -405,15 +405,34 @@ func (c *Cache) compareAll() (rest []int, same []bool, ok bool) {
 	return slices.Compact(rest), nil, true
 }
 
-// Changes asks every question of the imported records again and records the new answers. It returns the files whose text
-// changed, whether any other answer did, and whether that can change errors in files that stay the same: a configuration or
-// package file came or went, or a file that a checker looked for. If lookups is false, only the texts of source files and the
-// entries of directories changed, so that every name of a module that led to a file still leads there.
-func Changes() (files []string, other, configuration, lookups bool) {
+// Change says what differs from the records.
+type Change struct {
+	Files  []string // whose text changed
+	Gone   []string // source files that are not there any more
+	Listed bool     // whether a directory that the project lists has other entries
+	Other  bool     // whether anything but the text of files changed
+	// Whether that can change errors in files that stay the same: a configuration or package file came or went, or a file
+	// that a checker looked for.
+	Configuration bool
+	// If not, only the texts of source files and the entries of directories changed, so that every name of a module that led
+	// to a file still leads there.
+	Lookups bool
+	// Whether something changed that Files, Gone and Listed do not say. A name of a module can then lead to another file,
+	// even where it does not lead to one that is gone.
+	Unclear bool
+}
+
+// IsEmpty reports whether nothing changed.
+func (c *Change) IsEmpty() bool { return len(c.Files) == 0 && !c.Other }
+
+// Changes asks every question of the imported records again and records the new answers.
+func Changes() Change {
 	c := active
 	// An image can still have the one from when its own program was loaded.
 	previous = nil
 	started := int(host.NowNanos())
+	var result Change
+	var missing []string // files that a name of a module led to
 	look := func(i int) {
 		r := &c.records[i]
 		if r.implied || c.holds(r) {
@@ -430,13 +449,27 @@ func Changes() (files []string, other, configuration, lookups bool) {
 		if answer == r.answer {
 			return
 		}
+		isJSON := strings.HasSuffix(r.path, ".json")
 		if r.kind == readFile && answer != "" && r.answer != "" {
-			files = append(files, r.path)
+			result.Files = append(result.Files, r.path)
 		} else {
-			other = true
-			configuration = configuration || r.kind != listDir && strings.HasSuffix(r.path, ".json") || r.kind == checkedExists
+			result.Other = true
+			result.Configuration = result.Configuration || r.kind != listDir && isJSON || r.kind == checkedExists
+			isPackage := strings.Contains(r.path+"/", "/node_modules/")
+			switch {
+			case r.kind == listDir && !isPackage:
+				result.Listed = true
+			case answer != "" || isJSON:
+				result.Unclear = true
+			case r.kind == readFile:
+				result.Gone = append(result.Gone, r.path)
+			case r.kind == fileExists, r.kind == realpath:
+				missing = append(missing, r.path)
+			default:
+				result.Unclear = result.Unclear || r.kind != isDir || isPackage
+			}
 		}
-		lookups = lookups || r.kind != listDir && (r.kind != readFile || strings.HasSuffix(r.path, ".json"))
+		result.Lookups = result.Lookups || r.kind != listDir && (r.kind != readFile || isJSON)
 		r.answer = answer
 	}
 	if rest, same, ok := c.compareAll(); ok {
@@ -451,7 +484,14 @@ func Changes() (files []string, other, configuration, lookups bool) {
 		}
 	}
 	c.started = started
-	return files, other, configuration, lookups
+	for _, path := range missing {
+		// A package of the project also has a path in node_modules.
+		name := path[strings.LastIndexByte(path, '/'):]
+		if !slices.ContainsFunc(result.Gone, func(gone string) bool { return strings.HasSuffix(gone, name) }) {
+			result.Unclear = true
+		}
+	}
+	return result
 }
 
 // Count and AddedSince let a run pass on what it recorded beyond the records of its image, for Merge.

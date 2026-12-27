@@ -176,9 +176,9 @@ pages in use take memory.
     (`KeepResolutions`).
   - A change to the global scope, or to a module from outside it, checks everything.
   - **With a checker.** After that, the same process checks the whole program with one checker, compares the errors, and
-    writes a second executable that also has this checker, `FILE.warm`. `ts-goose` asks it first. If an edit brings
-    no new file into the program and adds nothing to the global scope or another module, this executable usually has the
-    answer. Exit 124 requests the parsed image. Exit 123 asks for a full check if only the warm
+    writes a second executable that also has this checker, `FILE.warm`. `ts-goose` asks it first. If an edit adds
+    nothing to the global scope or another module, this executable usually has the answer. Exit 124 requests the
+    parsed image. Exit 123 asks for a full check if only the warm
     checker saw a deep expansion, so the parsed image could skip an unchanged statement. The warm executable never becomes the parent
     of another executable, so nothing that it does has to be undone. Do not make it guess: a refusal costs some
     milliseconds, a wrong answer hides an error. `recheck.go` has the steps:
@@ -186,14 +186,26 @@ pages in use take memory.
       file. A symbol that both versions declare stays the same symbol and gets the new contents, so that whoever imports
       it finds them. Where two versions of a statement differ only in bodies of functions, `ast.Graft` replaces those.
     - `names.go` has an index of which top-level statement mentions, declares, imports and exports which name. It finds what
-      can depend on a change, and an order for it. `imports.go` resolves new imports. One that needs a file that is not in
-      the program is refused, and so is one that changes the order of the files.
+      can depend on a change, and an order for it. Such an order needs all places that a change may reach. If
+      these are more than `minPlaces`, or a fifth of the statements in a large program, checking everything is faster and the
+      change is refused. The files that most others import are looked at first, so that a refusal comes early.
+    - `imports.go` deals with files that come, go or import others than before. `leadsTo` says which files the loader reaches
+      from a file, and `walk` leaves them in its order. The image checks that this gives the order of its own program
+      (`prepareWalk`), and otherwise refuses any such change. After an edit, the walk says which files the program has.
+      A new file gets a place at the end of the list, and `PlaceFiles` tells the checker where it belongs. A file that
+      nothing leads to stays in the list, but it is not checked and its errors go.
+    - Refused are new files that do more than to declare a module of their own, removed files that others still import or that
+      add to something, another order of files that add the same name to something, and a file that answers a question
+      which had no answer before (`Unclear` in `checkcache.Changes`). If other files come in another order, so is any error whose
+      text could tell (`tellsOrder`).
+    - An edit of a `package.json` file counts if it only changes scripts, dependencies or `exports`, and every name that
+      the program imports from the package leads where it led before (`takePackages`).
     - In this order, the checker forgets a statement (`forget.go`) and finds out anew what it declares. If that is the same as
       before, the change goes no further. `result.go` compares two versions of a type by describing the types that the
       statement itself makes. All other types are the same if they are the same object.
     - An application that adds its own types to a library makes most of both depend on each other. So what a statement adds to
       another module only counts if it did change, and then the change is followed once more from there
-      (`followJoined`). A change that may reach more than `maxPlaces` is refused.
+      (`followJoined`).
     - `again.go` checks what was forgotten, from `parallelWeight` in several processes that each have a copy of the checker.
       The other errors are kept, and move with their statements.
     - A symbol that another file adds to has a merged copy in the checker, so an edit of either is refused. So is an error that
@@ -222,5 +234,5 @@ pages in use take memory.
       `relationMaybeCheckOrder.ts`. This is a conservative guard for observed cases. Other comparison orders
       and cycles across modules can still cause differences.
   - `check_kept.py BUILD` has edits that once went wrong. `check_edits.py BUILD PROGRAMS...` edits programs at random and
-    compares with full checks. Run it after any change here: these rules are not upstream's, so the conformance tests
-    alone do not cover them.
+    compares with full checks. `check_files.py BUILD PROGRAMS...` adds, removes, renames and reorders files. Run them
+    after any change here: these rules are not upstream's, so the conformance tests alone do not cover them.

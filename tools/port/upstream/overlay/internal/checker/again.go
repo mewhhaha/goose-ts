@@ -1,6 +1,8 @@
 package checker
 
 import (
+	"slices"
+
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/collections"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/context"
@@ -64,6 +66,26 @@ func (c *Checker) Reopen(file *ast.SourceFile) {
 	}
 	if links := c.nodeLinks.TryGet(file.AsNode()); links != nil {
 		links.flags &^= NodeCheckFlagsAssignmentsMarked
+	}
+}
+
+// PlaceFiles tells the checker about files that were added at the end of the program's list. The order says where they
+// belong. Between two others, that is directly behind the first.
+func (c *Checker) PlaceFiles(files []*ast.SourceFile, order []int32, added []int32) {
+	const room = 1 << 20
+	c.files = files
+	c.fileIndexMap = make(map[*ast.SourceFile]int, len(files))
+	for i, file := range files {
+		c.fileIndexMap[file] = i * room
+	}
+	last := 0
+	for _, at := range order {
+		if slices.Contains(added, at) {
+			last++
+			c.fileIndexMap[files[at]] = last
+		} else {
+			last = int(at) * room
+		}
 	}
 }
 
