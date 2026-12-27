@@ -51,10 +51,16 @@ const (
 	parserCount = checker.CommonLane
 	// Fewer files are not worth more processes.
 	minParserFiles = 48
+	// The pages of 2 MB that warm prepares: one for this many files, first some for the common checker.
+	warmFiles = 12
+	warmFirst = 20
 )
 
 // activeParsers belongs to the program that is being loaded.
 var activeParsers *parsers
+
+// lastBoard is the board of the parsers that may still prepare memory.
+var lastBoard *board
 
 func startParsers(fs vfs.FS, options *core.CompilerOptions, singleThreaded bool) {
 	activeParsers = &parsers{fs: fs, options: options, requests: make(map[ast.SourceFileParseOptions]*parseRequest), disabled: singleThreaded}
@@ -147,9 +153,17 @@ func (b *board) parse(fs vfs.FS, lane int) {
 		host.Exit(1)
 	}
 	checkcache.Forked()
+	files, page := 0, lane // the next one to prepare
 	for {
 		number := b.take(lane)
 		if number < 0 {
+			if b.looked() {
+				continue
+			}
+			if b.warm(page, files) {
+				page += parserCount
+				continue
+			}
 			if !b.wait(lane) {
 				host.Exit(0)
 			}
@@ -170,10 +184,30 @@ func (b *board) parse(fs vfs.FS, lane int) {
 			host.Exit(1)
 		}
 		b.finish(uint32(number), file, records)
+		files++
 		if b.swap(boardSleeping, 1, 0) && !host.Send(0, "done") {
 			host.Exit(1)
 		}
 	}
+}
+
+// warm uses the time that a parser has nothing else to do to prepare memory for the checkers: the page with a number, if
+// the files so far need that many. Each checker saves the time that the system takes to clear the memory. It reports
+// whether there is more to prepare.
+func (b *board) warm(number int, files int) bool {
+	workers := laneCount - checker.CommonLane
+	if number >= files*parserCount/warmFiles || b.get(boardChecking) != 0 {
+		return false
+	}
+	lane, page := 0, number
+	if number >= warmFirst {
+		// The first process also makes the common checker.
+		lane, page = (number-warmFirst)%workers, (number-warmFirst)/workers
+		if lane == 0 {
+			page += warmFirst
+		}
+	}
+	return host.WarmLane(checker.CommonLane+lane, page)
 }
 
 // receive takes one file that a parser has finished. It reports whether there was one.
@@ -345,6 +379,7 @@ func (p *parsers) finish() {
 			}
 		}
 		p.board.swap(boardClosed, 0, 1)
+		lastBoard = p.board
 		for _, handle := range p.parsers {
 			if handle > 0 {
 				host.Send(handle, "")

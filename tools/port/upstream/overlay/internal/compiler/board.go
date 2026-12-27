@@ -28,6 +28,7 @@ const (
 	boardSleeping uint32 = 48 // 1 if the first process waits for a message
 	boardClosed   uint32 = 64 // 1 when there will be no more files
 	boardSleepers uint32 = 65 // 1 for each parser that waits for a message
+	boardChecking uint32 = 68 // 1 when the checkers begin
 	boardRing     uint32 = 80 // 1 + the place of a finished file, or 0
 	boardFirst    uint32 = boardRing + boardPlaces
 
@@ -155,8 +156,8 @@ func (b *board) finish(number uint32, file *ast.SourceFile, records string) {
 	b.swap(boardRing+count%boardPlaces, 0, number%boardPlaces+1)
 }
 
-// wait returns true when there may be another file for the parser, and false when there will be none.
-func (b *board) wait(parser int) bool {
+// looked reports whether a file came onto the board within a moment.
+func (b *board) looked() bool {
 	for range boardLooks {
 		if b.swap(boardClosed, 1, 1) {
 			return false
@@ -165,6 +166,11 @@ func (b *board) wait(parser int) bool {
 			return true
 		}
 	}
+	return false
+}
+
+// wait returns true when there may be another file for the parser, and false when there will be none.
+func (b *board) wait(parser int) bool {
 	sleeper := boardSleepers + uint32(parser)
 	b.swap(sleeper, 0, 1)
 	if b.get(boardNext) == b.get(boardEnd) && b.get(boardClosed) == 0 {
@@ -176,4 +182,4 @@ func (b *board) wait(parser int) bool {
 	return b.get(boardClosed) == 0
 }
 
-const _ = uint(boardRing - boardSleepers - checker.CommonLane) // each parser has a word
+const _ = uint(boardChecking - boardSleepers - checker.CommonLane) // each parser has a word

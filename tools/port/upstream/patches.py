@@ -1277,6 +1277,34 @@ func (p RootedDirectoryPath) String() string { return string(p) }
 	}
 ''', "	entries := v.host.GetAccessibleEntries(absolutePath)\n")
     matching.drop_blocks("if prefetchWorkers > 0 {", 1)
+    # Names in one directory have the same path before them, so each pattern keeps how far that goes.
+    matching.sub("	matchAllNames   bool\n", """	matchAllNames   bool
+	known           string // the path that the next three are about
+	knownOffset     int
+	knownComponents int  // the leading ones without wildcards that it has
+	knownMismatch   bool // or it has something else there
+""")
+    matching.body("globPattern.matchesParts", """
+	if len(prefix) == 0 || len(suffix) == 0 || prefix[len(prefix)-1] != '/' {
+		return p.matchPathParts(prefix, suffix, 0, 0, false)
+	}
+	if p.known != prefix {
+		p.known, p.knownOffset, p.knownComponents, p.knownMismatch = prefix, 0, 0, false
+		for p.knownComponents < len(p.components) && p.components[p.knownComponents].kind == kindLiteral {
+			part, next, ok := nextPathPartSingle(prefix, p.knownOffset)
+			if !ok {
+				break
+			}
+			if !p.stringsEqual(p.components[p.knownComponents].literal, part) {
+				p.knownMismatch = true
+				break
+			}
+			p.knownOffset = next
+			p.knownComponents++
+		}
+	}
+	return !p.knownMismatch && p.matchPathParts(prefix, suffix, p.knownOffset, p.knownComponents, false)
+""")
 
     mapper = f["contentmapper/contentmapper.go"]
     mapper.drop("ErrProjectUnavailable", "Mapper.TransformIdentity", "Mapper.MarshalDeclaredOptions", "compilerOptionFields")
@@ -1796,6 +1824,65 @@ func (p *fileLoader) parseOptions(t *parseTask) ast.SourceFileParseOptions {
     f["compiler/includeprocessor.go"].sub("		for _, resolutions := range p.resolvedModules {\n",
         "		resolvedModules := p.resolvedModules\n		if p.notes != nil && p.notes.quiet {\n			resolvedModules = nil\n		}\n		for _, resolutions := range resolvedModules {\n")
     files.sub("		for _, trace := range value.trace {\n", "		notes.quiet = notes.quiet && (value.resolution == nil || len(value.resolution.ResolutionDiagnostics) == 0)\n		for _, trace := range value.trace {\n")
+    # The tables by path are filled while files load: see overlay/internal/compiler/early.go.
+    files.sub("	number         int32 // for programNotes\n", "	number         int32 // for programNotes\n	sharesPackage  bool  // with another path\n	inProgram      bool\n	replaced       bool // by the same file of another copy of the package\n")
+    files.sub("	maxDepth       int\n", "	maxDepth       int\n	early          earlyFiles\n")
+    files.sub("	path           tspath.PathKey\n	number ", "	number ")
+    files.regex(r"^\tincluded +\[\]\*parseTaskData.*\n", "")
+    files.sub("		if !loaded {\n			activeParsers.ahead(", "		if !loaded {\n			w.early.met(task.path)\n			activeParsers.ahead(")
+    files.sub("					data.tasks[task.normalizedFilePath] = task\n", "					data.tasks[task.normalizedFilePath] = task\n					w.early.unusual = true\n")
+    files.sub("				data.packageId = *task.packageId\n", "				data.packageId = *task.packageId\n				w.early.inPackage(data)\n")
+    files.sub("	for _, supplemental := range file.SupplementalSourceFiles() {\n", "	loader.filesParser.early.entered(t)\n	for _, supplemental := range file.SupplementalSourceFiles() {\n")
+    files.sub("	filesByPath := make(map[tspath.PathKey]*ast.SourceFile, totalFileCount)\n", """	early := &w.early
+	if early.unusual {
+		early.start(totalFileCount)
+	}
+	filesByPath := early.filesByPath
+""")
+    files.sub("	if loader.caseSensitivity.IsCaseSensitive() {\n		tasksSeen", "	if early.unusual && loader.caseSensitivity.IsCaseSensitive() {\n		tasksSeen")
+    files.sub("		fileIncludeReasons: make(map[tspath.PathKey][]*FileIncludeReason, totalFileCount),\n", "		byPath: &w.taskDataByPath,\n")
+    files.regex(r"^\tresolvedModules := make\(.*\n\ttypeResolutionsInFile := make\(.*\n\tsourceFileMetaDatas := make\(.*\n",
+                "	resolvedModules := early.resolvedModules\n	typeResolutionsInFile := early.typeResolutionsInFile\n	sourceFileMetaDatas := early.sourceFileMetaDatas\n")
+    files.regex(r"^\tvar sourceFilesFoundSearchingNodeModules .*\n", "")
+    files.regex(r"^\t+if data\.lowestDepth > 0 \{\n\t+sourceFilesFoundSearchingNodeModules\.Add\(.*\n\t+\}\n", "", 2)
+    files.regex(r"^\t+sourceFilesFoundSearchingNodeModules: .*\n", "")
+    files.sub('packageIdToSourceFile != nil && data.packageId.Name != "" {', "packageIdToSourceFile != nil && data.sharesPackage {")
+    files.sub("					notes.replaced(data, packageIdFile)\n", "					data.replaced = true\n					notes.replaced(data, packageIdFile)\n")
+    files.sub("""			filesByPath[path] = file
+			resolvedModules[path] = task.resolutionsInFile
+			typeResolutionsInFile[path] = task.typeResolutionsInFile
+			sourceFileMetaDatas[path] = task.metadata
+""", """			data.inProgram = true
+			if early.unusual {
+				filesByPath[path] = file
+				resolvedModules[path] = task.resolutionsInFile
+				typeResolutionsInFile[path] = task.typeResolutionsInFile
+				sourceFileMetaDatas[path] = task.metadata
+			}
+""")
+    files.sub("""	for _, data := range w.included {
+		includeData.fileIncludeReasons[data.path] = data.includeReasons
+	}
+""", "	early.walked(len(files)+len(libFiles), &w.taskDataByPath)\n")
+    files.body("filesParser.addIncludeReason", """
+	if task.redirectedParseTask != nil {
+		w.addIncludeReason(task.redirectedParseTask, reason)
+	} else if task.loaded {
+		task.data.includeReasons = append(task.data.includeReasons, reason)
+	}
+""")
+    includes = f["compiler/includeprocessor.go"]
+    includes.regex(r"^\tfileIncludeReasons +map.*\n", "	byPath                pathData\n")
+    includes.sub("i.fileIncludeReasons[file]", "i.reasons(file)")
+    f["compiler/processingDiagnostic.go"].sub("program.fileIncludeReasons[diag.file]", "program.reasons(diag.file)")
+    program.drop("Program.GetIncludeReasons")
+    program.sub("p.fileIncludeReasons[file.PathKey()]", "p.reasons(file.PathKey())")
+    program.sub("p.sourceFilesFoundSearchingNodeModules.Has(file.PathKey())", "p.foundInNodeModules(file.PathKey())")
+    loader.regex(r"^\tsourceFilesFoundSearchingNodeModules .*\n", "")
+    loader.sub("	startParsers(opts.Host.FS()", "	loader.filesParser.early.start(len(rootFiles) * 2)\n	startParsers(opts.Host.FS()")
+    loader.body("fileLoader.sortLibs", """
+	sortByPriority(libFiles, p.getDefaultLibFilePriority)
+""")
     checking = f["checker/checker.go"]
     checking.sub("	SourceFiles() []*ast.SourceFile\n", "	SourceFiles() []*ast.SourceFile\n	AddsNothing(index int) bool\n")
     checking.sub("	for _, file := range c.files {\n		if !ast.IsExternalOrCommonJSModule(file) {\n",
@@ -2156,13 +2243,27 @@ type RecursionId struct {""")
 	case "Infinity\"""")
 
     # What a mapper has for a type parameter is found as quickly as in the cache of the mapper, unless that asks others.
+    # Types without a type parameter that the mapper maps stay the same: see overlay/internal/checker/variables.go.
+    f["checker/types.go"].sub("	id          TypeId\n", "	id          TypeId\n	variables   uint32 // see variablesOf\n")
+    f["checker/mapper.go"].sub("""	kind TypeMapperKind `customlint:"protected"`
+""", """	kind      TypeMapperKind `customlint:"protected"`
+	variables uint32 // see variablesOfMapper
+""")
     f["checker/checker.go"].sub("	index := c.findActiveMapper(m)\n	var key CacheHashKey\n", """	if t.flags&TypeFlagsTypeParameter != 0 && m.kind <= TypeMapperKindArrayToSingle {
 		c.TotalInstantiationCount++
 		c.instantiationCount++
 		return getMappedType(t, m)
 	}
+	if alias == nil && c.variablesOf(t)&variablesKept != 0 && t.variables&variablesOfMapper(m)&variableBits == 0 {
+		return t
+	}
 	index := c.findActiveMapper(m)
 	var key CacheHashKey
+""")
+    f["checker/checker.go"].sub("	result := c.instantiateTypeWorker(t, m, alias)\n", """	result := c.instantiateTypeWorker(t, m, alias)
+	if alias == nil && result == t && c.variablesOf(t) != 0 && t.variables&variablesOfMapper(m)&variableBits == 0 {
+		t.variables |= variablesKept
+	}
 """)
 
     # Remember the latest answers to some questions, see memo.go.

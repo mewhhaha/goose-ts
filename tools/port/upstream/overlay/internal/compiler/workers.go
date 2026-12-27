@@ -45,6 +45,10 @@ func JoinWorkers(cache *checkcache.Cache) bool {
 }
 
 func startWorkers(count int, weight int, files int) *workers {
+	if lastBoard != nil {
+		lastBoard.swap(boardChecking, 0, 1)
+		lastBoard = nil
+	}
 	w := &workers{count: 1}
 	if count < 2 || weight < minForkWeight {
 		return w

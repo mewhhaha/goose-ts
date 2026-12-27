@@ -149,6 +149,10 @@ func BeginCommon() {}
 // FillLane asks for large pages for words that all copies will use in no order.
 func FillLane(at uint32, words int) {}
 
+// WarmLane makes a large page of the memory where a lane will get its values, before the lane needs it. Pages count from
+// 0. It reports whether that worked.
+func WarmLane(lane int, page int) bool { return false }
+
 // SaveLane keeps what the copy has made so far.
 func SaveLane(lane int) bool { return false }
 
