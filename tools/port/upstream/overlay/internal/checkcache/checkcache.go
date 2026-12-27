@@ -411,6 +411,8 @@ func (c *Cache) compareAll() (rest []int, same []bool, ok bool) {
 // entries of directories changed, so that every name of a module that led to a file still leads there.
 func Changes() (files []string, other, configuration, lookups bool) {
 	c := active
+	// An image can still have the one from when its own program was loaded.
+	previous = nil
 	started := int(host.NowNanos())
 	look := func(i int) {
 		r := &c.records[i]
@@ -476,7 +478,8 @@ func Assume(path, answer, identity string) {
 	}
 }
 
-// previous has the records of the program that a new one takes files from.
+// previous has the records of the program that a new one takes files from. Without Restart, there is nothing to copy: all
+// questions stay in active.
 var previous *Cache
 
 // Restart records the questions of a new program. Keep copies the record of a file that it takes from the old one. The
@@ -492,7 +495,6 @@ func Restart() *Cache {
 	return active
 }
 
-// Without Restart, there is nothing to copy: all questions stay.
 func Keep(path string) bool {
 	from := previous
 	if from == nil {
