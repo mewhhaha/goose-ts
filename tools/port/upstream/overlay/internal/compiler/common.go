@@ -148,18 +148,28 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 			}
 		}
 	}
-	for _, i := range lists[own] {
-		if !checker.TakeFile(i, true) {
-			// The later ones are taken too.
-			break
+	begun := 0 // of its own files
+	checkNext := func() bool {
+		for begun < len(lists[own]) {
+			i := lists[own][begun]
+			begun++
+			if checker.TakeFile(i, true) {
+				check(i)
+				return true
+			}
 		}
-		check(i)
-	}
-	for i := p.nextOfOthers(lists); i >= 0; i = p.nextOfOthers(lists) {
-		if checker.TakeFile(i, false) {
-			check(i)
+		for i := p.nextOfOthers(lists); i >= 0; i = p.nextOfOthers(lists) {
+			if checker.TakeFile(i, false) {
+				check(i)
+				return true
+			}
 		}
+		return false
 	}
+	c.CheckOther = checkNext
+	for checkNext() {
+	}
+	c.CheckOther = nil
 
 	e := &ast.Encoder{}
 	e.Bool(reaches || len(c.GetGlobalDiagnostics()) > 0)

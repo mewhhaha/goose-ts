@@ -2688,6 +2688,38 @@ func (c *Checker) instantiateTypeNow(t *Type, m *TypeMapper, alias *TypeAlias) *
 """)
 
 
+def share_work(files):
+    """Processes tell each other what they are working out: see checker/aside.go."""
+    checker = files["checker/checker.go"]
+    for name, parameter, links, field in (
+            ("getTypeOfVariableOrParameterOrProperty", "symbol *ast.Symbol", "c.linksOf(symbol)", "resolvedType"),
+            ("getDeclaredTypeOfTypeAlias", "symbol *ast.Symbol", "c.typeAliasLinksOf(symbol)", "declaredType"),
+            ("getReturnTypeOfSignature", "sig *Signature", "sig", "resolvedReturnType")):
+        what = parameter.split()[0]
+        now = name + "Now"
+        checker.sub(f"func (c *Checker) {name}({parameter}) *Type {{\n", f"""func (c *Checker) {name}({parameter}) *Type {{
+	links := {links}
+	if links.{field} == nil {{
+		place := c.beginWork(words.Of({what}))
+		t := links.{field}
+		if t == nil {{
+			t = c.{now}({what})
+		}}
+		c.endWork(place, words.Of({what}))
+		return t
+	}}
+	return links.{field}
+}}
+
+func (c *Checker) {now}({parameter}) *Type {{
+""")
+    checker.sub("	idBase, idRank, idStep ", """	CheckOther                                  func() bool // checks a file if one is left: see beginWork
+	work                                        *workTable // of all processes
+	asides                                      []*begun
+	asideCount                                  int
+	idBase, idRank, idStep """)
+
+
 def visit_children(files):
     """The parser sets the parents of all children of each node, and the binder binds them, so both get their own copy of
     ForEachChild without a call through a variable for each child."""

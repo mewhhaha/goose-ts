@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 import shutil
 
-from patches import DROPPED_FILES, PACKAGES, patch, visit_children, share_answers, split_checker
+from patches import DROPPED_FILES, PACKAGES, patch, visit_children, share_answers, share_work, split_checker
 
 HERE = Path(__file__).resolve().parent
 MODULE = "github.com/microsoft/TypeScript/tsc"
@@ -155,6 +155,7 @@ def main():
         for hunk in hunks:
             files[names.split("\n")[0]].apply(hunk)
     share_answers(files)
+    share_work(files)
     split_checker(files)
     visit_children(files)
     for file in files.values():
