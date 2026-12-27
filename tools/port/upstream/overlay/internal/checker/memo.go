@@ -11,6 +11,7 @@ import (
 // one with the same place, so that the tables never grow. Each process has its own.
 type memos struct {
 	related []relatedMemo
+	apart   []apartMemo
 	unions  []unionMemo
 	flows   []flowMemo
 	names   []nameMemo
@@ -22,6 +23,11 @@ type relatedMemo struct {
 	source, target *Type
 	relation       *Relation
 	result         RelationComparisonResult // with the reliability flags of the comparison
+}
+
+type apartMemo struct {
+	source, target *Type
+	unrelated      bool
 }
 
 type unionMemo struct {
@@ -66,6 +72,7 @@ const (
 func newMemos() memos {
 	return memos{
 		related: make([]relatedMemo, 1<<memoBits),
+		apart:   make([]apartMemo, 1<<memoBits),
 		unions:  make([]unionMemo, 1<<memoBits),
 		flows:   newFlowMemos(),
 		names:   make([]nameMemo, 1<<memoBits),
@@ -97,11 +104,23 @@ func (c *Checker) compareStructured(source *Type, target *Type, relation *Relati
 	return result
 }
 
+// typesDefinitelyUnrelated looks at all properties of both types. Inference asks for the same two again when it goes over
+// the arguments of a call again.
+func (c *Checker) typesDefinitelyUnrelated(source *Type, target *Type) bool {
+	memo := &c.memos.apart[(words.Of(source)*0x9e3779b1^words.Of(target)*0x85ebca6b)*0x9e3779b1>>(32-memoBits)]
+	if memo.source == source && memo.target == target {
+		return memo.unrelated
+	}
+	reports, circularities := c.reports, c.circularities
+	unrelated := c.typesDefinitelyUnrelatedWorker(source, target)
+	if reports == c.reports && circularities == c.circularities {
+		*memo = apartMemo{source: source, target: target, unrelated: unrelated}
+	}
+	return unrelated
+}
+
 // getUnionTypeOnce is getUnionTypeWorker without an origin.
 func (c *Checker) getUnionTypeOnce(types []*Type, unionReduction UnionReduction, alias *TypeAlias) *Type {
-	if unionReduction&UnionReductionSubtype != 0 || len(types) > 32 {
-		return c.getUnionTypeWorker(types, unionReduction, alias, nil /*origin*/)
-	}
 	b := newKey()
 	b.writeTypes(types)
 	b.writeUint32(uint32(unionReduction))
@@ -112,7 +131,9 @@ func (c *Checker) getUnionTypeOnce(types []*Type, unionReduction UnionReduction,
 		return memo.t
 	}
 	t := c.getUnionTypeWorker(types, unionReduction, alias, nil /*origin*/)
-	*memo = unionMemo{key: key, t: t}
+	if t != c.errorType {
+		*memo = unionMemo{key: key, t: t}
+	}
 	return t
 }
 

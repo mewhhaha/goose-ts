@@ -1630,6 +1630,11 @@ func appendStrings(out []byte, values []string) []byte {
 
     # Lists are collected on one stack and copied when they are complete, instead of each in a slice with room for 16.
     parser = f["parser/parser.go"]
+    # Upstream parses the comments of a TypeScript file when something asks for them, except those with @see and @link, which
+    # can use an import. No import of a declaration file is reported as unused.
+    parser.sub("	nodeSliceArena             core.Arena[*ast.Node]\n", "	isDeclarationFile          bool\n	nodeSliceArena             core.Arena[*ast.Node]\n")
+    parser.sub("	isDeclarationFile := p.opts.FileName.IsDeclarationFile()\n", "	isDeclarationFile := p.opts.FileName.IsDeclarationFile()\n	p.isDeclarationFile = isDeclarationFile\n")
+    f["parser/jsdoc.go"].sub("		if info&jsdocScannerInfoHasSeeOrLink == 0 {", "		if info&jsdocScannerInfoHasSeeOrLink == 0 || p.isDeclarationFile {")
     parser.sub("	nodeSliceArena             core.Arena[*ast.Node]\n", "	nodeSliceArena             core.Arena[*ast.Node]\n	listStack                  []*ast.Node // the elements of the lists that are being parsed\n")
     parser.sub("	*p = Parser{scanner: p.scanner, setParentFromContext: p.setParentFromContext}\n",
                "	*p = Parser{scanner: p.scanner, setParentFromContext: p.setParentFromContext, listStack: p.listStack[:0]}\n")
@@ -1810,7 +1815,11 @@ func (p *fileLoader) parseOptions(t *parseTask) ast.SourceFileParseOptions {
 }
 """)
     loader.sub("wg:       core.NewWorkGroup(core.WorkGroupConcurrency(singleThreaded)),", "wg:       core.NewWorkQueue(),")
-    loader.sub("	loader.filesParser.parse(ctx, &loader, loader.rootTasks)\n", "	startParsers(opts.Host.FS(), compilerOptions, singleThreaded)\n	loader.filesParser.parse(ctx, &loader, loader.rootTasks)\n	activeParsers.finish()\n")
+    # The parsers begin while the first process still looks at the other root files.
+    loader.sub("	loader.filesParser.parse(ctx, &loader, loader.rootTasks)\n", "	loader.filesParser.parse(ctx, &loader, loader.rootTasks)\n	activeParsers.finish()\n")
+    loader.sub("	for index, rootFile := range rootFiles {\n", "	loader.filesParser.early.start(len(rootFiles) * 2)\n	startParsers(opts.Host.FS(), compilerOptions, singleThreaded, len(rootFiles))\n	for index, rootFile := range rootFiles {\n")
+    loader.sub("		loader.addRootFileTask(rootFile, opts.Config.RootFileNameForDiagnostic(index), nil, &FileIncludeReason{kind: fileIncludeKindRootFile, index: index})\n",
+               "		loader.addRootFileTask(rootFile, opts.Config.RootFileNameForDiagnostic(index), nil, &FileIncludeReason{kind: fileIncludeKindRootFile, index: index})\n		activeParsers.ahead(ctx, &loader, loader.rootTasks[len(loader.rootTasks)-1])\n		if index%16 == 0 {\n			activeParsers.send()\n		}\n")
     # Watch mode and the language service update a program after an edit; the command line does not.
     program.drop("Program.UpdateProgram", "Program.ReuseProgram")
     program.sub("	p.collectContentMapperOptionDiagnostics()\n", "")
@@ -1894,7 +1903,6 @@ func (p *fileLoader) parseOptions(t *parseTask) ast.SourceFileParseOptions {
     program.sub("p.fileIncludeReasons[file.PathKey()]", "p.reasons(file.PathKey())")
     program.sub("p.sourceFilesFoundSearchingNodeModules.Has(file.PathKey())", "p.foundInNodeModules(file.PathKey())")
     loader.regex(r"^\tsourceFilesFoundSearchingNodeModules .*\n", "")
-    loader.sub("	startParsers(opts.Host.FS()", "	loader.filesParser.early.start(len(rootFiles) * 2)\n	startParsers(opts.Host.FS()")
     loader.body("fileLoader.sortLibs", """
 	sortByPriority(libFiles, p.getDefaultLibFilePriority)
 """)
@@ -2293,6 +2301,7 @@ type RecursionId struct {""")
     f["checker/checker.go"].sub("	fruitless                                   map", "	memos                                       memos\n	contextualReferences                        int // see checkIdentifier\n	fruitless                                   map")
     f["checker/checker.go"].sub("func (c *Checker) checkIdentifier(", "func (c *Checker) checkIdentifierWorker(")
     f["checker/checker.go"].sub("func (c *Checker) checkPropertyAccessExpressionOrQualifiedName(", "func (c *Checker) checkMemberWorker(")
+    f["checker/inference.go"].sub("func (c *Checker) typesDefinitelyUnrelated(", "func (c *Checker) typesDefinitelyUnrelatedWorker(")
     f["checker/checker.go"].sub("substituteConstraints := checkMode&CheckModeInferential == 0 && someType(t, c.isGenericTypeWithUnionConstraint) &&",
                                 "substituteConstraints := c.dependsOnContext(t, checkMode) &&")
     f["checker/checker.go"].sub("""		return c.resolveExternalModule(location, moduleReferenceExpression.Text(), moduleNotFoundError,""", """		if !ignoreErrors && !isForAugmentation {
@@ -2360,9 +2369,24 @@ func (c *Checker) compareStructuredWorker(source *Type, target *Type, relation *
 		slices.SortStableFunc(types, CompareTypes)
 		unique := 1
 """, """		// Sort and deduplicate types. They come from lists that are sorted already.
-		sortTypes(types)
+		sortTypes(types, sorted)
 		unique := 1
 """)
+    f["checker/checker.go"].sub("""				for _, s := range u.types {
+					addType(s)
+				}
+			} else {
+				addType(t)
+""", """				for _, s := range u.types {
+					addType(s)
+				}
+				if earlier == 0 {
+					sorted = len(types)
+				}
+			} else {
+				addType(t)
+""")
+    f["checker/checker.go"].sub("	earlier := 0\n	addType := ", "	earlier, sorted := 0, 0\n	addType := ")
     # Cheaper questions first.
     checker = f["checker/checker.go"]
     checker.sub("""	// No need to check for require or exports for ES6 modules and later
