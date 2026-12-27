@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="420" height="144" viewBox="0 0 420 144" role="img">
-<title>ts-goose on packages/contracts: wtime-aot, release 0.15 s, wtime-aot, 1 process 0.64 s, V8, 1 process 1.99 s</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="420" height="192" viewBox="0 0 420 192" role="img">
+<title>WebAssembly on packages/contracts: ts-goose, release 0.11 s, ts-goose, wtime-aot 0.60 s, tsrs, V8 0.97 s, tsc-rs, V8 1.22 s, ts-goose, V8 1.77 s</title>
 <style>
 .card { fill: #ffffff; stroke: #dddddd }
 text { font: 13px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #191919 }
@@ -9,7 +9,6 @@ text { font: 13px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill:
 .base { stroke: #bbbbbb }
 .goose { fill: #257de0 }
 .other { fill: #b4b4b4 }
-.v8 { fill: #f47230 }
 @media (prefers-color-scheme: dark) {
 .card { fill: #191919; stroke: #3a3a3a }
 text { fill: #efefef }
@@ -17,20 +16,25 @@ text { fill: #efefef }
 .base { stroke: #555555 }
 .goose { fill: #338ced }
 .other { fill: #6b6b6b }
-.v8 { fill: #e76624 }
 }
 </style>
-<rect class="card" x="0.5" y="0.5" width="419" height="143" rx="8"/>
+<rect class="card" x="0.5" y="0.5" width="419" height="191" rx="8"/>
 <text x="16" y="27" class="title">packages/contracts</text>
 <text x="16" y="46" class="note">Seconds for a full check, less is better</text>
-<text x="142" y="75" text-anchor="end">wtime-aot, release</text>
-<path class="goose" d="M150 62h11.0a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-11.0z"/>
-<text x="171.0" y="75">0.15 s</text>
-<text x="142" y="99" text-anchor="end">wtime-aot, 1 process</text>
-<path class="goose" d="M150 86h59.9a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-59.9z"/>
-<text x="219.9" y="99">0.64 s</text>
-<text x="142" y="123" text-anchor="end">V8, 1 process</text>
-<path class="v8" d="M150 110h194.0a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-194.0z"/>
-<text x="354.0" y="123">1.99 s</text>
-<path class="base" d="M149.5 58V132"/>
+<text x="138" y="75" text-anchor="end" class="strong">ts-goose, release</text>
+<path class="goose" d="M146 62h8.6a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-8.6z"/>
+<text x="164.6" y="75" class="strong">0.11 s</text>
+<text x="138" y="99" text-anchor="end" class="strong">ts-goose, wtime-aot</text>
+<path class="goose" d="M146 86h65.1a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-65.1z"/>
+<text x="221.1" y="99" class="strong">0.60 s</text>
+<text x="138" y="123" text-anchor="end">tsrs, V8</text>
+<path class="other" d="M146 110h107.4a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-107.4z"/>
+<text x="263.4" y="123">0.97 s</text>
+<text x="138" y="147" text-anchor="end">tsc-rs, V8</text>
+<path class="other" d="M146 134h135.8a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-135.8z"/>
+<text x="291.8" y="147">1.22 s</text>
+<text x="138" y="171" text-anchor="end" class="strong">ts-goose, V8</text>
+<path class="goose" d="M146 158h198.0a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-198.0z"/>
+<text x="354.0" y="171" class="strong">1.77 s</text>
+<path class="base" d="M145.5 58V180"/>
 </svg>

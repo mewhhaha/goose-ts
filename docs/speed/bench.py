@@ -5,8 +5,9 @@ python3 -B docs/speed/bench.py T3_CODE --chart checks --rounds 7 --tool "ts-goos
 
 T3_CODE is a checkout with its packages installed. A tool that is named twice is timed with both commands, and the faster
 one of each project counts. The tools take turns, and the times are medians. --chart wasm fills the other half of
-results.json, with ts-goose as released, and build/v8/tsc-plain and `node tools/port/v8.mjs build/v8/tsc.wasm` of the build
-that v8.mjs describes. --version NAME=TEXT adds what the README says about a tool. Use an idle machine and native executables,
+results.json: ts-goose as released, build/v8/tsc-plain and `node tools/port/v8.mjs build/v8/tsc.wasm` of the build that
+v8.mjs describes, bin/tsrs-wasm.js of @tsrs/wasm, and bin/tsc-wasm.js of npm/wasm in ts-rust, built twice with its
+scripts/wasm/build.sh: as it is, and for speed with WASM_PROFILE=release WASM_OPT=-O3. --version NAME=TEXT adds what the README says about a tool. Use an idle machine and native executables,
 because launchers in Node add up to 0.1 s. Afterwards run charts.py.
 
 Some rewrites also check the rules of Effect when a configuration has its plugin, which TypeScript does not do. So this

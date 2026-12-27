@@ -1,6 +1,6 @@
 """Draws the charts of the README from results.json: python3 -B docs/speed/charts.py
 
-One chart per project compares ts-goose with other compilers, and one compares ways to run its WebAssembly. An image on
+One chart per project compares ts-goose with other compilers, and one does so for compilers that run as WebAssembly. An image on
 GitHub cannot ask the page for its theme, so each has a background of its own and follows the system's. The README gets
 the charts and the versions between its "speed" comments, in place of the last ones.
 """
@@ -20,7 +20,6 @@ text { font: 13px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill:
 .base { stroke: #bbbbbb }
 .goose { fill: #257de0 }
 .other { fill: #b4b4b4 }
-.v8 { fill: #f47230 }
 @media (prefers-color-scheme: dark) {
 .card { fill: #191919; stroke: #3a3a3a }
 text { fill: #efefef }
@@ -28,7 +27,6 @@ text { fill: #efefef }
 .base { stroke: #555555 }
 .goose { fill: #338ced }
 .other { fill: #6b6b6b }
-.v8 { fill: #e76624 }
 }
 </style>"""
 
@@ -54,7 +52,7 @@ def draw(path, title, note, rows, width, label_width, description):
     y = 62
     for row in rows:
         label, value, missing, kind = row
-        strong = ' class="strong"' if label == "ts-goose" else ""
+        strong = ' class="strong"' if kind == "goose" else ""
         parts.append(f'<text x="{left - 8}" y="{y + 13}" text-anchor="end"{strong}>{escape(label)}</text>')
         if value is None:
             parts.append(f'<text x="{left + 6}" y="{y + 13}" class="note">{escape(missing)}</text>')
@@ -103,10 +101,11 @@ def main():
                            f"Full check of {project}: {describe(rows)}"))
     wasm = []
     for project, tools in results["wasm"]["projects"].items():
-        rows = [(name, tool.get("seconds"), "did not finish", "v8" if name.startswith("V8") else "goose") for name, tool in tools.items()]
+        rows = [(name, tool.get("seconds"), "did not finish", "goose" if name.startswith("ts-goose") else "other") for name, tool in tools.items()]
+        rows.sort(key=lambda row: (row[1] is None, row[1]))
         name = project.split("/")[1]
-        wasm.append(draw(HERE / f"wasm-{name}.svg", project, "Seconds for a full check, less is better", rows, 420, 134,
-                         f"ts-goose on {project}: {describe(rows)}"))
+        wasm.append(draw(HERE / f"wasm-{name}.svg", project, "Seconds for a full check, less is better", rows, 420, 130,
+                         f"WebAssembly on {project}: {describe(rows)}"))
     readme = HERE.parent.parent / "README.md"
     text = readme.read_text()
     for name, images in (("checks", checks), ("wasm", wasm)):
