@@ -2,6 +2,7 @@ package checker
 
 import (
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
+	"github.com/microsoft/TypeScript/tsc/internal/diagnostics"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"
 )
 
@@ -12,6 +13,8 @@ type memos struct {
 	related []relatedMemo
 	unions  []unionMemo
 	flows   []flowMemo
+	names   []nameMemo
+	modules []moduleMemo
 }
 
 type relatedMemo struct {
@@ -33,13 +36,30 @@ type flowMemo struct {
 	t                         *Type
 }
 
-const memoBits = 12
+type nameMemo struct {
+	node         *ast.Node
+	symbol       *ast.Symbol
+	resolvedType *Type // of the symbol. The first check of a function can come before its parameters have types.
+	t            *Type
+}
+
+type moduleMemo struct {
+	location, specifier *ast.Node
+	symbol              *ast.Symbol
+}
+
+const (
+	memoBits       = 12
+	moduleMemoBits = 8
+)
 
 func newMemos() memos {
 	return memos{
 		related: make([]relatedMemo, 1<<memoBits),
 		unions:  make([]unionMemo, 1<<memoBits),
 		flows:   newFlowMemos(),
+		names:   make([]nameMemo, 1<<memoBits),
+		modules: make([]moduleMemo, 1<<moduleMemoBits),
 	}
 }
 
@@ -99,4 +119,55 @@ func (c *Checker) getFlowTypeOnce(reference *ast.Node, declaredType *Type, initi
 		*memo = flowMemo{reference: reference, flowNode: flowNode, container: flowContainer, declaredType: declaredType, initialType: initialType, t: t}
 	}
 	return t
+}
+
+// checkIdentifier is checkIdentifierWorker. It keeps the type unless that is for now only, see getFlowTypeOnce, or
+// depends on where the caller needs it.
+func (c *Checker) checkIdentifier(node *ast.Node, checkMode CheckMode) *Type {
+	memo := &c.memos.names[words.Of(node)*0x9e3779b1>>(32-memoBits)]
+	if memo.node == node && c.linksOf(memo.symbol).resolvedType == memo.resolvedType && len(c.contextualBindingPatterns) == 0 {
+		return memo.t
+	}
+	reports, circularities, loops, contextual := c.reports, c.circularities, len(c.flowLoopCache), c.contextualReferences
+	t := c.checkIdentifierWorker(node, checkMode)
+	if len(c.flowLoopStack) == 0 && loops == len(c.flowLoopCache) && reports == c.reports && circularities == c.circularities &&
+		contextual == c.contextualReferences && len(c.contextualBindingPatterns) == 0 {
+		if symbol := c.symbolNodeLinks.Get(node).resolvedSymbol; symbol != nil {
+			*memo = nameMemo{node: node, symbol: symbol, resolvedType: c.linksOf(symbol).resolvedType, t: t}
+		}
+	}
+	return t
+}
+
+// dependsOnContext reports whether a reference of a type can have another one where the constraint of it is wanted, and
+// tells checkIdentifier so.
+func (c *Checker) dependsOnContext(t *Type, checkMode CheckMode) bool {
+	if checkMode&CheckModeInferential != 0 {
+		if someType(t, func(t *Type) bool { return t.flags&(TypeFlagsInstantiable|TypeFlagsIntersection) != 0 }) {
+			c.contextualReferences++
+		}
+		return false
+	}
+	if !someType(t, c.isGenericTypeWithUnionConstraint) {
+		return false
+	}
+	c.contextualReferences++
+	return true
+}
+
+// resolveModuleOnce is resolveExternalModule for the specifier of a declaration, which each imported name asks for.
+func (c *Checker) resolveModuleOnce(location *ast.Node, specifier *ast.Node, notFound *diagnostics.Message, importAttributesType *Type) *ast.Symbol {
+	if importAttributesType != nil && importAttributesType != c.emptyObjectType {
+		return c.resolveExternalModule(location, specifier.Text(), notFound, specifier, false /*isForAugmentation*/, importAttributesType)
+	}
+	memo := &c.memos.modules[words.Of(specifier)*0x9e3779b1>>(32-moduleMemoBits)]
+	if memo.specifier == specifier && memo.location == location {
+		return c.getMergedSymbol(memo.symbol)
+	}
+	reports := c.reports
+	symbol := c.resolveExternalModule(location, specifier.Text(), notFound, specifier, false /*isForAugmentation*/, importAttributesType)
+	if symbol != nil && reports == c.reports {
+		*memo = moduleMemo{location: location, specifier: specifier, symbol: symbol}
+	}
+	return symbol
 }

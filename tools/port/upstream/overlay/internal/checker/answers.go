@@ -29,7 +29,7 @@ type answer struct {
 
 const (
 	answerWords = 4
-	answerSteps = 16
+	answerSteps = 64 // Even in a table that is a third full, a few of a million questions need more than 16.
 )
 
 type question struct {
@@ -47,7 +47,7 @@ const (
 	answersIndexed
 	answersLayout
 	answersProperties // two kinds
-	answersCached = answersProperties + 2
+	answersCached     = answersProperties + 2
 )
 
 // newAnswers returns a table with a number of places that is a power of two.
@@ -73,7 +73,7 @@ func answerKey(kind uint32, key CacheHashKey) question {
 // pairKey is for questions that are two numbers. The kind also changes the place, because there can be more kinds than
 // answerSteps.
 func pairKey(kind uint32, a uint32, b uint32) question {
-	return question{low: (uint64(a)<<32 | uint64(b)) * 0x9e3779b97f4a7c15 ^ uint64(kind)<<34, tag: kind + 1}
+	return question{low: (uint64(a)<<32|uint64(b))*0x9e3779b97f4a7c15 ^ uint64(kind)<<34, tag: kind + 1}
 }
 
 // at returns a place for a question. The first four are in one cache line.

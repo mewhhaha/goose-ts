@@ -122,9 +122,47 @@ func appendJson(out []byte, input any) ([]byte, error) {
     grammar.sub("var commonProp *ast.NamedMemberBase", "var postfixToken *ast.Node")
     grammar.regex(r"commonProp = &(prop\.As\w+\(\))\.NamedMemberBase", r"postfixToken = \1.PostfixToken", 2)
     grammar.regex(r"commonProp\.PostfixToken", "postfixToken", 2)
-    # The two parts live in separate arrays, so a struct that joins them only costs time.
-    f["ast/symbol.go"].body("NewSymbol", "\tsymbol := &Symbol{}\n\tsymbol.data = &symbolData{}\n\treturn symbol")
-    f["checker/checker.go"].sub("c.symbolWithDataArena.New().Initialize()", "ast.NewSymbol()")
+    f["ast/symbol.go"].body("NewSymbol", "\treturn (&SymbolWithData{}).Initialize()")
+    # Nearly all symbols that a checker makes get links, so they come with them. See checker/links.go in the overlay.
+    f["checker/checker.go"].sub("c.symbolWithDataArena.New().Initialize()", "c.newWholeSymbol()")
+    f["checker/checker.go"].sub("c.symbolArena.New()", "c.newPartialSymbol()")
+    f["checker/checker.go"].regex(r"^\tsymbolArena +core\.Arena\[ast\.Symbol\]\n\tsymbolWithDataArena +core\.Arena\[ast\.SymbolWithData\]\n", "")
+    # The properties of most mapped types are made on demand, see mapped.go.
+    types = f["checker/types.go"]
+    types.sub("	lazy                  *LazyState // Resolved member layout and instantiation state\n", "")
+    types.regex(r"^type StructuredType struct \{\n	ConstrainedType\n", "type StructuredType struct {\n	ConstrainedType\n"
+                "	lazy       *LazyState // Resolved member layout and instantiation state\n")
+    types.body("StructuredType.getLazyState", "	return t.lazy")
+    types.sub("type LazyState struct {\n", "type LazyState struct {\n	origin             *mappedOrigin // for a mapped type\n")
+    types.regex(r"^type MemberLayout struct \{\n", "type MemberLayout struct {\n	public           uint32          // 1 if all members are public, 2 if not, 0 if not known\n"
+                "	sorted           *MemberLayout   // the same members in the order of declaration\n")
+    types.sub("		symbol := lazy.layout.members.SymbolAt(index)\n		baseIndex := lazy.layout.baseIndices[index]\n		if baseIndex < 0 {",
+              "		symbol := lazy.layout.members.SymbolAt(index)\n		baseIndex := int32(-1)\n		if lazy.origin == nil {\n"
+              "			baseIndex = lazy.layout.baseIndices[index]\n		}\n"
+              "		if lazy.origin != nil {\n			member = lazy.origin.makeProperty(symbol)\n		} else if baseIndex < 0 {")
+    mapped = f["checker/checker.go"]
+    mapped.sub("	if c.isMappedTypeWithKeyofConstraintDeclaration(t) {\n		// We have a { [P in keyof T]: X }\n",
+               """	if c.isMappedTypeWithKeyofConstraintDeclaration(t) {
+		// We have a { [P in keyof T]: X }
+		if nameType == nil {
+			if state := c.newMappedState(t, modifiersType, templateModifiers); state != nil {
+				for _, info := range c.getIndexInfosOfType(modifiersType) {
+					addMemberForKeyType(info.keyType)
+				}
+				c.setStructuredTypeMembers(t, nil, nil, nil, indexInfos)
+				c.partialTypes[t].lazy = state
+				return
+			}
+		}
+""")
+    mapped.regex(r"				isOptional := templateModifiers&MappedTypeModifiersIncludeOptional != 0(?:.*\n)*?				members.Set\(propName, prop\)\n",
+                 "				members.Set(propName, c.newMappedProperty(t, templateModifiers, propName, keyType, propNameType, modifiersProp, shouldLinkPropDeclarations))\n")
+    f["checker/relater.go"].sub("if requireOptionalProperties || targetProp.Flags()&ast.SymbolFlagsOptional == 0 && targetProp.CheckFlags()&ast.CheckFlagsPartial == 0 {",
+                                "if requireOptionalProperties || !mapped.isOptional(targetProp) && targetProp.CheckFlags()&ast.CheckFlagsPartial == 0 {")
+    mapped.sub("return s.Flags()&ast.SymbolFlagsOptional != 0 && node.Symbol().Members().Get(s.Name()) == nil",
+               "return c.isOptionalInLayout(contextualType, s) && node.Symbol().Members().Get(s.Name()) == nil")
+    f["checker/relater.go"].sub("			return p.Flags()&ast.SymbolFlagsOptional != 0\n		})\n	}\n	if t.flags&TypeFlagsSubstitution",
+                                "			return resolved.getLazyState().isOptional(p)\n		})\n	}\n	if t.flags&TypeFlagsSubstitution")
     f["binder/binder.go"].sub("b.symbolWithDataArena.New().Initialize()", "ast.NewSymbol()")
     # Compare a stored hash first: a name is three reads away from the table.
     symbols = f["ast/symbol.go"]
@@ -330,7 +368,7 @@ func (c *Checker) getNamesakeOfType(t *Type, prop *ast.Symbol) *ast.Symbol {
 // getNamesakeOfApparentType is getNamesakeOfType for a result of getReducedApparentType.
 func (c *Checker) getNamesakeOfApparentType(t *Type, prop *ast.Symbol) *ast.Symbol {
 	if t.flags&TypeFlagsObject != 0 {
-		if t.objectFlags&(ObjectFlagsMapped|ObjectFlagsMembersResolved) != ObjectFlagsMembersResolved ||
+		if t.objectFlags&ObjectFlagsMembersResolved == 0 ||
 			t.symbol != nil && t.symbol.Flags()&ast.SymbolFlagsValueModule != 0 {
 			return c.getPropertyOfApparentType(t, prop.Name(), false, false)
 		}
@@ -547,12 +585,12 @@ func flowNameHash(reference *ast.Node) uint32 {
 			sourceProp := c.getNamesakeOfApparentType(apparentSource, targetProp)
 			if sourceProp == nil ||""")
     f["checker/relater.go"].sub("propsOut *[]*ast.Symbol) *ast.Symbol {\n	for _, targetProp := range c.getLayoutPropertiesOfType(target) {\n",
-                                "propsOut *[]*ast.Symbol) *ast.Symbol {\n	var apparentSource, apparentTarget *Type\n	var names *ast.SymbolMap\n	for _, targetProp := range c.getLayoutPropertiesOfType(target) {\n")
+                                "propsOut *[]*ast.Symbol) *ast.Symbol {\n	var apparentSource, apparentTarget *Type\n	var names *ast.SymbolMap\n	mapped := c.mappedStateOfType(target)\n	for _, targetProp := range c.getLayoutPropertiesOfType(target) {\n")
     f["checker/checker.go"].text += """
 // namesOf returns the members of an object type by name, without making the ones that are not there yet. It returns nil
 // for types that need more than that.
 func namesOf(t *Type) *ast.SymbolMap {
-	if t.flags&TypeFlagsObject == 0 || t.objectFlags&(ObjectFlagsMapped|ObjectFlagsMembersResolved) != ObjectFlagsMembersResolved ||
+	if t.flags&TypeFlagsObject == 0 || t.objectFlags&ObjectFlagsMembersResolved == 0 ||
 		t.symbol != nil && t.symbol.Flags()&ast.SymbolFlagsValueModule != 0 {
 		return nil
 	}
@@ -564,6 +602,65 @@ func namesOf(t *Type) *ast.SymbolMap {
 		return lazy.layout.members
 	}
 	return nil
+}
+
+// possibleNames returns a filter for the names for which getNamesakeOfApparentType can find a property.
+func (c *Checker) possibleNames(t *Type) ast.NameFilter {
+	if t.flags&TypeFlagsObject == 0 || t.objectFlags&ObjectFlagsMembersResolved == 0 || t == c.anyFunctionType ||
+		t.symbol != nil && t.symbol.Flags()&ast.SymbolFlagsValueModule != 0 {
+		return ast.AnyName
+	}
+	resolved := t.AsStructuredType()
+	if len(resolved.getSignatures()) != 0 {
+		return ast.AnyName
+	}
+	c.resolveStructuredTypeMembers(c.globalObjectType)
+	return namesOf(t).Filter() | namesOf(c.globalObjectType).Filter()
+}
+"""
+    # Many targets have hundreds of optional properties, and the source has a few of them. So look for those that the
+    # source can have, and make only these of the target.
+    f["checker/relater.go"].sub("""	properties := r.c.getPropertiesOfType(target)
+	numericNamesOnly := isTupleType(source) && isTupleType(target)
+	for _, targetProp := range excludeProperties(properties, excludedProperties) {
+""", """	apparentSource, apparentTarget := r.c.getReducedApparentType(source), r.c.getReducedApparentType(target)
+	possible := r.c.possibleNames(apparentSource)
+	var lazyTarget *StructuredType
+	var properties []*ast.Symbol
+	if excludedProperties.Len() == 0 && !optionalsOnly && r.c.getLazyStateOfType(apparentTarget) != nil {
+		lazyTarget = r.c.resolveStructuredTypeMembers(apparentTarget)
+		properties = r.c.getLayoutPropertiesOfType(apparentTarget)
+	} else {
+		properties = excludeProperties(r.c.getPropertiesOfType(target), excludedProperties)
+	}
+	numericNamesOnly := isTupleType(source) && isTupleType(target)
+	for i, targetProp := range properties {
+		if !possible.MayHave(targetProp) {
+			continue
+		}
+		if lazyTarget != nil {
+			targetProp = lazyTarget.getPropertyAt(i)
+		}
+""")
+    symbols.text += """
+// NameFilter has a bit for the first six bits of the hashes of some names.
+type NameFilter uint64
+
+const AnyName = ^NameFilter(0)
+
+func (m *SymbolMap) Filter() NameFilter {
+	if m == nil {
+		return 0
+	}
+	return NameFilter(m.seen)
+}
+
+// MayHave reports whether the name of the symbol can be one of the names.
+func (f NameFilter) MayHave(symbol *Symbol) bool {
+	if symbol.hash == 0 {
+		symbol.hash = hashKey(symbol.name)
+	}
+	return f>>(symbol.hash>>26)&1 != 0
 }
 """
     f["checker/checker.go"].sub("	data := t.AsUnionOrIntersectionType()\n	if skipObjectFunctionPropertyAugment {\n",
@@ -616,7 +713,7 @@ func (m *SymbolMap) GetHashed(key string, hash uint32) *Symbol {
     # them with the type variables that they do lead to, because another call may ask for one of those.
     f["checker/checker.go"].sub("	valueSymbolLinks                            symbolLinkStore[ValueSymbolLinks]\n",
                                 "	valueSymbolLinks                            symbolLinkStore[ValueSymbolLinks]\n"
-                                "	fruitless                                   map[CacheHashKey]uint64 // see invokeOnce\n"
+                                "	fruitless                                   map[CacheHashKey]uint32 // see invokeOnce\n"
                                 "	circularities                               int                     // failures of pushTypeResolution\n"
                                 "	reports                                     int                     // of errors\n"
                                 "	circles                                     map[string]bool         // see Circles\n")
@@ -698,14 +795,13 @@ func (m *SymbolMap) GetHashed(key string, hash uint32) *Symbol {
     inference = f["checker/inference.go"]
     inference.sub("""	next              *InferenceState
 }""", """	next              *InferenceState
-	wanted            uint64 // bits of the type parameters to infer
-	reached           uint64 // bits of the other type variables that targets led to
-}
-
-func typeVariableBit(t *Type) uint64 { return 1 << (uint32(t.id) & 63) }""")
+	wanted            uint32 // variableBitOf the type parameters to infer
+	reached           uint32 // and of the other type variables that targets led to
+}""")
+    inference.sub("	if !c.couldContainTypeVariables(target) || c.isNoInferType(target) {\n", "	if !c.couldContainTypeVariables(target) || c.isNoInferType(target) || c.leadsNowhere(n, target) {\n")
     inference.sub("	n.contravariant = contravariant\n	c.inferFromTypes(n,", """	n.contravariant = contravariant
 	for _, inference := range inferences {
-		n.wanted |= typeVariableBit(inference.typeParameter)
+		n.wanted |= variableBitOf(inference.typeParameter)
 	}
 	c.inferFromTypes(n,""")
     inference.sub("""				return inference
@@ -716,7 +812,7 @@ func typeVariableBit(t *Type) uint64 { return 1 << (uint32(t.id) & 63) }""")
 """, """				return inference
 			}
 		}
-		n.reached |= typeVariableBit(t)
+		n.reached |= variableBitOf(t)
 	}
 	return nil
 """)
@@ -725,7 +821,7 @@ func typeVariableBit(t *Type) uint64 { return 1 << (uint32(t.id) & 63) }""")
 		if reached, ok := c.fruitless[pair]; ok {
 			n.reached |= reached
 		} else {
-			n.reached = ^uint64(0)
+			n.reached = variableBits
 		}
 """)
     inference.sub("	n.visited.set(key, InferencePriorityCircularity)\n", """	if n.propagationType == nil && n.expandingFlags == 0 {
@@ -742,7 +838,7 @@ func typeVariableBit(t *Type) uint64 { return 1 << (uint32(t.id) & 63) }""")
     inference.sub("	n.visited.set(key, n.inferencePriority)\n", """	n.visited.set(key, n.inferencePriority)
 	if n.inferencePriority == InferencePriorityMaxValue && n.propagationType == nil && circularities == c.circularities {
 		if c.fruitless == nil {
-			c.fruitless = make(map[CacheHashKey]uint64)
+			c.fruitless = make(map[CacheHashKey]uint32)
 		}
 		c.fruitless[pair] = n.reached
 	}
@@ -890,18 +986,30 @@ var cannotFindNameOfNode = &diagnostics.Message{}
 		}
 		return c.inferFromLiteralPartsToTemplateLiteral([]string{text}, nil, target)
 """)
-    f["checker/relater.go"].sub("sourceProp := r.c.getPropertyOfType(source, name)", "sourceProp := r.c.getNamesakeOfType(source, targetProp)")
+    f["checker/relater.go"].sub("sourceProp := r.c.getPropertyOfType(source, name)", "sourceProp := r.c.getNamesakeOfApparentType(apparentSource, targetProp)")
     f["checker/relater.go"].sub("r.c.getPropertyOfType(t, sourceProperty.Name())", "r.c.getNamesakeOfType(t, sourceProperty)")
     f["checker/relater.go"].sub("r.c.getPropertyOfObjectType(target, sourceProp.Name())", "r.c.getNamesakeOfObjectType(target, sourceProp)", 2)
     f["checker/types.go"].sub("t.checker.getPropertyOfType(lazy.baseTypes[baseIndex], symbol.Name())", "t.checker.getNamesakeOfType(lazy.baseTypes[baseIndex], symbol)")
     # A pointer receiver would give the variable of each step of a flow analysis a place in memory.
     f["checker/flow.go"].sub("func (ft *FlowType) isNil()", "func (ft FlowType) isNil()")
-    f["checker/checker.go"].body("Checker.findActiveMapper", """	for i := len(c.activeMappers) - 1; i >= 0; i-- {
+    # At most as many mappers are active as instantiations can be nested, so they need no slices.
+    f["checker/checker.go"].regex(r"^	activeMappers +\[\]\*TypeMapper\n	activeTypeMappersCaches +\[\]clearableMap\[\*Type\]\n",
+                                  "	activeMappers                               [100]*TypeMapper\n"
+                                  "	activeTypeMappersCaches                     [100]clearableMap[*Type]\n"
+                                  "	activeMapperCount                           int\n")
+    f["checker/checker.go"].body("Checker.pushActiveMapper", """	c.activeMappers[c.activeMapperCount] = mapper
+	c.activeMapperCount++""")
+    f["checker/checker.go"].body("Checker.popActiveMapper", """	c.activeMapperCount--
+	c.activeTypeMappersCaches[c.activeMapperCount].clear()""")
+    f["checker/checker.go"].body("Checker.findActiveMapper", """	for i := c.activeMapperCount - 1; i >= 0; i-- {
 		if c.activeMappers[i] == mapper {
 			return i
 		}
 	}
 	return -1""")
+    f["checker/checker.go"].body("Checker.clearActiveMapperCaches", """	for i := range c.activeMapperCount {
+		c.activeTypeMappersCaches[i].clear()
+	}""")
     # Comments are a large part of declaration files, so look through them eight bytes at a time.
     scanner = f["scanner/scanner.go"]
     scanner.sub('	"github.com/microsoft/TypeScript/tsc/internal/jsnum"\n',
@@ -931,6 +1039,44 @@ var cannotFindNameOfNode = &diagnostics.Message{}
 			return isASCIIIdentifierPart[b]
 		})
 """, "		s.pos += textscan.IdentifierEnd(s.text[s.pos:s.end])\n")
+    # Most tokens are short names or follow one space, so these are read without storing the position in between.
+    scanner.sub("""		s.pos++
+		s.pos += textscan.IdentifierEnd(s.text[s.pos:s.end])
+		ch = s.char()
+		if ch < utf8.RuneSelf && ch != '\\\\' {
+			s.tokenValue = s.text[start:s.pos]
+			return true
+		}
+		s.pos = identifierStart
+""", """		rest := s.text[identifierStart:s.end]
+		size := textscan.IdentifierEnd(rest)
+		if size == len(rest) || rest[size] < utf8.RuneSelf && rest[size] != '\\\\' {
+			s.pos = identifierStart + size
+			s.tokenValue = s.text[start:s.pos]
+			return true
+		}
+""")
+    scanner.sub("""		default:
+			if ch < 0 {
+				s.token = ast.KindEndOfFile
+				break
+			}
+""", """		default:
+			if ch < 0 {
+				s.token = ast.KindEndOfFile
+				break
+			}
+			if stringutil.IsASCIILetter(ch) || ch == '_' || ch == '$' {
+				rest := s.text[s.tokenStart:s.end]
+				size := textscan.IdentifierEnd(rest)
+				if size == len(rest) || rest[size] < utf8.RuneSelf && rest[size] != '\\\\' {
+					s.pos = s.tokenStart + size
+					s.tokenValue = rest[:size]
+					s.token = GetIdentifierToken(rest[:size])
+					break
+				}
+			}
+""")
     scanner.sub("	for ch, size := s.charAndSize(); s.pos < len(s.text) && !stringutil.IsLineBreak(ch) && ch != '`'; ch, size = s.charAndSize() {\n",
                 """	for {
 		s.pos += textscan.UntilJSDocMark(s.text[s.pos:])
@@ -1131,6 +1277,34 @@ func (p RootedDirectoryPath) String() string { return string(p) }
 	}
 ''', "	entries := v.host.GetAccessibleEntries(absolutePath)\n")
     matching.drop_blocks("if prefetchWorkers > 0 {", 1)
+    # Names in one directory have the same path before them, so each pattern keeps how far that goes.
+    matching.sub("	matchAllNames   bool\n", """	matchAllNames   bool
+	known           string // the path that the next three are about
+	knownOffset     int
+	knownComponents int  // the leading ones without wildcards that it has
+	knownMismatch   bool // or it has something else there
+""")
+    matching.body("globPattern.matchesParts", """
+	if len(prefix) == 0 || len(suffix) == 0 || prefix[len(prefix)-1] != '/' {
+		return p.matchPathParts(prefix, suffix, 0, 0, false)
+	}
+	if p.known != prefix {
+		p.known, p.knownOffset, p.knownComponents, p.knownMismatch = prefix, 0, 0, false
+		for p.knownComponents < len(p.components) && p.components[p.knownComponents].kind == kindLiteral {
+			part, next, ok := nextPathPartSingle(prefix, p.knownOffset)
+			if !ok {
+				break
+			}
+			if !p.stringsEqual(p.components[p.knownComponents].literal, part) {
+				p.knownMismatch = true
+				break
+			}
+			p.knownOffset = next
+			p.knownComponents++
+		}
+	}
+	return !p.knownMismatch && p.matchPathParts(prefix, suffix, p.knownOffset, p.knownComponents, false)
+""")
 
     mapper = f["contentmapper/contentmapper.go"]
     mapper.drop("ErrProjectUnavailable", "Mapper.TransformIdentity", "Mapper.MarshalDeclaredOptions", "compilerOptionFields")
@@ -1650,6 +1824,65 @@ func (p *fileLoader) parseOptions(t *parseTask) ast.SourceFileParseOptions {
     f["compiler/includeprocessor.go"].sub("		for _, resolutions := range p.resolvedModules {\n",
         "		resolvedModules := p.resolvedModules\n		if p.notes != nil && p.notes.quiet {\n			resolvedModules = nil\n		}\n		for _, resolutions := range resolvedModules {\n")
     files.sub("		for _, trace := range value.trace {\n", "		notes.quiet = notes.quiet && (value.resolution == nil || len(value.resolution.ResolutionDiagnostics) == 0)\n		for _, trace := range value.trace {\n")
+    # The tables by path are filled while files load: see overlay/internal/compiler/early.go.
+    files.sub("	number         int32 // for programNotes\n", "	number         int32 // for programNotes\n	sharesPackage  bool  // with another path\n	inProgram      bool\n	replaced       bool // by the same file of another copy of the package\n")
+    files.sub("	maxDepth       int\n", "	maxDepth       int\n	early          earlyFiles\n")
+    files.sub("	path           tspath.PathKey\n	number ", "	number ")
+    files.regex(r"^\tincluded +\[\]\*parseTaskData.*\n", "")
+    files.sub("		if !loaded {\n			activeParsers.ahead(", "		if !loaded {\n			w.early.met(task.path)\n			activeParsers.ahead(")
+    files.sub("					data.tasks[task.normalizedFilePath] = task\n", "					data.tasks[task.normalizedFilePath] = task\n					w.early.unusual = true\n")
+    files.sub("				data.packageId = *task.packageId\n", "				data.packageId = *task.packageId\n				w.early.inPackage(data)\n")
+    files.sub("	for _, supplemental := range file.SupplementalSourceFiles() {\n", "	loader.filesParser.early.entered(t)\n	for _, supplemental := range file.SupplementalSourceFiles() {\n")
+    files.sub("	filesByPath := make(map[tspath.PathKey]*ast.SourceFile, totalFileCount)\n", """	early := &w.early
+	if early.unusual {
+		early.start(totalFileCount)
+	}
+	filesByPath := early.filesByPath
+""")
+    files.sub("	if loader.caseSensitivity.IsCaseSensitive() {\n		tasksSeen", "	if early.unusual && loader.caseSensitivity.IsCaseSensitive() {\n		tasksSeen")
+    files.sub("		fileIncludeReasons: make(map[tspath.PathKey][]*FileIncludeReason, totalFileCount),\n", "		byPath: &w.taskDataByPath,\n")
+    files.regex(r"^\tresolvedModules := make\(.*\n\ttypeResolutionsInFile := make\(.*\n\tsourceFileMetaDatas := make\(.*\n",
+                "	resolvedModules := early.resolvedModules\n	typeResolutionsInFile := early.typeResolutionsInFile\n	sourceFileMetaDatas := early.sourceFileMetaDatas\n")
+    files.regex(r"^\tvar sourceFilesFoundSearchingNodeModules .*\n", "")
+    files.regex(r"^\t+if data\.lowestDepth > 0 \{\n\t+sourceFilesFoundSearchingNodeModules\.Add\(.*\n\t+\}\n", "", 2)
+    files.regex(r"^\t+sourceFilesFoundSearchingNodeModules: .*\n", "")
+    files.sub('packageIdToSourceFile != nil && data.packageId.Name != "" {', "packageIdToSourceFile != nil && data.sharesPackage {")
+    files.sub("					notes.replaced(data, packageIdFile)\n", "					data.replaced = true\n					notes.replaced(data, packageIdFile)\n")
+    files.sub("""			filesByPath[path] = file
+			resolvedModules[path] = task.resolutionsInFile
+			typeResolutionsInFile[path] = task.typeResolutionsInFile
+			sourceFileMetaDatas[path] = task.metadata
+""", """			data.inProgram = true
+			if early.unusual {
+				filesByPath[path] = file
+				resolvedModules[path] = task.resolutionsInFile
+				typeResolutionsInFile[path] = task.typeResolutionsInFile
+				sourceFileMetaDatas[path] = task.metadata
+			}
+""")
+    files.sub("""	for _, data := range w.included {
+		includeData.fileIncludeReasons[data.path] = data.includeReasons
+	}
+""", "	early.walked(len(files)+len(libFiles), &w.taskDataByPath)\n")
+    files.body("filesParser.addIncludeReason", """
+	if task.redirectedParseTask != nil {
+		w.addIncludeReason(task.redirectedParseTask, reason)
+	} else if task.loaded {
+		task.data.includeReasons = append(task.data.includeReasons, reason)
+	}
+""")
+    includes = f["compiler/includeprocessor.go"]
+    includes.regex(r"^\tfileIncludeReasons +map.*\n", "	byPath                pathData\n")
+    includes.sub("i.fileIncludeReasons[file]", "i.reasons(file)")
+    f["compiler/processingDiagnostic.go"].sub("program.fileIncludeReasons[diag.file]", "program.reasons(diag.file)")
+    program.drop("Program.GetIncludeReasons")
+    program.sub("p.fileIncludeReasons[file.PathKey()]", "p.reasons(file.PathKey())")
+    program.sub("p.sourceFilesFoundSearchingNodeModules.Has(file.PathKey())", "p.foundInNodeModules(file.PathKey())")
+    loader.regex(r"^\tsourceFilesFoundSearchingNodeModules .*\n", "")
+    loader.sub("	startParsers(opts.Host.FS()", "	loader.filesParser.early.start(len(rootFiles) * 2)\n	startParsers(opts.Host.FS()")
+    loader.body("fileLoader.sortLibs", """
+	sortByPriority(libFiles, p.getDefaultLibFilePriority)
+""")
     checking = f["checker/checker.go"]
     checking.sub("	SourceFiles() []*ast.SourceFile\n", "	SourceFiles() []*ast.SourceFile\n	AddsNothing(index int) bool\n")
     checking.sub("	for _, file := range c.files {\n		if !ast.IsExternalOrCommonJSModule(file) {\n",
@@ -1870,6 +2103,12 @@ func (p *checkerPool) checker(idx int) *checker.Checker {
 
     # A node or symbol is known by its position in memory. This saves the ids that upstream stores.
     f["ast/ast.go"].sub("	id     atomic.Uint64\n", "")
+    # Several processes can report errors in one file.
+    f["ast/ast.go"].sub("""			lineMap = core.ComputeECMALineStarts(node.Text())
+			node.ecmaLineMap = lineMap
+""", """			lineMap = words.PublishSlice(&node.ecmaLineMap, []core.TextPos(core.ComputeECMALineStarts(node.Text())))
+""")
+    f["ast/ast.go"].sub('	"github.com/microsoft/TypeScript/tsc/internal/spanmap"\n', '	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"\n	"github.com/microsoft/TypeScript/tsc/internal/spanmap"\n')
     symbols.sub("	id         atomic.Uint64\n", "")
     ids = f["ast/utilities.go"]
     ids.text = re.sub(r"(?s)// Atomic ids\n.*?(?=func GetMembers\()", """// The position of a node or symbol in memory is its id. It is the same in all processes that share the memory.
@@ -2010,17 +2249,40 @@ type RecursionId struct {""")
 	case "Infinity\"""")
 
     # What a mapper has for a type parameter is found as quickly as in the cache of the mapper, unless that asks others.
+    # Types without a type parameter that the mapper maps stay the same: see overlay/internal/checker/variables.go.
+    f["checker/types.go"].sub("	id          TypeId\n", "	id          TypeId\n	variables   uint32 // see variablesOf\n")
+    f["checker/mapper.go"].sub("""	kind TypeMapperKind `customlint:"protected"`
+""", """	kind      TypeMapperKind `customlint:"protected"`
+	variables uint32 // see variablesOfMapper
+""")
     f["checker/checker.go"].sub("	index := c.findActiveMapper(m)\n	var key CacheHashKey\n", """	if t.flags&TypeFlagsTypeParameter != 0 && m.kind <= TypeMapperKindArrayToSingle {
 		c.TotalInstantiationCount++
 		c.instantiationCount++
 		return getMappedType(t, m)
 	}
+	if alias == nil && c.variablesOf(t)&variablesKept != 0 && t.variables&variablesOfMapper(m)&variableBits == 0 {
+		return t
+	}
 	index := c.findActiveMapper(m)
 	var key CacheHashKey
 """)
+    f["checker/checker.go"].sub("		links.setOuterTypeParameters(c, typeParameters)\n", "		links.setOuterTypeParameters(c, typeParameters)\n		c.parameterLists++\n")
+    f["checker/checker.go"].sub("	valueSymbolLinks   ", "	parameterLists                              uint32 // how often one was found, see variablesOf\n	valueSymbolLinks   ")
+    f["checker/checker.go"].sub("	result := c.instantiateTypeWorker(t, m, alias)\n", """	result := c.instantiateTypeWorker(t, m, alias)
+	if alias == nil && result == t && c.variablesOf(t) != 0 && t.variables&variablesOfMapper(m)&variableBits == 0 {
+		t.variables |= variablesKept
+	}
+""")
 
     # Remember the latest answers to some questions, see memo.go.
-    f["checker/checker.go"].sub("	fruitless                                   map", "	memos                                       memos\n	fruitless                                   map")
+    f["checker/checker.go"].sub("	fruitless                                   map", "	memos                                       memos\n	contextualReferences                        int // see checkIdentifier\n	fruitless                                   map")
+    f["checker/checker.go"].sub("func (c *Checker) checkIdentifier(", "func (c *Checker) checkIdentifierWorker(")
+    f["checker/checker.go"].sub("substituteConstraints := checkMode&CheckModeInferential == 0 && someType(t, c.isGenericTypeWithUnionConstraint) &&",
+                                "substituteConstraints := c.dependsOnContext(t, checkMode) &&")
+    f["checker/checker.go"].sub("""		return c.resolveExternalModule(location, moduleReferenceExpression.Text(), moduleNotFoundError,""", """		if !ignoreErrors && !isForAugmentation {
+			return c.resolveModuleOnce(location, moduleReferenceExpression, moduleNotFoundError, importAttributesType)
+		}
+		return c.resolveExternalModule(location, moduleReferenceExpression.Text(), moduleNotFoundError,""")
     f["checker/checker.go"].sub("	c.languageVersion = ", "	c.memos = newMemos()\n	c.languageVersion = ")
     f["checker/checker.go"].sub("	return c.getUnionTypeWorker(types, unionReduction, alias, origin)\n", """	if origin == nil {
 		return c.getUnionTypeOnce(types, unionReduction, alias)

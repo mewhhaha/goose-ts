@@ -193,8 +193,6 @@ func (c *Checker) EnterCommon(rank int, count int) {
 	c.ReverseMappedSymbolLinks.Forked()
 	c.markedAssignmentSymbolLinks.Forked()
 	c.symbolContainerLinks.Forked()
-	c.symbolArena = core.Arena[ast.Symbol]{}
-	c.symbolWithDataArena = core.Arena[ast.SymbolWithData]{}
 	c.symbolExtraArena = ast.SymbolExtraArena{}
 	c.signatureArena = core.Arena[Signature]{}
 	c.signatureExtraArena = core.Arena[signatureExtra]{}
@@ -226,7 +224,7 @@ func (c *Checker) EnterCommon(rank int, count int) {
 	c.flowLoopCache = make(map[FlowLoopKey]*Type)
 	c.flowNodeReachable = make(map[*ast.FlowNode]bool)
 	c.flowNodePostSuper = make(map[*ast.FlowNode]bool)
-	c.fruitless = make(map[CacheHashKey]uint64)
+	c.fruitless = make(map[CacheHashKey]uint32)
 	c.circles = make(map[string]bool)
 	c.classExpressionNameTables = make(map[ast.NodeId]ast.SymbolTable)
 	c.resolvingExplicitTypeOfSymbol = collections.Set[*ast.Symbol]{}
@@ -238,8 +236,8 @@ func (c *Checker) EnterCommon(rank int, count int) {
 	c.typeToStringNodebuilder = nil
 	c.regExpScanner = nil
 	c.packagesMap = nil
-	c.activeMappers = nil
-	c.activeTypeMappersCaches = nil
+	c.activeMapperCount = 0
+	clear(c.activeTypeMappersCaches[:])
 	c.deferredDiagnosticCallbacks = nil
 	c.flowTypeCache = nil
 	c.symbolTableAliasCache = nil
@@ -308,9 +306,7 @@ func (c *Checker) publishMembers(t *Type, from *StructuredType) {
 		data.members = from.members
 		data.properties = from.properties
 		data.extra = from.extra
-		if from.kind == typeKindTypeReference {
-			t.AsTypeReference().lazy = from.AsType().AsTypeReference().lazy
-		}
+		data.lazy = from.lazy
 		t.objectFlags |= ObjectFlagsMembersResolved
 		words.Finish(&t.done)
 	} else {

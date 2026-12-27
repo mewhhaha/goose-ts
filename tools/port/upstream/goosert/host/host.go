@@ -149,6 +149,10 @@ func BeginCommon() {}
 // FillLane asks for large pages for words that all copies will use in no order.
 func FillLane(at uint32, words int) {}
 
+// WarmLane makes a large page of the memory where a lane will get its values, before the lane needs it. Pages count from
+// 0. It reports whether that worked.
+func WarmLane(lane int, page int) bool { return false }
+
 // SaveLane keeps what the copy has made so far.
 func SaveLane(lane int) bool { return false }
 
@@ -159,6 +163,12 @@ func SettleLanes(count int) bool { return false }
 // ShareWords returns the number (see package words) of the first of count zero words that this process and its later
 // copies share: each one reads what another one wrote. It returns 0 if that is not possible.
 func ShareWords(count int) uint32 { return 0 }
+
+// StoreText puts the bytes of a string in the words from number at on, four in each.
+func StoreText(at uint32, s string) {}
+
+// LoadText returns the string of size bytes that StoreText put there.
+func LoadText(at uint32, size int) string { return "" }
 
 // Share returns a number for a pointer that Shared turns back into the pointer in a process that has its memory.
 func Share(pointer any) int { return 0 }

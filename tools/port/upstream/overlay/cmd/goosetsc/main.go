@@ -270,6 +270,9 @@ func (t *task) run() int {
 	if emit != nil {
 		all = append(all, emit.Diagnostics...)
 	}
+	if compiler.IsWorker() {
+		return 0 // the first process prints
+	}
 	all = compiler.SortAndDeduplicateDiagnostics(all)
 	t.all = all
 	for _, d := range all {
