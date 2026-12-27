@@ -68,12 +68,17 @@ pages in use take memory.
   the trees need no copy (`wt_lanes_open` in wtime-aot, `host.OpenLanes` here). The order of files stays upstream's.
   While the first process waits for a file, it finds the imports of others that have arrived (`loadArrived`), or parses
   the last file in the queue itself (`parseQueued`).
+  - The names of files go to the parsers over a small table in shared memory (`board.go`), and what they found out comes
+    back the same way. A process that waits there costs the others nothing.
+  - Parsers without work make huge pages for the lanes in which the checkers will put their types (`wt_lanes_warm` in
+    wtime-aot). Those come first in the checkers' own time otherwise.
   Everything that a parser writes for others must be in such an array or in the message about the file. See
   `overlay/internal/compiler/parsers.go`.
 - **Between loading and checking.** Only one process has work then, and it would mostly wait for memory: files and
   resolved imports lie all over what the parsers made. So the first process notes what this step asks of a file while it
   loads that file, in lists that lie together (`programNotes` in `overlay/internal/compiler/notes.go`). The notes are
-  about the files as they were loaded: a program that gets other files must set `notes` to nil.
+  about the files as they were loaded: a program that gets other files must set `notes` to nil. The tables of files by
+  path are filled while files load as well (`early.go`). Paths that differ only in casing take upstream's way.
 - **Processes.** With `--allow-fork` the program forks after parsing, and each process owns some of upstream's checkers.
   The number of checkers and the files of each are upstream's. Processes exchange diagnostics wherever upstream waits
   for all checkers, and the first one prints. Small programs stay in one process. See `workers.go` there.
@@ -119,6 +124,14 @@ pages in use take memory.
   of the references in control flow are followed again when a call checks its arguments again. `memo.go` keeps the latest
   answers in small tables of each process. An answer that reported something or met a circle is not kept, because
   whoever asks again needs that too.
+- **Instantiations that change nothing.** Half of all instantiations give back the type they were asked for. Types and
+  mappers keep which type parameters they are about, in a few bits, so that this shows without a walk through the type.
+  Inference skips types without the parameters that it looks for in the same way. See `variables.go`. When in doubt, a type
+  must have the bit, or say that it does not know yet.
+- **Mapped types on demand.** The properties of `{ [P in keyof T]: X }` are made when someone asks for them (`mapped.go`).
+  Their order is that of the declarations in `T`.
+- **Hidden errors.** A file whose errors are all behind `@ts-expect-error` or `@ts-ignore` is not checked a second time if
+  none of them depends on the order of checks.
 - **Separate checkers.** The next two points only matter for runs without the common checker.
 - **Taking files over.** With `--noEmit`, a checker that is done early checks files of the one that has most left, from the
   end of its list, and near the end of the run the largest file that is left. Errors can depend on what a checker did before, so the result only counts if the file has no errors

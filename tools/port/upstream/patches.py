@@ -126,6 +126,7 @@ func appendJson(out []byte, input any) ([]byte, error) {
     # Nearly all symbols that a checker makes get links, so they come with them. See checker/links.go in the overlay.
     f["checker/checker.go"].sub("c.symbolWithDataArena.New().Initialize()", "c.newWholeSymbol()")
     f["checker/checker.go"].sub("c.symbolArena.New()", "c.newPartialSymbol()")
+    f["checker/checker.go"].regex(r"^\tsymbolArena +core\.Arena\[ast\.Symbol\]\n\tsymbolWithDataArena +core\.Arena\[ast\.SymbolWithData\]\n", "")
     # The properties of most mapped types are made on demand, see mapped.go.
     types = f["checker/types.go"]
     types.sub("	lazy                  *LazyState // Resolved member layout and instantiation state\n", "")

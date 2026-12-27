@@ -193,8 +193,6 @@ func (c *Checker) EnterCommon(rank int, count int) {
 	c.ReverseMappedSymbolLinks.Forked()
 	c.markedAssignmentSymbolLinks.Forked()
 	c.symbolContainerLinks.Forked()
-	c.symbolArena = core.Arena[ast.Symbol]{}
-	c.symbolWithDataArena = core.Arena[ast.SymbolWithData]{}
 	c.symbolExtraArena = ast.SymbolExtraArena{}
 	c.signatureArena = core.Arena[Signature]{}
 	c.signatureExtraArena = core.Arena[signatureExtra]{}
