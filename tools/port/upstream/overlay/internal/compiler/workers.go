@@ -15,7 +15,8 @@ import (
 type workers struct {
 	rank     int
 	count    int
-	children []int // handles, in the first process
+	children []int                    // handles, in the first process
+	expanded map[*ast.SourceFile]bool // a partial check could miss an error even in a clean file
 }
 
 const (
@@ -139,6 +140,13 @@ func (w *workers) fail(handle int) {
 	host.Exit(min(code, 255))
 }
 
+func (w *workers) markExpanded(file *ast.SourceFile) {
+	if w.expanded == nil {
+		w.expanded = make(map[*ast.SourceFile]bool)
+	}
+	w.expanded[file] = true
+}
+
 // shareDiagnostics completes the diagnostics of each file with those that other processes found. Exactly one process
 // has a file's diagnostics.
 func (p *Program) shareDiagnostics(w *workers, list [][]*ast.Diagnostic) {
@@ -152,12 +160,21 @@ func (p *Program) shareDiagnostics(w *workers, list [][]*ast.Diagnostic) {
 			e.Diagnostics(diags, p.fileIndex)
 		}
 	}
+	// Include expansion marks in the same exchange, separately from errors.
+	// A worker can discover one even if another worker owns the diagnostics.
+	for file := range w.expanded {
+		e.Int(-1 - p.fileIndex(file))
+	}
 	for rank, part := range w.exchange(e.String()) {
 		if rank == w.rank {
 			continue
 		}
 		for d := ast.NewDecoder(part); !d.Done(); {
 			i := d.Int()
+			if i < 0 {
+				w.markExpanded(p.files[-1-i])
+				continue
+			}
 			list[i] = d.Diagnostics(p.files)
 		}
 	}

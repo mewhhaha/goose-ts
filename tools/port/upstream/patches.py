@@ -2330,6 +2330,10 @@ func (c *Checker) compareStructuredWorker(source *Type, target *Type, relation *
     # Few comparisons are in progress at a time, so looking through them costs less than a set.
     relater.sub("	if r.maybeKeysSet.Has(id) {", "	if r.isMaybe(id) {")
     relater.sub("r.maybeKeysSet.Has(broadestEquivalentId)", "r.isMaybe(broadestEquivalentId)")
+    # A partial check cannot replay assumptions in the same order as a fresh one.
+    relater.sub("if r.isMaybe(id) {", "if r.isMaybe(id) {\n		r.c.memos.recursive = true")
+    relater.sub("if r.isMaybe(broadestEquivalentId) {", "if r.isMaybe(broadestEquivalentId) {\n			r.c.memos.recursive = true")
+    relater.sub("if r.expandingFlags == ExpandingFlagsBoth {", "if r.expandingFlags == ExpandingFlagsBoth {\n		r.c.memos.expanded = true")
     relater.sub("	r.maybeKeysSet.Add(id)\n", "	r.keepMaybe(id)\n")
     relater.sub("		r.maybeKeysSet.Delete(r.maybeKeys[i])\n", "")
     relater.sub("	r.maybeKeys = r.maybeKeys[:maybeStart]\n", "	r.dropMaybe(maybeStart)\n")

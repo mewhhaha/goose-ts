@@ -28,7 +28,7 @@ if [ "${1-}" = --check-cache ] && [ $# -ge 2 ]; then
   done
   if [ -x "$image.warm" ] && [ -s "$image.warm" ]; then
     # This one also has a checker, but cannot tell the result of every change. It adds 100 to the exit code of a result.
-    # 124: it cannot tell. Anything else is a fault, and it is not used again.
+    # 123 needs an ordered full check. 124 can use the parsed image. Anything else is a fault, and it is not used again.
     "$image.warm" $grants -- --check-cache "$directory" --check-image "$image" "$@" 2> /dev/null
     code=$?
     case $code in
@@ -42,6 +42,7 @@ if [ "${1-}" = --check-cache ] && [ $# -ge 2 ]; then
         fi
         exit $((code - 100))
         ;;
+      123) exec "$tsc" $grants -- "$@" ;;
       124) ;;
       *) rm -f "$image.warm" ;;
     esac

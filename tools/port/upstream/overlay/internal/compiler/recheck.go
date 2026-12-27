@@ -821,6 +821,20 @@ func (r *recheck) check() ([]*ast.Diagnostic, bool) {
 			files = append(files, f.index)
 		}
 	}
+	refuse := false
+	for _, index := range files {
+		file := r.program.files[index]
+		if warm.ordered[file] {
+			refuse = true
+			// The warm checker may observe a shortcut that the initial
+			// check did not. Only marked files are safe in the parsed image.
+			_, whole := baseline.errors[file]
+			warm.full = warm.full || !whole
+		}
+	}
+	if refuse {
+		return nil, false
+	}
 	slices.Sort(files)
 	found := make(map[int32][]*ast.Diagnostic)
 	for _, index := range files {

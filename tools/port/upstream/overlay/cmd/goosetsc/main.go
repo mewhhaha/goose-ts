@@ -41,6 +41,7 @@ const exitOther = 125
 // An executable that also has a checker cannot tell the result quickly. The launcher runs the one without. To tell a
 // result from a fault, it adds exitWarm to the exit code of a result.
 const (
+	exitFull = 123
 	exitCold = 124
 	exitWarm = 100
 )
@@ -55,9 +56,10 @@ const (
 
 // What the file with stateSuffix can say of the warm image, other than which process makes one. launcher.sh reads it too.
 const (
-	stateNone  = ""
-	stateReady = "ready"
-	stateDue   = "due" // runs became slower, so that the launcher should have a new one made
+	stateNone   = ""
+	stateFailed = "none: "
+	stateReady  = "ready"
+	stateDue    = "due" // runs became slower, so that the launcher should have a new one made
 )
 
 // Every run starts from the warm image and does all work again for what changed since that was made. It is due for
@@ -85,6 +87,9 @@ func (t *task) repeat(changed []string) int {
 	}
 	all, ok := compiler.Recheck(changed)
 	if !ok {
+		if compiler.NeedsFullCheck() {
+			host.Exit(exitFull)
+		}
 		host.Exit(exitCold)
 	}
 	t.output.Reset()
@@ -161,7 +166,7 @@ func Resume() {
 	host.WriteStdout(t.output.String())
 	if cache = checkcache.Active(); cache != nil && compiler.JoinWorkers(cache) {
 		state, _ := host.ReadFile(image + stateSuffix)
-		kept := t.increment != nil && t.increment.Finish(t.all, cache, compiler.Result{Output: t.output.String(), Code: code}, state != stateNone)
+		kept := t.increment != nil && t.increment.Finish(t.all, cache, compiler.Result{Output: t.output.String(), Code: code}, state != stateNone && !strings.HasPrefix(state, stateFailed))
 		if !kept && !compiler.HasBaseline() {
 			// Not every program can be kept, but its result can.
 			cache.Store(t.output.String(), code)
@@ -315,13 +320,20 @@ func (t *task) keep(records string, result compiler.Result) {
 	if result.Large {
 		host.Snapshot(t.image)
 	}
-	state := stateNone
+	state := stateFailed + "different output"
 	t.output.Reset()
 	t.reportAll(compiler.BaselineErrors())
 	t.code = result.Code
 	warmTask = t
-	if t.output.String() == result.Output && compiler.Warm(superseded) && !superseded() && host.SnapshotLight(t.image+warmSuffix) {
-		state = stateReady
+	if t.output.String() == result.Output {
+		if reason := compiler.Warm(superseded); reason != "" {
+			state = stateFailed + reason
+		} else if !superseded() {
+			state = stateFailed + "snapshot"
+			if host.SnapshotLight(t.image + warmSuffix) {
+				state = stateReady
+			}
+		}
 	}
 	if !superseded() {
 		host.WriteFile(t.image+stateSuffix, state)

@@ -109,9 +109,17 @@ func (r *recheck) takeImports(index int32, after *ast.SourceFile) bool {
 	old := r.names.imports[index]
 	now, _ := p.importedFiles(after)
 	var differ []int32
+	// Targets are unique, in order of first use. Even adding a duplicate import
+	// at the top can reverse two existing targets. The walk below only checks
+	// additions and removals, so let the loader redo a reordered walk.
+	last := -1
 	for _, at := range old {
-		if !slices.Contains(now, at) {
+		if i := slices.Index(now, at); i < 0 {
 			differ = append(differ, at)
+		} else if i < last {
+			return false
+		} else {
+			last = i
 		}
 	}
 	removed := len(differ)
