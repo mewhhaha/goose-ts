@@ -27,7 +27,7 @@ import (
 // baseline is the program in this executable's memory.
 var baseline struct {
 	program    *Program
-	errors     map[*ast.SourceFile][]*ast.Diagnostic
+	errors     map[*ast.SourceFile][]*ast.Diagnostic // an empty entry requires a whole-file check too
 	id         string
 	generation int // the number of images in a row that were made from another one
 }
@@ -250,7 +250,18 @@ func checkedWeight(file *ast.SourceFile, statements map[*ast.Node]bool) int {
 // GetSemanticDiagnostics is the program's method of that name, with the errors that are known.
 func (c *Increment) GetSemanticDiagnostics(ctx context.Context) []*ast.Diagnostic {
 	p := c.program
-	c.results = p.collectCheckerDiagnosticsFromFiles(ctx, p.files, p.getSemanticDiagnosticsWithChecker)
+	// Record deep expansions in the initial check. The parsed image can be
+	// used before a warm checker exists, or when one cannot be made.
+	collect := func(ctx context.Context, ch *checker.Checker, file *ast.SourceFile) []*ast.Diagnostic {
+		result := p.getSemanticDiagnosticsWithChecker(ctx, ch, file)
+		if ch != nil {
+			if _, expanded := ch.TakeAssumptions(); expanded {
+				p.compilerCheckerPool.workers.markExpanded(file)
+			}
+		}
+		return result
+	}
+	c.results = p.collectCheckerDiagnosticsFromFiles(ctx, p.files, collect)
 	again := make(map[*ast.SourceFile]bool)
 	// With more to check there are several processes, and the checkers were new.
 	single := c.affected != nil && limitedWeight(c.affected, c.statements) < singleCheckerWeight
@@ -259,7 +270,7 @@ func (c *Increment) GetSemanticDiagnostics(ctx context.Context) []*ast.Diagnosti
 		c.affected = nil
 		c.statements = nil
 		p.initCheckerPool(nil, nil)
-		c.results = p.collectCheckerDiagnosticsFromFiles(ctx, p.files, p.getSemanticDiagnosticsWithChecker)
+		c.results = p.collectCheckerDiagnosticsFromFiles(ctx, p.files, collect)
 		single = false
 	}
 	for i, file := range p.files {
@@ -269,11 +280,14 @@ func (c *Increment) GetSemanticDiagnostics(ctx context.Context) []*ast.Diagnosti
 	}
 	if len(again) > 0 {
 		// These must not see what the checker did before.
+		expanded := p.compilerCheckerPool.workers.expanded
 		p.initCheckerPool(nil, nil)
 		p.checkOnly(again, nil)
-		for i, errors := range p.collectCheckerDiagnosticsFromFiles(ctx, p.files, p.getSemanticDiagnosticsWithChecker) {
+		for i, errors := range p.collectCheckerDiagnosticsFromFiles(ctx, p.files, collect) {
 			if again[p.files[i]] {
 				c.results[i] = errors
+			} else if expanded[p.files[i]] {
+				p.compilerCheckerPool.workers.markExpanded(p.files[i])
 			}
 		}
 	}
@@ -325,7 +339,11 @@ func (c *Increment) Finish(all []*ast.Diagnostic, cache *checkcache.Cache, resul
 	}
 	e := &ast.Encoder{}
 	for i, errors := range c.results {
-		if len(errors) > 0 {
+		file := c.program.files[i]
+		// Encode an empty list for a clean file with an order-sensitive
+		// comparison. Both the keeper and Recall preserve map membership.
+		_, kept := baseline.errors[file]
+		if len(errors) > 0 || c.program.compilerCheckerPool.workers.expanded[file] || kept && !c.affected[file] && c.affected != nil {
 			e.Int(i)
 			e.Diagnostics(errors, index)
 		}
@@ -414,7 +432,8 @@ func (c *Increment) findAffected() map[*ast.SourceFile]bool {
 	c.statements = make(map[*ast.SourceFile]map[*ast.Node]bool)
 	for file, r := range reached {
 		affected[file] = true
-		if before := old.filesByPath[file.PathKey()]; before != nil && len(baseline.errors[before]) == 0 {
+		before := old.filesByPath[file.PathKey()]
+		if _, whole := baseline.errors[before]; before != nil && !whole {
 			if statements := r.statements(p, file); statements != nil {
 				c.statements[file] = statements
 			}

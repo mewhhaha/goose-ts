@@ -165,14 +165,16 @@ pages in use take memory.
     times. A directory that changed less than two seconds before the first run does not count.
   - `reach.go` follows a change by name, first within the file and then through imports, and leaves a list of statements
     to check. Files with errors, comment directives or `noUnusedLocals` are checked whole.
+    A deep type expansion can hide errors in later statements. The workers send its file index alongside
+    diagnostics. An empty entry in the baseline keeps the file marked even when there were no errors.
   - `alike.go` finds that a change inside a function cannot alter its result.
   - If too much is left, the declarations of the changed files are compared as upstream's incremental builds do.
   - A change to the global scope, or to a module from outside it, checks everything.
   - **With a checker.** After that, the same process checks the whole program with one checker, compares the errors, and
     writes a second executable that also has this checker, `FILE.warm`. `ts-goose` asks it first. If an edit brings
     no new file into the program and adds nothing to the global scope or another module, this executable usually has the
-    answer. Exit 124 requests the parsed image. Exit 123 asks for a full check because even the parsed image
-    can skip an unchanged statement in a previously clean file. The warm executable never becomes the parent
+    answer. Exit 124 requests the parsed image. Exit 123 asks for a full check if only the warm
+    checker saw a deep expansion, so the parsed image could skip an unchanged statement. The warm executable never becomes the parent
     of another executable, so nothing that it does has to be undone. Do not make it guess: a refusal costs some
     milliseconds, a wrong answer hides an error. `recheck.go` has the steps:
     - Statements with the same text stay, with all that the checker knows of them. `ast.Splice` puts the others into the old

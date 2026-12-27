@@ -330,9 +330,39 @@ def images(cache):
     return []
 
 
+def check_parsed(compiler):
+    # Force the parsed path, independently of how soon the background check
+    # finishes. A clean file can still have an order-sensitive comparison.
+    with TemporaryDirectory(prefix="parsed", ignore_cleanup_errors=True) as scratch:
+        project, cache = Path(scratch) / "p", Path(scratch) / "cache"
+        project.mkdir()
+        (project / "tsconfig.json").write_text(json.dumps(STRICT))
+        source = project / "a.ts"
+        source.write_text(CLEAN)
+
+        def run(*command):
+            r = subprocess.run([*command, "--noEmit", "--pretty", "false"], cwd=project, capture_output=True)
+            return r.returncode, r.stdout, r.stderr
+
+        if run(compiler, "--check-cache", cache) != (0, b"", b""):
+            return False
+        ready = images(cache)
+        if not ready:
+            return False
+        settled(cache)
+        image = ready[0]
+        source.write_text(CLEAN.replace("b: Triple<boolean>", "b: Triple<number>"))
+        expected = run(compiler)
+        actual = run(image, *GRANTS, "--check-cache", cache, "--check-image", image)
+        return b"TS2322" in expected[1] and actual == expected
+
+
 def main():
     compiler = str(Path(sys.argv[1]).resolve() / "ts-goose")
     failed = 0
+    if not check_parsed(compiler):
+        print("parsed image missed the nested-array error in a previously clean file")
+        failed += 1
     # Each edit is made while there is only the image without a checker, or perhaps both, and then when there are both.
     for name, before, edit, answers, wait in [(*case, None, wait) for case in CASES for wait in (False, True)] + [(*case, True) for case in INSIDE + DECLARED]:
         with TemporaryDirectory(prefix="kept", ignore_cleanup_errors=True) as scratch:
@@ -476,7 +506,7 @@ def main():
                 if not entries:
                     failed += 1
                     print("a project that cannot be kept has no stored result")
-    total = 2 * len(CASES) + len(INSIDE) + len(DECLARED) + 15
+    total = 2 * len(CASES) + len(INSIDE) + len(DECLARED) + 16
     print(f"{failed} of {total} failed" if failed else f"All {total} matched")
     return 1 if failed else 0
 

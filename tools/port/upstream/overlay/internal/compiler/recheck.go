@@ -826,8 +826,10 @@ func (r *recheck) check() ([]*ast.Diagnostic, bool) {
 		file := r.program.files[index]
 		if warm.ordered[file] {
 			refuse = true
-			// findAffected already checks the entire file if it had errors.
-			warm.full = warm.full || len(baseline.errors[file]) == 0
+			// The warm checker may observe a shortcut that the initial
+			// check did not. Only marked files are safe in the parsed image.
+			_, whole := baseline.errors[file]
+			warm.full = warm.full || !whole
 		}
 	}
 	if refuse {

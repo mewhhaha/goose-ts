@@ -21,7 +21,7 @@ type memos struct {
 }
 
 // TakeAssumptions reports comparisons that used a provisional result since
-// the previous call. Only the single checker building a warm image asks.
+// the previous call. Image builders collect them after each file.
 func (c *Checker) TakeAssumptions() (bool, bool) {
 	recursive, expanded := c.memos.recursive, c.memos.expanded
 	c.memos.recursive, c.memos.expanded = false, false

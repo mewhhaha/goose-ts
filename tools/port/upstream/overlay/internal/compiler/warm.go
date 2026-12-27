@@ -62,7 +62,8 @@ func Warm(superseded func() bool) string {
 		// A later comparison can settle a recursive assumption differently.
 		// Deeply expanding types can even hide an error in a clean file.
 		recursive, expanded := c.TakeAssumptions()
-		if expanded || recursive && len(baseline.errors[file]) != 0 {
+		_, marked := baseline.errors[file]
+		if expanded || marked && (recursive || len(baseline.errors[file]) == 0) {
 			warm.ordered[file] = true
 		}
 	}
