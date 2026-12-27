@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="420" height="216" viewBox="0 0 420 216" role="img">
+<title>Full check of apps/server: ts-rattle 1.17 s, tsc-rs 1.20 s, ts-goose 1.34 s, tsrs 1.59 s, bun check 2.42 s, tsc 9.65 s</title>
+<style>
+.card { fill: #ffffff; stroke: #dddddd }
+text { font: 13px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #191919 }
+.title { font-size: 15px; font-weight: 600 }
+.note { fill: #666666; font-size: 12px }
+.strong { font-weight: 600 }
+.base { stroke: #bbbbbb }
+.goose { fill: #257de0 }
+.other { fill: #b4b4b4 }
+.v8 { fill: #f47230 }
+@media (prefers-color-scheme: dark) {
+.card { fill: #191919; stroke: #3a3a3a }
+text { fill: #efefef }
+.note { fill: #9c9c9c }
+.base { stroke: #555555 }
+.goose { fill: #338ced }
+.other { fill: #6b6b6b }
+.v8 { fill: #e76624 }
+}
+</style>
+<rect class="card" x="0.5" y="0.5" width="419" height="215" rx="8"/>
+<text x="16" y="27" class="title">apps/server</text>
+<text x="16" y="46" class="note">Seconds for a full check, less is better</text>
+<text x="96" y="75" text-anchor="end">ts-rattle</text>
+<path class="other" d="M104 62h25.6a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-25.6z"/>
+<text x="139.6" y="75">1.17 s</text>
+<text x="96" y="99" text-anchor="end">tsc-rs</text>
+<path class="other" d="M104 86h26.4a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-26.4z"/>
+<text x="140.4" y="99">1.20 s</text>
+<text x="96" y="123" text-anchor="end" class="strong">ts-goose</text>
+<path class="goose" d="M104 110h29.8a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-29.8z"/>
+<text x="143.8" y="123" class="strong">1.34 s</text>
+<text x="96" y="147" text-anchor="end">tsrs</text>
+<path class="other" d="M104 134h36.2a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-36.2z"/>
+<text x="150.2" y="147">1.59 s</text>
+<text x="96" y="171" text-anchor="end">bun check</text>
+<path class="other" d="M104 158h57.2a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-57.2z"/>
+<text x="171.2" y="171">2.42 s</text>
+<text x="96" y="195" text-anchor="end">tsc</text>
+<path class="other" d="M104 182h240.0a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-240.0z"/>
+<text x="354.0" y="195">9.65 s</text>
+<path class="base" d="M103.5 58V204"/>
+</svg>
