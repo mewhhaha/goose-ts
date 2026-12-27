@@ -2355,6 +2355,94 @@ func (c *Checker) compareStructuredWorker(source *Type, target *Type, relation *
 			if t.flags&TypeFlagsUnion != 0 {
 """)
     f["checker/checker.go"].sub("	var includes TypeFlags\n	addType := func(t *Type) {\n		flags := t.flags\n		// We ignore 'never' types in unions\n", "	var includes TypeFlags\n	earlier := 0\n	addType := func(t *Type) {\n		flags := t.flags\n		// We ignore 'never' types in unions\n")
+    f["checker/checker.go"].sub("""		// Sort and deduplicate types
+		slices.SortStableFunc(types, CompareTypes)
+		unique := 1
+""", """		// Sort and deduplicate types. They come from lists that are sorted already.
+		sortTypes(types)
+		unique := 1
+""")
+    # Cheaper questions first.
+    checker = f["checker/checker.go"]
+    checker.sub("""	// No need to check for require or exports for ES6 modules and later
+	if c.program.GetEmitModuleFormatOfFile(ast.GetSourceFileOfNode(node)) >= core.ModuleKindES2015 {
+		return
+	}
+	if name == nil || !c.needCollisionCheckForIdentifier(node, name, "require") && !c.needCollisionCheckForIdentifier(node, name, "exports") {
+		return
+	}
+""", """	if name == nil || !c.needCollisionCheckForIdentifier(node, name, "require") && !c.needCollisionCheckForIdentifier(node, name, "exports") {
+		return
+	}
+	// No need to check for require or exports for ES6 modules and later
+	if c.program.GetEmitModuleFormatOfFile(ast.GetSourceFileOfNode(node)) >= core.ModuleKindES2015 {
+		return
+	}
+""")
+    f["checker/grammarchecks.go"].sub(
+        "if c.program.GetEmitModuleFormatOfFile(ast.GetSourceFileOfNode(node.AsNode())) < core.ModuleKindSystem && (node.Parent.Parent.Flags&ast.NodeFlagsAmbient == 0) && ast.HasSyntacticModifier(node.Parent.Parent, ast.ModifierFlagsExport) {",
+        "if (node.Parent.Parent.Flags&ast.NodeFlagsAmbient == 0) && ast.HasSyntacticModifier(node.Parent.Parent, ast.ModifierFlagsExport) && c.program.GetEmitModuleFormatOfFile(ast.GetSourceFileOfNode(node.AsNode())) < core.ModuleKindSystem {")
+    checker.sub("""	declContainer := ast.GetEnclosingBlockScopeContainer(declaration)
+	if declarationFile != useFile {
+		// nodes are in different files and order cannot be determined
+		return true
+	}
+""", """	if declarationFile != useFile || isUsedAfterStatement(declaration, usage) {
+		// nodes are in different files and order cannot be determined
+		return true
+	}
+	declContainer := ast.GetEnclosingBlockScopeContainer(declaration)
+""")
+    checker.sub("""	templates := core.Filter(types, c.isPatternLiteralType)
+	if len(templates) != 0 {
+""", """	templates := core.Filter(types, c.isPatternLiteralType)
+	if len(templates) != 0 {
+		starts := startsOfTemplates(templates)
+""")
+    checker.sub("			if t.flags&TypeFlagsStringLiteral != 0 && core.Some(templates, func(template *Type) bool {",
+                "			if t.flags&TypeFlagsStringLiteral != 0 && starts.canStart(t) && core.Some(templates, func(template *Type) bool {")
+    checker.sub("			writeModifiers := getDeclarationModifierFlagsFromSymbolEx(prop, true /*isWrite*/)\n", """			writeModifiers := modifiers
+			if prop.CheckFlags()&ast.CheckFlagsSynthetic != 0 || prop.Flags()&ast.SymbolFlagsAccessor != 0 {
+				writeModifiers = getDeclarationModifierFlagsFromSymbolEx(prop, true /*isWrite*/)
+			}
+""")
+    relater.sub("""	sourcePropFlags := getDeclarationModifierFlagsFromSymbol(sourceProp)
+	targetPropFlags := getDeclarationModifierFlagsFromSymbol(targetProp)
+	switch {
+	case sourcePropFlags&ast.ModifierFlagsPrivate""", """	sourcePropFlags := accessibilityOf(sourceProp)
+	targetPropFlags := accessibilityOf(targetProp)
+	switch {
+	case sourcePropFlags&ast.ModifierFlagsPrivate""")
+    f["core/core.go"].sub("""	checkedCandidates := 0
+	for candidate := range candidates {
+""", """	checkedCandidates := 0
+	letters := lettersOf(name)
+	for candidate := range candidates {
+""")
+    f["core/core.go"].sub("			distance := levenshteinWithMax(buffers, runeName, []rune(candidateName), bestDistance)\n", """			// Each letter that only one of the names has takes an insertion, a deletion or half of a substitution.
+			if other := lettersOf(candidateName); letters != 0 && other != 0 && float64(bits.OnesCount64(letters^other)) > bestDistance {
+				continue
+			}
+			distance := levenshteinWithMax(buffers, runeName, []rune(candidateName), bestDistance)
+""")
+    f["core/core.go"].sub("func GetSpellingSuggestionForStrings(", """// lettersOf returns the set of bytes in a name without regard to case, or 0 if it has any that are not ASCII.
+func lettersOf(name string) uint64 {
+	var result uint64
+	for i := range len(name) {
+		b := name[i]
+		if b >= 0x80 {
+			return 0
+		}
+		if 'A' <= b && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		result |= 1 << (b & 63)
+	}
+	return result
+}
+
+func GetSpellingSuggestionForStrings(""")
+    f["core/core.go"].sub('	"math"\n', '	"math"\n	"math/bits"\n')
     relater.sub("		r = &Relater{c: c}\n", "		r = &Relater{c: c, maybeKeysSet: collections.Set[CacheHashKey]{M: make(map[CacheHashKey]struct{})}}\n		words.Own(r.maybeKeysSet.M)\n")
     f["checker/utilities.go"].sub("		s.valuesByKey = make(map[T]struct{}, len(s.values))\n", "		s.valuesByKey = make(map[T]struct{}, len(s.values))\n		words.Own(s.valuesByKey)\n")
     f["checker/utilities.go"].sub("import (\n", 'import (\n	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"\n')
