@@ -3,7 +3,7 @@ them after patches.py.
 --- a/checker/checker.go
 +++ b/checker/checker.go
 @@ -725,6 +727,17 @@
- 	fruitless                                   map[CacheHashKey]uint64 // see invokeOnce
+ 	fruitless                                   map[CacheHashKey]uint32 // see invokeOnce
  	initialTypes                                []*Type      // by id, until StartSharing
  	sharing                                     *typeSharing // nil without other processes
 +	callLinks                                   core.LinkStore[*ast.Node, SignatureLinks] // of calls, which other processes must not see: common.go

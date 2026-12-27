@@ -4,14 +4,16 @@ import "github.com/microsoft/TypeScript/tsc/internal/ast"
 
 // Half of all instantiations give back the type they were asked for, because none of the type parameters in it is one
 // that the mapper maps. That shows only after a walk through the whole type. So types and mappers keep which type
-// parameters they are about, each as one of 30 bits. Two parameters can share a bit, and then the walk is made.
+// parameters they are about, each as one of 29 bits. Two parameters can share a bit, and then the walk is made. In the same
+// way, inference skips the types without a type parameter that it looks for.
 const (
-	variableBits  uint32 = 1<<30 - 1
-	variablesKept uint32 = 1 << 30 // whether a mapper without any of the bits is known to give back the same type
-	variablesSeen uint32 = 1 << 31 // whether the bits are known
+	variableBits   uint32 = 1<<29 - 1
+	variablesAlias uint32 = 1 << 29 // whether arguments of an alias have other type parameters than the bits say
+	variablesKept  uint32 = 1 << 30 // whether a mapper without any of the bits is known to give back the same type
+	variablesSeen  uint32 = 1 << 31 // whether the bits are known
 )
 
-func variableBitOf(t *Type) uint32 { return 1 << (uint32(t.id) % 30) }
+func variableBitOf(t *Type) uint32 { return 1 << ((uint32(t.id) * 2654435761 >> 16) * 29 >> 16) }
 
 // variablesOf returns the bits for a type, or 0 if they are not known yet.
 func (c *Checker) variablesOf(t *Type) uint32 {
@@ -46,8 +48,12 @@ func (c *Checker) findVariables(t *Type) uint32 {
 		case t.objectFlags&ObjectFlagsReference != 0:
 			declaration = t.AsTypeReference().node
 			if declaration == nil {
-				// The alias does not matter, see instantiateTypeWorker.
-				return c.variablesOfAll(none, t.AsTypeReference().resolvedTypeArguments)
+				result := c.variablesOfAll(none, t.AsTypeReference().resolvedTypeArguments)
+				// An instantiation does not look at the alias, see instantiateTypeWorker, but inference does.
+				if alias := c.variablesOfAll(variablesSeen, t.alias.TypeArguments()); result != 0 && (alias == 0 || alias&^result&(variableBits|variablesAlias) != 0) {
+					result |= variablesAlias
+				}
+				return result
 			}
 		case t.objectFlags&ObjectFlagsInstantiationExpressionType != 0:
 			declaration = t.AsInstantiationExpressionType().node
@@ -99,8 +105,13 @@ func (c *Checker) variablesOfMapped(typeParameters []*Type, mapper *TypeMapper, 
 	}
 	result := variablesSeen
 	for _, t := range typeParameters {
+		if declared := getNonDistributedTypeParameter(t); declared != t {
+			// Conditional types ask a mapper for the distributed type parameter, others for the declared one.
+			result |= variableBitOf(t)
+			t = declared
+		}
 		if mapper != nil {
-			t = getMappedType(t, mapper)
+			t = mapper.Map(t)
 		}
 		result = joinVariables(result, c.variablesOf(t))
 	}
@@ -115,8 +126,30 @@ func (m *TypeMapper) isPlain() bool {
 	case TypeMapperKindMerged:
 		merged := castTypeMapper[MergedTypeMapper](m, TypeMapperKindMerged)
 		return merged.m1.isPlain() && merged.m2.isPlain()
+	case TypeMapperKindComposite:
+		// This gives a mapped type a type parameter of its own.
+		composite := castTypeMapper[CompositeTypeMapper](m, TypeMapperKindComposite)
+		return composite.m1.kind == TypeMapperKindSimple && composite.m2.isPlain() &&
+			castTypeMapper[SimpleTypeMapper](composite.m1, TypeMapperKindSimple).target.flags&TypeFlagsTypeParameter != 0
 	}
 	return false
+}
+
+func bitsOfAll(types []*Type) uint32 {
+	var result uint32
+	for _, t := range types {
+		result |= variableBitOf(t)
+	}
+	return result
+}
+
+// leadsNowhere reports whether inference has nothing to find in a target.
+func (c *Checker) leadsNowhere(n *InferenceState, target *Type) bool {
+	if v := c.variablesOf(target); v == 0 || v&(n.wanted|variablesAlias) != 0 {
+		return false
+	}
+	n.reached |= target.variables & variableBits
+	return true
 }
 
 // variablesOfMapper returns the bits of the type parameters that a mapper maps.
@@ -129,20 +162,15 @@ func variablesOfMapper(m *TypeMapper) uint32 {
 
 func findMapperVariables(m *TypeMapper) uint32 {
 	result := variablesSeen
-	add := func(types []*Type) {
-		for _, t := range types {
-			result |= variableBitOf(t)
-		}
-	}
 	switch m.kind {
 	case TypeMapperKindSimple:
 		result |= variableBitOf(castTypeMapper[SimpleTypeMapper](m, TypeMapperKindSimple).source)
 	case TypeMapperKindArray:
-		add(castTypeMapper[ArrayTypeMapper](m, TypeMapperKindArray).sources)
+		result |= bitsOfAll(castTypeMapper[ArrayTypeMapper](m, TypeMapperKindArray).sources)
 	case TypeMapperKindArrayToSingle:
-		add(castTypeMapper[ArrayToSingleTypeMapper](m, TypeMapperKindArrayToSingle).sources)
+		result |= bitsOfAll(castTypeMapper[ArrayToSingleTypeMapper](m, TypeMapperKindArrayToSingle).sources)
 	case TypeMapperKindDeferred:
-		add(castTypeMapper[DeferredTypeMapper](m, TypeMapperKindDeferred).sources)
+		result |= bitsOfAll(castTypeMapper[DeferredTypeMapper](m, TypeMapperKindDeferred).sources)
 	case TypeMapperKindMerged:
 		merged := castTypeMapper[MergedTypeMapper](m, TypeMapperKindMerged)
 		result |= variablesOfMapper(merged.m1) | variablesOfMapper(merged.m2)

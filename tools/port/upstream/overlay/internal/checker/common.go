@@ -226,7 +226,7 @@ func (c *Checker) EnterCommon(rank int, count int) {
 	c.flowLoopCache = make(map[FlowLoopKey]*Type)
 	c.flowNodeReachable = make(map[*ast.FlowNode]bool)
 	c.flowNodePostSuper = make(map[*ast.FlowNode]bool)
-	c.fruitless = make(map[CacheHashKey]uint64)
+	c.fruitless = make(map[CacheHashKey]uint32)
 	c.circles = make(map[string]bool)
 	c.classExpressionNameTables = make(map[ast.NodeId]ast.SymbolTable)
 	c.resolvingExplicitTypeOfSymbol = collections.Set[*ast.Symbol]{}

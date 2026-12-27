@@ -712,7 +712,7 @@ func (m *SymbolMap) GetHashed(key string, hash uint32) *Symbol {
     # them with the type variables that they do lead to, because another call may ask for one of those.
     f["checker/checker.go"].sub("	valueSymbolLinks                            symbolLinkStore[ValueSymbolLinks]\n",
                                 "	valueSymbolLinks                            symbolLinkStore[ValueSymbolLinks]\n"
-                                "	fruitless                                   map[CacheHashKey]uint64 // see invokeOnce\n"
+                                "	fruitless                                   map[CacheHashKey]uint32 // see invokeOnce\n"
                                 "	circularities                               int                     // failures of pushTypeResolution\n"
                                 "	reports                                     int                     // of errors\n"
                                 "	circles                                     map[string]bool         // see Circles\n")
@@ -794,14 +794,13 @@ func (m *SymbolMap) GetHashed(key string, hash uint32) *Symbol {
     inference = f["checker/inference.go"]
     inference.sub("""	next              *InferenceState
 }""", """	next              *InferenceState
-	wanted            uint64 // bits of the type parameters to infer
-	reached           uint64 // bits of the other type variables that targets led to
-}
-
-func typeVariableBit(t *Type) uint64 { return 1 << (uint32(t.id) & 63) }""")
+	wanted            uint32 // variableBitOf the type parameters to infer
+	reached           uint32 // and of the other type variables that targets led to
+}""")
+    inference.sub("	if !c.couldContainTypeVariables(target) || c.isNoInferType(target) {\n", "	if !c.couldContainTypeVariables(target) || c.isNoInferType(target) || c.leadsNowhere(n, target) {\n")
     inference.sub("	n.contravariant = contravariant\n	c.inferFromTypes(n,", """	n.contravariant = contravariant
 	for _, inference := range inferences {
-		n.wanted |= typeVariableBit(inference.typeParameter)
+		n.wanted |= variableBitOf(inference.typeParameter)
 	}
 	c.inferFromTypes(n,""")
     inference.sub("""				return inference
@@ -812,7 +811,7 @@ func typeVariableBit(t *Type) uint64 { return 1 << (uint32(t.id) & 63) }""")
 """, """				return inference
 			}
 		}
-		n.reached |= typeVariableBit(t)
+		n.reached |= variableBitOf(t)
 	}
 	return nil
 """)
@@ -821,7 +820,7 @@ func typeVariableBit(t *Type) uint64 { return 1 << (uint32(t.id) & 63) }""")
 		if reached, ok := c.fruitless[pair]; ok {
 			n.reached |= reached
 		} else {
-			n.reached = ^uint64(0)
+			n.reached = variableBits
 		}
 """)
     inference.sub("	n.visited.set(key, InferencePriorityCircularity)\n", """	if n.propagationType == nil && n.expandingFlags == 0 {
@@ -838,7 +837,7 @@ func typeVariableBit(t *Type) uint64 { return 1 << (uint32(t.id) & 63) }""")
     inference.sub("	n.visited.set(key, n.inferencePriority)\n", """	n.visited.set(key, n.inferencePriority)
 	if n.inferencePriority == InferencePriorityMaxValue && n.propagationType == nil && circularities == c.circularities {
 		if c.fruitless == nil {
-			c.fruitless = make(map[CacheHashKey]uint64)
+			c.fruitless = make(map[CacheHashKey]uint32)
 		}
 		c.fruitless[pair] = n.reached
 	}
@@ -2103,6 +2102,12 @@ func (p *checkerPool) checker(idx int) *checker.Checker {
 
     # A node or symbol is known by its position in memory. This saves the ids that upstream stores.
     f["ast/ast.go"].sub("	id     atomic.Uint64\n", "")
+    # Several processes can report errors in one file.
+    f["ast/ast.go"].sub("""			lineMap = core.ComputeECMALineStarts(node.Text())
+			node.ecmaLineMap = lineMap
+""", """			lineMap = words.PublishSlice(&node.ecmaLineMap, []core.TextPos(core.ComputeECMALineStarts(node.Text())))
+""")
+    f["ast/ast.go"].sub('	"github.com/microsoft/TypeScript/tsc/internal/spanmap"\n', '	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"\n	"github.com/microsoft/TypeScript/tsc/internal/spanmap"\n')
     symbols.sub("	id         atomic.Uint64\n", "")
     ids = f["ast/utilities.go"]
     ids.text = re.sub(r"(?s)// Atomic ids\n.*?(?=func GetMembers\()", """// The position of a node or symbol in memory is its id. It is the same in all processes that share the memory.
