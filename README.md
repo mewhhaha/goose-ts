@@ -104,8 +104,8 @@ the same machine, with the longest in parentheses:
 | `apps/web` | a line with an error | 2.451 (3.56) | 0.035 (0.24) |
 | | another member in an interface | 2.334 (5.06) | 0.061 (0.47) |
 
-Full checks are faster since then, and ts-goose now takes less time than tsc-rs on all five projects. Medians in seconds of the
-code after release 7.1-22, with `--incremental false`, in turns on the same machine, December 27, 2026:
+Full checks are faster since then, and ts-goose now takes less time than tsc-rs on all five projects. Medians in seconds of
+release 7.1-23, with `--incremental false`, in turns on the same machine, December 27, 2026:
 
 | Project | tsc-rs | ts-goose |
 | --- | ---: | ---: |
