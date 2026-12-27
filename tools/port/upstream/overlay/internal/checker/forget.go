@@ -25,6 +25,7 @@ func (c *Checker) Forget(node *ast.Node) bool {
 	forget(&c.computedNameLinks, at)
 	forget(&c.callLinks, at)
 	forget(&c.expressionLinks, at)
+	c.memos.forget(node)
 	if ast.IsFunctionLike(node) {
 		delete(c.contextFreeTypes, node)
 		delete(c.cachedArgumentsReferenced, node)
@@ -40,9 +41,12 @@ func (c *Checker) Forget(node *ast.Node) bool {
 			c.ForgetSymbol(symbol)
 		}
 	}
+	// What a statement adds to a module or to the global scope was merged before anything was known, and a change of it
+	// reaches all that the whole symbol does: see compiler/names.go.
+	augments := ast.IsModuleBlock(node) && (ast.IsExternalModuleAugmentation(node.Parent) || ast.IsGlobalScopeAugmentation(node.Parent))
 	return !node.ForEachChild(func(child *ast.Node) bool {
 		symbol := child.Symbol()
-		return symbol != nil && c.getMergedSymbol(symbol) != symbol || !c.Forget(child)
+		return symbol != nil && c.getMergedSymbol(symbol) != symbol && !augments || !c.Forget(child)
 	})
 }
 
@@ -174,10 +178,26 @@ type declaredValue struct {
 // DeclaredBy returns what a statement declares, before Forget.
 func (c *Checker) DeclaredBy(statement *ast.Node) *Declared {
 	// An error that is found here is about the old version.
-	errors := c.diagnostics
+	errors, properties := c.diagnostics, c.nonExistentProperties
 	c.diagnostics = ast.DiagnosticsCollection{}
-	defer func() { c.diagnostics = errors }()
-	return c.declaredBy(statement)
+	c.nonExistentProperties = collections.Set[NonExistentPropertyKey]{}
+	d := c.declaredBy(statement)
+	c.diagnostics, c.nonExistentProperties = errors, properties
+	// So is what these know of nodes. Forget only takes care of the rest.
+	if len(c.instantiationExpressionTypes) > 0 {
+		c.instantiationExpressionTypes = make(map[InstantiationExpressionKey]*Type)
+	}
+	if len(c.discriminatedContextualTypes) > 0 {
+		c.discriminatedContextualTypes = make(map[DiscriminatedContextualTypeKey]*Type)
+	}
+	if len(c.flowNodeReachable) > 0 {
+		c.flowNodeReachable = make(map[*ast.FlowNode]bool)
+	}
+	if len(c.flowNodePostSuper) > 0 {
+		c.flowNodePostSuper = make(map[*ast.FlowNode]bool)
+	}
+	c.lastFlowNode = nil
+	return d
 }
 
 func (c *Checker) declaredBy(statement *ast.Node) *Declared {
@@ -309,4 +329,19 @@ func (c *Checker) addImported(d *Declared) {
 			add(element)
 		}
 	}
+}
+
+// Additions returns the declarations of other files that are merged with what a statement adds to a module.
+func (c *Checker) Additions(statement *ast.Node) []*ast.Node {
+	var others []*ast.Node
+	for _, symbol := range statement.Symbol().Exports().All() {
+		if merged := c.getMergedSymbol(symbol); merged != symbol {
+			for _, declaration := range merged.Declarations() {
+				if ast.GetSourceFileOfNode(declaration) != ast.GetSourceFileOfNode(statement) {
+					others = append(others, declaration)
+				}
+			}
+		}
+	}
+	return others
 }

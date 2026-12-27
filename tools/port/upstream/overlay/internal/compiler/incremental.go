@@ -84,6 +84,39 @@ func KeepFiles(changed []string) bool {
 	return known
 }
 
+// keptResolutions is the baseline if its answers to where imports lead hold for the next program.
+var keptResolutions *Program
+
+// KeepResolutions lets the next program use the answers of the baseline to where the imports of a file lead. That must
+// still be what the file system says. It reports whether that is possible.
+func KeepResolutions() bool {
+	p := baseline.program
+	if p.moduleResolutionError != nil || len(p.opts.Config.ProjectReferences()) > 0 || p.Options().TraceResolution.IsTrue() {
+		return false
+	}
+	keptResolutions = p
+	return true
+}
+
+func (p *fileLoader) resolveModule(t *parseTask, name string, from tspath.RootedFilePath, mode core.ResolutionMode, redirect module.ResolvedProjectReference) (*module.ResolvedModule, []module.DiagAndArgs, error) {
+	if keptResolutions != nil {
+		// An empty answer can also stand for a module that the file declares.
+		if known := keptResolutions.resolvedModules[t.path][module.ModeAwareCacheKey{Name: name, Mode: mode}]; known != nil && known.IsResolved() {
+			return known, nil, nil
+		}
+	}
+	return p.resolver.ResolveModuleName(name, from, mode, redirect)
+}
+
+func (p *fileLoader) resolveTypes(t *parseTask, name string, from tspath.RootedFilePath, mode core.ResolutionMode, redirect module.ResolvedProjectReference) (*module.ResolvedTypeReferenceDirective, []module.DiagAndArgs) {
+	if keptResolutions != nil {
+		if known := keptResolutions.typeResolutionsInFile[t.path][module.ModeAwareCacheKey{Name: name, Mode: mode}]; known != nil && known.IsResolved() {
+			return known, nil
+		}
+	}
+	return p.resolver.ResolveTypeReferenceDirective(name, from, mode, redirect)
+}
+
 // ReplaceFiles returns the baseline with new versions of the named files, or nil if that needs a new program. It follows
 // upstream's Program.ReuseProgram. The files are read unless texts has them.
 func ReplaceFiles(changed []string, texts map[string]string) *Program {
@@ -175,6 +208,7 @@ func StartIncrement(program *Program, everything bool, keep func(records string,
 				}
 				baseline.program = program
 				baseline.id = newImageId()
+				lanesInImage = laneCount > 0
 				latest.replaced = nil
 				latest.program = nil
 				baseline.errors = make(map[*ast.SourceFile][]*ast.Diagnostic)
@@ -184,6 +218,7 @@ func StartIncrement(program *Program, everything bool, keep func(records string,
 					baseline.errors[file] = d.Diagnostics(program.files)
 				}
 				keptFiles = nil
+				keptResolutions = nil
 				d = ast.NewDecoder(rest)
 				keep(records, Result{Output: d.Text(), Code: d.Int(), Large: d.Int() == 1})
 			}
@@ -390,10 +425,14 @@ func (c *Increment) findAffected() map[*ast.SourceFile]bool {
 		}
 		changed = append(changed, file)
 	}
-	reached, bounded := c.follow(changed, nil, importers, jsx)
+	fast := p.checksFast()
+	reached, bounded := c.follow(changed, nil, importers, jsx, fast)
+	if fast && !bounded {
+		return nil
+	}
 	if bounded && c.callsDecideFlow(reached) {
 		argumentsDecideFlow = true
-		reached, bounded = c.follow(changed, nil, importers, jsx)
+		reached, bounded = c.follow(changed, nil, importers, jsx, fast)
 	}
 	weight := 0
 	for file, r := range reached {
@@ -401,7 +440,7 @@ func (c *Increment) findAffected() map[*ast.SourceFile]bool {
 			weight += r.weight(p, file)
 		}
 	}
-	if weight > compareWeight || !bounded {
+	if (weight > compareWeight || !bounded) && !fast {
 		same := make(map[*ast.SourceFile]bool)
 		for _, file := range changed {
 			before := old.filesByPath[file.PathKey()]
@@ -410,7 +449,7 @@ func (c *Increment) findAffected() map[*ast.SourceFile]bool {
 			}
 		}
 		if len(same) > 0 {
-			reached, bounded = c.follow(changed, same, importers, jsx)
+			reached, bounded = c.follow(changed, same, importers, jsx, false)
 		}
 	}
 	if !bounded {
@@ -462,9 +501,30 @@ func (c *Increment) callsDecideFlow(reached map[*ast.SourceFile]*reach) bool {
 // declarations first.
 const compareWeight = 3000
 
+// checksFast reports whether to check all files takes less time than to compare declarations. Those need a checker that
+// works out what the changed files use. In many programs that is most of all types, and several processes are done with
+// the whole check before that one.
+func (p *Program) checksFast() bool {
+	if p.SingleThreaded() {
+		return false
+	}
+	weight := 0
+	for i := range p.files {
+		if !p.skipsFile(i) {
+			weight += int(p.note(i).weight)
+		}
+	}
+	return weight < fastWeight
+}
+
+// fastWeight is the estimate of nodes in a program from which it pays to compare declarations although several processes
+// check. The largest T3 project has 2,200,000.
+const fastWeight = 6_000_000
+
 // follow finds what changed files reach. Those in same show others the same as before. It also reports whether that
-// is all: a change of the global scope or of a module from outside it can reach files without an import.
-func (c *Increment) follow(changed []*ast.SourceFile, same map[*ast.SourceFile]bool, importers map[*ast.SourceFile][]*ast.SourceFile, jsx []string) (map[*ast.SourceFile]*reach, bool) {
+// is all: a change of the global scope or of a module from outside it can reach files without an import. With whole, it
+// stops as soon as it meets one.
+func (c *Increment) follow(changed []*ast.SourceFile, same map[*ast.SourceFile]bool, importers map[*ast.SourceFile][]*ast.SourceFile, jsx []string, whole bool) (map[*ast.SourceFile]*reach, bool) {
 	p, old := c.program, baseline.program
 	reached := make(map[*ast.SourceFile]*reach)
 	bounded := true
@@ -497,6 +557,9 @@ func (c *Increment) follow(changed []*ast.SourceFile, same map[*ast.SourceFile]b
 		passes := r.passesOn()
 		if r.global || passes && (r.everything && augmentsModules(file) || !ast.IsExternalOrCommonJSModule(file) || addsGlobals(file.GlobalExports)) {
 			bounded = false
+			if whole {
+				break
+			}
 			continue
 		}
 		for _, importer := range importers[file] {

@@ -10,6 +10,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/checker"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/context"
+	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"
 )
 
 // The checker of a warm image knows the types of a whole program. After an edit, most of them are still right. A recheck
@@ -38,6 +39,8 @@ type recheck struct {
 	whole   map[int32]map[*ast.Node]bool          // by file, the statements to check
 	parts   map[int32][]*ast.Node                 // by file, the functions to check in other statements
 	errors  map[*ast.SourceFile][]*ast.Diagnostic // those of the baseline that still hold
+	// Places that changed because of what a statement adds to another module.
+	joined []place
 	// Whether a file imports other files than before.
 	hasMoved bool
 }
@@ -118,8 +121,7 @@ func Recheck(changed []string) ([]*ast.Diagnostic, bool) {
 		}
 	}
 	r.startFromErrors(modules)
-	r.span.spread()
-	if r.span.unbounded || !r.follow() {
+	if !r.span.spread() || !r.follow() || !r.followJoined() {
 		return nil, false
 	}
 	return r.check()
@@ -579,7 +581,7 @@ func (r *recheck) follow() bool {
 		if len(group) > 1 {
 			// These depend on each other, so that no one of them can be compared before the others are known.
 			for _, at := range group {
-				if !r.forget(at) {
+				if !r.passesOn(at) || !r.forget(at) {
 					return false
 				}
 			}
@@ -597,12 +599,42 @@ func (r *recheck) follow() bool {
 			continue
 		}
 		same, ok := r.renew(at, arrivals[at])
-		if !ok {
+		if !ok || !same["*"] && !r.passesOn(at) {
 			return false
 		}
 		pass(at, same)
 	}
 	return true
+}
+
+// passesOn notes where a change of a place goes without an edge. It reports whether that is known.
+func (r *recheck) passesOn(at int32) bool {
+	p := r.span.places[at].place
+	if p.kind != placeStatement {
+		return true
+	}
+	statement := &r.names.files[p.file].statements[p.item]
+	if !r.span.joins {
+		r.joined = append(r.joined, statement.joined...)
+	}
+	return !statement.unknown
+}
+
+// followJoined follows the change once more, from what statements added to other modules. What was compared so far did not
+// take that into account, so nothing counts as forgotten. It reports whether that worked.
+func (r *recheck) followJoined() bool {
+	if len(r.joined) == 0 {
+		return true
+	}
+	r.span = r.names.newSpan()
+	r.span.joins = true
+	r.origin = make(map[int32]*origin)
+	r.done = make(map[place]bool)
+	for _, p := range r.joined {
+		r.changed(p)
+	}
+	r.joined = nil
+	return r.span.spread() && r.follow()
 }
 
 // isSame reports whether others see the same of a statement by a name that it declares or exports.
@@ -626,6 +658,8 @@ func (r *recheck) isSame(statement, name place, same map[string]bool) bool {
 func (r *recheck) forget(at int32) bool {
 	p := &r.span.places[at]
 	for _, link := range p.links {
+		// If this one also changed itself, the checker already found out where it leads, by what was known before.
+		delete(r.done, link)
 		if !r.forgetStatement(link) {
 			return false
 		}
@@ -822,41 +856,12 @@ func (r *recheck) check() ([]*ast.Diagnostic, bool) {
 		}
 	}
 	slices.Sort(files)
-	found := make(map[int32][]*ast.Diagnostic)
-	for _, index := range files {
-		file := r.program.files[index]
-		if r.program.SkipTypeChecking(file, false) {
-			continue
-		}
-		var statements []*ast.Node
-		for _, statement := range file.Statements.Nodes {
-			if r.whole[index][statement] {
-				statements = append(statements, statement)
-			}
-		}
-		functions := slices.DeleteFunc(r.parts[index], func(function *ast.Node) bool {
-			return ast.FindAncestor(function, func(node *ast.Node) bool { return r.whole[index][node] }) != nil
-		})
-		r.checker.CheckAgain(file, statements, functions)
-		found[index] = r.program.getSemanticDiagnosticsWithChecker(context.Background(), r.checker, file)
-	}
-	for _, d := range r.checker.GetAllErrors() {
-		if d.File() == nil {
-			return nil, false
-		}
-		index := int32(r.program.fileIndex(d.File()))
-		if _, checked := found[index]; !checked && !r.program.SkipTypeChecking(d.File(), false) {
-			// It should have been known before.
-			return nil, false
-		}
+	found, ok := r.checkFiles(files)
+	if !ok {
+		return nil, false
 	}
 	var all []*ast.Diagnostic
 	for _, index := range files {
-		file := r.program.files[index]
-		if errors, checked := found[index]; checked && len(errors) != len(r.program.getSemanticDiagnosticsWithChecker(context.Background(), r.checker, file)) {
-			// The check of another file found one.
-			return nil, false
-		}
 		for _, d := range found[index] {
 			if checker.DependsOnOrder(d) || inAliasCircle(d) || isAboutFile(d) {
 				return nil, false
@@ -890,6 +895,139 @@ func (r *recheck) check() ([]*ast.Diagnostic, bool) {
 		return nil, false
 	}
 	return SortAndDeduplicateDiagnostics(all), true
+}
+
+// checkFiles checks what was reached in some files, and returns the errors of each. It reports whether these are certain.
+func (r *recheck) checkFiles(files []int32) (map[int32][]*ast.Diagnostic, bool) {
+	files = slices.DeleteFunc(slices.Clone(files), func(index int32) bool { return r.program.skipsFile(int(index)) })
+	weights := make(map[int32]int, len(files))
+	total := 0
+	for _, index := range files {
+		weights[index] = checkedWeight(r.program.files[index], r.whole[index])
+		total += weights[index]
+	}
+	count := 4
+	if r.program.SingleThreaded() {
+		count = 1
+	} else if checkers := r.program.Options().Checkers; checkers != nil {
+		count = min(*checkers, maxCommonWorkers)
+	}
+	var next uint32
+	if count > 1 && total >= parallelWeight {
+		next = host.ShareWords(1)
+	}
+	if next == 0 {
+		found := make(map[int32][]*ast.Diagnostic)
+		for _, index := range files {
+			found[index] = r.checkFile(index)
+		}
+		others, ok := r.otherErrors(found)
+		return found, ok && len(others) == 0
+	}
+
+	// Each process has a copy of the checker, and takes the largest file that is left.
+	slices.SortStableFunc(files, func(a, b int32) int { return cmp.Compare(weights[b], weights[a]) })
+	var children []int
+	for range count - 1 {
+		handle := host.Fork()
+		if handle == 0 {
+			found := r.takeFiles(files, next)
+			others, ok := r.otherErrors(found)
+			e := &ast.Encoder{}
+			e.Bool(ok && checkcache.Active().Safe())
+			e.Int(len(found))
+			for index, errors := range found {
+				e.Int(int(index))
+				e.Diagnostics(errors, r.program.fileIndex)
+			}
+			e.Diagnostics(others, r.program.fileIndex)
+			host.Send(0, e.String())
+			host.Exit(0)
+		}
+		if handle < 0 {
+			break
+		}
+		children = append(children, handle)
+	}
+	found := r.takeFiles(files, next)
+	others, ok := r.otherErrors(found)
+	for _, child := range children {
+		data, received := host.Receive(child)
+		if !received {
+			return nil, false
+		}
+		d := ast.NewDecoder(data)
+		ok = d.Bool() && ok
+		for range d.Int() {
+			index := int32(d.Int())
+			found[index] = d.Diagnostics(r.program.files)
+		}
+		others = append(others, d.Diagnostics(r.program.files)...)
+	}
+	for _, other := range others {
+		if !slices.ContainsFunc(found[int32(r.program.fileIndex(other.File()))], func(d *ast.Diagnostic) bool { return ast.EqualDiagnostics(d, other) }) {
+			// The check of the file itself should have found it.
+			return nil, false
+		}
+	}
+	return found, ok && len(found) == len(files)
+}
+
+// parallelWeight is the estimate of nodes to check from which it pays to start other processes.
+const parallelWeight = 20000
+
+// takeFiles checks files that no other process has taken. The word at next says how many are taken.
+func (r *recheck) takeFiles(files []int32, next uint32) map[int32][]*ast.Diagnostic {
+	found := make(map[int32][]*ast.Diagnostic)
+	for taken := uint32(0); int(taken) < len(files); {
+		if now := host.CompareAndSwap(next, taken, taken+1); now != taken {
+			taken = now
+			continue
+		}
+		found[files[taken]] = r.checkFile(files[taken])
+		taken++
+	}
+	return found
+}
+
+func (r *recheck) checkFile(index int32) []*ast.Diagnostic {
+	file := r.program.files[index]
+	var statements []*ast.Node
+	for _, statement := range file.Statements.Nodes {
+		if r.whole[index][statement] {
+			statements = append(statements, statement)
+		}
+	}
+	functions := slices.DeleteFunc(slices.Clone(r.parts[index]), func(function *ast.Node) bool {
+		return ast.FindAncestor(function, func(node *ast.Node) bool { return r.whole[index][node] }) != nil
+	})
+	r.checker.CheckAgain(file, statements, functions)
+	return r.program.getSemanticDiagnosticsWithChecker(context.Background(), r.checker, file)
+}
+
+// otherErrors returns the errors that this process found in files that it did not check. It reports whether the check of
+// one file found none in another one that was checked before.
+func (r *recheck) otherErrors(found map[int32][]*ast.Diagnostic) ([]*ast.Diagnostic, bool) {
+	var others []*ast.Diagnostic
+	for _, d := range r.checker.GetAllErrors() {
+		if d.File() == nil {
+			return nil, false
+		}
+		index := r.program.fileIndex(d.File())
+		if ast.IsPlainJSFile(d.File(), r.program.Options().CheckJs) && !plainJSErrors.Has(d.Code()) {
+			// Nobody looks at this one.
+			continue
+		}
+		if _, checked := found[int32(index)]; !checked && !r.program.skipsFile(index) {
+			others = append(others, d)
+		}
+	}
+	for index, errors := range found {
+		if len(errors) != len(r.program.getSemanticDiagnosticsWithChecker(context.Background(), r.checker, r.program.files[index])) {
+			return nil, false
+		}
+	}
+	return others, true
 }
 
 const (

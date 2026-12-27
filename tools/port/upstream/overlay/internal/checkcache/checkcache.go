@@ -407,8 +407,9 @@ func (c *Cache) compareAll() (rest []int, same []bool, ok bool) {
 
 // Changes asks every question of the imported records again and records the new answers. It returns the files whose text
 // changed, whether any other answer did, and whether that can change errors in files that stay the same: a configuration or
-// package file came or went, or a file that a checker looked for.
-func Changes() (files []string, other, configuration bool) {
+// package file came or went, or a file that a checker looked for. If lookups is false, only the texts of source files and the
+// entries of directories changed, so that every name of a module that led to a file still leads there.
+func Changes() (files []string, other, configuration, lookups bool) {
 	c := active
 	started := int(host.NowNanos())
 	look := func(i int) {
@@ -433,6 +434,7 @@ func Changes() (files []string, other, configuration bool) {
 			other = true
 			configuration = configuration || r.kind != listDir && strings.HasSuffix(r.path, ".json") || r.kind == checkedExists
 		}
+		lookups = lookups || r.kind != listDir && (r.kind != readFile || strings.HasSuffix(r.path, ".json"))
 		r.answer = answer
 	}
 	if rest, same, ok := c.compareAll(); ok {
@@ -447,7 +449,7 @@ func Changes() (files []string, other, configuration bool) {
 		}
 	}
 	c.started = started
-	return files, other, configuration
+	return files, other, configuration, lookups
 }
 
 // Count and AddedSince let a run pass on what it recorded beyond the records of its image, for Merge.
@@ -490,17 +492,21 @@ func Restart() *Cache {
 	return active
 }
 
+// Without Restart, there is nothing to copy: all questions stay.
 func Keep(path string) bool {
-	if previous == nil {
-		return false
+	from := previous
+	if from == nil {
+		from = active
 	}
 	q := question{kind: readFile, path: path}
-	i, ok := previous.known[q]
-	if !ok || previous.records[i].answer == "" {
+	i, ok := from.known[q]
+	if !ok || from.records[i].answer == "" {
 		// Not read before, or gone since.
 		return false
 	}
-	active.add(q, previous.records[i].answer, previous.records[i].identity)
+	if from != active {
+		active.add(q, from.records[i].answer, from.records[i].identity)
+	}
 	return true
 }
 

@@ -155,7 +155,19 @@ INSIDE = [
 ]
 
 # These change what other statements see.
+ADDS = {"lib.ts": "export interface Register {}\nexport type Router = Register extends { router: infer R } ? R : never;\nexport const path: Router = null!;\n",
+        "index.ts": "export * from './lib';\n", "r.ts": "export const router = { path: '/' };\n",
+        "app.ts": "import { router } from './r';\ndeclare module './index' {\n  interface Register { router: typeof router }\n}\n",
+        "use.ts": "import { path } from './index';\nexport const p: string = path.path;\n"}
 DECLARED = [
+    ("a class that goes away below a new statement", {"a.ts": "declare class A {}\nfunction f(x: A) {\n  return x instanceof A;\n}\nexport {};\n"},
+     {"a.ts": "const b = 1;\nfunction f(x: A) {\n  return x instanceof A;\n}\nexport {};\n"}, True),
+    ("an import with an error in a file that also gets a new one", {"a.ts": "export class A { a!: string }\n", "b.ts": "import * as types from './a';\nexport { types as default };\n",
+      "c.ts": "import types from './b';\nnew types.B();\nexport const a: types.A = {};\n"},
+     {"b.ts": "export { types as default };\n", "c.ts": "import * as other from './b';\nimport types from './b';\nnew types.B();\nexport const a: types.A = {};\n"}, None),
+    ("what a file adds to a module, by way of another one", ADDS, {"r.ts": "export const router = { path: 1 };\n"}, True),
+    ("what a file adds to a module, in the module that has it", {**ADDS, "app.ts": ADDS["app.ts"].replace("./index", "./lib")}, {"r.ts": "export const router = { path: 1 };\n"}, True),
+    ("what a file adds to a module, which stays the same", ADDS, {"r.ts": "export const router = { path: '/b' };\n"}, True),
     ("a member that is used through a variable", {"a.ts": "export class C { m = 1; }\n", "b.ts": "import { C } from './a';\nexport const c = new C();\n", "c.ts": "import { c } from './b';\nexport const n: number = c.m;\n"},
      {"a.ts": "export class C { m = ''; }\n"}, True),
     ("a member that a new class has", {"a.ts": "export class C { m = 1; }\n", "b.ts": "import { C } from './a';\nexport const f = () => new C();\n", "c.ts": "import { f } from './b';\nexport const n: number = f().k;\n"},

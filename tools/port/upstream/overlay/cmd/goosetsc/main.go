@@ -117,7 +117,7 @@ func Resume() {
 			host.Exit(exitCold)
 		}
 		started := host.NowNanos()
-		changed, other, _ := checkcache.Changes()
+		changed, other, _, _ := checkcache.Changes()
 		if other {
 			host.Exit(exitCold)
 		}
@@ -189,14 +189,16 @@ func (t *task) run() int {
 	var program *compiler.Program
 	everything := false
 	if compiler.HasBaseline() {
-		files, other, configuration := checkcache.Changes()
+		files, other, configuration, lookups := checkcache.Changes()
 		changed = files
 		if !other {
 			program = compiler.ReplaceFiles(changed, nil)
 		}
 		if program == nil {
 			everything = !compiler.KeepFiles(changed) || configuration
-			checkcache.Restart()
+			if lookups || !compiler.KeepResolutions() {
+				checkcache.Restart()
+			}
 		}
 	}
 	cwd := tspath.RootedDirectoryPathFromAbsolute(host.Getwd())

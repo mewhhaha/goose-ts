@@ -38,7 +38,11 @@ if [ "${1-}" = --check-cache ] && [ $# -ge 2 ]; then
         if [ "$state" = due ]; then
           # Runs became slower, because each does the work for all changes since it was made. The other image makes a new one.
           echo started > "$image.state"
-          "$image" $grants -- --check-cache "$directory" --check-image "$image" "$@" < /dev/null > /dev/null 2>&1 &
+          {
+            "$image" $grants -- --check-cache "$directory" --check-image "$image" "$@"
+            # If this result was known, there is no new one, and later runs can still ask for it.
+            { read -r state < "$image.state"; } && if [ "$state" = started ]; then printf ready > "$image.state"; fi
+          } < /dev/null > /dev/null 2>&1 &
         fi
         exit $((code - 100))
         ;;

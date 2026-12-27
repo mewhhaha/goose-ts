@@ -1665,6 +1665,12 @@ func (p *Parser) takeList(start int) []*ast.Node {
     files.sub("func (t *parseTask) redirect(", """func (t *parseTask) loadMetaData(loader *fileLoader) {
 	if t.libFile == nil && !t.hasMetaData {
 		t.hasMetaData = true
+		if keptResolutions != nil {
+			if known, ok := keptResolutions.sourceFileMetaDatas[t.path]; ok {
+				t.metadata = known
+				return
+			}
+		}
 		t.metadata = loader.loadSourceFileMetaData(t.normalizedFilePath)
 	} else if t.libFile != nil {
 		t.metadata = ast.SourceFileMetaData{ImpliedNodeFormat: core.ResolutionModeCommonJS}
@@ -1694,6 +1700,10 @@ func (t *parseTask) redirect(""")
 """)
     loader.sub('	"github.com/microsoft/TypeScript/tsc/internal/module"\n',
                '	"github.com/microsoft/TypeScript/tsc/internal/module"\n	"github.com/microsoft/TypeScript/tsc/internal/packagejson"\n')
+    # A program that takes files from an earlier one can also take where their imports lead: see KeepResolutions.
+    loader.sub("p.resolver.ResolveModuleName(moduleName, fileName, mode, redirect)", "p.resolveModule(t, moduleName, fileName, mode, redirect)")
+    loader.sub("p.resolver.ResolveTypeReferenceDirective(ref.FileName, fileName, resolutionMode, redirect)", "p.resolveTypes(t, ref.FileName, fileName, resolutionMode, redirect)")
+    loader.sub("	if opts.CreateModuleResolver != nil {\n", "	if keptResolutions != nil {\n		loader.resolver = keptResolutions.resolutionData.NewResolver(loader.projectReferences.host)\n	} else if opts.CreateModuleResolver != nil {\n")
     loader.sub("	rootTasks   []*parseTask\n", "	rootTasks   []*parseTask\n	scopes      map[tspath.RootedDirectoryPath]*packagejson.InfoCacheEntry // the package of each directory with files\n")
     loader.sub("	packageJsonScope := p.resolver.GetResolutionData().NewResolver(p.projectReferences.host).GetPackageScopeForPath(fileName.Directory())\n",
                """	directory := fileName.Directory()

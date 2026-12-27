@@ -11,6 +11,8 @@ restored at the end. Use an idle machine.
 """
 
 import argparse
+import json
+import os
 import random
 import re
 import shlex
@@ -36,6 +38,33 @@ def add_member(place, number):
     return place.end(), f"  added{number}?: number;\n"
 
 
+STRING = r'("(?:\\.|[^"\\])*")'
+
+
+def without_plugins(config):
+    """Writes copies of a configuration and of those that it extends, without plugins, beside them. Returns the copies, that
+    of config first. An empty list of plugins is not enough: tsc-rs and ts-rattle then still run the rules of Effect."""
+    text = re.sub(STRING + r"|//[^\n]*|/\*.*?\*/", r"\1", config.read_text(), flags=re.DOTALL)
+    settings = json.loads(re.sub(STRING + r"|,(?=\s*[}\]])", r"\1", text))
+    settings.get("compilerOptions", {}).pop("plugins", None)
+    copies = [config.with_name(f"{config.stem}.bench.tmp.json")]
+    extended = settings.get("extends", [])
+    names = []
+    for name in [extended] if isinstance(extended, str) else extended:
+        path = config.parent / name
+        path = path if path.is_file() else path.with_name(path.name + ".json")
+        if name.startswith(".") and path.is_file():
+            more = without_plugins(path.resolve())
+            name = os.path.relpath(more[0], config.parent)
+            name = name if name.startswith(".") else "./" + name
+            copies += more
+        names.append(name)
+    if names:
+        settings["extends"] = names[0] if isinstance(extended, str) else names
+    copies[0].write_text(json.dumps(settings))
+    return copies
+
+
 KINDS = {"edit": (PLACE, add_constant), "error": (PLACE, add_error), "member": (INTERFACE, add_member)}
 
 
@@ -49,9 +78,8 @@ def main():
     parser.add_argument("--seed", type=int, default=1)
     args = parser.parse_args()
     project = args.project.resolve()
-    config = project / "tsconfig.bench.tmp.json"
-    # Editor plugins make some compilers report more than others.
-    config.write_text('{ "extends": "./tsconfig.json", "compilerOptions": { "plugins": [] } }\n')
+    configs = without_plugins(project / "tsconfig.json")
+    config = configs[0]
     shared = ["-p", config.name, "--noEmit", "--pretty", "false", "--composite", "false"]
     names = [item.partition("=")[0] for item in args.compiler]
     undo = {}
@@ -124,7 +152,8 @@ def main():
                       + "  ".join(f"{kind} {statistics.median(row[kind]):.3f} (at most {max(row[kind]):.2f})" for kind in KINDS)
                       + f"  errors {row.get('errors', 0)}")
     finally:
-        config.unlink()
+        for copy in configs:
+            copy.unlink(missing_ok=True)
         for path, text in undo.items():
             path.write_bytes(text.encode())
 
