@@ -12,6 +12,27 @@ import (
 // What others know of these symbols is only right if they are the same afterwards. See compiler/recheck.go.
 // It reports whether that is possible: a member can be merged for good with one that has a computed name.
 func (c *Checker) Forget(node *ast.Node) bool {
+	c.forgetDeferred(node)
+	return c.forgetBelow(node)
+}
+
+// forgetDeferred takes what is below a node from the list for the end of the check. An earlier question can have left it
+// there, but the end of the check needs what that found out. The check of the node lists it again.
+func (c *Checker) forgetDeferred(node *ast.Node) {
+	links := c.sourceFileLinks.TryGet(ast.GetSourceFileOfNode(node))
+	if links == nil || links.deferredNodes.Size() == 0 {
+		return
+	}
+	var kept collections.OrderedSet[*ast.Node]
+	for deferred := range links.deferredNodes.Values() {
+		if deferred.Pos() < node.Pos() || deferred.End() > node.End() {
+			kept.Add(deferred)
+		}
+	}
+	links.deferredNodes = kept
+}
+
+func (c *Checker) forgetBelow(node *ast.Node) bool {
 	at := words.Of(node)
 	forget(&c.nodeLinks, at)
 	forget(&c.signatureLinks.LinkStore, at)
@@ -46,7 +67,7 @@ func (c *Checker) Forget(node *ast.Node) bool {
 	augments := ast.IsModuleBlock(node) && (ast.IsExternalModuleAugmentation(node.Parent) || ast.IsGlobalScopeAugmentation(node.Parent))
 	return !node.ForEachChild(func(child *ast.Node) bool {
 		symbol := child.Symbol()
-		return symbol != nil && c.getMergedSymbol(symbol) != symbol && !augments || !c.Forget(child)
+		return symbol != nil && c.getMergedSymbol(symbol) != symbol && !augments || !c.forgetBelow(child)
 	})
 }
 

@@ -17,10 +17,12 @@ type nameIndex struct {
 	names   []string // by id
 	files   []*fileNames
 	into    [][]importEdge // for each file, the statements that import it
-	imports [][]int32      // for each file, those that it imports
-	// For each file, whether its place among the others matters: it adds to something that others also add to, or the
-	// program has a reason for others that is not in imports.
+	leads   [][]int32      // for each file, those that the loader reaches from it, or nil if that is not certain: see leadsTo
+	roots   []int32        // the files that the project names
+	rest    []int32        // the files that are not reached from those
+	// For each file, whether its place among the others matters, because it adds to something that others also add to.
 	isOrdered []bool
+	maxPlaces int            // how far a change is followed
 	augmented map[int32]bool // the files that others add to
 	star      int32          // stands for all names of a module
 	normal    int32          // default
@@ -49,11 +51,11 @@ type statementNames struct {
 	// Where others find what it adds to, besides that module, which can have it from others by export *. An application
 	// often adds its own types to a library, and then most of both depend on each other. So this only counts if what it
 	// adds did change: see span.joins.
-	joined []place
-	written  []int32 // variables that it assigns to or adds a property to
-	flows    bool    // whether later statements can depend on it without mentioning a name of it
-	isLink   bool    // whether it is an import or export declaration, which only passes names on
-	unknown  bool    // whether it adds to a module that is no file, so that a change of it goes where nothing here follows
+	joined  []place
+	written []int32 // variables that it assigns to or adds a property to
+	flows   bool    // whether later statements can depend on it without mentioning a name of it
+	isLink  bool    // whether it is an import or export declaration, which only passes names on
+	unknown bool    // whether it adds to a module that is no file, so that a change of it goes where nothing here follows
 }
 
 // importEdge is a statement that imports a module.
@@ -82,18 +84,20 @@ func newNameIndex(p *Program, c *checker.Checker) *nameIndex {
 	x.normal = x.id("default")
 	x.files = make([]*fileNames, len(p.files))
 	x.into = make([][]importEdge, len(p.files))
-	x.imports = make([][]int32, len(p.files))
 	x.isOrdered = make([]bool, len(p.files))
 	for _, file := range p.orderedFiles() {
 		x.isOrdered[p.fileIndex(file)] = true
 	}
+	statements := 0
 	for i, file := range p.files {
-		targets, more := p.importedFiles(file)
-		x.imports[i] = targets
-		x.isOrdered[i] = x.isOrdered[i] || more
+		if !p.skipsFile(i) {
+			statements += len(file.Statements.Nodes)
+		}
 		x.files[i] = x.describeFile(file, c)
 		x.addImports(i, file)
 	}
+	x.maxPlaces = max(minPlaces, statements/5)
+	x.prepareWalk()
 	return x
 }
 
@@ -344,7 +348,7 @@ func (x *nameIndex) addImports(index int, file *ast.SourceFile) {
 }
 
 // replace takes a new version of a file, in which statement i has the position that pairs[i] says in the old one, or is
-// new or different if that is -1.
+// new or different if that is -1. What the old version imports was dropped before.
 func (x *nameIndex) replace(index int, file *ast.SourceFile, pairs []int) {
 	old := x.files[index]
 	f := &fileNames{isGlobal: old.isGlobal, opaque: old.opaque}
@@ -374,12 +378,6 @@ func (x *nameIndex) replace(index int, file *ast.SourceFile, pairs []int) {
 	}
 	f.finish()
 	x.files[index] = f
-	for at := range x.into {
-		if slices.ContainsFunc(x.into[at], func(e importEdge) bool { return e.file == int32(index) }) {
-			x.into[at] = slices.DeleteFunc(x.into[at], func(e importEdge) bool { return e.file == int32(index) })
-		}
-	}
-	x.imports[index], _ = x.program.importedFiles(file)
 	x.addImports(index, file)
 }
 
@@ -468,12 +466,13 @@ func (s *span) edge(from int32, to place) {
 	s.places[from].out = append(s.places[from].out, edge)
 }
 
-// maxPlaces is how far a change is followed. A change that may reach more takes longer to follow than checking everything.
-const maxPlaces = 20_000
+// A change is followed to this many places, or in a large program to as many as a fifth of the statements that are checked.
+// One that may reach more takes longer to follow than checking everything.
+const minPlaces = 4000
 
 func (s *span) spread() bool {
 	for len(s.queue) > 0 {
-		if len(s.places) > maxPlaces {
+		if len(s.places) > s.maxPlaces {
 			return false
 		}
 		at := s.queue[len(s.queue)-1]

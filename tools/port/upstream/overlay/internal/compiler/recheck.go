@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
@@ -11,6 +12,9 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/context"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"
+	"github.com/microsoft/TypeScript/tsc/internal/module"
+	"github.com/microsoft/TypeScript/tsc/internal/tspath"
+	"github.com/microsoft/TypeScript/tsc/internal/vfs/cachedvfs"
 )
 
 // The checker of a warm image knows the types of a whole program. After an edit, most of them are still right. A recheck
@@ -23,6 +27,8 @@ import (
 //     after those that it depends on. The checker forgets what it knew of one and finds out anew what it declares. If
 //     others see the same as before, the change goes no further.
 //   - What was reached is checked again. The other errors of the program are still right.
+//   - A file that is new to the program counts as one whose statements are all new. One that is not part of it any more
+//     stays where it is, but nothing imports it, and nobody asks for its errors: see imports.go.
 //
 // The process ends afterwards, so nothing has to be undone, and whenever something is not certain it can give up: then the
 // image without a checker does the work.
@@ -40,9 +46,12 @@ type recheck struct {
 	parts   map[int32][]*ast.Node                 // by file, the functions to check in other statements
 	errors  map[*ast.SourceFile][]*ast.Diagnostic // those of the baseline that still hold
 	// Places that changed because of what a statement adds to another module.
-	joined []place
-	// Whether a file imports other files than before.
-	hasMoved bool
+	joined   []place
+	added    []int32        // the files that the program did not have
+	dropped  map[int32]bool // the files that nothing leads to any more
+	isMoved  bool           // whether the other files come in another order
+	resolver *module.DefaultResolver
+	loader   *fileLoader
 }
 
 // changedFile is a file with other contents than in the image.
@@ -75,37 +84,67 @@ type functionGraft struct {
 }
 
 // Recheck returns the errors of the program after some of its files changed. It reports whether that is certain.
-func Recheck(changed []string) ([]*ast.Diagnostic, bool) {
+func Recheck(change checkcache.Change) ([]*ast.Diagnostic, bool) {
 	r := &recheck{program: baseline.program, checker: warm.checker, names: warm.names, done: make(map[place]bool),
 		whole: make(map[int32]map[*ast.Node]bool), parts: make(map[int32][]*ast.Node), origin: make(map[int32]*origin)}
 	var unparsed []*ast.Diagnostic
-	for _, name := range changed {
-		f := r.load(name)
-		if f == nil {
+	if fs, isCached := r.program.Host().FS().(*cachedvfs.FS); isCached && change.Other {
+		fs.ClearCache()
+	}
+	files, ok := r.takePackages(change.Files)
+	if !ok {
+		return nil, false
+	}
+	r.program.notes = nil // these are about the files as they were loaded
+	r.checker.StartAgain()
+	if !r.loadAll(files) {
+		return nil, false
+	}
+	var names []tspath.RootedFilePath
+	if change.Listed {
+		if names = r.list(); names == nil {
 			return nil, false
 		}
+	}
+	if !r.arrange(names, change.Gone) {
+		return nil, false
+	}
+	for _, f := range r.files {
 		unparsed = append(unparsed, f.after.Diagnostics()...)
-		r.files = append(r.files, f)
+	}
+	for _, index := range r.added {
+		unparsed = append(unparsed, r.program.files[index].Diagnostics()...)
 	}
 	if len(unparsed) > 0 {
 		// Without these errors, there would be a search for others.
 		return SortAndDeduplicateDiagnostics(unparsed), true
 	}
-	r.program.notes = nil // these are about the files as they were loaded
-	r.checker.StartAgain()
-	for _, f := range r.files {
-		binder.BindSourceFile(f.after)
-		if !r.compare(f) {
-			return nil, false
-		}
-	}
 	if !r.keepErrors() {
 		return nil, false
 	}
 	r.span = r.names.newSpan()
+	outdated := maps.Clone(r.dropped)
+	if outdated == nil {
+		outdated = make(map[int32]bool)
+	}
+	for _, f := range r.files {
+		outdated[f.index] = true
+	}
+	r.names.drop(outdated)
 	for _, f := range r.files {
 		if !r.apply(f) {
 			return nil, false
+		}
+	}
+	for _, index := range r.added {
+		file := r.program.files[index]
+		pairs := make([]int, len(file.Statements.Nodes))
+		for i := range pairs {
+			pairs[i] = -1
+		}
+		r.names.replace(int(index), file, pairs)
+		if !r.program.SkipTypeChecking(file, false) {
+			r.files = append(r.files, &changedFile{index: index, before: file, after: file, pairs: pairs, flowsFrom: -1})
 		}
 	}
 	for _, f := range r.files {
@@ -124,16 +163,83 @@ func Recheck(changed []string) ([]*ast.Diagnostic, bool) {
 	if !r.span.spread() || !r.follow() || !r.followJoined() {
 		return nil, false
 	}
+	for _, f := range r.files {
+		if !slices.Contains(r.added, f.index) {
+			continue
+		}
+		if r.whole[f.index] == nil {
+			r.whole[f.index] = make(map[*ast.Node]bool)
+		}
+		for _, statement := range f.after.Statements.Nodes {
+			r.whole[f.index][statement] = true
+		}
+	}
 	return r.check()
 }
 
-// load reads a changed file. It returns nil if a recheck cannot deal with that.
-func (r *recheck) load(name string) *changedFile {
+// list returns the names of the project's files after entries of directories changed, and loads those that are new to the
+// program. It returns nil if a recheck cannot deal with that.
+func (r *recheck) list() []tspath.RootedFilePath {
 	p := r.program
-	index := slices.IndexFunc(p.files, func(file *ast.SourceFile) bool { return file.FileName().AsString() == name })
-	if index < 0 {
+	config := p.CommandLine()
+	if r.names.leads == nil || config.ConfigFile == nil || p.Options().TypeRoots != nil {
 		return nil
 	}
+	names := config.ReloadFileNamesOfParsedCommandLine(p.Host().FS()).FileNames()
+	for _, name := range names {
+		if path := p.PathKeyForFileName(name); p.filesByPath[path] == nil && r.addFile(name, path, nil) == nil {
+			return nil
+		}
+	}
+	return names
+}
+
+// loadAll reads the changed files and finds out what differs. It reports whether a recheck can deal with that, and whether
+// it pays: a change of a file that most others import can reach more than maxPlaces. That is known from the old names, so
+// such files come first.
+func (r *recheck) loadAll(changed []string) bool {
+	p := r.program
+	places := make(map[string]int, len(changed))
+	for i, file := range p.files {
+		if name := file.FileName().AsString(); slices.Contains(changed, name) {
+			places[name] = i
+		}
+	}
+	if len(places) < len(changed) {
+		return false
+	}
+	changed = slices.Clone(changed)
+	slices.SortStableFunc(changed, func(a, b string) int { return len(r.names.into[places[b]]) - len(r.names.into[places[a]]) })
+	reached := r.names.newSpan()
+	for _, name := range changed {
+		f := r.load(places[name])
+		if f == nil {
+			return false
+		}
+		r.files = append(r.files, f)
+		if len(f.after.Diagnostics()) > 0 {
+			// Nothing else counts then.
+			continue
+		}
+		binder.BindSourceFile(f.after)
+		if !r.compare(f) {
+			return false
+		}
+		for j := range f.before.Statements.Nodes {
+			if !slices.Contains(f.pairs, j) {
+				reached.reach(place{placeStatement, f.index, int32(j)})
+			}
+		}
+		if !reached.spread() {
+			return false
+		}
+	}
+	return true
+}
+
+// load reads a changed file. It returns nil if a recheck cannot deal with that.
+func (r *recheck) load(index int) *changedFile {
+	p := r.program
 	before := p.files[index]
 	path := before.PathKey()
 	_, isRedirect := p.redirectFilesByPath[path]
@@ -146,7 +252,7 @@ func (r *recheck) load(name string) *changedFile {
 		return nil
 	}
 	named := p.specifiers(before)
-	if !p.canReplaceFileInProgram(before, after) && !r.takeImports(int32(index), after) {
+	if !p.canReplaceFileInProgram(before, after) && (r.names.leads == nil || !r.takeImports(after)) {
 		return nil
 	}
 	return &changedFile{renames: !sameSpecifiers(named, p.specifiers(after)), index: int32(index), before: before, after: after, grafts: make(map[int]*functionGraft), twins: make(map[int]*checker.Declared), flowsFrom: -1}
@@ -410,7 +516,9 @@ func (r *recheck) keepErrors() bool {
 				return false
 			}
 		}
-		r.errors[file] = errors
+		if !r.dropped[int32(r.program.fileIndex(file))] {
+			r.errors[file] = errors
+		}
 	}
 	for _, f := range r.files {
 		if f.renames && len(r.errors[f.before]) > 0 {
@@ -855,6 +963,7 @@ func (r *recheck) check() ([]*ast.Diagnostic, bool) {
 			files = append(files, f.index)
 		}
 	}
+	files = slices.DeleteFunc(files, func(index int32) bool { return r.dropped[index] })
 	refuse := false
 	for _, index := range files {
 		file := r.program.files[index]
@@ -905,7 +1014,7 @@ func (r *recheck) check() ([]*ast.Diagnostic, bool) {
 			}
 		}
 	}
-	if !checkcache.Active().Safe() {
+	if !checkcache.Active().Safe() || slices.ContainsFunc(all, r.tellsOrder) {
 		return nil, false
 	}
 	return SortAndDeduplicateDiagnostics(all), true
@@ -1032,7 +1141,7 @@ func (r *recheck) otherErrors(found map[int32][]*ast.Diagnostic) ([]*ast.Diagnos
 			// Nobody looks at this one.
 			continue
 		}
-		if _, checked := found[int32(index)]; !checked && !r.program.skipsFile(index) {
+		if _, checked := found[int32(index)]; !checked && !r.program.skipsFile(index) && !r.dropped[int32(index)] {
 			others = append(others, d)
 		}
 	}
