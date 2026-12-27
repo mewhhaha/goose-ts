@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="420" height="216" viewBox="0 0 420 216" role="img">
-<title>Full check of packages/client-runtime: ts-goose 0.32 s, tsc-rs 0.32 s, ts-rattle 0.36 s, tsrs 0.67 s, bun check 0.84 s, tsc 2.87 s</title>
+<title>Full check of packages/client-runtime: ts-goose 0.24 s, tsc-rs 0.26 s, ts-rattle 0.26 s, tsrs 0.46 s, bun check 0.69 s, tsc 2.15 s</title>
 <style>
 .card { fill: #ffffff; stroke: #dddddd }
 text { font: 13px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #191919 }
@@ -9,7 +9,6 @@ text { font: 13px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill:
 .base { stroke: #bbbbbb }
 .goose { fill: #257de0 }
 .other { fill: #b4b4b4 }
-.v8 { fill: #f47230 }
 @media (prefers-color-scheme: dark) {
 .card { fill: #191919; stroke: #3a3a3a }
 text { fill: #efefef }
@@ -17,29 +16,28 @@ text { fill: #efefef }
 .base { stroke: #555555 }
 .goose { fill: #338ced }
 .other { fill: #6b6b6b }
-.v8 { fill: #e76624 }
 }
 </style>
 <rect class="card" x="0.5" y="0.5" width="419" height="215" rx="8"/>
 <text x="16" y="27" class="title">packages/client-runtime</text>
 <text x="16" y="46" class="note">Seconds for a full check, less is better</text>
 <text x="96" y="75" text-anchor="end" class="strong">ts-goose</text>
-<path class="goose" d="M104 62h22.8a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-22.8z"/>
-<text x="136.8" y="75" class="strong">0.32 s</text>
+<path class="goose" d="M104 62h23.8a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-23.8z"/>
+<text x="137.8" y="75" class="strong">0.24 s</text>
 <text x="96" y="99" text-anchor="end">tsc-rs</text>
-<path class="other" d="M104 86h23.2a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-23.2z"/>
-<text x="137.2" y="99">0.32 s</text>
+<path class="other" d="M104 86h25.2a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-25.2z"/>
+<text x="139.2" y="99">0.26 s</text>
 <text x="96" y="123" text-anchor="end">ts-rattle</text>
-<path class="other" d="M104 110h26.4a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-26.4z"/>
-<text x="140.4" y="123">0.36 s</text>
+<path class="other" d="M104 110h25.9a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-25.9z"/>
+<text x="139.9" y="123">0.26 s</text>
 <text x="96" y="147" text-anchor="end">tsrs</text>
-<path class="other" d="M104 134h52.5a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-52.5z"/>
-<text x="166.5" y="147">0.67 s</text>
+<path class="other" d="M104 134h48.6a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-48.6z"/>
+<text x="162.6" y="147">0.46 s</text>
 <text x="96" y="171" text-anchor="end">bun check</text>
-<path class="other" d="M104 158h67.3a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-67.3z"/>
-<text x="181.3" y="171">0.84 s</text>
+<path class="other" d="M104 158h74.4a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-74.4z"/>
+<text x="188.4" y="171">0.69 s</text>
 <text x="96" y="195" text-anchor="end">tsc</text>
 <path class="other" d="M104 182h240.0a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-240.0z"/>
-<text x="354.0" y="195">2.87 s</text>
+<text x="354.0" y="195">2.15 s</text>
 <path class="base" d="M103.5 58V204"/>
 </svg>
