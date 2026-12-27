@@ -15,23 +15,28 @@ import (
 var warm struct {
 	checker *checker.Checker
 	names   *nameIndex
+	ordered map[*ast.SourceFile]bool
+	full    bool
 }
 
 // IsWarm reports whether this executable has a checker that knows the program.
 func IsWarm() bool { return warm.checker != nil }
 
-// Warm checks the program of this process with one checker, and keeps that. It reports whether it found the same errors
-// as the run whose output it gets. superseded is asked from time to time whether to stop.
-func Warm(superseded func() bool) bool {
+// NeedsFullCheck says that the parsed image could also skip a comparison.
+func NeedsFullCheck() bool { return warm.full }
+
+// Warm checks the program of this process with one checker, and keeps that. It returns an empty string on success
+// or the reason the image cannot be kept. superseded is asked from time to time whether to stop.
+func Warm(superseded func() bool) string {
 	p := baseline.program
 	options := p.Options()
 	if options.NoUnusedLocals.IsTrue() || options.NoUnusedParameters.IsTrue() {
 		// What a body uses then matters outside of it.
-		return false
+		return "unused checks"
 	}
 	if options.ImportHelpers.IsTrue() {
 		// Only the first syntax that needs a helper has the error.
-		return false
+		return "importHelpers"
 	}
 	p.initCheckerPool(nil, func(files []*ast.SourceFile) []int { return make([]int, len(files)) })
 	pool := p.compilerCheckerPool
@@ -39,23 +44,35 @@ func Warm(superseded func() bool) bool {
 	c := pool.checker(0)
 	if slices.ContainsFunc(c.GetAllErrors(), func(d *ast.Diagnostic) bool { return d.File() == nil || !p.SkipTypeChecking(d.File(), false) }) {
 		// These are from merging declarations of several files, which is only done here.
-		return false
+		return "merged diagnostics"
 	}
 	index := func(file *ast.SourceFile) int { return p.fileIndex(file) }
+	warm.ordered = make(map[*ast.SourceFile]bool)
+	c.TakeAssumptions()
 	found, expected := &ast.Encoder{}, &ast.Encoder{}
 	for i, file := range p.files {
-		if i%64 == 0 && superseded() || slices.ContainsFunc(baseline.errors[file], checker.ReportedOnce) {
-			return false
+		if i%64 == 0 && superseded() {
+			return "superseded"
+		}
+		if slices.ContainsFunc(baseline.errors[file], checker.ReportedOnce) {
+			return "reported once"
 		}
 		found.Diagnostics(p.getSemanticDiagnosticsWithChecker(context.Background(), c, file), index)
 		expected.Diagnostics(baseline.errors[file], index)
+		// A later comparison can settle a recursive assumption differently.
+		// Deeply expanding types can even hide an error in a clean file.
+		recursive, expanded := c.TakeAssumptions()
+		_, marked := baseline.errors[file]
+		if expanded || marked && (recursive || len(baseline.errors[file]) == 0) {
+			warm.ordered[file] = true
+		}
 	}
 	if found.String() != expected.String() {
-		return false
+		return "different diagnostics"
 	}
 	warm.checker = c
 	warm.names = newNameIndex(p, c)
-	return true
+	return ""
 }
 
 // BaselineErrors returns all errors of the baseline, as a run prints them.

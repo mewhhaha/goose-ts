@@ -165,6 +165,8 @@ pages in use take memory.
     times. A directory that changed less than two seconds before the first run does not count.
   - `reach.go` follows a change by name, first within the file and then through imports, and leaves a list of statements
     to check. Files with errors, comment directives or `noUnusedLocals` are checked whole.
+    A deep type expansion can hide errors in later statements. The workers send its file index alongside
+    diagnostics. An empty entry in the baseline keeps the file marked even when there were no errors.
   - `alike.go` finds that a change inside a function cannot alter its result.
   - If too much is left, the declarations of the changed files are compared as upstream's incremental builds do. That needs
     a checker which works out most types of the program, so with several processes everything is checked instead, up to
@@ -176,7 +178,8 @@ pages in use take memory.
   - **With a checker.** After that, the same process checks the whole program with one checker, compares the errors, and
     writes a second executable that also has this checker, `FILE.warm`. `ts-goose` asks it first. If an edit brings
     no new file into the program and adds nothing to the global scope or another module, this executable usually has the
-    answer. Otherwise it exits with 124, and the executable without a checker does the work. It never becomes the parent
+    answer. Exit 124 requests the parsed image. Exit 123 asks for a full check if only the warm
+    checker saw a deep expansion, so the parsed image could skip an unchanged statement. The warm executable never becomes the parent
     of another executable, so nothing that it does has to be undone. Do not make it guess: a refusal costs some
     milliseconds, a wrong answer hides an error. `recheck.go` has the steps:
     - Statements with the same text stay, with all that the checker knows of them. `ast.Splice` puts the others into the old
@@ -200,9 +203,24 @@ pages in use take memory.
     - `check_warm.py BUILD PROGRAMS...` asks it about random edits and compares each answer with a full check.
       Edits of real projects find few mistakes. Edits of every conformance program with modules find most: write each
       into a directory of its own with a `tsconfig.json`, and add `export {};` to those with one file.
-    - Known difference: whether TypeScript reports some errors depends on which types it compared before. In
-      `nestedGenericArrayAssignabilityAfterErrors.ts`, `relationMaybeCheckOrder.ts` and programs with circles of modules, an
-      edit elsewhere can make a full check find another error than this executable.
+      A missing image fails by default. For large programs use a disk-backed temporary directory with space for
+      both images, one job, and an explicit coverage floor. For example, from the repository root, with an
+      installed T3 checkout alongside this one, run
+
+          TMPDIR="$PWD/build" python3 -B tools/port/check_warm.py build/port ../t3code/apps/web --jobs 1 --edits 20 --seed 34 --min-answers 1 --keep build/wrong
+
+      For mixed corpora use `--allow-missing`. A stuck numeric writer mark still fails after `--image-timeout`
+      seconds (default 120). A mark alone cannot tell whether the writer is alive. Look for an empty warm file,
+      a refusal reason in the state file, available disk space and process termination or memory pressure.
+      The seed includes the program path as supplied. Replay with that spelling and the same original files, or
+      use a clean copy of the project, overlay the saved `before/` files, prime the cache and overlay `after/` in
+      one step. Each saved case has the attempted edit number, arguments, raw exit codes, stdout and stderr.
+      Only codes 100 through 102 count as direct answers. The coverage floor applies to the run as a whole.
+    - Some errors depend on the order in which TypeScript compares types. The warm checker declines edits
+      reaching files that used a deep expansion shortcut or used a recursive assumption and had errors.
+      `check_kept.py` has reductions of `nestedGenericArrayAssignabilityAfterErrors.ts` and
+      `relationMaybeCheckOrder.ts`. This is a conservative guard for observed cases. Other comparison orders
+      and cycles across modules can still cause differences.
   - `check_kept.py BUILD` has edits that once went wrong. `check_edits.py BUILD PROGRAMS...` edits programs at random and
     compares with full checks. Run it after any change here: these rules are not upstream's, so the conformance tests
     alone do not cover them.

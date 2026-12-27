@@ -84,13 +84,13 @@ func newNameIndex(p *Program, c *checker.Checker) *nameIndex {
 	x.into = make([][]importEdge, len(p.files))
 	x.imports = make([][]int32, len(p.files))
 	x.isOrdered = make([]bool, len(p.files))
-	for _, file := range p.globalFiles() {
+	for _, file := range p.orderedFiles() {
 		x.isOrdered[p.fileIndex(file)] = true
 	}
 	for i, file := range p.files {
 		targets, more := p.importedFiles(file)
 		x.imports[i] = targets
-		x.isOrdered[i] = x.isOrdered[i] || more || augmentsModules(file)
+		x.isOrdered[i] = x.isOrdered[i] || more
 		x.files[i] = x.describeFile(file, c)
 		x.addImports(i, file)
 	}

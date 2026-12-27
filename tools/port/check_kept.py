@@ -154,12 +154,70 @@ INSIDE = [
      {"a.ts": BODY.replace("  return", "  a.toFixed();\n  return") + BODY.replace("f(", "g(").replace("after", "later").replace("  return", "  const z = [a];\n  return")}, True),
 ]
 
+# A module walk visits each target on its first import. A swap or a new
+# earlier occurrence reverses the order in which the two overloads merge.
+ORDER = "import './b';\nimport './c';\n"
+SWAP = "import './c';\nimport './b';\n"
+GLOBAL = {"b.ts": "export {}; declare global { function fn(x: number): number; }\n",
+          "c.ts": "export {}; declare global { function fn(x: number): string; }\n"}
+MODULE = {"b.ts": "import './d'; declare module './d' { function fn(x: number): number; }\n",
+          "c.ts": "import './d'; declare module './d' { function fn(x: number): string; }\n",
+          "d.ts": "export function fn(x: unknown): any { return x; }\n"}
+CALL = "import { fn } from './d';\nexport const answer: string = fn(0);\n"
+IMPORT_ORDER = [
+    ("a missed error after a swap", {**GLOBAL, "a.ts": ORDER + "export const answer: string = fn(0);\n"},
+     {"a.ts": SWAP + "export const answer: string = fn(0);\n"}, False),
+    ("a stale error after a duplicate import", {**GLOBAL, "a.ts": ORDER + "export const answer: number = fn(0);\n"},
+     {"a.ts": "import './c';\n" + ORDER + "export const answer: number = fn(0);\n"}, False),
+    ("a swap of module augmentations", {**MODULE, "a.ts": ORDER + CALL}, {"a.ts": SWAP + CALL}, False),
+    ("a body edit with ordered imports", {**GLOBAL, "a.ts": ORDER + "export function f() { return fn(0); }\n"},
+     {"a.ts": ORDER + "export function f() { const n: number = fn(0); return fn(0); }\n"}, True),
+]
+
+# Reductions of nestedGenericArrayAssignabilityAfterErrors and relationMaybeCheckOrder.
+NESTED = """export {};
+type Pair<T> = { one: Array<{ two: Array<T> }> };
+type Triple<T> = { one: Array<{ two: Array<{ three: Array<T> }> }> };
+let x: Triple<number> = { one: [{ two: [{ three: [true] }] }] };
+let y: Pair<number> = { one: [{ two: [false] }] };
+let a: Triple<number> = { one: [{ two: [{ three: [5] }] }] };
+let b: Triple<boolean> = a;
+let c: Pair<number> = { one: [{ two: [5] }] };
+let d: Pair<boolean> = c;
+"""
+RELATION = """export {};
+interface A { next: A; v: "a" }
+interface B { next: B; v: string }
+type M<T> = { [K in keyof T as B]: 1 };
+declare const a: A;
+declare function h(x: B): 1;
+declare function h(x: unknown): 2;
+function f<T>() {
+    function g(x: keyof M<T>): 1;
+    function g(x: unknown): 2;
+    function g(x: unknown) { return 1 as any; }
+    const r: 1 = g(a);
+}
+const w: 1 = h(a);
+"""
+# Without the earlier invalid literals, a full check initially misses the
+# last assignment too. Fixing b exposes d, even in a previously clean file.
+CLEAN = "".join(line for line in NESTED.splitlines(True) if not line.startswith(("let x:", "let y:")))
+COMPARISONS = [
+    ("recursive comparison after an unrelated addition", {"a.ts": RELATION},
+     {"a.ts": RELATION + "export const added = 1;\n"}, False),
+    ("nested arrays after errors", {"a.ts": NESTED},
+     {"a.ts": NESTED.replace("b: Triple<boolean>", "b: Triple<number>")}, False),
+    ("nested arrays without earlier literals", {"a.ts": CLEAN},
+     {"a.ts": CLEAN.replace("b: Triple<boolean>", "b: Triple<number>")}, False),
+]
+
 # These change what other statements see.
 ADDS = {"lib.ts": "export interface Register {}\nexport type Router = Register extends { router: infer R } ? R : never;\nexport const path: Router = null!;\n",
         "index.ts": "export * from './lib';\n", "r.ts": "export const router = { path: '/' };\n",
         "app.ts": "import { router } from './r';\ndeclare module './index' {\n  interface Register { router: typeof router }\n}\n",
         "use.ts": "import { path } from './index';\nexport const p: string = path.path;\n"}
-DECLARED = [
+DECLARED = IMPORT_ORDER + COMPARISONS + [
     ("a class that goes away below a new statement", {"a.ts": "declare class A {}\nfunction f(x: A) {\n  return x instanceof A;\n}\nexport {};\n"},
      {"a.ts": "const b = 1;\nfunction f(x: A) {\n  return x instanceof A;\n}\nexport {};\n"}, True),
     ("an import with an error in a file that also gets a new one", {"a.ts": "export class A { a!: string }\n", "b.ts": "import * as types from './a';\nexport { types as default };\n",
@@ -284,9 +342,39 @@ def images(cache):
     return []
 
 
+def check_parsed(compiler):
+    # Force the parsed path, independently of how soon the background check
+    # finishes. A clean file can still have an order-sensitive comparison.
+    with TemporaryDirectory(prefix="parsed", ignore_cleanup_errors=True) as scratch:
+        project, cache = Path(scratch) / "p", Path(scratch) / "cache"
+        project.mkdir()
+        (project / "tsconfig.json").write_text(json.dumps(STRICT))
+        source = project / "a.ts"
+        source.write_text(CLEAN)
+
+        def run(*command):
+            r = subprocess.run([*command, "--noEmit", "--pretty", "false"], cwd=project, capture_output=True)
+            return r.returncode, r.stdout, r.stderr
+
+        if run(compiler, "--check-cache", cache) != (0, b"", b""):
+            return False
+        ready = images(cache)
+        if not ready:
+            return False
+        settled(cache)
+        image = ready[0]
+        source.write_text(CLEAN.replace("b: Triple<boolean>", "b: Triple<number>"))
+        expected = run(compiler)
+        actual = run(image, *GRANTS, "--check-cache", cache, "--check-image", image)
+        return b"TS2322" in expected[1] and actual == expected
+
+
 def main():
     compiler = str(Path(sys.argv[1]).resolve() / "ts-goose")
     failed = 0
+    if not check_parsed(compiler):
+        print("parsed image missed the nested-array error in a previously clean file")
+        failed += 1
     # Each edit is made while there is only the image without a checker, or perhaps both, and then when there are both.
     for name, before, edit, answers, wait in [(*case, None, wait) for case in CASES for wait in (False, True)] + [(*case, True) for case in INSIDE + DECLARED]:
         with TemporaryDirectory(prefix="kept", ignore_cleanup_errors=True) as scratch:
@@ -319,8 +407,12 @@ def main():
                     problem = "no image with a checker"
                 else:
                     direct = [str(warm), *GRANTS, "--check-cache", str(cache), "--check-image", str(warm)[:-len(".warm")], "--noEmit", "--pretty", "false"]
-                    if (subprocess.run(direct, cwd=project, capture_output=True).returncode != 124) != answers:
-                        problem = f"the image with a checker {'gives no' if answers else 'gives an'} answer"
+                    reply = subprocess.run(direct, cwd=project, capture_output=True, text=True)
+                    if answers:
+                        if (reply.returncode - 100, reply.stdout, reply.stderr) != run():
+                            problem = f"wrong direct answer: {reply.returncode}, {reply.stdout!r}, {reply.stderr!r}"
+                    elif reply.returncode not in (123, 124):
+                        problem = f"expected refusal, got {reply.returncode}"
             found, expected = kept(), run()
             if old == expected and "stay the same" not in name and (name, before, edit) in CASES:
                 problem = "the edit does not change the output"
@@ -426,7 +518,7 @@ def main():
                 if not entries:
                     failed += 1
                     print("a project that cannot be kept has no stored result")
-    total = 2 * len(CASES) + len(INSIDE) + len(DECLARED) + 15
+    total = 2 * len(CASES) + len(INSIDE) + len(DECLARED) + 16
     print(f"{failed} of {total} failed" if failed else f"All {total} matched")
     return 1 if failed else 0
 

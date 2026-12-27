@@ -3,7 +3,7 @@
 `src/` holds the compiler that ts-goose started with. It is written by hand in idiomatic Goose and recognizes a subset
 of TypeScript's type rules. The [translated compiler](../README.md) replaced it for checking and emitting. This one
 remains because it is the only one with ts-rust 0.8.0 behavior (`--ts-rust`), including Effect diagnostics. On the
-inputs of the README's conformance table it matches TypeScript 7.1.2 on 10,676 of 10,893 standalone and 2,690 of
+inputs of the [conformance table](usage.md#conformance) it matches TypeScript 7.1.2 on 10,676 of 10,893 standalone and 2,690 of
 3,337 multi-file inputs. On the T3 projects it reported 3,184 false errors before its last round of fixes.
 
 The commands run from the repository root.
