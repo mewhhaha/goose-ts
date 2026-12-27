@@ -121,6 +121,8 @@ type begun struct {
 	jsxElementLinks               core.LinkStore[*ast.Node, JsxElementLinks]
 	callLinks                     core.LinkStore[*ast.Node, SignatureLinks]
 	expressionLinks               core.LinkStore[*ast.Node, ExpressionLinks]
+	names                         []nameMemo // the rest of memos has only answers, and these stand for a symbol in symbolNodeLinks too
+	members                       []memberMemo
 	partialTypes                  map[*Type]*StructuredType
 	earlyTypes                    map[*Type]*StructuredType
 	partialMembers                map[*MembersAndExportsLinks]*MembersAndExportsLinks
@@ -183,6 +185,8 @@ type begun struct {
 
 func newBegun() *begun {
 	b := &begun{
+		names:            make([]nameMemo, 1<<memoBits),
+		members:          make([]memberMemo, 1<<memoBits),
 		partialTypes:     make(map[*Type]*StructuredType),
 		earlyTypes:       make(map[*Type]*StructuredType),
 		partialDeclared:  make(map[*Type]*InterfaceType),
@@ -225,6 +229,8 @@ func (c *Checker) exchange(b *begun) {
 	swap(&c.jsxElementLinks, &b.jsxElementLinks)
 	swap(&c.callLinks, &b.callLinks)
 	swap(&c.expressionLinks, &b.expressionLinks)
+	swap(&c.memos.names, &b.names)
+	swap(&c.memos.members, &b.members)
 	swap(&c.partialTypes, &b.partialTypes)
 	swap(&c.earlyTypes, &b.earlyTypes)
 	swap(&c.partialMembers, &b.partialMembers)

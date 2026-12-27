@@ -104,19 +104,20 @@ the same machine, with the longest in parentheses:
 | `apps/web` | a line with an error | 2.451 (3.56) | 0.035 (0.24) |
 | | another member in an interface | 2.334 (5.06) | 0.061 (0.47) |
 
-Full checks are faster since then. ts-goose now takes less time than tsc-rs on four of the five projects, and about 5% more on
-`apps/mobile`. Medians in seconds of release 7.1-22, with `--incremental false`, in turns on the same machine, December 27, 2026:
+Full checks are faster since then, and ts-goose now takes less time than tsc-rs on all five projects. Medians in seconds of the
+code after release 7.1-22, with `--incremental false`, in turns on the same machine, December 27, 2026:
 
 | Project | tsc-rs | ts-goose |
 | --- | ---: | ---: |
-| `packages/contracts` | 0.128 | 0.123 |
-| `packages/shared` | 0.164 | 0.159 |
-| `packages/client-runtime` | 0.367 | 0.270 |
-| `apps/mobile` | 0.460 | 0.482 |
-| `apps/web` | 1.486 | 0.826 |
+| `packages/contracts` | 0.128 | 0.111 |
+| `packages/shared` | 0.167 | 0.148 |
+| `packages/client-runtime` | 0.367 | 0.253 |
+| `apps/mobile` | 0.493 | 0.470 |
+| `apps/web` | 1.443 | 0.766 |
 
-An earlier version of this page had ts-goose ahead on `apps/mobile` too. That was measured while the machine was slow, and did
-not hold in 290 pairs of runs.
+On `apps/mobile` that is 5% less, in four sessions on this machine. On another one it was 8 to 9% less. Release 7.1-22 took
+3 to 5% more than tsc-rs in the same sessions here. Again each number of tsc-rs is the faster of its two
+modes, which is the one without options only on `apps/web`.
 
 The processes of a check share all types ([how](tools/port/README.md#speed-of-a-run)). Small programs
 are fast, because the executable starts with the standard library already parsed and checked: a two-line file takes 0.01 s,
