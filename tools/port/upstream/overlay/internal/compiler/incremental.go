@@ -363,7 +363,7 @@ func (c *Increment) findAffected() map[*ast.SourceFile]bool {
 	if p == old {
 		return affected
 	}
-	if !slices.Equal(p.globalFiles(), old.globalFiles()) {
+	if !slices.Equal(p.orderedFiles(), old.orderedFiles()) {
 		return nil
 	}
 	inOld := make(map[*ast.SourceFile]bool, len(old.files))
@@ -373,11 +373,6 @@ func (c *Increment) findAffected() map[*ast.SourceFile]bool {
 	inNew := make(map[*ast.SourceFile]bool, len(p.files))
 	for _, file := range p.files {
 		inNew[file] = true
-	}
-	for _, file := range old.files {
-		if !inNew[file] && augmentsModules(file) {
-			return nil
-		}
 	}
 
 	// A file with new contents shows others what its text says, or if that is a lot to check, what its types say.
@@ -551,13 +546,12 @@ func augmentsModules(file *ast.SourceFile) bool {
 	return len(file.ModuleAugmentations) > 0 || len(file.AmbientModuleNames) > 0
 }
 
-// globalFiles returns the files that add to the global scope, in order.
-func (p *Program) globalFiles() []*ast.SourceFile {
+// orderedFiles returns the files that add to the global scope or augment
+// a module. Their order can decide which overload a call selects.
+func (p *Program) orderedFiles() []*ast.SourceFile {
 	return core.Filter(p.files, func(file *ast.SourceFile) bool {
 		return !ast.IsExternalOrCommonJSModule(file) && !ast.IsJsonSourceFile(file) || addsGlobals(file.GlobalExports) ||
-			slices.ContainsFunc(file.ModuleAugmentations, func(name *ast.ModuleName) bool {
-				return ast.IsGlobalScopeAugmentation(name.Parent)
-			})
+			augmentsModules(file)
 	})
 }
 

@@ -821,6 +821,18 @@ func (r *recheck) check() ([]*ast.Diagnostic, bool) {
 			files = append(files, f.index)
 		}
 	}
+	refuse := false
+	for _, index := range files {
+		file := r.program.files[index]
+		if warm.ordered[file] {
+			refuse = true
+			// findAffected already checks the entire file if it had errors.
+			warm.full = warm.full || len(baseline.errors[file]) == 0
+		}
+	}
+	if refuse {
+		return nil, false
+	}
 	slices.Sort(files)
 	found := make(map[int32][]*ast.Diagnostic)
 	for _, index := range files {

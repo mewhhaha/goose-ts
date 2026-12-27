@@ -3,12 +3,17 @@
 python3 -B tools/port/check_warm.py DIRECTORY-OF-BUILD PROGRAMS... [--edits N] [--seed N] [--against BUILD]
 
 A program is a directory with a tsconfig.json. The programs are checked at the same time, so none may read files of
-another. Every edit stays until one of its file cannot be answered. Files are restored at the end.
+another. A refused edit is undone. Accepted edits accumulate until a reset. Files are restored at the end.
+A missing image fails the run. Use --allow-missing for mixed corpora with ineligible programs.
+--min-answers counts actual responses across the run. --keep saves the cumulative edit and raw results.
 check_edits.py tests the same through ts-goose, but most of its edits are not for this image.
 """
 
 import argparse
 import difflib
+import json
+import math
+import os
 import random
 import re
 import subprocess
@@ -16,7 +21,7 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 
 from check_edits import INSIDE, WORDS, sources
 
@@ -104,6 +109,44 @@ def edit(chance, text, siblings):
     return "\n".join(lines)
 
 
+def wait_image(cache, timeout):
+    """Return a usable executable or the last observed writer state. Empty placeholders are normal."""
+    start = time.monotonic()
+    while True:
+        # Sample state first so that a ready mark cannot race a previous
+        # observation of the empty placeholder.
+        states = [p.read_text(errors="replace").strip() for p in cache.glob("*.state")]
+        for path in cache.glob("*.warm"):
+            if path.is_file() and path.stat().st_size and os.access(path, os.X_OK):
+                return path, ""
+        elapsed = time.monotonic() - start
+        # The keeper acknowledges startup before writing its mark. Once marked,
+        # clearing it is terminal. A crashed keeper may leave its number forever.
+        writing = any(state.isdigit() for state in states)
+        if elapsed >= timeout:
+            return None, f"timeout after {timeout:g}s, states={states!r}"
+        if not writing and (elapsed >= 0.3 or any(s.startswith("none: ") for s in states)):
+            return None, f"states={states!r}"
+        time.sleep(min(0.02, timeout - elapsed))
+
+
+def save_case(directory, program, seed, attempt, arguments, original, result, expected):
+    directory.mkdir(parents=True, exist_ok=True)
+    root = Path(mkdtemp(dir=directory, prefix=f"{program.name}-{seed}-{attempt}-"))
+    for path, before in original.items():
+        for phase, data in (("before", before), ("after", path.read_bytes())):
+            target = root / phase / path.relative_to(program)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+    details = dict(program=str(program), seed=seed, attempt=attempt, arguments=arguments)
+    for name, (code, out, err) in (("warm", result), ("full", expected)):
+        details[name] = code
+        (root / f"{name}.stdout").write_bytes(out)
+        (root / f"{name}.stderr").write_bytes(err)
+    (root / "case.json").write_text(json.dumps(details, indent=2) + "\n")
+    print(f"saved {root}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("build", type=Path)
@@ -114,7 +157,14 @@ def main():
     parser.add_argument("--against", type=Path, help="the build for full checks, by default the same")
     parser.add_argument("--arguments", default="-p tsconfig.json --noEmit --pretty false")
     parser.add_argument("--keep", type=Path, metavar="DIRECTORY", help="save the changed files of every wrong result")
+    parser.add_argument("--allow-missing", action="store_true", help="permit programs without images (mixed corpus)")
+    parser.add_argument("--image-timeout", type=float, default=120, help="maximum seconds for the background writer")
+    parser.add_argument("--min-answers", type=int, default=0, help="fail below this many direct warm answers in total")
     args = parser.parse_args()
+    if not math.isfinite(args.image_timeout) or args.image_timeout <= 0 or args.min_answers < 0:
+        parser.error("need a positive finite timeout and a nonnegative minimum")
+    if len(set(p.resolve() for p in args.programs)) != len(args.programs):
+        parser.error("programs must be distinct")
     compiler = str(args.build.resolve() / "ts-goose")
     reference = str((args.against or args.build).resolve() / "ts-goose")
 
@@ -125,25 +175,24 @@ def main():
 
         def run(*command):
             result = subprocess.run([*command, *args.arguments.split()], cwd=program, capture_output=True, timeout=300)
-            return result.returncode, result.stdout.decode(errors="replace"), result.stderr.decode(errors="replace")
+            return result.returncode, result.stdout, result.stderr
 
         with TemporaryDirectory(prefix="warm", ignore_cleanup_errors=True) as cache:
-            run(compiler, "--check-cache", cache)
-            start = time.monotonic()
-            while not (found := [path for path in Path(cache).glob("*.warm") if path.stat().st_size]):
-                # A number is the mark of a process that makes one.
-                if time.monotonic() - start > 0.3 and not any(path.read_text().isdigit() for path in Path(cache).glob("*.state")):
-                    break
-                time.sleep(0.02)
-            if not found:
-                return program, Counter({"no image": 1}), wrong, times
-            image = [str(found[0]), *GRANTS, "--check-cache", cache, "--check-image", str(found[0])[:-len(".warm")]]
+            initial = run(compiler, "--check-cache", cache)
+            if initial[0] not in (0, 1, 2):
+                print(f"{program}: cache setup exit {initial[0]}, stderr={initial[2][:400]!r}", flush=True)
+                return program, Counter({"fault": 1}), wrong, times
+            warm, reason = wait_image(Path(cache), args.image_timeout)
+            if warm is None:
+                print(f"{program}: no image, {reason}, setup exit {initial[0]}, stderr={initial[2][:400]!r}", flush=True)
+                return program, Counter({"timeout" if reason.startswith("timeout") else "no image": 1}), wrong, times
+            image = [str(warm), *GRANTS, "--check-cache", cache, "--check-image", str(warm.with_suffix(""))]
             files = [path for path in sources(program) if path.suffix in (".ts", ".tsx") and not path.name.endswith(".d.ts")]
             if not files:
                 return program, Counter({"no files": 1}), wrong, times
             original = {}
             try:
-                for _ in range(args.edits):
+                for attempt in range(1, args.edits + 1):
                     # Often the same file again: its functions then differ from the image in several places.
                     path = chance.choice(list(original)) if original and chance.random() < 0.3 else chance.choice(files)
                     before = path.read_bytes()
@@ -151,30 +200,38 @@ def main():
                     text = edit(chance, before.decode(errors="surrogateescape"), siblings).encode(errors="surrogateescape")
                     if text == before:
                         continue
+                    first = path not in original
+                    original.setdefault(path, before)  # also restore on write errors and subprocess timeouts
                     path.write_bytes(text)
                     start = time.perf_counter()
-                    result = run(*image)
-                    if result[0] == 124:
-                        counts["refused"] += 1
+                    raw = run(*image)
+                    if raw[0] in (123, 124):
+                        counts["full fallback" if raw[0] == 123 else "refused"] += 1
                         path.write_bytes(before)
+                        if first:
+                            del original[path]
                         continue
-                    times.append(time.perf_counter() - start)
-                    result = (result[0] - 100, *result[1:])  # as the script does
-                    counts["answered"] += 1
-                    original.setdefault(path, before)
+                    elapsed = time.perf_counter() - start
                     expected = run(reference)
-                    if result != expected:
-                        counts["wrong"] += 1
-                        wrong.append((str(path), result, expected))
+                    result = raw
+                    if raw[0] not in (100, 101, 102) or expected[0] not in (0, 1, 2):
+                        counts["fault"] += 1
+                    else:
+                        times.append(elapsed)
+                        counts["answered"] += 1
+                        result = (raw[0] - 100, *raw[1:])
+                        if result == expected:
+                            if len(original) <= 8:
+                                continue
+                        else:
+                            counts["wrong"] += 1
+                    if result != expected or raw[0] not in (100, 101, 102):
+                        wrong.append((f"{path} (seed {args.seed}, attempt {attempt})", result, expected))
                         if args.keep:
-                            for other in original:
-                                kept = args.keep / f"{program.name}-{args.seed}-{counts['wrong']}" / other.relative_to(program)
-                                kept.parent.mkdir(parents=True, exist_ok=True)
-                                kept.write_bytes(other.read_bytes())
-                    if result != expected or len(original) > 8:
-                        for other, data in original.items():
-                            other.write_bytes(data)
-                        original.clear()
+                            save_case(args.keep, program, args.seed, attempt, args.arguments, original, raw, expected)
+                    for other, data in original.items():
+                        other.write_bytes(data)
+                    original.clear()
             finally:
                 for path, data in original.items():
                     path.write_bytes(data)
@@ -186,12 +243,21 @@ def main():
             total += counts
             for path, result, expected in wrong:
                 print(f"{path}: exit code {result[0]}, expected {expected[0]}")
-                print("\n".join(list(difflib.unified_diff((expected[1] + expected[2]).split("\n"), (result[1] + result[2]).split("\n"), "full", "kept", lineterm="", n=0))[2:12]))
+                for stream, old, new in zip(("stdout", "stderr"), expected[1:], result[1:]):
+                    diff = difflib.unified_diff(old.decode(errors="backslashreplace").split("\n"),
+                                                new.decode(errors="backslashreplace").split("\n"),
+                                                "full " + stream, "warm " + stream, lineterm="", n=0)
+                    if old != new:
+                        print("\n".join(list(diff)[:12]))
             if len(args.programs) < 10:
                 middle = f", median {sorted(times)[len(times) // 2] * 1000:.0f} ms" if times else ""
                 print(program, dict(counts), middle, flush=True)
     print(dict(total))
-    return 1 if total["wrong"] else 0
+    if total["answered"] < args.min_answers:
+        print(f"needed {args.min_answers} warm answers, got {total['answered']}")
+        return 1
+    return int(bool(total["wrong"] or total["fault"] or total["timeout"] or
+                    (total["no image"] and not args.allow_missing)))
 
 
 if __name__ == "__main__":

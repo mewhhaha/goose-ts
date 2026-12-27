@@ -10,13 +10,22 @@ import (
 // the arguments of a call are checked again. These small tables have the latest answers. An entry gives way to any other
 // one with the same place, so that the tables never grow. Each process has its own.
 type memos struct {
-	related []relatedMemo
-	apart   []apartMemo
-	unions  []unionMemo
-	flows   []flowMemo
-	names   []nameMemo
-	members []memberMemo
-	modules []moduleMemo
+	related             []relatedMemo
+	apart               []apartMemo
+	unions              []unionMemo
+	flows               []flowMemo
+	names               []nameMemo
+	members             []memberMemo
+	modules             []moduleMemo
+	recursive, expanded bool
+}
+
+// TakeAssumptions reports comparisons that used a provisional result since
+// the previous call. Only the single checker building a warm image asks.
+func (c *Checker) TakeAssumptions() (bool, bool) {
+	recursive, expanded := c.memos.recursive, c.memos.expanded
+	c.memos.recursive, c.memos.expanded = false, false
+	return recursive, expanded
 }
 
 type relatedMemo struct {
