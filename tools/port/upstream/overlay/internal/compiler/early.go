@@ -16,8 +16,8 @@ type earlyFiles struct {
 	resolvedModules       map[tspath.PathKey]module.ModeAwareCache[*module.ResolvedModule]
 	typeResolutionsInFile map[tspath.PathKey]module.ModeAwareCache[*module.ResolvedTypeReferenceDirective]
 	sourceFileMetaDatas   map[tspath.PathKey]ast.SourceFileMetaData
-	loaded                []*parseTask     // one for each entry
-	folded                map[uint64]bool  // hashes of the paths without their casing
+	loaded                []*parseTask    // one for each entry
+	folded                map[uint64]bool // hashes of the paths without their casing
 	packages              map[module.PackageId]*parseTaskData
 	unusual               bool
 }

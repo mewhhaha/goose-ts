@@ -206,10 +206,25 @@ func (m *SymbolMap) findHash(key string, hash uint32) int {
 	return -1
 }
 '''
-    symbols.sub("	if i := m.Find(key); i >= 0 {\n		if replace {", "	hash := hashKey(key)\n	if i := m.findHash(key, hash); i >= 0 {\n		if replace {")
+    # The key is nearly always the name of the symbol.
+    symbols.sub("	if i := m.Find(key); i >= 0 {\n		if replace {\n			m.entries[i] = makeEntry(key, symbol)\n", """	hash, entry := symbol.hash, symbol
+	if key != symbol.name {
+		hash, entry = hashKey(key), nil
+	} else if hash == 0 {
+		hash = hashKey(key)
+		symbol.hash = hash
+	}
+	if i := m.findHash(key, hash); i >= 0 {
+		if replace {
+			if entry == nil {
+				entry = makeEntry(key, symbol)
+			}
+			m.entries[i] = entry
+""")
+    symbols.sub("	m.entries = append(m.entries, makeEntry(key, symbol))\n", "	if entry == nil {\n		entry = makeEntry(key, symbol)\n	}\n	m.entries = append(m.entries, entry)\n")
     symbols.sub("		m.entries = make([]*Symbol, 0, 2)\n", "		m.entries = make([]*Symbol, 0, 2)\n		m.hashes = make([]uint32, 0, 2)\n")
-    symbols.sub("	m.entries = append(m.entries, makeEntry(key, symbol))\n",
-                "	m.entries = append(m.entries, makeEntry(key, symbol))\n	m.seen |= 1 << (hash >> 26)\n	m.hashes = append(m.hashes, hash)\n")
+    symbols.sub("	m.entries = append(m.entries, entry)\n",
+                "	m.entries = append(m.entries, entry)\n	m.seen |= 1 << (hash >> 26)\n	m.hashes = append(m.hashes, hash)\n")
     symbols.sub("		m.insertIndex(key, i)\n", "		m.insertIndex(hash, i)\n")
     symbols.sub("		m.insertIndex(m.KeyAt(i), i)\n", "		m.insertIndex(m.hashes[i], i)\n")
     # A slot also keeps the bits of the hash that did not choose it, above the number of the entry.
@@ -812,7 +827,7 @@ func (m *SymbolMap) GetHashed(key string, hash uint32) *Symbol {
 """, """				return inference
 			}
 		}
-		n.reached |= variableBitOf(t)
+		n.reached |= identityBitOf(t)
 	}
 	return nil
 """)
@@ -1615,6 +1630,11 @@ func appendStrings(out []byte, values []string) []byte {
 
     # Lists are collected on one stack and copied when they are complete, instead of each in a slice with room for 16.
     parser = f["parser/parser.go"]
+    # Upstream parses the comments of a TypeScript file when something asks for them, except those with @see and @link, which
+    # can use an import. No import of a declaration file is reported as unused.
+    parser.sub("	nodeSliceArena             core.Arena[*ast.Node]\n", "	isDeclarationFile          bool\n	nodeSliceArena             core.Arena[*ast.Node]\n")
+    parser.sub("	isDeclarationFile := p.opts.FileName.IsDeclarationFile()\n", "	isDeclarationFile := p.opts.FileName.IsDeclarationFile()\n	p.isDeclarationFile = isDeclarationFile\n")
+    f["parser/jsdoc.go"].sub("		if info&jsdocScannerInfoHasSeeOrLink == 0 {", "		if info&jsdocScannerInfoHasSeeOrLink == 0 || p.isDeclarationFile {")
     parser.sub("	nodeSliceArena             core.Arena[*ast.Node]\n", "	nodeSliceArena             core.Arena[*ast.Node]\n	listStack                  []*ast.Node // the elements of the lists that are being parsed\n")
     parser.sub("	*p = Parser{scanner: p.scanner, setParentFromContext: p.setParentFromContext}\n",
                "	*p = Parser{scanner: p.scanner, setParentFromContext: p.setParentFromContext, listStack: p.listStack[:0]}\n")
@@ -1795,7 +1815,11 @@ func (p *fileLoader) parseOptions(t *parseTask) ast.SourceFileParseOptions {
 }
 """)
     loader.sub("wg:       core.NewWorkGroup(core.WorkGroupConcurrency(singleThreaded)),", "wg:       core.NewWorkQueue(),")
-    loader.sub("	loader.filesParser.parse(ctx, &loader, loader.rootTasks)\n", "	startParsers(opts.Host.FS(), compilerOptions, singleThreaded)\n	loader.filesParser.parse(ctx, &loader, loader.rootTasks)\n	activeParsers.finish()\n")
+    # The parsers begin while the first process still looks at the other root files.
+    loader.sub("	loader.filesParser.parse(ctx, &loader, loader.rootTasks)\n", "	loader.filesParser.parse(ctx, &loader, loader.rootTasks)\n	activeParsers.finish()\n")
+    loader.sub("	for index, rootFile := range rootFiles {\n", "	loader.filesParser.early.start(len(rootFiles) * 2)\n	startParsers(opts.Host.FS(), compilerOptions, singleThreaded, len(rootFiles))\n	for index, rootFile := range rootFiles {\n")
+    loader.sub("		loader.addRootFileTask(rootFile, opts.Config.RootFileNameForDiagnostic(index), nil, &FileIncludeReason{kind: fileIncludeKindRootFile, index: index})\n",
+               "		loader.addRootFileTask(rootFile, opts.Config.RootFileNameForDiagnostic(index), nil, &FileIncludeReason{kind: fileIncludeKindRootFile, index: index})\n		activeParsers.ahead(ctx, &loader, loader.rootTasks[len(loader.rootTasks)-1])\n		if index%16 == 0 {\n			activeParsers.send()\n		}\n")
     # Watch mode and the language service update a program after an edit; the command line does not.
     program.drop("Program.UpdateProgram", "Program.ReuseProgram")
     program.sub("	p.collectContentMapperOptionDiagnostics()\n", "")
@@ -1879,7 +1903,6 @@ func (p *fileLoader) parseOptions(t *parseTask) ast.SourceFileParseOptions {
     program.sub("p.fileIncludeReasons[file.PathKey()]", "p.reasons(file.PathKey())")
     program.sub("p.sourceFilesFoundSearchingNodeModules.Has(file.PathKey())", "p.foundInNodeModules(file.PathKey())")
     loader.regex(r"^\tsourceFilesFoundSearchingNodeModules .*\n", "")
-    loader.sub("	startParsers(opts.Host.FS()", "	loader.filesParser.early.start(len(rootFiles) * 2)\n	startParsers(opts.Host.FS()")
     loader.body("fileLoader.sortLibs", """
 	sortByPriority(libFiles, p.getDefaultLibFilePriority)
 """)
@@ -2277,6 +2300,8 @@ type RecursionId struct {""")
     # Remember the latest answers to some questions, see memo.go.
     f["checker/checker.go"].sub("	fruitless                                   map", "	memos                                       memos\n	contextualReferences                        int // see checkIdentifier\n	fruitless                                   map")
     f["checker/checker.go"].sub("func (c *Checker) checkIdentifier(", "func (c *Checker) checkIdentifierWorker(")
+    f["checker/checker.go"].sub("func (c *Checker) checkPropertyAccessExpressionOrQualifiedName(", "func (c *Checker) checkMemberWorker(")
+    f["checker/inference.go"].sub("func (c *Checker) typesDefinitelyUnrelated(", "func (c *Checker) typesDefinitelyUnrelatedWorker(")
     f["checker/checker.go"].sub("substituteConstraints := checkMode&CheckModeInferential == 0 && someType(t, c.isGenericTypeWithUnionConstraint) &&",
                                 "substituteConstraints := c.dependsOnContext(t, checkMode) &&")
     f["checker/checker.go"].sub("""		return c.resolveExternalModule(location, moduleReferenceExpression.Text(), moduleNotFoundError,""", """		if !ignoreErrors && !isForAugmentation {
@@ -2302,6 +2327,147 @@ type RecursionId struct {""")
 func (c *Checker) compareStructuredWorker(source *Type, target *Type, relation *Relation) bool {
 \2""")
     # These maps never leave the process.
+    # Few comparisons are in progress at a time, so looking through them costs less than a set.
+    relater.sub("	if r.maybeKeysSet.Has(id) {", "	if r.isMaybe(id) {")
+    relater.sub("r.maybeKeysSet.Has(broadestEquivalentId)", "r.isMaybe(broadestEquivalentId)")
+    relater.sub("	r.maybeKeysSet.Add(id)\n", "	r.keepMaybe(id)\n")
+    relater.sub("		r.maybeKeysSet.Delete(r.maybeKeys[i])\n", "")
+    relater.sub("	r.maybeKeys = r.maybeKeys[:maybeStart]\n", "	r.dropMaybe(maybeStart)\n")
+    relater.sub("	r.maybeKeysSet.Clear()\n", "	if len(r.maybeKeys) > maybeScan {\n		r.maybeKeysSet.Clear()\n	}\n")
+    # Types are the same only if they are one object.
+    f["checker/checker.go"].body("containsType", """
+	if len(types) <= 32 {
+		return slices.Index(types, t) >= 0
+	}
+	_, ok := slices.BinarySearchFunc(types, t, CompareTypes)
+	return ok
+""")
+    f["checker/checker.go"].sub("""			return
+		}
+		types = append(types, t)
+	}
+	var lastType *Type
+	for _, t := range sourceTypes {
+		if t != lastType {
+			if t.flags&TypeFlagsUnion != 0 {
+""", """			return
+		}
+		// A sort would compare the same ones many times.
+		if earlier <= 16 && slices.Index(types[:earlier], t) >= 0 {
+			return
+		}
+		types = append(types, t)
+	}
+	var lastType *Type
+	for _, t := range sourceTypes {
+		if t != lastType {
+			earlier = len(types)
+			if t.flags&TypeFlagsUnion != 0 {
+""")
+    f["checker/checker.go"].sub("	var includes TypeFlags\n	addType := func(t *Type) {\n		flags := t.flags\n		// We ignore 'never' types in unions\n", "	var includes TypeFlags\n	earlier := 0\n	addType := func(t *Type) {\n		flags := t.flags\n		// We ignore 'never' types in unions\n")
+    f["checker/checker.go"].sub("""		// Sort and deduplicate types
+		slices.SortStableFunc(types, CompareTypes)
+		unique := 1
+""", """		// Sort and deduplicate types. They come from lists that are sorted already.
+		sortTypes(types, sorted)
+		unique := 1
+""")
+    f["checker/checker.go"].sub("""				for _, s := range u.types {
+					addType(s)
+				}
+			} else {
+				addType(t)
+""", """				for _, s := range u.types {
+					addType(s)
+				}
+				if earlier == 0 {
+					sorted = len(types)
+				}
+			} else {
+				addType(t)
+""")
+    f["checker/checker.go"].sub("	earlier := 0\n	addType := ", "	earlier, sorted := 0, 0\n	addType := ")
+    # Cheaper questions first.
+    checker = f["checker/checker.go"]
+    checker.sub("""	// No need to check for require or exports for ES6 modules and later
+	if c.program.GetEmitModuleFormatOfFile(ast.GetSourceFileOfNode(node)) >= core.ModuleKindES2015 {
+		return
+	}
+	if name == nil || !c.needCollisionCheckForIdentifier(node, name, "require") && !c.needCollisionCheckForIdentifier(node, name, "exports") {
+		return
+	}
+""", """	if name == nil || !c.needCollisionCheckForIdentifier(node, name, "require") && !c.needCollisionCheckForIdentifier(node, name, "exports") {
+		return
+	}
+	// No need to check for require or exports for ES6 modules and later
+	if c.program.GetEmitModuleFormatOfFile(ast.GetSourceFileOfNode(node)) >= core.ModuleKindES2015 {
+		return
+	}
+""")
+    f["checker/grammarchecks.go"].sub(
+        "if c.program.GetEmitModuleFormatOfFile(ast.GetSourceFileOfNode(node.AsNode())) < core.ModuleKindSystem && (node.Parent.Parent.Flags&ast.NodeFlagsAmbient == 0) && ast.HasSyntacticModifier(node.Parent.Parent, ast.ModifierFlagsExport) {",
+        "if (node.Parent.Parent.Flags&ast.NodeFlagsAmbient == 0) && ast.HasSyntacticModifier(node.Parent.Parent, ast.ModifierFlagsExport) && c.program.GetEmitModuleFormatOfFile(ast.GetSourceFileOfNode(node.AsNode())) < core.ModuleKindSystem {")
+    checker.sub("""	declContainer := ast.GetEnclosingBlockScopeContainer(declaration)
+	if declarationFile != useFile {
+		// nodes are in different files and order cannot be determined
+		return true
+	}
+""", """	if declarationFile != useFile || isUsedAfterStatement(declaration, usage) {
+		// nodes are in different files and order cannot be determined
+		return true
+	}
+	declContainer := ast.GetEnclosingBlockScopeContainer(declaration)
+""")
+    checker.sub("""	templates := core.Filter(types, c.isPatternLiteralType)
+	if len(templates) != 0 {
+""", """	templates := core.Filter(types, c.isPatternLiteralType)
+	if len(templates) != 0 {
+		starts := startsOfTemplates(templates)
+""")
+    checker.sub("			if t.flags&TypeFlagsStringLiteral != 0 && core.Some(templates, func(template *Type) bool {",
+                "			if t.flags&TypeFlagsStringLiteral != 0 && starts.canStart(t) && core.Some(templates, func(template *Type) bool {")
+    checker.sub("			writeModifiers := getDeclarationModifierFlagsFromSymbolEx(prop, true /*isWrite*/)\n", """			writeModifiers := modifiers
+			if prop.CheckFlags()&ast.CheckFlagsSynthetic != 0 || prop.Flags()&ast.SymbolFlagsAccessor != 0 {
+				writeModifiers = getDeclarationModifierFlagsFromSymbolEx(prop, true /*isWrite*/)
+			}
+""")
+    relater.sub("""	sourcePropFlags := getDeclarationModifierFlagsFromSymbol(sourceProp)
+	targetPropFlags := getDeclarationModifierFlagsFromSymbol(targetProp)
+	switch {
+	case sourcePropFlags&ast.ModifierFlagsPrivate""", """	sourcePropFlags := accessibilityOf(sourceProp)
+	targetPropFlags := accessibilityOf(targetProp)
+	switch {
+	case sourcePropFlags&ast.ModifierFlagsPrivate""")
+    f["core/core.go"].sub("""	checkedCandidates := 0
+	for candidate := range candidates {
+""", """	checkedCandidates := 0
+	letters := lettersOf(name)
+	for candidate := range candidates {
+""")
+    f["core/core.go"].sub("			distance := levenshteinWithMax(buffers, runeName, []rune(candidateName), bestDistance)\n", """			// Each letter that only one of the names has takes an insertion, a deletion or half of a substitution.
+			if other := lettersOf(candidateName); letters != 0 && other != 0 && float64(bits.OnesCount64(letters^other)) > bestDistance {
+				continue
+			}
+			distance := levenshteinWithMax(buffers, runeName, []rune(candidateName), bestDistance)
+""")
+    f["core/core.go"].sub("func GetSpellingSuggestionForStrings(", """// lettersOf returns the set of bytes in a name without regard to case, or 0 if it has any that are not ASCII.
+func lettersOf(name string) uint64 {
+	var result uint64
+	for i := range len(name) {
+		b := name[i]
+		if b >= 0x80 {
+			return 0
+		}
+		if 'A' <= b && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		result |= 1 << (b & 63)
+	}
+	return result
+}
+
+func GetSpellingSuggestionForStrings(""")
+    f["core/core.go"].sub('	"math"\n', '	"math"\n	"math/bits"\n')
     relater.sub("		r = &Relater{c: c}\n", "		r = &Relater{c: c, maybeKeysSet: collections.Set[CacheHashKey]{M: make(map[CacheHashKey]struct{})}}\n		words.Own(r.maybeKeysSet.M)\n")
     f["checker/utilities.go"].sub("		s.valuesByKey = make(map[T]struct{}, len(s.values))\n", "		s.valuesByKey = make(map[T]struct{}, len(s.values))\n		words.Own(s.valuesByKey)\n")
     f["checker/utilities.go"].sub("import (\n", 'import (\n	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"\n')
@@ -2482,3 +2648,154 @@ def share_answers(files):
     relater.sub("r.relation.get(id)", "r.c.getRelated(r.relation, id)")
     relater.regex(r"r\.relation\.set\(", "r.c.setRelated(r.relation, ", 2)
     files["checker/checker.go"].regex(r"^			instantiations: +nil,\n", "")
+
+
+def split_checker(files):
+    # The most common answers of these are ready, so they are worth a small function of their own.
+    split = files["checker/checker.go"]
+    split.sub("func (c *Checker) resolveStructuredTypeMembers(t *Type) *StructuredType {\n", """func (c *Checker) resolveStructuredTypeMembers(t *Type) *StructuredType {
+	if t.done == 2 {
+		return t.AsStructuredType()
+	}
+	return c.resolveMembersNow(t)
+}
+
+func (c *Checker) resolveMembersNow(t *Type) *StructuredType {
+""")
+    split.sub("func (c *Checker) isConstTypeVariable(t *Type, depth int) bool {\n	if depth >= 5 || t == nil {\n", """func (c *Checker) isConstTypeVariable(t *Type, depth int) bool {
+	if t == nil || !c.couldContainTypeVariablesWorker(t) {
+		return false
+	}
+	return c.isConstVariable(t, depth)
+}
+
+func (c *Checker) isConstVariable(t *Type, depth int) bool {
+	if depth >= 5 {
+""")
+    split.sub("func (c *Checker) instantiateTypeWithAlias(t *Type, m *TypeMapper, alias *TypeAlias) *Type {\n", """func (c *Checker) instantiateTypeWithAlias(t *Type, m *TypeMapper, alias *TypeAlias) *Type {
+	if t == nil || m == nil || t.flags&TypeFlagsObject != 0 && t.objectFlags&ObjectFlagsNoOuterTypeParameters != 0 {
+		return t
+	}
+	if t.flags&TypeFlagsTypeParameter != 0 && m.kind <= TypeMapperKindArrayToSingle && c.instantiationDepth != 100 && c.instantiationCount < 5_000_000 {
+		c.TotalInstantiationCount++
+		c.instantiationCount++
+		return getMappedType(t, m)
+	}
+	return c.instantiateTypeNow(t, m, alias)
+}
+
+func (c *Checker) instantiateTypeNow(t *Type, m *TypeMapper, alias *TypeAlias) *Type {
+""")
+
+
+def share_work(files):
+    """Processes tell each other what they are working out: see checker/aside.go."""
+    checker = files["checker/checker.go"]
+    for name, parameter, links, field in (
+            ("getTypeOfVariableOrParameterOrProperty", "symbol *ast.Symbol", "c.linksOf(symbol)", "resolvedType"),
+            ("getDeclaredTypeOfTypeAlias", "symbol *ast.Symbol", "c.typeAliasLinksOf(symbol)", "declaredType"),
+            ("getReturnTypeOfSignature", "sig *Signature", "sig", "resolvedReturnType")):
+        what = parameter.split()[0]
+        now = name + "Now"
+        checker.sub(f"func (c *Checker) {name}({parameter}) *Type {{\n", f"""func (c *Checker) {name}({parameter}) *Type {{
+	links := {links}
+	if links.{field} == nil {{
+		place := c.beginWork(words.Of({what}))
+		t := links.{field}
+		if t == nil {{
+			t = c.{now}({what})
+		}}
+		c.endWork(place, words.Of({what}))
+		return t
+	}}
+	return links.{field}
+}}
+
+func (c *Checker) {now}({parameter}) *Type {{
+""")
+    checker.sub("	idBase, idRank, idStep ", """	CheckOther                                  func() bool // checks a file if one is left: see beginWork
+	work                                        *workTable // of all processes
+	asides                                      []*begun
+	asideCount                                  int
+	idBase, idRank, idStep """)
+
+
+def visit_children(files):
+    """The parser sets the parents of all children of each node, and the binder binds them, so both get their own copy of
+    ForEachChild without a call through a variable for each child."""
+    text = files["ast/ast.go"].text + files["ast/ast_generated.go"].text
+    children = {}
+    for name, body in re.findall(r"^func \(node \*(\w+)\) ForEachChild\(v Visitor\) bool \{\n(.*?)\n\}\n", text, re.M | re.S):
+        body = re.sub(r"^\treturn |\s*\|\|\s*", "\n\t\t", body)
+        for old, new in ("visitModifiers", "Modifiers"), ("visitNodeList", "List"), ("visitNodes", "All"), ("visit", "One"):
+            body = re.sub(rf"\b{old}\(v, ([\w.()]+)\)", rf"@{new}(parent, \1@)", body)
+        children[name] = body
+    cases = re.search(r"^func \(n \*Node\) ForEachChild\(v Visitor\) bool \{\n(.*?)^\}\n", text, re.M | re.S)[1]
+
+    def case(match):
+        kinds, name = match.groups()
+        body = children[name]
+        if "(v" in body or "v)" in body:
+            return ""  # left to ForEachChild
+        return f"\tcase {kinds}:\n\t\tnode := (*{name})(unsafe.Pointer(parent)){body}\n"
+
+    cases = re.sub(r"^\tcase ([\w, ]+):\n\t\t// SAFETY.*\n\t\treturn \(\*(\w+)\)\(unsafe\.Pointer\(n\)\)\.ForEachChild\(v\)\n", case, cases, flags=re.M)
+    cases = cases.replace("switch n.Kind", "switch parent.Kind").rsplit("\tdefault:", 1)[0]
+
+    def copy(name, comment, parameters, types, argument, action):
+        visits = cases.replace("@)", argument + ")").replace("@", name)
+        head = f"[{types}]" if types else ""
+        loop = f"for _, child := range children {{\n\t\t{action}\n\t}}"
+        return f"""
+// {comment}
+func {name}Children{head}(parent *Node{parameters}) {{
+	if parent.Kind < KindFirstNode {{
+		return
+	}}
+{visits}	default:
+		parent.ForEachChild(func(child *Node) bool {{
+			{action}
+			return false
+		}})
+	}}
+}}
+
+func {name}One{head}(parent *Node, child *Node{parameters}) {{
+	if child != nil {{
+		{action}
+	}}
+}}
+
+func {name}All{head}(parent *Node, children []*Node{parameters}) {{
+	{loop}
+}}
+
+func {name}List{head}(parent *Node, list *NodeList{parameters}) {{
+	if list != nil {{
+		{name}All(parent, list.Nodes{argument})
+	}}
+}}
+
+func {name}Modifiers{head}(parent *Node, list *ModifierList{parameters}) {{
+	if list != nil {{
+		{name}All(parent, list.Nodes{argument})
+	}}
+}}
+"""
+
+    files["ast/ast_generated.go"].text += copy(
+        "Adopt", "AdoptChildren makes a node the parent of its children.", "", "", "", "child.Parent = parent") + copy(
+        "Bind", "BindChildren gives all children of a node to a binder.", ", b B", "B ChildBinder", ", b", "b.BindChild(child)") + """
+type ChildBinder interface {
+	BindChild(node *Node)
+}
+"""
+    files["parser/parser.go"].sub(
+        "	p.currentParent = node\n	node.ForEachChild(p.setParentFromContext)\n	p.currentParent = nil\n", "	ast.AdoptChildren(node)\n")
+    files["binder/binder.go"].sub("	node.ForEachChild(b.bindFunc)\n}\n", """	ast.BindChildren(node, b)
+}
+
+func (b *Binder) BindChild(node *ast.Node) {
+	b.bind(node)
+}
+""")

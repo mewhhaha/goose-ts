@@ -74,6 +74,9 @@ pages in use take memory.
     wtime-aot). Those come first in the checkers' own time otherwise.
   Everything that a parser writes for others must be in such an array or in the message about the file. See
   `overlay/internal/compiler/parsers.go`.
+- **Comments.** Upstream parses a JSDoc comment when something asks for it, except in JavaScript and if it has `@see` or
+  `@link`, because these can use an import. In a declaration file no import is reported as unused, so those comments
+  wait there too. Such files then have a smaller `NodeCount`, and a few files go to other checkers than upstream's.
 - **Between loading and checking.** Only one process has work then, and it would mostly wait for memory: files and
   resolved imports lie all over what the parsers made. So the first process notes what this step asks of a file while it
   loads that file, in lists that lie together (`programNotes` in `overlay/internal/compiler/notes.go`). The notes are
@@ -110,6 +113,11 @@ pages in use take memory.
     answer that a file has no errors counts. Each file with an error is checked again by a new checker of the process
     that owns the file, as upstream does it. An error without a file, or one that leaves a type unknown because of a circle,
     makes every file be checked again.
+  - One type can take a fifth of a whole check, and most files need it. The processes would all work it out at the same
+    time, step by step together. So each tells the others which symbol or signature it is working on, and one that needs
+    the same sets aside what it has begun and checks other files until the type is there (`aside.go`). It goes on from
+    where it was afterwards. Whatever `Checker` keeps about something in progress must be in `begun` there. To test a
+    change to this, set `minAsideWeight` to 0 together with `minForkWeight`.
   - A program too large for the shared memory, or a run with more than eight checkers, gets separate checkers.
     `fitsInCommon` decides.
   - To test a change here, set `minForkWeight` to 0 and run the conformance cases several times: every case with several
@@ -128,6 +136,8 @@ pages in use take memory.
   mappers keep which type parameters they are about, in a few bits, so that this shows without a walk through the type.
   Inference skips types without the parameters that it looks for in the same way. See `variables.go`. When in doubt, a type
   must have the bit, or say that it does not know yet.
+- **Large unions.** The types of a union are sorted already, so adding some to it is a merge (`sorted.go`), and not a new
+  sort of all.
 - **Mapped types on demand.** The properties of `{ [P in keyof T]: X }` are made when someone asks for them (`mapped.go`).
   Their order is that of the declarations in `T`.
 - **Hidden errors.** A file whose errors are all behind `@ts-expect-error` or `@ts-ignore` is not checked a second time if

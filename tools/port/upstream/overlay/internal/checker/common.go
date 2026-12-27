@@ -149,6 +149,7 @@ func (c *Checker) PrepareCommon(weight int) {
 	}
 	c.answers = c.answers.copy(places)
 	words.Reserve(c.stringLiteralTypes, 1<<16>>less)
+	c.prepareWork(weight)
 }
 
 // EnterCommon gives a process its own state after the fork.

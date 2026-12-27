@@ -62,8 +62,12 @@ var activeParsers *parsers
 // lastBoard is the board of the parsers that may still prepare memory.
 var lastBoard *board
 
-func startParsers(fs vfs.FS, options *core.CompilerOptions, singleThreaded bool) {
-	activeParsers = &parsers{fs: fs, options: options, requests: make(map[ast.SourceFileParseOptions]*parseRequest), disabled: singleThreaded}
+func startParsers(fs vfs.FS, options *core.CompilerOptions, singleThreaded bool, rootFiles int) {
+	p := &parsers{fs: fs, options: options, requests: make(map[ast.SourceFileParseOptions]*parseRequest, rootFiles*2), disabled: singleThreaded}
+	if !singleThreaded && rootFiles >= minParserFiles && len(keptFiles) == 0 {
+		p.start()
+	}
+	activeParsers = p
 }
 
 // ahead asks for the file of a new task if it will be parsed. It repeats the decisions of parseTask.load.

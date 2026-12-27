@@ -11,9 +11,11 @@ import (
 // one with the same place, so that the tables never grow. Each process has its own.
 type memos struct {
 	related []relatedMemo
+	apart   []apartMemo
 	unions  []unionMemo
 	flows   []flowMemo
 	names   []nameMemo
+	members []memberMemo
 	modules []moduleMemo
 }
 
@@ -21,6 +23,11 @@ type relatedMemo struct {
 	source, target *Type
 	relation       *Relation
 	result         RelationComparisonResult // with the reliability flags of the comparison
+}
+
+type apartMemo struct {
+	source, target *Type
+	unrelated      bool
 }
 
 type unionMemo struct {
@@ -43,6 +50,15 @@ type nameMemo struct {
 	t            *Type
 }
 
+type memberMemo struct {
+	node         *ast.Node
+	leftType     *Type
+	symbol       *ast.Symbol
+	resolvedType *Type // of the symbol
+	t            *Type
+	writeOnly    bool
+}
+
 type moduleMemo struct {
 	location, specifier *ast.Node
 	symbol              *ast.Symbol
@@ -56,9 +72,11 @@ const (
 func newMemos() memos {
 	return memos{
 		related: make([]relatedMemo, 1<<memoBits),
+		apart:   make([]apartMemo, 1<<memoBits),
 		unions:  make([]unionMemo, 1<<memoBits),
 		flows:   newFlowMemos(),
 		names:   make([]nameMemo, 1<<memoBits),
+		members: make([]memberMemo, 1<<memoBits),
 		modules: make([]moduleMemo, 1<<moduleMemoBits),
 	}
 }
@@ -86,11 +104,23 @@ func (c *Checker) compareStructured(source *Type, target *Type, relation *Relati
 	return result
 }
 
+// typesDefinitelyUnrelated looks at all properties of both types. Inference asks for the same two again when it goes over
+// the arguments of a call again.
+func (c *Checker) typesDefinitelyUnrelated(source *Type, target *Type) bool {
+	memo := &c.memos.apart[(words.Of(source)*0x9e3779b1^words.Of(target)*0x85ebca6b)*0x9e3779b1>>(32-memoBits)]
+	if memo.source == source && memo.target == target {
+		return memo.unrelated
+	}
+	reports, circularities := c.reports, c.circularities
+	unrelated := c.typesDefinitelyUnrelatedWorker(source, target)
+	if reports == c.reports && circularities == c.circularities {
+		*memo = apartMemo{source: source, target: target, unrelated: unrelated}
+	}
+	return unrelated
+}
+
 // getUnionTypeOnce is getUnionTypeWorker without an origin.
 func (c *Checker) getUnionTypeOnce(types []*Type, unionReduction UnionReduction, alias *TypeAlias) *Type {
-	if unionReduction&UnionReductionSubtype != 0 || len(types) > 32 {
-		return c.getUnionTypeWorker(types, unionReduction, alias, nil /*origin*/)
-	}
 	b := newKey()
 	b.writeTypes(types)
 	b.writeUint32(uint32(unionReduction))
@@ -101,7 +131,9 @@ func (c *Checker) getUnionTypeOnce(types []*Type, unionReduction UnionReduction,
 		return memo.t
 	}
 	t := c.getUnionTypeWorker(types, unionReduction, alias, nil /*origin*/)
-	*memo = unionMemo{key: key, t: t}
+	if t != c.errorType {
+		*memo = unionMemo{key: key, t: t}
+	}
 	return t
 }
 
@@ -134,6 +166,23 @@ func (c *Checker) checkIdentifier(node *ast.Node, checkMode CheckMode) *Type {
 		contextual == c.contextualReferences && len(c.contextualBindingPatterns) == 0 {
 		if symbol := c.symbolNodeLinks.Get(node).resolvedSymbol; symbol != nil {
 			*memo = nameMemo{node: node, symbol: symbol, resolvedType: c.linksOf(symbol).resolvedType, t: t}
+		}
+	}
+	return t
+}
+
+// checkPropertyAccessExpressionOrQualifiedName does the same for a property once the type on its left is known.
+func (c *Checker) checkPropertyAccessExpressionOrQualifiedName(node *ast.Node, left *ast.Node, leftType *Type, right *ast.Node, checkMode CheckMode, writeOnly bool) *Type {
+	memo := &c.memos.members[words.Of(node)*0x9e3779b1>>(32-memoBits)]
+	if memo.node == node && memo.leftType == leftType && memo.writeOnly == writeOnly && c.linksOf(memo.symbol).resolvedType == memo.resolvedType && len(c.contextualBindingPatterns) == 0 {
+		return memo.t
+	}
+	reports, circularities, loops, contextual := c.reports, c.circularities, len(c.flowLoopCache), c.contextualReferences
+	t := c.checkMemberWorker(node, left, leftType, right, checkMode, writeOnly)
+	if len(c.flowLoopStack) == 0 && loops == len(c.flowLoopCache) && reports == c.reports && circularities == c.circularities &&
+		contextual == c.contextualReferences && len(c.contextualBindingPatterns) == 0 && t != c.errorType {
+		if symbol := c.symbolNodeLinks.Get(node).resolvedSymbol; symbol != nil {
+			*memo = memberMemo{node: node, leftType: leftType, symbol: symbol, resolvedType: c.linksOf(symbol).resolvedType, t: t, writeOnly: writeOnly}
 		}
 	}
 	return t
