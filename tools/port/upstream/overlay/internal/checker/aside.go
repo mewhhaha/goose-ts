@@ -20,8 +20,6 @@ import (
 
 const (
 	workBits = 12
-	// More processes than this do without.
-	maxWorkers = 64
 	// A process can set aside its work this often without having come back to it.
 	maxAside = 7
 	// In smaller programs no type takes long, and it counts more that the slow files do not come last. The unit is that of
@@ -38,7 +36,7 @@ type work struct {
 
 type workTable struct {
 	entries [1 << workBits]work
-	aside   [maxWorkers]uint32 // by rank, how much each process has set aside
+	aside   [8]uint32 // by rank, how much each process has set aside. A common checker has no more processes than this.
 }
 
 // prepareWork makes the table for a program of some weight, if it is worth it.

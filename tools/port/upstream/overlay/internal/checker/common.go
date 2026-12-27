@@ -163,9 +163,6 @@ func (c *Checker) EnterCommon(rank int, count int) {
 	c.idBase = c.TypeCount + 1
 	c.idRank = uint32(rank)
 	c.idStep = uint32(count)
-	if count > maxWorkers {
-		c.work = nil
-	}
 	c.TypeCount = 0
 
 	// What was found out about checking a node belongs to the process that checks it. To check an expression also finds

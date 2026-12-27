@@ -13,7 +13,7 @@ The compiler is TypeScript 7.1.2 translated to Goose by `tools/port`. See the [R
   or what it uses, also run `tools/port/check_warm.py` until it has compared ten thousand answers on the corpus and a
   thousand on T3 projects. Errors must be the same as those of a full check.
 - After a change to the common checker (`common.patch`, `common.go`), read its rules in
-  [tools/port/README.md](tools/port/README.md#speed-of-a-run), run the conformance cases with `minForkWeight` 0, and
+  [tools/port/README.md](tools/port/README.md#speed-of-a-run), run the conformance cases with `minForkWeight` and `minAsideWeight` 0, and
   compare random edits with a build from before the change: `check_edits.py --against BUILD`.
 - Build with `CHECKED=1` when a program crashes or prints garbage. The normal build has no index or memory checks,
   and uses `wtime-aot --optimize`. If only the normal build is wrong, build once without `--optimize`.
