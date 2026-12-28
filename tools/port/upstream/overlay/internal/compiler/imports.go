@@ -65,6 +65,31 @@ func (p *Program) leadsTo(file *ast.SourceFile) []int32 {
 	return result
 }
 
+// leadsIntoLibrary reports whether a file names a source file of a package by its path, while others only import it from the
+// package. It would belong to the project then, so it would have to be listed, and its declarations would matter. What a
+// source file of a package names by its path is a part of that package either way.
+func (p *Program) leadsIntoLibrary(file *ast.SourceFile) bool {
+	if p.IsSourceFileFromExternalLibrary(file) {
+		return false
+	}
+	directory := file.FileName().Directory()
+	for _, reference := range file.ReferencedFiles {
+		target := p.GetSourceFile(tspath.ToRootedFilePath(reference.FileName, directory))
+		if target != nil && !target.IsDeclarationFile && p.IsSourceFileFromExternalLibrary(target) {
+			return true
+		}
+	}
+	for _, name := range file.Imports() {
+		if resolved := p.GetResolvedModuleFromModuleSpecifier(file, name); p.loads(file, resolved) && !resolved.IsExternalLibraryImport {
+			target := p.getSourceFileWithRedirect(resolved.ResolvedFileName, resolved.ResolvedPath)
+			if target != nil && !target.IsDeclarationFile && p.IsSourceFileFromExternalLibrary(target) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // loads reports whether an import that leads somewhere makes the loader add that file.
 func (p *Program) loads(file *ast.SourceFile, resolved *module.ResolvedModule) bool {
 	return resolved != nil && resolved.IsResolved() &&
@@ -181,6 +206,7 @@ func (r *recheck) takePackages(changed []string) (others []string, ok bool) {
 	if len(packages) == 0 {
 		return others, true
 	}
+	r.isLed = true
 	if r.names.leads == nil || len(p.opts.Config.ContentMapperExtensions()) > 0 {
 		return nil, false
 	}
@@ -384,6 +410,18 @@ func (r *recheck) arrange(names []tspath.RootedFilePath, gone []string) bool {
 	if x.leads == nil {
 		return same
 	}
+	if p.Options().GetEmitDeclarations() {
+		for _, f := range r.files {
+			if p.leadsIntoLibrary(f.after) {
+				return false
+			}
+		}
+		for _, index := range r.added {
+			if p.leadsIntoLibrary(p.files[index]) {
+				return false
+			}
+		}
+	}
 	for _, f := range r.files {
 		leads := p.leadsTo(f.after)
 		if !slices.Equal(leads, x.leads[f.index]) {
@@ -408,13 +446,24 @@ func (r *recheck) arrange(names []tspath.RootedFilePath, gone []string) bool {
 	if same {
 		return true
 	}
-	if options := p.Options(); options.Composite.IsTrue() || options.RootDir != "" || options.OutDir != "" || options.DeclarationDir != "" {
+	r.isLed = true
+	if options := p.Options(); options.RootDir != "" || options.OutDir != "" || options.DeclarationDir != "" {
 		// There can be errors about where files are.
 		return false
 	}
 	order, own, ok := x.walk(roots)
 	if !ok {
 		return false
+	}
+	if p.Options().Composite.IsTrue() {
+		isRoot := make([]bool, len(p.files))
+		for _, at := range roots {
+			isRoot[at] = true
+		}
+		if slices.ContainsFunc(order, func(at int32) bool { return !isRoot[at] && sourceFileMayBeEmitted(p.files[at], p, false, false) }) {
+			// Such a project must list all its files.
+			return false
+		}
 	}
 	reached := make([]bool, len(p.files))
 	last, isMoved := int32(-1), false

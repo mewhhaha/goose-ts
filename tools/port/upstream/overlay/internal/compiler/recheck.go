@@ -50,6 +50,7 @@ type recheck struct {
 	added    []int32        // the files that the program did not have
 	dropped  map[int32]bool // the files that nothing leads to any more
 	isMoved  bool           // whether the other files come in another order
+	isLed    bool           // whether imports can lead elsewhere than before
 	resolver *module.DefaultResolver
 	loader   *fileLoader
 }
@@ -1032,6 +1033,9 @@ func (r *recheck) check() ([]*ast.Diagnostic, bool) {
 	all = SortAndDeduplicateDiagnostics(all)
 	if !r.sameWhereDecided(all) {
 		// Only the order of checks decided some of these comparisons. The edit can have changed that order.
+		return nil, false
+	}
+	if len(all) == 0 && r.program.Options().GetEmitDeclarations() && !r.declares(files) {
 		return nil, false
 	}
 	return all, true

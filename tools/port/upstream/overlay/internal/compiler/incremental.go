@@ -60,12 +60,8 @@ func decodeBaseline(program *Program, d *ast.Decoder) {
 // CanUseBaseline reports whether an image can still be made from this one.
 func CanUseBaseline() bool { return baseline.generation < maxGenerations }
 
-// CanKeep reports whether the options of a program let an image have it. Written files and errors about declarations are
-// not in an image.
-func CanKeep(program *Program) bool {
-	options := program.Options()
-	return options.NoEmit.IsTrue() && !options.GetEmitDeclarations()
-}
+// CanKeep reports whether the options of a program let an image have it. Written files are not in an image.
+func CanKeep(program *Program) bool { return program.Options().NoEmit.IsTrue() }
 
 // keptFiles are the files of the baseline that are the same on disk.
 var keptFiles map[ast.SourceFileParseOptions]*ast.SourceFile
@@ -236,7 +232,8 @@ func StartIncrement(program *Program, everything bool, keep func(records string,
 			host.Exit(0)
 		}
 	}
-	if baseline.program != nil && !everything {
+	// What a file would declare can change in more files than their errors. Only a checker that is kept can tell where.
+	if baseline.program != nil && !everything && !program.Options().GetEmitDeclarations() {
 		c.affected = c.findAffected()
 		if c.affected == nil {
 			// The search can have left a limit.
@@ -377,6 +374,10 @@ func (c *Increment) Finish(all []*ast.Diagnostic, cache *checkcache.Cache, resul
 		if len(c.program.GetIncludeProcessorDiagnostics(file)) > 0 {
 			return false
 		}
+	}
+	if c.program.Options().GetEmitDeclarations() && len(all) > 0 && !slices.ContainsFunc(c.results, func(errors []*ast.Diagnostic) bool { return len(errors) > 0 }) {
+		// These are about declarations, which the next check would have to know.
+		return false
 	}
 	inside := true
 	index := func(file *ast.SourceFile) int {

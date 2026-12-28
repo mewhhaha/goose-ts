@@ -19,6 +19,7 @@ var warm struct {
 	decided map[*ast.Node]bool // where only the order of checks decided the result of a comparison
 	touchy  map[*ast.SourceFile]*touchy
 	full    bool
+	named   map[*ast.SourceFile]*checker.Named // what the declarations of each file name, or nil if they have errors
 }
 
 // touchy is about a file that was being checked when only the order of checks decided the result of a comparison.
@@ -96,6 +97,20 @@ func Warm(superseded func() bool) string {
 	}
 	if found.String() != expected.String() {
 		return "different diagnostics"
+	}
+	if options.GetEmitDeclarations() {
+		warm.named = make(map[*ast.SourceFile]*checker.Named)
+		for i, file := range p.files {
+			if i%64 == 0 && superseded() {
+				return "superseded"
+			}
+			if !file.IsDeclarationFile {
+				warm.named[file] = p.declares(c, file)
+			}
+		}
+		c.TakeAssumptions()
+		c.TakeDecided()
+		c.TakeCompared()
 	}
 	warm.checker = c
 	warm.names = newNameIndex(p, c)

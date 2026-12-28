@@ -217,6 +217,11 @@ pages in use take memory.
       (`followJoined`).
     - `again.go` checks what was forgotten, from `parallelWeight` in several processes that each have a copy of the checker.
       The other errors are kept, and move with their statements.
+    - With `declaration` or `composite`, a program without other errors can have some about its declaration files.
+      `declares.go` asks for these in every file that the edit reached. Whether a declaration can name a type also depends on
+      what other files export, so the checker notes what each file names (`checker/named.go`), and a file is asked again if
+      one of those statements is gone. If there is such an error, the image without a checker checks everything.
+      Errors about declarations are never kept in an image.
     - A symbol that another file adds to has a merged copy in the checker, so an edit of either is refused. So is an error that
       depends on the order of checks, as in a circle of inferred types.
     - `FILE.state` says whether this executable is there, being made (a number) or due for replacement. That is so
