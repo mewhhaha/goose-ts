@@ -2354,7 +2354,7 @@ func (c *Checker) compareStructuredWorker(source *Type, target *Type, relation *
     # Success is what a comparison that stops there assumes too. Only the outermost of these comparisons counts.
     relater.sub("	saveExpandingFlags := r.expandingFlags\n", "	nestedBefore := r.nestBoth()\n	saveExpandingFlags := r.expandingFlags\n")
     relater.sub("	propagatingVarianceFlags := r.c.reliabilityFlags\n	r.c.reliabilityFlags |= saveReliabilityFlags\n", """	if result == TernaryFalse && !nestedBefore && r.nestBoth() {
-		r.c.memos.orderDecided(r.c.currentNode)
+		r.orderDecided(source, target)
 	}
 	propagatingVarianceFlags := r.c.reliabilityFlags
 	r.c.reliabilityFlags |= saveReliabilityFlags
@@ -2374,12 +2374,13 @@ func (c *Checker) compareStructuredWorker(source *Type, target *Type, relation *
 				// If variance computation was restarted due to a circularity we may have already
 """)
     relater.sub("		}\n	}\n	return links.variances\n", "		}\n	}\n	if links.decided {\n		c.memos.orderDecided(c.currentNode)\n	}\n	return links.variances\n")
+    relater.sub("	id, constrained := getRelationKey(source, target, intersectionState,", "	if r.c.memos.tracing {\n		r.c.trace(source, target)\n	}\n	id, constrained := getRelationKey(source, target, intersectionState,")
     # A failure that an earlier comparison left can stand where a fresh check would stop and assume success.
     relater.sub("			if entry&RelationComparisonResultSucceeded != 0 {\n				return TernaryTrue\n			}\n			return TernaryFalse\n", """			if entry&RelationComparisonResultSucceeded != 0 {
 				return TernaryTrue
 			}
 			if r.couldExpand(source, target, recursionFlags) {
-				r.c.memos.orderDecided(r.c.currentNode)
+				r.orderDecided(source, target)
 			}
 			return TernaryFalse
 """)
