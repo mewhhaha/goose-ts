@@ -2242,7 +2242,7 @@ type knownRecursionId struct {
 
 type RecursionId struct {""")
     relater.sub("	sourceStack    []*Type\n	targetStack    []*Type\n",
-                "	sourceStack    []*Type\n	targetStack    []*Type\n	sourceIds      []knownRecursionId\n	targetIds      []knownRecursionId\n")
+                "	sourceStack    []*Type\n	targetStack    []*Type\n	sourceIds      []knownRecursionId\n	targetIds      []knownRecursionId\n	sourceNested   int\n	targetNested   int\n")
     relater.sub("		targetStack:  r.targetStack[:0],\n",
                 "		targetStack:  r.targetStack[:0],\n		sourceIds:    r.sourceIds,\n		targetIds:    r.targetIds,\n")
     inference = f["checker/inference.go"]
@@ -2345,7 +2345,29 @@ func (c *Checker) compareStructuredWorker(source *Type, target *Type, relation *
     # A partial check cannot replay assumptions in the same order as a fresh one.
     relater.sub("if r.isMaybe(id) {", "if r.isMaybe(id) {\n		r.c.memos.recursive = true")
     relater.sub("if r.isMaybe(broadestEquivalentId) {", "if r.isMaybe(broadestEquivalentId) {\n			r.c.memos.recursive = true")
+    # Which types count as nested depends on the order in which they were made.
+    relater.sub("					lastTypeId = t.id\n", "					lastTypeId = t.id\n					nested++\n					if nested >= maxDepth {\n						c.memos.nested = true\n					}\n")
+    relater.sub("			lastTypeId := TypeId(0)\n", "			nested := 0\n			lastTypeId := TypeId(0)\n")
+    relater.sub("						if count >= maxDepth {\n", "						if count >= maxDepth {\n							c.memos.nested = true\n")
+    for side in ("source", "target"):
+        relater.sub(f"r.c.isDeeplyNestedType({side}, r.{side}Stack, 3, &r.{side}Ids)", f"r.nests({side}, r.{side}Stack, &r.{side}Ids, &r.{side}Nested)")
+    # Success is what a comparison that stops there assumes too.
+    relater.sub("	propagatingVarianceFlags := r.c.reliabilityFlags\n	r.c.reliabilityFlags |= saveReliabilityFlags\n", """	if result == TernaryFalse && r.nestBoth() {
+		r.c.memos.expanded = true
+	}
+	propagatingVarianceFlags := r.c.reliabilityFlags
+	r.c.reliabilityFlags |= saveReliabilityFlags
+""")
     relater.sub("if r.expandingFlags == ExpandingFlagsBoth {", "if r.expandingFlags == ExpandingFlagsBoth {\n		r.c.memos.expanded = true")
+    # A failure that an earlier comparison left can stand where a fresh check would stop and assume success.
+    relater.sub("			if entry&RelationComparisonResultSucceeded != 0 {\n				return TernaryTrue\n			}\n			return TernaryFalse\n", """			if entry&RelationComparisonResultSucceeded != 0 {
+				return TernaryTrue
+			}
+			if !r.c.memos.expanded && r.couldExpand(source, target, recursionFlags) {
+				r.c.memos.expanded = true
+			}
+			return TernaryFalse
+""")
     relater.sub("	r.maybeKeysSet.Add(id)\n", "	r.keepMaybe(id)\n")
     relater.sub("		r.maybeKeysSet.Delete(r.maybeKeys[i])\n", "")
     relater.sub("	r.maybeKeys = r.maybeKeys[:maybeStart]\n", "	r.dropMaybe(maybeStart)\n")

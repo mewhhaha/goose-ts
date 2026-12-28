@@ -309,7 +309,9 @@ func (c *Increment) GetSemanticDiagnostics(ctx context.Context) []*ast.Diagnosti
 		single = false
 	}
 	for i, file := range p.files {
-		if single && c.affected[file] && slices.ContainsFunc(c.results[i], checker.DependsOnOrder) {
+		// What other statements compare decides where a comparison of types that expand without end stops.
+		partial := c.statements[file] != nil && p.compilerCheckerPool.workers.expanded[file]
+		if single && c.affected[file] && (partial || slices.ContainsFunc(c.results[i], checker.DependsOnOrder)) {
 			again[file] = true
 		}
 	}

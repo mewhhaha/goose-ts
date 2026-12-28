@@ -408,39 +408,50 @@ def images(cache):
     return []
 
 
-def check_parsed(compiler):
-    # Force the parsed path, independently of how soon the background check
-    # finishes. A clean file can still have an order-sensitive comparison.
-    with TemporaryDirectory(prefix="parsed", ignore_cleanup_errors=True) as scratch:
+def check_direct(compiler, before, after):
+    """Asks both images of one program about another. Which of the two answers a run depends on how soon the one with a
+    checker is there, so each has to be right. Returns what was wrong, or None."""
+    with TemporaryDirectory(prefix="direct", ignore_cleanup_errors=True) as scratch:
         project, cache = Path(scratch) / "p", Path(scratch) / "cache"
         project.mkdir()
         (project / "tsconfig.json").write_text(json.dumps(STRICT))
-        source = project / "a.ts"
-        source.write_text(CLEAN)
 
         def run(*command):
-            r = subprocess.run([*command, "--noEmit", "--pretty", "false"], cwd=project, capture_output=True)
+            r = subprocess.run([*command, "--noEmit", "--pretty", "false"], cwd=project, capture_output=True, text=True)
             return r.returncode, r.stdout, r.stderr
 
-        if run(compiler, "--check-cache", cache) != (0, b"", b""):
-            return False
+        def write(files):
+            for path, text in files.items():
+                (project / path).write_text(text)
+
+        write(before)
+        if run(compiler, "--check-cache", cache) != run(compiler):
+            return "first run"
         ready = images(cache)
         if not ready:
-            return False
-        settled(cache)
-        image = ready[0]
-        source.write_text(CLEAN.replace("b: Triple<boolean>", "b: Triple<number>"))
+            return "no image"
+        warm = settled(cache)
+        write(after)
         expected = run(compiler)
-        actual = run(image, *GRANTS, "--check-cache", cache, "--check-image", image)
-        return b"TS2322" in expected[1] and actual == expected
+        options = [*GRANTS, "--check-cache", cache, "--check-image", ready[0]]
+        if warm:
+            code, *output = run(warm, *options)
+            if code not in (123, 124) and (code - 100, *output) != expected:
+                return f"image with a checker: found {(code - 100, *output)}, expected {expected}"
+        found = run(ready[0], *options)
+        if found != expected:
+            return f"image without a checker: found {found}, expected {expected}"
 
 
 def main():
     compiler = str(Path(sys.argv[1]).resolve() / "ts-goose")
     failed = 0
-    if not check_parsed(compiler):
-        print("parsed image missed the nested-array error in a previously clean file")
-        failed += 1
+    for name, before, edit, _ in COMPARISONS:
+        for step, first, second in ("edit", before, {**before, **edit}), ("taken back", {**before, **edit}, before):
+            problem = check_direct(compiler, first, second)
+            if problem:
+                failed += 1
+                print(f"{name}, {step}: {problem}")
     # Each edit is made while there is only the image without a checker, or perhaps both, and then when there are both.
     for name, before, edit, answers, wait in [(*case, None, wait) for case in CASES for wait in (False, True)] + [(*case, True) for case in INSIDE + DECLARED + FILES]:
         with TemporaryDirectory(prefix="kept", ignore_cleanup_errors=True) as scratch:
