@@ -355,3 +355,20 @@ func (c *Checker) getTypeOfLateName(decl *ast.Node) *Type {
 	}
 	return c.checkComputedPropertyName(declName)
 }
+
+// symbolOfTypeNode finds what a type node names, after another process found its type.
+func (c *Checker) symbolOfTypeNode(node *ast.Node) *ast.Symbol {
+	switch node.Kind {
+	case ast.KindTypeReference, ast.KindExpressionWithTypeArguments:
+		if isConstTypeReference(node) || c.getIntendedTypeFromJSDocTypeReference(node) != nil {
+			return nil
+		}
+		return c.getSymbolFromTypeReference(node)
+	case ast.KindImportType:
+		c.importAgain = node
+		c.getTypeFromImportTypeNode(node)
+		c.importAgain = nil
+		return c.symbolNodeLinks.Get(node).resolvedSymbol
+	}
+	return nil
+}

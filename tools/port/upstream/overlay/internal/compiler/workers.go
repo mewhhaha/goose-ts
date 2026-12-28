@@ -205,7 +205,7 @@ func (p *checkerPool) canTakeOver(files []*ast.SourceFile) bool {
 	p.createCheckers()
 	options := p.program.Options()
 	if p.workers.count == 1 || p.tookOver || p.statements != nil || len(files) != len(p.program.files) ||
-		!options.NoEmit.IsTrue() || options.GetEmitDeclarations() {
+		!options.NoEmit.IsTrue() || options.GetEmitDeclarations() && !checker.InCommon {
 		return false
 	}
 	active := 0
