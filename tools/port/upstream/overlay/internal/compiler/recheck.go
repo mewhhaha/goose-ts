@@ -980,6 +980,7 @@ func (r *recheck) check() ([]*ast.Diagnostic, bool) {
 	}
 	slices.Sort(files)
 	r.checker.TakeAssumptions()
+	r.checker.ForgetLoops()
 	found, ok := r.checkFiles(files)
 	if !ok {
 		return nil, false

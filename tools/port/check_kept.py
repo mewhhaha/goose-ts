@@ -217,7 +217,10 @@ ADDS = {"lib.ts": "export interface Register {}\nexport type Router = Register e
         "index.ts": "export * from './lib';\n", "r.ts": "export const router = { path: '/' };\n",
         "app.ts": "import { router } from './r';\ndeclare module './index' {\n  interface Register { router: typeof router }\n}\n",
         "use.ts": "import { path } from './index';\nexport const p: string = path.path;\n"}
+LOOP = "class A {\n  next: A | null = null;\n}\ndeclare const a: A;\nfunction f() {\n  let last = null;\n  while (Math.random()) { last = a; }\n  const b: A = last || a;\n}\nexport {};\n"
 DECLARED = IMPORT_ORDER + COMPARISONS + [
+    ("a class whose instances are assigned to a variable without a type in a loop", {"a.ts": LOOP},
+     {"a.ts": LOOP.replace("  next:", "  [name: string]: unknown;\n  next:")}, True),
     ("a type assertion in a function that is looked at twice", {"a.ts": "export {};\nconst load = async () => {\n  const { U } = (null! as any) as { U: { themes: string[] } };\n  return U as typeof U & { init: () => void };\n};\nconst use = (f: () => void) => f();\nuse(async () => {\n  const U = await load();\n  U.themes.length;\n});\n"},
      {"a.ts": "export {};\nconst load = async () => {\n  const { U } = (null! as any) as { U: { same: string[] } };\n  return U as typeof U & { init: () => void };\n};\nconst use = (f: () => void) => f();\nuse(async () => {\n  const U = await load();\n  U.themes.length;\n});\n"}, True),
     ("a class that goes away below a new statement", {"a.ts": "declare class A {}\nfunction f(x: A) {\n  return x instanceof A;\n}\nexport {};\n"},

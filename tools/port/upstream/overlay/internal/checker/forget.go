@@ -180,6 +180,7 @@ func (c *Checker) StartAgain() {
 	clear(c.instantiationExpressionTypes)
 	clear(c.discriminatedContextualTypes)
 	clear(c.enumRelation)
+	c.ForgetLoops()
 	clear(c.flowNodeReachable)
 	clear(c.flowNodePostSuper)
 	c.lastFlowNode = nil
@@ -187,6 +188,14 @@ func (c *Checker) StartAgain() {
 	c.classExpressionNameTables = nil
 	c.externalModuleContainers = nil
 	c.symbolContainerLinks = core.LinkStore[*ast.Symbol, ContainingSymbolLinks]{}
+}
+
+// ForgetLoops drops the types that references were found to have in loops. For a variable without a type of its own, what
+// they are stored under does not say what they were made from.
+func (c *Checker) ForgetLoops() {
+	if len(c.flowLoopCache) > 0 {
+		c.flowLoopCache = make(map[FlowLoopKey]*Type)
+	}
 }
 
 // Declared is what a statement declares, as others see it. Only variables that cannot be assigned to and functions can be
@@ -217,6 +226,7 @@ func (c *Checker) DeclaredBy(statement *ast.Node) *Declared {
 	if len(c.discriminatedContextualTypes) > 0 {
 		c.discriminatedContextualTypes = make(map[DiscriminatedContextualTypeKey]*Type)
 	}
+	c.ForgetLoops()
 	if len(c.flowNodeReachable) > 0 {
 		c.flowNodeReachable = make(map[*ast.FlowNode]bool)
 	}
