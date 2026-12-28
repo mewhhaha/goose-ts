@@ -28,6 +28,7 @@ import (
 var baseline struct {
 	program    *Program
 	errors     map[*ast.SourceFile][]*ast.Diagnostic // an empty entry requires a whole-file check too
+	decided    map[*ast.SourceFile]bool              // whether such an entry is only about the order: see workers.expanded
 	id         string
 	generation int // the number of images in a row that were made from another one
 }
@@ -41,6 +42,20 @@ const singleCheckerWeight = 60000
 
 // HasBaseline reports whether this executable holds a program.
 func HasBaseline() bool { return baseline.program != nil }
+
+// decodeBaseline makes a program the baseline, with what Finish wrote about it.
+func decodeBaseline(program *Program, d *ast.Decoder) {
+	baseline.program = program
+	baseline.errors = make(map[*ast.SourceFile][]*ast.Diagnostic)
+	baseline.decided = make(map[*ast.SourceFile]bool)
+	for !d.Done() {
+		file, expanded := program.marked(d.Int())
+		baseline.errors[file] = d.Diagnostics(program.files)
+		if !expanded {
+			baseline.decided[file] = true
+		}
+	}
+}
 
 // CanUseBaseline reports whether an image can still be made from this one.
 func CanUseBaseline() bool { return baseline.generation < maxGenerations }
@@ -211,12 +226,8 @@ func StartIncrement(program *Program, everything bool, keep func(records string,
 				lanesInImage = laneCount > 0
 				latest.replaced = nil
 				latest.program = nil
-				baseline.errors = make(map[*ast.SourceFile][]*ast.Diagnostic)
 				d := ast.NewDecoder(errors)
-				for !d.Done() {
-					file := program.files[d.Int()]
-					baseline.errors[file] = d.Diagnostics(program.files)
-				}
+				decodeBaseline(program, d)
 				keptFiles = nil
 				keptResolutions = nil
 				d = ast.NewDecoder(rest)
@@ -290,8 +301,9 @@ func (c *Increment) GetSemanticDiagnostics(ctx context.Context) []*ast.Diagnosti
 	collect := func(ctx context.Context, ch *checker.Checker, file *ast.SourceFile) []*ast.Diagnostic {
 		result := p.getSemanticDiagnosticsWithChecker(ctx, ch, file)
 		if ch != nil {
-			if _, expanded := ch.TakeAssumptions(); expanded {
-				p.compilerCheckerPool.workers.markExpanded(file)
+			_, expanded := ch.TakeAssumptions()
+			if decided := ch.TakeDecided(); expanded || len(decided) > 0 {
+				p.compilerCheckerPool.workers.markExpanded(file, expanded)
 			}
 		}
 		return result
@@ -310,7 +322,7 @@ func (c *Increment) GetSemanticDiagnostics(ctx context.Context) []*ast.Diagnosti
 	}
 	for i, file := range p.files {
 		// What other statements compare decides where a comparison of types that expand without end stops.
-		partial := c.statements[file] != nil && p.compilerCheckerPool.workers.expanded[file]
+		partial := c.statements[file] != nil && p.compilerCheckerPool.workers.marks(file)
 		if single && c.affected[file] && (partial || slices.ContainsFunc(c.results[i], checker.DependsOnOrder)) {
 			again[file] = true
 		}
@@ -323,8 +335,8 @@ func (c *Increment) GetSemanticDiagnostics(ctx context.Context) []*ast.Diagnosti
 		for i, errors := range p.collectCheckerDiagnosticsFromFiles(ctx, p.files, collect) {
 			if again[p.files[i]] {
 				c.results[i] = errors
-			} else if expanded[p.files[i]] {
-				p.compilerCheckerPool.workers.markExpanded(p.files[i])
+			} else if deep, ok := expanded[p.files[i]]; ok {
+				p.compilerCheckerPool.workers.markExpanded(p.files[i], deep)
 			}
 		}
 	}
@@ -380,8 +392,10 @@ func (c *Increment) Finish(all []*ast.Diagnostic, cache *checkcache.Cache, resul
 		// Encode an empty list for a clean file with an order-sensitive
 		// comparison. Both the keeper and Recall preserve map membership.
 		_, kept := baseline.errors[file]
-		if len(errors) > 0 || c.program.compilerCheckerPool.workers.expanded[file] || kept && !c.affected[file] && c.affected != nil {
-			e.Int(i)
+		kept = kept && !c.affected[file] && c.affected != nil
+		expanded, marked := c.program.compilerCheckerPool.workers.expanded[file]
+		if len(errors) > 0 || marked || kept {
+			e.Int(c.program.mark(file, expanded || !marked && !(kept && baseline.decided[file])))
 			e.Diagnostics(errors, index)
 		}
 	}

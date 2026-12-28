@@ -59,17 +59,11 @@ func Recall(path string) {
 		return
 	}
 	program.BindSourceFiles()
-	errors := make(map[*ast.SourceFile][]*ast.Diagnostic)
-	for !d.Done() {
-		file := program.files[d.Int()]
-		errors[file] = d.Diagnostics(program.files)
-	}
 	checkcache.Active().Merge(records)
 	for i, name := range names {
 		checkcache.Assume(name, answers[i], identities[i])
 	}
-	baseline.program = program
-	baseline.errors = errors
+	decodeBaseline(program, d)
 }
 
 // remember leaves what Recall needs. The program has to consist of the image's files and replaced ones.

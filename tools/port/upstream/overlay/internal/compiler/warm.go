@@ -16,6 +16,8 @@ var warm struct {
 	checker *checker.Checker
 	names   *nameIndex
 	ordered map[*ast.SourceFile]bool
+	decided map[*ast.Node]bool       // where only the order of checks decided the result of a comparison
+	touchy  map[*ast.SourceFile]bool // files that were being checked then
 	full    bool
 }
 
@@ -48,7 +50,10 @@ func Warm(superseded func() bool) string {
 	}
 	index := func(file *ast.SourceFile) int { return p.fileIndex(file) }
 	warm.ordered = make(map[*ast.SourceFile]bool)
+	warm.decided = make(map[*ast.Node]bool)
+	warm.touchy = make(map[*ast.SourceFile]bool)
 	c.TakeAssumptions()
+	c.TakeDecided()
 	found, expected := &ast.Encoder{}, &ast.Encoder{}
 	for i, file := range p.files {
 		if i%64 == 0 && superseded() {
@@ -62,8 +67,13 @@ func Warm(superseded func() bool) string {
 		// A later comparison can settle a recursive assumption differently.
 		// Deeply expanding types can even hide an error in a clean file.
 		recursive, expanded := c.TakeAssumptions()
+		for _, node := range c.TakeDecided() {
+			warm.decided[node] = true
+			warm.touchy[file] = true
+		}
 		_, marked := baseline.errors[file]
-		if expanded || marked && (recursive || len(baseline.errors[file]) == 0) {
+		clean := len(baseline.errors[file]) == 0
+		if expanded || marked && (recursive || clean) && !(clean && baseline.decided[file]) {
 			warm.ordered[file] = true
 		}
 	}
