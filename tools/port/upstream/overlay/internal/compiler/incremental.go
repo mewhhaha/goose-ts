@@ -295,9 +295,12 @@ func (c *Increment) GetSemanticDiagnostics(ctx context.Context) []*ast.Diagnosti
 	p := c.program
 	// Record deep expansions in the initial check. The parsed image can be
 	// used before a warm checker exists, or when one cannot be made.
+	inCircle, inHidden := false, false
 	collect := func(ctx context.Context, ch *checker.Checker, file *ast.SourceFile) []*ast.Diagnostic {
 		result := p.getSemanticDiagnosticsWithChecker(ctx, ch, file)
 		if ch != nil {
+			inCircle = inCircle || ch.CirclesMet() > 0
+			inHidden = inHidden || ch.HiddenCircles() > 0
 			_, expanded := ch.TakeAssumptions()
 			if decided, _ := ch.TakeDecided(); expanded || len(decided) > 0 {
 				p.compilerCheckerPool.workers.markExpanded(file, expanded)
@@ -309,7 +312,8 @@ func (c *Increment) GetSemanticDiagnostics(ctx context.Context) []*ast.Diagnosti
 	again := make(map[*ast.SourceFile]bool)
 	// With more to check there are several processes, and the checkers were new.
 	single := c.affected != nil && limitedWeight(c.affected, c.statements) < singleCheckerWeight
-	if single && slices.ContainsFunc(slices.Concat(c.results...), inAliasCircle) {
+	hasErrors := func(errors []*ast.Diagnostic) bool { return len(errors) > 0 }
+	if single && (inCircle || inHidden && slices.ContainsFunc(c.results, hasErrors) || slices.ContainsFunc(slices.Concat(c.results...), inAliasCircle)) {
 		// Where the circle is entered decides the errors of all files that use it. Only the usual checkers agree on that.
 		c.affected = nil
 		c.statements = nil

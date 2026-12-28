@@ -31,7 +31,8 @@ type nameIndex struct {
 type fileNames struct {
 	statements []statementNames
 	uses       []nameUse       // sorted by name
-	declared   map[int32]int32 // how many statements declare a name
+	declared   map[int32]int32 // how many statements declare a name or assign to it
+	top        map[int32]bool  // the names that statements declare
 	isGlobal   bool            // whether its declarations are global
 	opaque     bool            // whether its statements cannot be told apart
 }
@@ -46,12 +47,11 @@ type statementNames struct {
 	declares []int32
 	exports  []int32
 	globals  []int32 // what it adds to the global scope
-	adds     []int32 // what it adds to another module
-	target   int32   // that module, or -1
-	// Where others find what it adds to, besides that module, which can have it from others by export *. An application
-	// often adds its own types to a library, and then most of both depend on each other. So this only counts if what it
-	// adds did change: see span.joins.
-	joined  []place
+	// What it adds to another module. An application often adds its own types to a library, and then most of both depend on
+	// each other. So this only counts if what it adds did change: see span.joins.
+	adds    []int32
+	target  int32   // that module, or -1
+	joined  []place // where others find what it adds to, besides that module, which can have it from others by export *
 	written []int32 // variables that it assigns to or adds a property to
 	flows   bool    // whether later statements can depend on it without mentioning a name of it
 	isLink  bool    // whether it is an import or export declaration, which only passes names on
@@ -138,10 +138,11 @@ func (x *nameIndex) describeFile(file *ast.SourceFile, c *checker.Checker) *file
 
 // finish works out what depends on several statements.
 func (f *fileNames) finish() {
-	f.declared = make(map[int32]int32)
+	f.declared, f.top = make(map[int32]int32), make(map[int32]bool)
 	for i := range f.statements {
 		for _, name := range f.statements[i].declares {
 			f.declared[name]++
+			f.top[name] = true
 		}
 		for _, name := range f.statements[i].written {
 			f.declared[name]++
@@ -381,6 +382,13 @@ func (x *nameIndex) replace(index int, file *ast.SourceFile, pairs []int) {
 	x.addImports(index, file)
 }
 
+// isDeclared reports whether a statement of the file itself declares a name. What one assigns to is otherwise its own, such
+// as a local variable of a function.
+func (f *fileNames) isDeclared(name int32) bool {
+	_, ok := f.top[name]
+	return ok
+}
+
 // use returns the first use of a name in a file, or the place where it would be.
 func (f *fileNames) use(name int32) int {
 	at, _ := slices.BinarySearchFunc(f.uses, name, func(u nameUse, name int32) int { return cmp.Compare(u.name, name) })
@@ -501,7 +509,9 @@ func (s *span) spreadStatement(at int32, p place) {
 		s.edge(at, s.name(p.file, name))
 	}
 	for _, name := range statement.written {
-		s.edge(at, s.name(p.file, name))
+		if f.isGlobal || f.opaque || f.isDeclared(name) {
+			s.edge(at, s.name(p.file, name))
+		}
 	}
 	for _, name := range statement.exports {
 		s.edge(at, place{placeExport, p.file, name})
@@ -510,14 +520,8 @@ func (s *span) spreadStatement(at int32, p place) {
 		s.edge(at, place{placeGlobal, -1, name})
 	}
 	if s.joins {
-		for _, name := range statement.joined {
+		for _, name := range s.joinedBy(statement) {
 			s.edge(at, name)
-		}
-	}
-	for _, name := range statement.adds {
-		if statement.target >= 0 {
-			s.edge(at, place{placeExport, statement.target, name})
-			s.edge(at, s.name(statement.target, name))
 		}
 	}
 	if f.opaque {
@@ -530,6 +534,17 @@ func (s *span) spreadStatement(at int32, p place) {
 			}
 		}
 	}
+}
+
+// joinedBy returns where others find what a statement adds to other modules.
+func (s *span) joinedBy(statement *statementNames) []place {
+	result := slices.Clone(statement.joined)
+	if statement.target >= 0 {
+		for _, name := range statement.adds {
+			result = append(result, place{placeExport, statement.target, name}, s.name(statement.target, name))
+		}
+	}
+	return result
 }
 
 func (s *span) spreadName(at, file, name int32) {

@@ -110,6 +110,14 @@ func (i *fileIncludeData) foundInNodeModules(path tspath.PathKey) bool {
 	return data != nil && data.lowestDepth > 0
 }
 
+// addToNodeModules notes that for a file that is new to the program.
+func (i *fileIncludeData) addToNodeModules(path tspath.PathKey) {
+	if i.byPath == nil {
+		i.byPath = &collections.SyncMap[tspath.PathKey, *parseTaskData]{}
+	}
+	i.byPath.Store(path, &parseTaskData{lowestDepth: 1})
+}
+
 // sortByPriority sorts in place without changing the order of equal ones.
 func sortByPriority(files []*ast.SourceFile, priority func(*ast.SourceFile) int) {
 	type entry struct {

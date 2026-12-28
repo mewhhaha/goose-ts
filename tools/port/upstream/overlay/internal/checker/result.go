@@ -25,7 +25,7 @@ func (c *Checker) ResultOf(function *ast.Node) *Result {
 		return nil
 	}
 	t := c.getReturnTypeOfSignature(signature)
-	d := &describer{c: c, root: function}
+	d := &describer{c: c, roots: []*ast.Node{function}}
 	d.describe(t, describeDepth)
 	if d.failed {
 		return nil
@@ -51,23 +51,25 @@ func (r *Result) Keeps(c *Checker) bool {
 	if c.getTypePredicateOfSignature(r.signature) != nil {
 		return false
 	}
-	d := &describer{c: c, root: r.function}
+	d := &describer{c: c, roots: []*ast.Node{r.function}}
 	d.describe(t, describeDepth)
+	c.reportDeferred()
 	return !d.failed && c.reports == before && d.out.String() == r.text
 }
 
 // describer writes what can be seen of a type, so that two types with the same text cannot be told apart. It only knows
-// few kinds of types that are made for each expression or declaration, and only looks into those from below one node:
+// few kinds of types that are made for each expression or declaration, and only looks into those from below some nodes:
 // object literals and types like them, functions, and arrays and unions of these. Any other type is known by its number.
 type describer struct {
 	c      *Checker
-	root   *ast.Node
+	roots  []*ast.Node
 	out    strings.Builder
 	around []*Type
 	failed bool
 }
 
-const describeDepth = 6
+// Types that go on for longer than this are not compared.
+const describeDepth, describeLength = 20, 1 << 15
 
 func (d *describer) number(value uint32) {
 	d.out.WriteString(strconv.FormatUint(uint64(value), 32))
@@ -76,7 +78,7 @@ func (d *describer) number(value uint32) {
 
 func (d *describer) isLocal(symbol *ast.Symbol) bool {
 	return symbol != nil && slices.ContainsFunc(symbol.Declarations(), func(node *ast.Node) bool {
-		return ast.FindAncestor(node, func(node *ast.Node) bool { return node == d.root }) != nil
+		return ast.FindAncestor(node, func(node *ast.Node) bool { return slices.Contains(d.roots, node) }) != nil
 	})
 }
 
@@ -91,7 +93,7 @@ func (d *describer) describe(t *Type, depth int) {
 	const kinds = ObjectFlagsObjectTypeKindMask | ObjectFlagsInstantiated | ObjectFlagsObjectLiteral | ObjectFlagsObjectLiteralPatternWithComputedProperties |
 		ObjectFlagsJsxAttributes | ObjectFlagsJSLiteral | ObjectFlagsFreshLiteral | ObjectFlagsArrayLiteral | ObjectFlagsContainsWideningType |
 		ObjectFlagsContainsObjectOrArrayLiteral | ObjectFlagsNonInferrableType | ObjectFlagsContainsSpread | ObjectFlagsObjectRestType
-	if depth == 0 {
+	if depth == 0 || d.out.Len() > describeLength {
 		d.failed = true
 	}
 	if d.failed {

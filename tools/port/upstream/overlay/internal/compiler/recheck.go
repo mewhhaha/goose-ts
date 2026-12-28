@@ -46,13 +46,19 @@ type recheck struct {
 	parts   map[int32][]*ast.Node                 // by file, the functions to check in other statements
 	errors  map[*ast.SourceFile][]*ast.Diagnostic // those of the baseline that still hold
 	// Places that changed because of what a statement adds to another module.
-	joined   []place
-	added    []int32        // the files that the program did not have
-	dropped  map[int32]bool // the files that nothing leads to any more
-	isMoved  bool           // whether the other files come in another order
-	isLed    bool           // whether imports can lead elsewhere than before
-	resolver *module.DefaultResolver
-	loader   *fileLoader
+	joined  []place
+	added   []int32        // the files that the program did not have
+	dropped map[int32]bool // the files that nothing leads to any more
+	isMoved bool           // whether the other files come in another order
+	isLed   bool           // whether imports can lead elsewhere than before
+	// Whether a package.json file changed.
+	hasPackages bool
+	wasStopped  bool // whether something kept checkFiles from finding out that no declarations have errors
+	resolver    *module.DefaultResolver
+	loader      *fileLoader
+	circles     int // how many the checker had met before
+	hidden      int // the same for checker.HiddenCircles
+	isHidden    bool // whether it, or a process that helps, has met such a one since then
 }
 
 // changedFile is a file with other contents than in the image.
@@ -61,7 +67,7 @@ type changedFile struct {
 	before, after *ast.SourceFile
 	pairs         []int                     // for each new statement, the same one in the old file, or -1
 	grafts        map[int]*functionGraft    // by new position, for those of pairs that differ in the bodies of functions
-	twins         map[int]*checker.Declared // by new position, what an old statement at the same place declared, for others
+	twins         map[int]*checker.Declared // by new position, what an old statement at the same place declared, for others and those of grafts
 	gone          []statementNames          // the old statements without a counterpart
 	flowsFrom     int                       // the first new statement that a statement in gone could end or narrow, or -1
 	renames       bool                      // whether errors can name a module that it imports in another way
@@ -71,7 +77,7 @@ type changedFile struct {
 // origin says how a statement changed.
 type origin struct {
 	graft *functionGraft
-	twin  *checker.Declared // of the statement that this one replaces
+	twin  *checker.Declared // of the statement that this one replaces, or from before the graft
 	isNew bool              // whether the checker does not know it
 }
 
@@ -87,7 +93,8 @@ type functionGraft struct {
 // Recheck returns the errors of the program after some of its files changed. It reports whether that is certain.
 func Recheck(change checkcache.Change) ([]*ast.Diagnostic, bool) {
 	r := &recheck{program: baseline.program, checker: warm.checker, names: warm.names, done: make(map[place]bool),
-		whole: make(map[int32]map[*ast.Node]bool), parts: make(map[int32][]*ast.Node), origin: make(map[int32]*origin)}
+		whole: make(map[int32]map[*ast.Node]bool), parts: make(map[int32][]*ast.Node), origin: make(map[int32]*origin),
+		circles: warm.checker.CirclesMet(), hidden: warm.checker.HiddenCircles()}
 	var unparsed []*ast.Diagnostic
 	if fs, isCached := r.program.Host().FS().(*cachedvfs.FS); isCached && change.Other {
 		fs.ClearCache()
@@ -189,7 +196,8 @@ func (r *recheck) list() []tspath.RootedFilePath {
 	}
 	names := config.ReloadFileNamesOfParsedCommandLine(p.Host().FS()).FileNames()
 	for _, name := range names {
-		if path := p.PathKeyForFileName(name); p.filesByPath[path] == nil && r.addFile(name, path, nil) == nil {
+		path := p.PathKeyForFileName(name)
+		if file := p.filesByPath[path]; file == nil && r.addFile(name, path, nil, false) == nil || file != nil && p.IsSourceFileFromExternalLibrary(file) {
 			return nil
 		}
 	}
@@ -307,6 +315,7 @@ func (r *recheck) compare(f *changedFile) bool {
 		if !hasErrors[old[j]] && g.find(old[j], now[k], false) && r.canGraft(f, g, old[j], now[k]) {
 			f.pairs[k] = j
 			f.grafts[k] = g
+			f.twins[k] = r.checker.DeclaredBefore(old[j]).At(old[j])
 		}
 	}
 	ast.Regroup(f.before, f.after, f.pairs)
@@ -319,7 +328,7 @@ func (r *recheck) compare(f *changedFile) bool {
 			return false
 		}
 		if j, ok := twins[k]; ok {
-			f.twins[k] = r.checker.DeclaredBy(old[j])
+			f.twins[k] = r.checker.DeclaredBefore(old[j])
 		}
 	}
 	known := r.names.files[f.index]
@@ -572,9 +581,9 @@ func (r *recheck) start(f *changedFile) {
 	for k := range f.pairs {
 		if g := f.grafts[k]; g != nil {
 			if len(g.inferred) > 0 || len(g.asked) > 0 {
-				begin(k, &origin{graft: g})
+				begin(k, &origin{graft: g, twin: f.twins[k]})
 			} else {
-				r.origin[s.at(place{placeStatement, f.index, int32(k)})] = &origin{graft: g}
+				r.origin[s.at(place{placeStatement, f.index, int32(k)})] = &origin{graft: g, twin: f.twins[k]}
 			}
 		} else if f.pairs[k] < 0 {
 			begin(k, &origin{twin: f.twins[k], isNew: true})
@@ -690,8 +699,17 @@ func (r *recheck) follow() bool {
 		}
 		if len(group) > 1 {
 			// These depend on each other, so that no one of them can be compared before the others are known.
+			declared := r.declaredIn(group)
 			for _, at := range group {
-				if !r.passesOn(at) || !r.forget(at) {
+				if !r.forget(at) {
+					return false
+				}
+			}
+			if declared != nil && r.checker.StayTogether(declared) {
+				continue
+			}
+			for _, at := range group {
+				if !r.passesOn(at) {
 					return false
 				}
 			}
@@ -717,6 +735,55 @@ func (r *recheck) follow() bool {
 	return true
 }
 
+// maxTogether is the number of statements that depend on each other from which it does not pay to compare them.
+const maxTogether = 32
+
+// declaredIn returns what the statements of a group declare, or nil if that cannot be compared with what they declare later.
+func (r *recheck) declaredIn(group []int32) []*checker.Declared {
+	if len(group) > 4*maxTogether {
+		return nil
+	}
+	var places []place
+	twins := make(map[place]*checker.Declared)
+	for _, at := range group {
+		o := r.origin[at]
+		if o != nil && (o.twin == nil && (o.isNew || o.graft != nil) || o.graft != nil && len(o.graft.asked) > 0) {
+			return nil
+		}
+		switch p := r.span.places[at].place; p.kind {
+		case placeStatement:
+			if r.done[p] {
+				return nil
+			}
+			places = append(places, p)
+			if o != nil && o.twin != nil {
+				twins[p] = o.twin
+			}
+		case placeGlobal:
+			return nil
+		}
+	}
+	if len(places) > maxTogether {
+		return nil
+	}
+	slices.SortFunc(places, func(a, b place) int { return cmp.Or(cmp.Compare(a.file, b.file), cmp.Compare(a.item, b.item)) })
+	var statements []*ast.Node
+	for _, p := range places {
+		statement := r.program.files[p.file].Statements.Nodes[p.item]
+		if !ast.IsFunctionDeclaration(statement) && !ast.IsVariableStatement(statement) {
+			return nil
+		}
+		statements = append(statements, statement)
+	}
+	declared := r.checker.DeclaredTogether(statements)
+	for i, p := range places {
+		if twin := twins[p]; twin != nil {
+			declared[i] = twin.At(statements[i])
+		}
+	}
+	return declared
+}
+
 // passesOn notes where a change of a place goes without an edge. It reports whether that is known.
 func (r *recheck) passesOn(at int32) bool {
 	p := r.span.places[at].place
@@ -725,7 +792,7 @@ func (r *recheck) passesOn(at int32) bool {
 	}
 	statement := &r.names.files[p.file].statements[p.item]
 	if !r.span.joins {
-		r.joined = append(r.joined, statement.joined...)
+		r.joined = append(r.joined, r.span.joinedBy(statement)...)
 	}
 	return !statement.unknown
 }
@@ -834,8 +901,11 @@ func (r *recheck) renew(at int32, a *arrival) (map[string]bool, bool) {
 		}
 	}
 	declared := o.twin
+	if o.graft != nil && len(o.graft.asked) > 0 {
+		declared = nil
+	}
 	if declared == nil && o.graft == nil && !o.isNew {
-		declared = r.checker.DeclaredBy(statement)
+		declared = r.checker.DeclaredTogether([]*ast.Node{statement})[0]
 	}
 	if !r.forgetStatement(p) {
 		return nil, false
@@ -987,13 +1057,20 @@ func (r *recheck) check() ([]*ast.Diagnostic, bool) {
 	slices.Sort(files)
 	_, expanded := r.checker.TakeAssumptions()
 	decided, _ := r.checker.TakeDecided()
-	if expanded || slices.ContainsFunc(r.checker.TakeCompared(), r.disturbs) || slices.ContainsFunc(decided, func(node *ast.Node) bool { return !warm.decided[node] }) {
+	if expanded || r.meetsCircle() || slices.ContainsFunc(r.checker.TakeCompared(), r.disturbs) || slices.ContainsFunc(decided, func(node *ast.Node) bool { return !warm.decided[node] }) {
 		// The search for what changed looked at types already, and the checker remembers the answers.
 		return nil, false
 	}
 	r.checker.ForgetLoops()
-	found, ok := r.checkFiles(files)
+	declared, declares := r.toDeclare(files)
+	if !declares {
+		declared = nil
+	}
+	found, ok := r.checkFiles(files, declared)
 	if !ok {
+		return nil, false
+	}
+	if r.isHidden && slices.ContainsFunc(files, func(index int32) bool { return len(found[index]) > 0 }) {
 		return nil, false
 	}
 	var all []*ast.Diagnostic
@@ -1035,7 +1112,7 @@ func (r *recheck) check() ([]*ast.Diagnostic, bool) {
 		// Only the order of checks decided some of these comparisons. The edit can have changed that order.
 		return nil, false
 	}
-	if len(all) == 0 && r.program.Options().GetEmitDeclarations() && !r.declares(files) {
+	if len(all) == 0 && (!declares || r.wasStopped) {
 		return nil, false
 	}
 	return all, true
@@ -1047,9 +1124,16 @@ func (r *recheck) check() ([]*ast.Diagnostic, bool) {
 func (r *recheck) expanded() bool {
 	_, expanded := r.checker.TakeAssumptions()
 	decided, _ := r.checker.TakeDecided()
-	return expanded || slices.ContainsFunc(r.checker.TakeCompared(), r.disturbs) || slices.ContainsFunc(decided, func(node *ast.Node) bool {
+	return expanded || r.meetsCircle() || slices.ContainsFunc(r.checker.TakeCompared(), r.disturbs) || slices.ContainsFunc(decided, func(node *ast.Node) bool {
 		return !warm.decided[node] || !r.reaches(node)
 	})
+}
+
+// meetsCircle reports whether the checker came back to a type that it was working out. What it takes for that type then
+// depends on where it entered the circle, and the search for what changed enters it elsewhere than a check of all files.
+func (r *recheck) meetsCircle() bool {
+	r.isHidden = r.isHidden || r.checker.HiddenCircles() > r.hidden
+	return r.checker.CirclesMet() > r.circles
 }
 
 // disturbs reports whether a new comparison in a changed file could decide another one that stays.
@@ -1105,8 +1189,9 @@ func (r *recheck) reaches(node *ast.Node) bool {
 	return ast.FindAncestor(node, func(node *ast.Node) bool { return r.whole[index][node] || slices.Contains(r.parts[index], node) }) != nil
 }
 
-// checkFiles checks what was reached in some files, and returns the errors of each. It reports whether these are certain.
-func (r *recheck) checkFiles(files []int32) (map[int32][]*ast.Diagnostic, bool) {
+// checkFiles checks what was reached in some files, and returns the errors of each. It reports whether these are certain. If
+// there are none, it also looks for errors in the declarations of the files in declared, and notes whether it found any.
+func (r *recheck) checkFiles(files, declared []int32) (map[int32][]*ast.Diagnostic, bool) {
 	files = slices.DeleteFunc(slices.Clone(files), func(index int32) bool { return r.program.skipsFile(int(index)) })
 	weights := make(map[int32]int, len(files))
 	total := 0
@@ -1121,8 +1206,16 @@ func (r *recheck) checkFiles(files []int32) (map[int32][]*ast.Diagnostic, bool) 
 		count = min(*checkers, maxCommonWorkers)
 	}
 	var next uint32
-	if count > 1 && total >= parallelWeight {
-		next = host.ShareWords(1)
+	if count > 1 && total+len(declared)*declaredWeight >= parallelWeight {
+		next = host.ShareWords(3)
+	}
+	declare := func(found map[int32][]*ast.Diagnostic) {
+		for _, errors := range found {
+			if len(errors) > 0 {
+				host.CompareAndSwap(next+8, 0, 1)
+			}
+		}
+		r.takeDeclared(declared, next+4, next+8)
 	}
 	if next == 0 {
 		found := make(map[int32][]*ast.Diagnostic)
@@ -1130,7 +1223,9 @@ func (r *recheck) checkFiles(files []int32) (map[int32][]*ast.Diagnostic, bool) 
 			found[index] = r.checkFile(index)
 		}
 		others, ok := r.otherErrors(found)
-		return found, ok && len(others) == 0 && !r.expanded()
+		ok = ok && len(others) == 0 && !r.expanded()
+		r.wasStopped = ok && slices.ContainsFunc(declared, func(index int32) bool { return r.program.declares(r.checker, r.program.files[index]) == nil })
+		return found, ok
 	}
 
 	// Each process has a copy of the checker, and takes the largest file that is left.
@@ -1143,12 +1238,14 @@ func (r *recheck) checkFiles(files []int32) (map[int32][]*ast.Diagnostic, bool) 
 			others, ok := r.otherErrors(found)
 			e := &ast.Encoder{}
 			e.Bool(ok && checkcache.Active().Safe() && !r.expanded())
+			e.Bool(r.isHidden)
 			e.Int(len(found))
 			for index, errors := range found {
 				e.Int(int(index))
 				e.Diagnostics(errors, r.program.fileIndex)
 			}
 			e.Diagnostics(others, r.program.fileIndex)
+			declare(found)
 			host.Send(0, e.String())
 			host.Exit(0)
 		}
@@ -1160,6 +1257,7 @@ func (r *recheck) checkFiles(files []int32) (map[int32][]*ast.Diagnostic, bool) 
 	found := r.takeFiles(files, next)
 	others, ok := r.otherErrors(found)
 	ok = ok && !r.expanded()
+	declare(found)
 	for _, child := range children {
 		data, received := host.Receive(child)
 		if !received {
@@ -1167,6 +1265,7 @@ func (r *recheck) checkFiles(files []int32) (map[int32][]*ast.Diagnostic, bool) 
 		}
 		d := ast.NewDecoder(data)
 		ok = d.Bool() && ok
+		r.isHidden = d.Bool() || r.isHidden
 		for range d.Int() {
 			index := int32(d.Int())
 			found[index] = d.Diagnostics(r.program.files)
@@ -1179,11 +1278,15 @@ func (r *recheck) checkFiles(files []int32) (map[int32][]*ast.Diagnostic, bool) 
 			return nil, false
 		}
 	}
+	r.wasStopped = host.CompareAndSwap(next+8, 0, 0) != 0
 	return found, ok && len(found) == len(files)
 }
 
 // parallelWeight is the estimate of nodes to check from which it pays to start other processes.
 const parallelWeight = 20000
+
+// declaredWeight is about what it takes to look for errors in the declarations of a file, in nodes to check.
+const declaredWeight = 400
 
 // takeFiles checks files that no other process has taken. The word at next says how many are taken.
 func (r *recheck) takeFiles(files []int32, next uint32) map[int32][]*ast.Diagnostic {
