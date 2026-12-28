@@ -16,9 +16,15 @@ var warm struct {
 	checker *checker.Checker
 	names   *nameIndex
 	ordered map[*ast.SourceFile]bool
-	decided map[*ast.Node]bool       // where only the order of checks decided the result of a comparison
-	touchy  map[*ast.SourceFile]bool // files that were being checked then
+	decided map[*ast.Node]bool // where only the order of checks decided the result of a comparison
+	touchy  map[*ast.SourceFile]*touchy
 	full    bool
+}
+
+// touchy is about a file that was being checked when only the order of checks decided the result of a comparison.
+type touchy struct {
+	origins map[checker.RecursionId]bool // of the nested types
+	nodes   []*ast.Node                  // of the file, that compared other types like these
 }
 
 // IsWarm reports whether this executable has a checker that knows the program.
@@ -51,7 +57,8 @@ func Warm(superseded func() bool) string {
 	index := func(file *ast.SourceFile) int { return p.fileIndex(file) }
 	warm.ordered = make(map[*ast.SourceFile]bool)
 	warm.decided = make(map[*ast.Node]bool)
-	warm.touchy = make(map[*ast.SourceFile]bool)
+	warm.touchy = make(map[*ast.SourceFile]*touchy)
+	c.Trace()
 	c.TakeAssumptions()
 	c.TakeDecided()
 	found, expected := &ast.Encoder{}, &ast.Encoder{}
@@ -67,9 +74,19 @@ func Warm(superseded func() bool) string {
 		// A later comparison can settle a recursive assumption differently.
 		// Deeply expanding types can even hide an error in a clean file.
 		recursive, expanded := c.TakeAssumptions()
-		for _, node := range c.TakeDecided() {
+		decided, origins := c.TakeDecided()
+		for _, node := range decided {
 			warm.decided[node] = true
-			warm.touchy[file] = true
+		}
+		compared := c.TakeCompared()
+		if len(decided) > 0 && len(origins) > 0 {
+			t := &touchy{origins: origins}
+			for _, d := range compared {
+				if d.Meets(origins) && d.Node != nil && ast.GetSourceFileOfNode(d.Node) == file {
+					t.nodes = append(t.nodes, d.Node)
+				}
+			}
+			warm.touchy[file] = t
 		}
 		_, marked := baseline.errors[file]
 		clean := len(baseline.errors[file]) == 0

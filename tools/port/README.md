@@ -233,11 +233,13 @@ pages in use take memory.
       use a clean copy of the project, overlay the saved `before/` files, prime the cache and overlay `after/` in
       one step. Each saved case has the attempted edit number, arguments, raw exit codes, stdout and stderr.
       Only codes 100 through 102 count as direct answers. The coverage floor applies to the run as a whole.
-    - Some errors depend on the order in which TypeScript compares types. The warm checker declines edits
-      reaching files that used a deep expansion shortcut or used a recursive assumption and had errors.
-      `check_kept.py` has reductions of `nestedGenericArrayAssignabilityAfterErrors.ts` and
-      `relationMaybeCheckOrder.ts`. This is a conservative guard for observed cases. Other comparison orders
-      and cycles across modules can still cause differences.
+    - Some errors depend on the order in which TypeScript compares types: a comparison of nested types can stop and assume
+      success, and which types count as nested depends on when they were made. The checker notes the nodes where another
+      order could have stopped (`TakeDecided` in `memo.go`). If one is checked again, the errors of its statement must stay
+      the same. In an edited file with such a node, no other code that goes away, is new or is checked again may compare
+      types of the same origins. A file that did use the shortcut, or a recursive assumption and has errors, is refused as
+      a whole. `check_kept.py` has reductions of `nestedGenericArrayAssignabilityAfterErrors.ts` and
+      `relationMaybeCheckOrder.ts`. Orders that involve several files and cycles across modules can still cause differences.
   - `check_kept.py BUILD` has edits that once went wrong. `check_edits.py BUILD PROGRAMS...` edits programs at random and
     compares with full checks. `check_files.py BUILD PROGRAMS...` adds, removes, renames and reorders files. Run them
     after any change here: these rules are not upstream's, so the conformance tests alone do not cover them.

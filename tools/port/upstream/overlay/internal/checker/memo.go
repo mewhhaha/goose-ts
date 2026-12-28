@@ -18,8 +18,11 @@ type memos struct {
 	members             []memberMemo
 	modules             []moduleMemo
 	recursive, expanded bool
-	nested              bool        // whether the last isDeeplyNestedType met enough types, in any order
-	decided             []*ast.Node // see TakeDecided
+	nested              bool                 // whether the last isDeeplyNestedType met enough types, in any order
+	decided             []*ast.Node          // see TakeDecided
+	deciding            map[RecursionId]bool // see TakeDecided
+	compared            []Compared           // see Trace
+	tracing             bool
 }
 
 // TakeAssumptions reports comparisons that used a provisional result since
@@ -31,11 +34,67 @@ func (c *Checker) TakeAssumptions() (bool, bool) {
 }
 
 // TakeDecided returns the nodes that were checked when a comparison failed, or an earlier failure was found, where another
-// order of checks could have stopped with a provisional success, since the previous call.
-func (c *Checker) TakeDecided() []*ast.Node {
-	decided := c.memos.decided
-	c.memos.decided = nil
-	return decided
+// order of checks could have stopped with a provisional success, since the previous call. It also returns the origins of
+// the types that were nested. If there are none, only variances were used that had been worked out before.
+func (c *Checker) TakeDecided() ([]*ast.Node, map[RecursionId]bool) {
+	decided, deciding := c.memos.decided, c.memos.deciding
+	c.memos.decided, c.memos.deciding = nil, nil
+	return decided, deciding
+}
+
+// Compared says that types of these origins were compared while a node was checked.
+type Compared struct {
+	Node           *ast.Node
+	source, target RecursionId
+}
+
+// Meets reports whether one of the types has one of these origins.
+func (d Compared) Meets(origins map[RecursionId]bool) bool {
+	return origins[d.source] || origins[d.target]
+}
+
+// Trace starts to note all comparisons for TakeCompared.
+func (c *Checker) Trace() {
+	c.memos.tracing = true
+	c.memos.compared = nil
+}
+
+// TakeCompared returns the comparisons since the previous call.
+func (c *Checker) TakeCompared() []Compared {
+	compared := c.memos.compared
+	c.memos.compared = nil
+	return compared
+}
+
+func (c *Checker) trace(source, target *Type) {
+	d := Compared{c.currentNode, getRecursionIdentity(source), getRecursionIdentity(target)}
+	if last := len(c.memos.compared) - 1; last < 0 || c.memos.compared[last] != d {
+		c.memos.compared = append(c.memos.compared, d)
+	}
+}
+
+// orderDecided notes a comparison of source and target, or of the types around them, for TakeDecided.
+func (r *Relater) orderDecided(source, target *Type) {
+	m := &r.c.memos
+	m.orderDecided(r.c.currentNode)
+	if m.tracing {
+		if m.deciding == nil {
+			m.deciding = make(map[RecursionId]bool)
+		}
+		noteNested(m.deciding, r.sourceStack, source)
+		noteNested(m.deciding, r.targetStack, target)
+	}
+}
+
+func noteNested(origins map[RecursionId]bool, stack []*Type, last *Type) {
+	counts := map[RecursionId]int{getRecursionIdentity(last): 1}
+	for _, t := range stack {
+		origin := getRecursionIdentity(t)
+		counts[origin]++
+		if counts[origin] >= 3 {
+			origins[origin] = true
+		}
+	}
 }
 
 func (m *memos) orderDecided(node *ast.Node) {
@@ -173,6 +232,9 @@ func (m *memos) forget(node *ast.Node) {
 
 // compareStructured is the part of isTypeRelatedTo for types that are not both simple.
 func (c *Checker) compareStructured(source *Type, target *Type, relation *Relation) bool {
+	if c.memos.tracing {
+		c.trace(source, target)
+	}
 	memo := &c.memos.related[(words.Of(source)*0x9e3779b1^words.Of(target)*0x85ebca6b^words.Of(relation))*0x9e3779b1>>(32-memoBits)]
 	if memo.source == source && memo.target == target && memo.relation == relation {
 		c.reliabilityFlags |= memo.result & (RelationComparisonResultReportsUnmeasurable | RelationComparisonResultReportsUnreliable)

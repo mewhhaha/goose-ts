@@ -302,7 +302,7 @@ func (c *Increment) GetSemanticDiagnostics(ctx context.Context) []*ast.Diagnosti
 		result := p.getSemanticDiagnosticsWithChecker(ctx, ch, file)
 		if ch != nil {
 			_, expanded := ch.TakeAssumptions()
-			if decided := ch.TakeDecided(); expanded || len(decided) > 0 {
+			if decided, _ := ch.TakeDecided(); expanded || len(decided) > 0 {
 				p.compilerCheckerPool.workers.markExpanded(file, expanded)
 			}
 		}
