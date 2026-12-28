@@ -1935,6 +1935,8 @@ func (p *fileLoader) parseOptions(t *parseTask) ast.SourceFileParseOptions {
 	statements         map[*ast.SourceFile]map[*ast.Node]bool // likewise the other statements of these files
 	tookOver           bool // whether the memory for collectTakingOver is used
 	noGlobals          bool // whether checkers that are not made yet would have no global errors: see common.go
+	declarer           *declarer        // after a check with the common checker
+	declaring          *checker.Checker // set while that looks for errors in declarations
 	cleanLibrary       bool // the prepared library files are known to have no errors: see prepared.go
 """)
     pool.sub("""		checkerCount := len(p.checkers)
@@ -2021,7 +2023,7 @@ func (p *checkerPool) checker(idx int) *checker.Checker {
 }
 """)
     pool.sub("	c := p.checkers[0]\n", "	c := p.checker(0)\n")
-    pool.sub("	return p.fileAssociations[file], noop\n", "	return p.checker(p.fileAssociations[file]), noop\n")
+    pool.sub("	return p.fileAssociations[file], noop\n", "	if p.declaring != nil {\n		return p.declaring, noop\n	}\n	return p.checker(p.fileAssociations[file]), noop\n")
     pool.sub("	c := p.fileAssociations[file]\n	idx := slices.Index(p.checkers, c)\n", "	idx := p.fileAssociations[file]\n	c := p.checker(idx)\n")
     pool.sub("	return p.checkers[0], noop\n", "	return p.checker(0), noop\n")
     pool.body("checkerPool.forEachCheckerParallel", """
@@ -2112,9 +2114,35 @@ func (p *checkerPool) checker(idx int) *checker.Checker {
 		return nil
 	}
 	var previousGlobals""")
+    # Another process can have found the type of a node, but the symbols of nodes are not common.
+    f["checker/nodebuilderimpl.go"].sub("""	links := b.ch.symbolNodeLinks.TryGet(node)
+	if links == nil {
+		return nil
+	}
+	return links.resolvedSymbol
+""", """	links := b.ch.symbolNodeLinks.TryGet(node)
+	if InCommon && (links == nil || links.resolvedSymbol == nil) {
+		return b.ch.symbolOfTypeNode(node)
+	}
+	if links == nil {
+		return nil
+	}
+	return links.resolvedSymbol
+""")
+    f["checker/checker.go"].sub("""func (c *Checker) getTypeFromImportTypeNode(node *ast.Node) *Type {
+	links := c.typeNodeLinks.Get(node)
+	if links.resolvedType == nil {
+""", """func (c *Checker) getTypeFromImportTypeNode(node *ast.Node) *Type {
+	links := c.typeNodeLinks.Get(node)
+	if links.resolvedType == nil || node == c.importAgain {
+""")
+    f["checker/checker.go"].sub("type Checker struct {\n", "type Checker struct {\n	importAgain *ast.Node // see symbolOfTypeNode\n")
     program.body("Program.GetDeclarationDiagnostics", """
 	if pool := p.compilerCheckerPool; sourceFile == nil && pool != nil {
 		pool.createCheckers()
+		if pool.declaresInCommon(ctx) {
+			return nil
+		}
 		diagnostics := p.collectDiagnosticsFromFiles(ctx, p.files, true, func(ctx context.Context, file *ast.SourceFile) []*ast.Diagnostic {
 			if pool.owners[pool.fileAssociations[file]] != pool.workers.rank {
 				return nil

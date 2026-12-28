@@ -6,6 +6,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/checker"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
+	"github.com/microsoft/TypeScript/tsc/internal/goosert/context"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"
 )
 
@@ -90,7 +91,7 @@ func (p *checkerPool) prepareCommon(activeCount int, weight int) int {
 	}()
 	options := p.program.Options()
 	if activeCount < 2 || weight < minForkWeight ||
-		!options.NoEmit.IsTrue() || options.GetEmitDeclarations() || p.statements != nil || p.tookOver {
+		!options.NoEmit.IsTrue() || p.statements != nil || p.tookOver {
 		return activeCount
 	}
 	if laneCount == 0 {
@@ -134,6 +135,7 @@ func (p *checkerPool) leaveCommon() {
 func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(c *checker.Checker, file *ast.SourceFile) []*ast.Diagnostic) {
 	files, w := p.program.files, p.workers
 	c := p.common
+	p.declarer = &declarer{checker: c}
 	lists := make([][]int, len(p.checkers))
 	for i, file := range files {
 		if !p.skipped[i] {
@@ -157,6 +159,7 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 	checkHidden := true
 	reaches := false // whether an error can be the reason that another file has none
 	check := func(i int) {
+		p.declarer.files = append(p.declarer.files, i)
 		errors := collect(c, files[i])
 		bad[i] = len(errors) > 0
 		if !bad[i] && p.hasErrors(c, files[i]) && !c.HasErrorsWith(files[i], checker.DependsOnOrder) {
@@ -236,4 +239,61 @@ func (p *checkerPool) hasErrors(c *checker.Checker, file *ast.SourceFile) bool {
 		return c.HasErrorsWith(file, func(d *ast.Diagnostic) bool { return plainJSErrors.Has(d.Code()) })
 	}
 	return c.HasErrors(file)
+}
+
+// declarer has what a process needs to look for errors in declarations after it found none elsewhere.
+type declarer struct {
+	checker *checker.Checker // the common one
+	files   []int            // those that this process checked with it
+}
+
+// declaresInCommon reports whether the common checker finds no errors in the declarations of the program. As for the other
+// errors, only that answer counts. Each process looks at the files that it checked, because a checker keeps for itself what
+// it found out about a node. If there are errors, or the processes had checkers of their own from the start, it returns
+// false, and upstream's way is next: it needs checkers that checked the same files as upstream's.
+func (p *checkerPool) declaresInCommon(ctx context.Context) bool {
+	d := p.declarer
+	if d == nil {
+		return false
+	}
+	p.declarer = nil
+	files, w := p.program.files, p.workers
+	checker.InCommon = true
+	p.declaring = d.checker
+	isClean := true
+	declare := func(i int) {
+		if isClean && !files[i].IsDeclarationFile {
+			host, done := newEmitHost(ctx, p.program, files[i])
+			isClean = len(getDeclarationDiagnostics(host, files[i])) == 0
+			done()
+		}
+	}
+	for _, i := range d.files {
+		declare(i)
+	}
+	for i := range files {
+		// No checker has looked at these.
+		if p.skipped[i] && i%w.count == w.rank {
+			declare(i)
+		}
+	}
+	p.declaring = nil
+	checker.InCommon = false
+	e := &ast.Encoder{}
+	e.Bool(isClean)
+	for _, part := range w.exchange(e.String()) {
+		isClean = ast.NewDecoder(part).Bool() && isClean
+	}
+	if isClean {
+		return true
+	}
+	if own := p.ownIndex(); own >= 0 {
+		p.checkers[own], p.locks[own] = nil, nil
+		for _, file := range files {
+			if p.fileAssociations[file] == own {
+				p.program.getSemanticDiagnosticsWithChecker(ctx, p.checker(own), file)
+			}
+		}
+	}
+	return false
 }

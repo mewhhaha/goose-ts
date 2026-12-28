@@ -113,6 +113,10 @@ pages in use take memory.
     answer that a file has no errors counts. Each file with an error is checked again by a new checker of the process
     that owns the file, as upstream does it. An error without a file, or one that leaves a type unknown because of a circle,
     makes every file be checked again.
+  - With `declaration` or `composite`, upstream looks for errors in declarations after it found no others, with the
+    checkers that checked the files. Here each process first does that with the common checker, for the files that it
+    checked (`declaresInCommon`). If there is an error anywhere, the processes make checkers of their own, check their
+    files again, and do it as upstream does.
   - One type can take a fifth of a whole check, and most files need it. The processes would all work it out at the same
     time, step by step together. So each tells the others which symbol or signature it is working on, and one that needs
     the same sets aside what it has begun and checks other files until the type is there (`aside.go`). It goes on from
