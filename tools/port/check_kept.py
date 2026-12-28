@@ -352,7 +352,12 @@ OVERLOADS = {"tsconfig.json": {**STRICT, "files": ["main.ts"]}, "m.ts": "export 
              "main.ts": "import './one';\nimport './two';\nimport { Box } from './m';\nexport const n: number = (null! as Box).get();\n"}
 UNION = {"tsconfig.json": {**STRICT, "files": ["main.ts"]}, "p.ts": "export interface P { p: 1 }\n", "q.ts": "export interface Q { q: 1 }\n",
          "u.ts": "import { P } from './p';\nimport { Q } from './q';\nexport declare const p: P, q: Q;\nexport const u = Math.random() ? p : q;\n"}
+COMPOSITE = {"compilerOptions": {**STRICT["compilerOptions"], "composite": True}}
+NAMED = {"tsconfig.json": COMPOSITE, "m.ts": "export interface T { t: 1 }\nexport const make = (): T => null!;\n", "b.ts": "import { make } from './m';\nexport const b = make();\n",
+         "c.ts": "import { b } from './b';\nexport const c = [b];\n"}
 PACKAGE = {"name": "lib", "version": "1.0.0", "exports": {"./a": "./a.ts"}}
+LINKED = {"tsconfig.json": COMPOSITE, "node_modules/lib": Path("../../lib"), "../lib/package.json": PACKAGE, "../lib/a.ts": "import { d } from './d';\nexport const a = d;\n", "../lib/d.ts": "export const d = 1;\n",
+          "d.ts": "import { a } from 'lib/a';\nexport const d: number = a;\n"}
 FILES = [
     ("a new file and its import", {"a.ts": "export const a = 1;\n"}, {"b.ts": "export const b = '';\n", "a.ts": "import { b } from './b';\nexport const a: number = b;\n"}, True),
     ("a new file with an error", {"a.ts": "export const a = 1;\n"}, {"b.ts": "import { a } from './a';\nexport const b: string = a;\n"}, True),
@@ -404,6 +409,14 @@ FILES = [
      {"package.json": {"name": "p", "type": "commonjs"}}, False),
     ("a package with another script", {"package.json": {"name": "p"}, "a.ts": "export const a = 1;\n", "b.ts": "import { a } from './a';\nexport const b: string = a;\n"},
      {"package.json": {"name": "p", "scripts": {"x": "y"}}, "a.ts": "export const a = '';\n"}, True),
+    ("a type that declarations name", NAMED, {"m.ts": NAMED["m.ts"].replace("t: 1", "t: 2")}, True),
+    ("a type that declarations name, and an error", NAMED, {"m.ts": NAMED["m.ts"].replace("t: 1", "t: 2"), "c.ts": "import { b } from './b';\nexport const c: number = b;\n"}, True),
+    ("a type that declarations cannot name any more", NAMED, {"m.ts": NAMED["m.ts"].replace("export interface", "interface")}, False),
+    ("a type that declarations name through another file", NAMED, {"n.ts": "export interface T { t: 1 }\n", "m.ts": "import { T } from './n';\nexport const make = (): T => null!;\n"}, True),
+    ("a new expression that cannot be declared", NAMED, {"c.ts": "export const c = class { private p = 1 };\n"}, False),
+    ("a new file outside of a project that lists its files", {**NAMED, "tsconfig.json": {**COMPOSITE, "files": ["m.ts", "b.ts", "c.ts"]}}, {"d.ts": "export const d = 1;\n", "c.ts": "export { d as c } from './d';\n"}, False),
+    ("a package's file by its path", LINKED, {"d.ts": "import { a } from '../lib/a';\nexport const d: number = a;\n"}, False),
+    ("a package's file that names another by its path", LINKED, {"../lib/a.ts": "import { d } from './d';\nexport const a = [d];\n"}, True),
 ]
 
 
@@ -491,7 +504,10 @@ def main():
                         (project / path).unlink(missing_ok=True)
                     else:
                         (project / path).parent.mkdir(parents=True, exist_ok=True)
-                        (project / path).write_text(text if isinstance(text, str) else json.dumps(text))
+                        if isinstance(text, Path):
+                            (project / path).symlink_to(text)
+                        else:
+                            (project / path).write_text(text if isinstance(text, str) else json.dumps(text))
 
             def run(*more):
                 result = subprocess.run([compiler, *more, "--noEmit", "--pretty", "false"], cwd=project, capture_output=True, text=True)
@@ -595,9 +611,11 @@ def main():
     with TemporaryDirectory(prefix="kept", ignore_cleanup_errors=True) as scratch:
         project, cache = Path(scratch) / "project", Path(scratch) / "cache"
         project.mkdir()
-        (project / "a.ts").write_text("const a: string = 1;\n")
-        for options, keeps in (STRICT, True), ({"compilerOptions": {**STRICT["compilerOptions"], "declaration": True}}, False):
+        for options, text, keeps in (STRICT, "const a: string = 1;\n", True), (COMPOSITE, "export const a = class { private p = 1 };\n", False):
             (project / "tsconfig.json").write_text(json.dumps(options))
+            (project / "a.ts").write_text(text)
+            if not keeps:
+                cache = Path(scratch) / "other"  # or the image would be asked first
             command = [compiler, "--check-cache", str(cache), "--noEmit", "--pretty", "false"]
             expected = subprocess.run(command, cwd=project, capture_output=True)
             if keeps:
@@ -618,11 +636,11 @@ def main():
                         failed += 1
                         print(f"an image of {size} bytes: {found}")
             else:
-                # It has no image, so its result is stored.
+                # Errors about declarations are not in an image, so the result is stored.
                 entries = [path for path in cache.iterdir() if path.suffix not in (".image", ".latest", ".state", ".warm") and path.stat().st_size]
                 if not entries:
                     failed += 1
-                    print("a project that cannot be kept has no stored result")
+                    print("a result that cannot be kept is not stored")
     total = 2 * len(CASES) + len(INSIDE) + len(DECLARED) + len(FILES) + 16
     print(f"{failed} of {total} failed" if failed else f"All {total} matched")
     return 1 if failed else 0

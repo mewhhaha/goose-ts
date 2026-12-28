@@ -2137,6 +2137,29 @@ func (p *checkerPool) checker(idx int) *checker.Checker {
 	if links.resolvedType == nil || node == c.importAgain {
 """)
     f["checker/checker.go"].sub("type Checker struct {\n", "type Checker struct {\n	importAgain *ast.Node // see symbolOfTypeNode\n")
+    # The search for a similar name asks what an alias stands for. Where that is the type of an expression, which can lead
+    # back to the place with the unknown name, the errors depend on what was asked before.
+    f["checker/checker.go"].sub("""			alias := c.tryResolveAlias(candidate)
+""", """			if d := c.getDeclarationOfAliasSymbol(candidate); d != nil && ast.IsExportAssignment(d) && !ast.IsEntityName(d.Expression()) {
+				c.memos.expanded = true
+			}
+			alias := c.tryResolveAlias(candidate)
+""")
+    # What the declarations of a file name in others: see checker/named.go.
+    f["checker/checker.go"].sub("type Checker struct {\n", "type Checker struct {\n	named *Named // what is noted now, or nil\n")
+    f["checker/symbolaccessibility.go"].sub("""	return c.getAccessibleSymbolChainEx(accessibleSymbolChainContext{symbol, enclosingDeclaration, meaning, useOnlyExternalAliasing, make(map[ast.SymbolId]map[symbolTableID]struct{})})
+""", """	chain := c.getAccessibleSymbolChainEx(accessibleSymbolChainContext{symbol, enclosingDeclaration, meaning, useOnlyExternalAliasing, make(map[ast.SymbolId]map[symbolTableID]struct{})})
+	c.noteNamed(symbol)
+	c.noteNamed(chain...)
+	return chain
+""")
+    f["checker/nodebuilderimpl.go"].sub("""overrideImportMode core.ResolutionMode) moduleSpecifierResult {
+""", """overrideImportMode core.ResolutionMode) moduleSpecifierResult {
+	if b.ch.named != nil {
+		b.ch.named.Specifies = true
+		b.ch.noteNamed(symbol)
+	}
+""")
     program.body("Program.GetDeclarationDiagnostics", """
 	if pool := p.compilerCheckerPool; sourceFile == nil && pool != nil {
 		pool.createCheckers()
