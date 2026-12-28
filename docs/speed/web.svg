@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="420" height="216" viewBox="0 0 420 216" role="img">
-<title>Full check of apps/web: ts-rattle 0.77 s, tsc-rs 0.79 s, ts-goose 0.84 s, tsrs 1.40 s, bun check 1.51 s, tsc 5.37 s</title>
+<title>Full check of apps/web: tsc-rs 1.04 s, ts-goose 1.06 s, ts-rattle 1.08 s, tsrs 1.73 s, bun check 2.01 s, tsc 6.51 s</title>
 <style>
 .card { fill: #ffffff; stroke: #dddddd }
 text { font: 13px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #191919 }
@@ -21,23 +21,23 @@ text { fill: #efefef }
 <rect class="card" x="0.5" y="0.5" width="419" height="215" rx="8"/>
 <text x="16" y="27" class="title">apps/web</text>
 <text x="16" y="46" class="note">Seconds for a full check, less is better</text>
-<text x="96" y="75" text-anchor="end">ts-rattle</text>
-<path class="other" d="M104 62h31.2a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-31.2z"/>
-<text x="145.2" y="75">0.77 s</text>
-<text x="96" y="99" text-anchor="end">tsc-rs</text>
-<path class="other" d="M104 86h32.0a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-32.0z"/>
-<text x="146.0" y="99">0.79 s</text>
-<text x="96" y="123" text-anchor="end" class="strong">ts-goose</text>
-<path class="goose" d="M104 110h34.3a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-34.3z"/>
-<text x="148.3" y="123" class="strong">0.84 s</text>
+<text x="96" y="75" text-anchor="end">tsc-rs</text>
+<path class="other" d="M104 62h34.8a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-34.8z"/>
+<text x="148.8" y="75">1.04 s</text>
+<text x="96" y="99" text-anchor="end" class="strong">ts-goose</text>
+<path class="goose" d="M104 86h35.8a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-35.8z"/>
+<text x="149.8" y="99" class="strong">1.06 s</text>
+<text x="96" y="123" text-anchor="end">ts-rattle</text>
+<path class="other" d="M104 110h36.6a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-36.6z"/>
+<text x="150.6" y="123">1.08 s</text>
 <text x="96" y="147" text-anchor="end">tsrs</text>
-<path class="other" d="M104 134h59.4a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-59.4z"/>
-<text x="173.4" y="147">1.40 s</text>
+<path class="other" d="M104 134h61.0a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-61.0z"/>
+<text x="175.0" y="147">1.73 s</text>
 <text x="96" y="171" text-anchor="end">bun check</text>
-<path class="other" d="M104 158h64.4a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-64.4z"/>
-<text x="178.4" y="171">1.51 s</text>
+<path class="other" d="M104 158h71.5a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-71.5z"/>
+<text x="185.5" y="171">2.01 s</text>
 <text x="96" y="195" text-anchor="end">tsc</text>
 <path class="other" d="M104 182h240.0a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-240.0z"/>
-<text x="354.0" y="195">5.37 s</text>
+<text x="354.0" y="195">6.51 s</text>
 <path class="base" d="M103.5 58V204"/>
 </svg>
