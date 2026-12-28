@@ -13,6 +13,9 @@ because launchers in Node add up to 0.1 s. Afterwards run charts.py.
 Some rewrites also check the rules of Effect when a configuration has its plugin, which TypeScript does not do. So this
 uses copies of the configurations without plugins, and compares each result with the one of the first tool. "failed" in
 the results means that a tool gave another result or number of errors, or none within the time limit.
+
+composite is off, because a check then writes a .tsbuildinfo file, and the next run would start from it. The README also has
+times of apps/web with it on. To renew them, leave out both options and delete that file before each run.
 """
 
 import argparse

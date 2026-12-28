@@ -3,166 +3,166 @@
   "projects": {
    "packages/contracts": {
     "tsc": {
-     "seconds": 0.9114,
+     "seconds": 1.0477,
      "options": ""
     },
     "ts-goose": {
-     "seconds": 0.1108,
+     "seconds": 0.1269,
      "options": ""
     },
     "tsc-rs": {
-     "seconds": 0.0926,
+     "seconds": 0.1062,
      "options": "--fast --checkers 4"
     },
     "ts-rattle": {
-     "seconds": 0.1011,
+     "seconds": 0.1206,
      "options": "--fast --checkers 4"
     },
     "tsrs": {
-     "seconds": 0.1871,
+     "seconds": 0.2424,
      "options": "--fast"
     },
     "bun check": {
-     "seconds": 0.2042,
+     "seconds": 0.2552,
      "options": ""
     }
    },
    "packages/shared": {
     "tsc": {
-     "seconds": 0.961,
+     "seconds": 1.087,
      "options": ""
     },
     "ts-goose": {
-     "seconds": 0.1414,
+     "seconds": 0.1531,
      "options": ""
     },
     "tsc-rs": {
-     "seconds": 0.1229,
+     "seconds": 0.1354,
      "options": "--fast --checkers 4"
     },
     "ts-rattle": {
-     "seconds": 0.133,
+     "seconds": 0.1526,
      "options": "--fast --checkers 4"
     },
     "tsrs": {
-     "seconds": 0.1913,
+     "seconds": 0.2202,
      "options": "--fast"
     },
     "bun check": {
-     "seconds": 0.2547,
+     "seconds": 0.3311,
      "options": ""
     }
    },
    "packages/client-runtime": {
     "tsc": {
-     "seconds": 2.1509,
+     "seconds": 2.4332,
      "options": ""
     },
     "ts-goose": {
-     "seconds": 0.2449,
+     "seconds": 0.2652,
      "options": ""
     },
     "tsc-rs": {
-     "seconds": 0.2572,
+     "seconds": 0.3095,
      "options": "--fast --checkers 4"
     },
     "ts-rattle": {
-     "seconds": 0.264,
+     "seconds": 0.302,
      "options": "--fast --checkers 4"
     },
     "tsrs": {
-     "seconds": 0.464,
-     "options": "--fast"
+     "seconds": 0.6272,
+     "options": ""
     },
     "bun check": {
-     "seconds": 0.691,
+     "seconds": 0.8388,
      "options": ""
     }
    },
    "apps/mobile": {
     "tsc": {
-     "seconds": 3.5876,
+     "seconds": 4.0952,
      "options": ""
     },
     "ts-goose": {
-     "seconds": 0.4642,
+     "seconds": 0.5138,
      "options": ""
     },
     "tsc-rs": {
-     "seconds": 0.48,
+     "seconds": 0.5254,
      "options": "--fast --checkers 4"
     },
     "ts-rattle": {
-     "seconds": 0.491,
+     "seconds": 0.5526,
      "options": "--fast --checkers 4"
     },
     "tsrs": {
-     "seconds": 0.8565,
+     "seconds": 1.2088,
      "options": "--fast"
     },
     "bun check": {
-     "seconds": 0.9762,
+     "seconds": 1.0956,
      "options": ""
     }
    },
    "apps/web": {
     "tsc": {
-     "seconds": 4.8932,
+     "seconds": 5.3729,
      "options": ""
     },
     "ts-goose": {
-     "seconds": 0.7451,
+     "seconds": 0.843,
      "options": ""
     },
     "tsc-rs": {
-     "seconds": 0.7307,
+     "seconds": 0.7935,
      "options": "--fast --checkers 4"
     },
     "ts-rattle": {
-     "seconds": 0.7402,
+     "seconds": 0.7747,
      "options": "--fast --checkers 4"
     },
     "tsrs": {
-     "seconds": 1.2132,
+     "seconds": 1.3951,
      "options": "--fast"
     },
     "bun check": {
-     "seconds": 1.3743,
+     "seconds": 1.507,
      "options": ""
     }
    },
    "apps/server": {
     "tsc": {
-     "seconds": 10.0794,
+     "seconds": 10.6328,
      "options": ""
     },
     "ts-goose": {
-     "seconds": 1.3765,
+     "seconds": 1.4591,
      "options": ""
     },
     "tsc-rs": {
-     "seconds": 1.2339,
+     "seconds": 1.3833,
      "options": "--fast --checkers 4"
     },
     "ts-rattle": {
-     "seconds": 1.2252,
+     "seconds": 1.2982,
      "options": "--fast --checkers 4"
     },
     "tsrs": {
-     "seconds": 1.753,
+     "seconds": 2.0321,
      "options": "--fast"
     },
     "bun check": {
-     "seconds": 2.5074,
+     "seconds": 2.7285,
      "options": ""
     }
    }
   },
-  "date": "2026-12-27",
+  "date": "2026-12-28",
   "processor": "Intel(R) Xeon(R) Processor @ 2.30GHz, 4 threads",
   "versions": {
    "tsc": "7.1.2",
-   "ts-goose": "7.1-23",
+   "ts-goose": "7.1-28",
    "tsc-rs": "0.9.1",
    "ts-rattle": "8b3c354",
    "tsrs": "7.1.0",
@@ -174,119 +174,119 @@
   "projects": {
    "packages/contracts": {
     "ts-goose, release": {
-     "seconds": 0.1099,
+     "seconds": 0.1272,
      "options": ""
     },
     "ts-goose, wtime-aot": {
-     "seconds": 0.6044,
+     "seconds": 0.6354,
      "options": "--allow-files --"
     },
     "ts-goose, V8": {
-     "seconds": 1.7661,
+     "seconds": 1.9787,
      "options": ""
     },
     "tsrs, V8": {
-     "seconds": 0.974,
+     "seconds": 1.144,
      "options": ""
     },
     "tsc-rs, V8": {
-     "seconds": 1.2222,
+     "seconds": 1.4263,
      "options": ""
     }
    },
    "packages/shared": {
     "ts-goose, release": {
-     "seconds": 0.1493,
+     "seconds": 0.1766,
      "options": ""
     },
     "ts-goose, wtime-aot": {
-     "seconds": 0.6555,
+     "seconds": 0.7051,
      "options": "--allow-files --"
     },
     "ts-goose, V8": {
-     "seconds": 1.9541,
+     "seconds": 2.2475,
      "options": ""
     },
     "tsrs, V8": {
-     "seconds": 1.2598,
-     "options": ""
+     "seconds": 1.4905,
+     "options": "--fast"
     },
     "tsc-rs, V8": {
-     "seconds": 1.2861,
+     "seconds": 1.5264,
      "options": ""
     }
    },
    "packages/client-runtime": {
     "ts-goose, release": {
-     "seconds": 0.256,
+     "seconds": 0.2891,
      "options": ""
     },
     "ts-goose, wtime-aot": {
-     "seconds": 1.7056,
+     "seconds": 1.826,
      "options": "--allow-files --"
     },
     "ts-goose, V8": {
-     "seconds": 4.1241,
+     "seconds": 4.5047,
      "options": ""
     },
     "tsrs, V8": {
-     "seconds": 2.1033,
+     "seconds": 2.3359,
      "options": ""
     },
     "tsc-rs, V8": {
-     "seconds": 2.7748,
+     "seconds": 3.0434,
      "options": ""
     }
    },
    "apps/mobile": {
     "ts-goose, release": {
-     "seconds": 0.4739,
+     "seconds": 0.5366,
      "options": ""
     },
     "ts-goose, wtime-aot": {
-     "seconds": 3.0632,
+     "seconds": 3.2798,
      "options": "--allow-files --"
     },
     "ts-goose, V8": {
-     "seconds": 7.0175,
+     "seconds": 7.8523,
      "options": ""
     },
     "tsrs, V8": {
-     "seconds": 3.7424,
-     "options": "--fast"
+     "seconds": 4.1195,
+     "options": ""
     },
     "tsc-rs, V8": {
-     "seconds": 4.5626,
+     "seconds": 5.1505,
      "options": ""
     }
    },
    "apps/web": {
     "ts-goose, release": {
-     "seconds": 0.7574,
+     "seconds": 0.9773,
      "options": ""
     },
     "ts-goose, wtime-aot": {
-     "seconds": 4.2562,
+     "seconds": 4.9829,
      "options": "--allow-files --"
     },
     "ts-goose, V8": {
-     "seconds": 9.5387,
+     "seconds": 10.9652,
      "options": ""
     },
     "tsrs, V8": {
-     "seconds": 5.8531,
-     "options": "--fast"
+     "seconds": 6.7424,
+     "options": ""
     },
     "tsc-rs, V8": {
-     "seconds": 6.1708,
+     "seconds": 7.1798,
      "options": ""
     }
    }
   },
-  "date": "2026-12-27",
+  "date": "2026-12-28",
   "processor": "Intel(R) Xeon(R) Processor @ 2.30GHz, 4 threads",
   "versions": {
-   "ts-goose": "7.1-23",
+   "ts-goose": "7.1-28",
    "tsrs": "7.1.0",
    "tsc-rs": "0.9.1",
    "V8": "14.6.202.34 (Node.js 26.15.1)"

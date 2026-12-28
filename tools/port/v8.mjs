@@ -143,6 +143,7 @@ function run(file, programArguments) {
       return BigInt(held);
     },
     wt_memory_share: () => 1,
+    wt_processors: () => 1n,
     gs_os_is_terminal: () => 0,
     gs_os_read_file: (pointer, length, control) => attempt(() => append(control, fs.readFileSync(text(pointer, length)))),
     gs_os_write_file: (pointer, length, data, size) => attempt(() => fs.writeFileSync(text(pointer, length), copy(data, size))),
