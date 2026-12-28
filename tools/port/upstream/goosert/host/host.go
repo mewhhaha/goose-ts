@@ -133,6 +133,9 @@ func Poll(wait bool) int { return 0 }
 // Wait waits for a copy to end and returns its exit code.
 func Wait(handle int) int { return -1 }
 
+// Processors returns how many processors this process may keep busy.
+func Processors() int { return 1 }
+
 // Detach lets a copy go on after the original ended. It cannot write to the original's output from then on.
 func Detach() bool { return false }
 

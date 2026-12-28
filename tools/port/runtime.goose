@@ -19,6 +19,7 @@ extern fn wt_fork() -> i64 = "wt_fork";
 extern fn wt_fork_send(handle: i64, data: const u8[:]) -> i32 = "wt_fork_send";
 extern fn wt_fork_receive(handle: i64, output: u8[>..]&, size: i64) -> i32 = "wt_fork_receive";
 extern fn wt_fork_wait(handle: i64) -> i64 = "wt_fork_wait";
+extern fn wt_processors() -> i64 = "wt_processors";
 extern fn wt_fork_detach() -> i32 = "wt_fork_detach";
 extern fn wt_fork_poll(timeout: i64) -> i64 = "wt_fork_poll";
 extern fn wt_lanes_open(count: i64) -> i32 = "wt_lanes_open";
@@ -944,6 +945,8 @@ fn host_LoadText(at: u32, size: i64) -> Str {
 fn host_CompareAndSwap(at: u32, old: u32, next: u32) -> u32 { return wt_word_cas(MEM[at..at+1], old as i64, next as i64) as! u32; }
 
 fn host_Wait(handle: i64) -> i64 { return wt_fork_wait(handle); }
+
+fn host_Processors() -> i64 { return wt_processors(); }
 
 fn host_Detach() -> bool { return wt_fork_detach() == 1; }
 

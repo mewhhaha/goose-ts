@@ -195,17 +195,21 @@ func (p *checkerPool) canTakeOver(files []*ast.SourceFile) bool {
 			active++
 		}
 	}
+	if checker.InCommon {
+		// Processes without a checker of their own can help with this one.
+		return p.checker(max(p.ownIndex(), 0)).Shares()
+	}
 	return active == p.workers.count && p.checker(p.ownIndex()).Shares()
 }
 
-// ownIndex returns the index of this process's checker, if each process has one.
+// ownIndex returns the index of this process's checker, or -1 if it has none.
 func (p *checkerPool) ownIndex() int {
 	for i, active := range p.active {
 		if active && p.owners[i] == p.workers.rank {
 			return i
 		}
 	}
-	panic("a process without a checker")
+	return -1
 }
 
 // collectTakingOver sets the diagnostics of every file of the program. Each checker starts with the files that upstream

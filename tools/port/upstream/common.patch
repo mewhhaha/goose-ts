@@ -1041,10 +1041,11 @@ them after patches.py.
  		}
  		// Bind first: the processes share what exists when they are made.
  		p.program.BindSourceFiles()
-+		p.prepareCommon(activeCount, weight)
- 		p.workers = startWorkers(activeCount, weight, len(p.program.files))
+-		p.workers = startWorkers(activeCount, weight, len(p.program.files))
++		processes := p.prepareCommon(activeCount, weight)
++		p.workers = startWorkers(processes, weight, len(p.program.files))
  		p.owners = make([]int, checkerCount)
-+		p.enterCommon(activeCount)
++		p.enterCommon(processes)
  		next := 0
  		for i, active := range p.active {
  			if active {
