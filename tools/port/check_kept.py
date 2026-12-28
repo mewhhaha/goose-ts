@@ -212,6 +212,22 @@ COMPARISONS = [
      {"a.ts": CLEAN.replace("b: Triple<boolean>", "b: Triple<number>")}, False),
 ]
 
+# Here an edit changes the errors of statements that it does not reach. Only check_direct asks about these.
+TYPES = """export {};
+type Pair<T> = { one: Array<{ two: Array<T> }> };
+type Triple<T> = { one: Array<{ two: Array<{ three: Array<T> }> }> };
+type Run<T> = { run: Array<(x: Array<T>) => Array<T>> };
+"""
+PAIR = "declare let p: Pair<string>; const p1 = ((x: Pair<number>) => x)(p);\n"
+TRIPLE = "declare let t: Triple<string>; const t1 = ((x: Triple<boolean>) => x)(t);\n"
+RUN = "declare let r: Run<string>; const r1: Run<number> = r;\n"
+UNREACHED = [
+    ("a new comparison that others follow", {"a.ts": TYPES + PAIR + RUN},
+     {"a.ts": TYPES + "type C = Triple<boolean> extends Triple<string> ? 1 : 2; const c: C = 1;\n" + RUN}, False),
+    ("a comparison that goes away before others", {"a.ts": TYPES + RUN + TRIPLE + PAIR}, {"a.ts": TYPES + TRIPLE + PAIR}, False),
+    ("comparisons in another order", {"a.ts": TYPES + PAIR + TRIPLE + RUN}, {"a.ts": TYPES + TRIPLE + RUN + PAIR}, False),
+]
+
 # These change what other statements see.
 ADDS = {"lib.ts": "export interface Register {}\nexport type Router = Register extends { router: infer R } ? R : never;\nexport const path: Router = null!;\n",
         "index.ts": "export * from './lib';\n", "r.ts": "export const router = { path: '/' };\n",
@@ -402,9 +418,16 @@ def settled(cache):
 
 def images(cache):
     """Waits for a whole image, which is written after the run that it is of."""
+
+    def size(path):
+        try:
+            return path.stat().st_size
+        except FileNotFoundError:
+            return 0  # a temporary file that has its final name by now
+
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
-        found = [path for path in cache.glob("*.image") if path.stat().st_size > 1_000_000]
+        found = [path for path in cache.glob("*.image") if size(path) > 1_000_000]
         if found:
             return found
         time.sleep(0.01)
@@ -442,6 +465,7 @@ def check_direct(compiler, before, after):
             if code not in (123, 124) and (code - 100, *output) != expected:
                 return f"image with a checker: found {(code - 100, *output)}, expected {expected}"
         found = run(ready[0], *options)
+        settled(cache)  # or a process would write there after the end
         if found != expected:
             return f"image without a checker: found {found}, expected {expected}"
 
@@ -449,7 +473,7 @@ def check_direct(compiler, before, after):
 def main():
     compiler = str(Path(sys.argv[1]).resolve() / "ts-goose")
     failed = 0
-    for name, before, edit, _ in COMPARISONS:
+    for name, before, edit, _ in COMPARISONS + UNREACHED:
         for step, first, second in ("edit", before, {**before, **edit}), ("taken back", {**before, **edit}, before):
             problem = check_direct(compiler, first, second)
             if problem:

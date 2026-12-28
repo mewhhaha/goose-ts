@@ -2351,20 +2351,35 @@ func (c *Checker) compareStructuredWorker(source *Type, target *Type, relation *
     relater.sub("						if count >= maxDepth {\n", "						if count >= maxDepth {\n							c.memos.nested = true\n")
     for side in ("source", "target"):
         relater.sub(f"r.c.isDeeplyNestedType({side}, r.{side}Stack, 3, &r.{side}Ids)", f"r.nests({side}, r.{side}Stack, &r.{side}Ids, &r.{side}Nested)")
-    # Success is what a comparison that stops there assumes too.
-    relater.sub("	propagatingVarianceFlags := r.c.reliabilityFlags\n	r.c.reliabilityFlags |= saveReliabilityFlags\n", """	if result == TernaryFalse && r.nestBoth() {
-		r.c.memos.expanded = true
+    # Success is what a comparison that stops there assumes too. Only the outermost of these comparisons counts.
+    relater.sub("	saveExpandingFlags := r.expandingFlags\n", "	nestedBefore := r.nestBoth()\n	saveExpandingFlags := r.expandingFlags\n")
+    relater.sub("	propagatingVarianceFlags := r.c.reliabilityFlags\n	r.c.reliabilityFlags |= saveReliabilityFlags\n", """	if result == TernaryFalse && !nestedBefore && r.nestBoth() {
+		r.c.memos.orderDecided(r.c.currentNode)
 	}
 	propagatingVarianceFlags := r.c.reliabilityFlags
 	r.c.reliabilityFlags |= saveReliabilityFlags
 """)
     relater.sub("if r.expandingFlags == ExpandingFlagsBoth {", "if r.expandingFlags == ExpandingFlagsBoth {\n		r.c.memos.expanded = true")
+    # Variances come from such comparisons too, and are kept.
+    f["checker/types.go"].sub("type VarianceLinks struct {\n", "type VarianceLinks struct {\n	decided bool // by the order of checks\n")
+    relater.sub("				modifiers := c.getTypeParameterModifiers(tp)\n				var variance VarianceFlags\n", """				modifiers := c.getTypeParameterModifiers(tp)
+				saveExpanded, saveDecided := c.memos.expanded, len(c.memos.decided)
+				c.memos.expanded = false
+				var variance VarianceFlags
+""")
+    relater.sub("				// If variance computation was restarted due to a circularity we may have already\n", """				if c.memos.expanded || len(c.memos.decided) > saveDecided {
+					links.decided = true
+				}
+				c.memos.expanded = c.memos.expanded || saveExpanded
+				// If variance computation was restarted due to a circularity we may have already
+""")
+    relater.sub("		}\n	}\n	return links.variances\n", "		}\n	}\n	if links.decided {\n		c.memos.orderDecided(c.currentNode)\n	}\n	return links.variances\n")
     # A failure that an earlier comparison left can stand where a fresh check would stop and assume success.
     relater.sub("			if entry&RelationComparisonResultSucceeded != 0 {\n				return TernaryTrue\n			}\n			return TernaryFalse\n", """			if entry&RelationComparisonResultSucceeded != 0 {
 				return TernaryTrue
 			}
-			if !r.c.memos.expanded && r.couldExpand(source, target, recursionFlags) {
-				r.c.memos.expanded = true
+			if r.couldExpand(source, target, recursionFlags) {
+				r.c.memos.orderDecided(r.c.currentNode)
 			}
 			return TernaryFalse
 """)

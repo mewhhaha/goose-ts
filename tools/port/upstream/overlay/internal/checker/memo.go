@@ -18,16 +18,30 @@ type memos struct {
 	members             []memberMemo
 	modules             []moduleMemo
 	recursive, expanded bool
-	nested              bool // whether the last isDeeplyNestedType met enough types, in any order
+	nested              bool        // whether the last isDeeplyNestedType met enough types, in any order
+	decided             []*ast.Node // see TakeDecided
 }
 
 // TakeAssumptions reports comparisons that used a provisional result since
-// the previous call, or an earlier failure where a fresh checker could have
-// used one. Image builders collect them after each file.
+// the previous call. Image builders collect them after each file.
 func (c *Checker) TakeAssumptions() (bool, bool) {
 	recursive, expanded := c.memos.recursive, c.memos.expanded
 	c.memos.recursive, c.memos.expanded = false, false
 	return recursive, expanded
+}
+
+// TakeDecided returns the nodes that were checked when a comparison failed, or an earlier failure was found, where another
+// order of checks could have stopped with a provisional success, since the previous call.
+func (c *Checker) TakeDecided() []*ast.Node {
+	decided := c.memos.decided
+	c.memos.decided = nil
+	return decided
+}
+
+func (m *memos) orderDecided(node *ast.Node) {
+	if last := len(m.decided) - 1; last < 0 || m.decided[last] != node {
+		m.decided = append(m.decided, node)
+	}
 }
 
 // nests is isDeeplyNestedType for the last type of a stack. Upstream counts only types that were made after the ones
@@ -50,15 +64,17 @@ func (r *Relater) nestBoth() bool {
 	return r.sourceNested != 0 && r.targetNested != 0 && r.sourceNested <= len(r.sourceStack) && r.targetNested <= len(r.targetStack)
 }
 
-// couldExpand reports whether both sides could be found to expand without end, if they were compared now.
+// couldExpand reports whether both sides could be found to expand without end just when they are compared now. If that
+// holds for the types around them already, the comparison of those tells it.
 func (r *Relater) couldExpand(source, target *Type, recursionFlags RecursionFlags) bool {
-	if len(r.sourceStack) < 2 || len(r.targetStack) < 2 {
+	if len(r.sourceStack) < 2 || len(r.targetStack) < 2 || r.nestBoth() {
 		return false
 	}
 	return nestsWith(r, source, recursionFlags&RecursionFlagsSource != 0, &r.sourceStack, &r.sourceIds, r.sourceNested) &&
 		nestsWith(r, target, recursionFlags&RecursionFlagsTarget != 0, &r.targetStack, &r.targetIds, r.targetNested)
 }
 
+// nestsWith reports whether there are enough such types on one side, together with t if that would be on the stack.
 func nestsWith(r *Relater, t *Type, push bool, stack *[]*Type, known *[]knownRecursionId, depth int) bool {
 	length := len(*stack)
 	if depth != 0 && depth <= length {

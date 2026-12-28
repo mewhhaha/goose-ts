@@ -15,8 +15,10 @@ import (
 type workers struct {
 	rank     int
 	count    int
-	children []int                    // handles, in the first process
-	expanded map[*ast.SourceFile]bool // a partial check could miss an error even in a clean file
+	children []int // handles, in the first process
+	// Files where a partial check could miss an error even if they are clean. The value is false if only the order of
+	// checks decided the result of a comparison.
+	expanded map[*ast.SourceFile]bool
 }
 
 const (
@@ -140,12 +142,28 @@ func (w *workers) fail(handle int) {
 	host.Exit(min(code, 255))
 }
 
-func (w *workers) markExpanded(file *ast.SourceFile) {
+func (w *workers) markExpanded(file *ast.SourceFile, expanded bool) {
 	if w.expanded == nil {
 		w.expanded = make(map[*ast.SourceFile]bool)
 	}
-	w.expanded[file] = true
+	w.expanded[file] = w.expanded[file] || expanded
 }
+
+// marks reports whether a file has a mark of either kind.
+func (w *workers) marks(file *ast.SourceFile) bool {
+	_, ok := w.expanded[file]
+	return ok
+}
+
+// mark is a number for a file and one of the two reasons to check it as a whole. See workers.expanded.
+func (p *Program) mark(file *ast.SourceFile, expanded bool) int {
+	if expanded {
+		return 2 * p.fileIndex(file)
+	}
+	return 2*p.fileIndex(file) + 1
+}
+
+func (p *Program) marked(mark int) (*ast.SourceFile, bool) { return p.files[mark/2], mark%2 == 0 }
 
 // shareDiagnostics completes the diagnostics of each file with those that other processes found. Exactly one process
 // has a file's diagnostics.
@@ -162,8 +180,8 @@ func (p *Program) shareDiagnostics(w *workers, list [][]*ast.Diagnostic) {
 	}
 	// Include expansion marks in the same exchange, separately from errors.
 	// A worker can discover one even if another worker owns the diagnostics.
-	for file := range w.expanded {
-		e.Int(-1 - p.fileIndex(file))
+	for file, expanded := range w.expanded {
+		e.Int(-1 - p.mark(file, expanded))
 	}
 	for rank, part := range w.exchange(e.String()) {
 		if rank == w.rank {
@@ -172,7 +190,8 @@ func (p *Program) shareDiagnostics(w *workers, list [][]*ast.Diagnostic) {
 		for d := ast.NewDecoder(part); !d.Done(); {
 			i := d.Int()
 			if i < 0 {
-				w.markExpanded(p.files[-1-i])
+				file, expanded := p.marked(-1 - i)
+				w.markExpanded(file, expanded)
 				continue
 			}
 			list[i] = d.Diagnostics(p.files)

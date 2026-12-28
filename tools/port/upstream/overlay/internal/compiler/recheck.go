@@ -964,7 +964,8 @@ func (r *recheck) check() ([]*ast.Diagnostic, bool) {
 		}
 	}
 	files = slices.DeleteFunc(files, func(index int32) bool { return r.dropped[index] })
-	refuse := false
+	// Without a statement that changed, others that stay the same can meet other results.
+	refuse := slices.ContainsFunc(r.files, func(f *changedFile) bool { return warm.touchy[f.before] })
 	for _, index := range files {
 		file := r.program.files[index]
 		if warm.ordered[file] {
@@ -979,7 +980,10 @@ func (r *recheck) check() ([]*ast.Diagnostic, bool) {
 		return nil, false
 	}
 	slices.Sort(files)
-	r.checker.TakeAssumptions()
+	if _, expanded := r.checker.TakeAssumptions(); expanded || slices.ContainsFunc(r.checker.TakeDecided(), func(node *ast.Node) bool { return !warm.decided[node] }) {
+		// The search for what changed looked at types already, and the checker remembers the answers.
+		return nil, false
+	}
 	r.checker.ForgetLoops()
 	found, ok := r.checkFiles(files)
 	if !ok {
@@ -1019,14 +1023,50 @@ func (r *recheck) check() ([]*ast.Diagnostic, bool) {
 	if !checkcache.Active().Safe() || slices.ContainsFunc(all, r.tellsOrder) {
 		return nil, false
 	}
-	return SortAndDeduplicateDiagnostics(all), true
+	all = SortAndDeduplicateDiagnostics(all)
+	if r.reachesDecided() && !r.sameAsBefore(all) {
+		// Only the order of checks decided some of these comparisons. The edit can have changed that order.
+		return nil, false
+	}
+	return all, true
 }
 
 // expanded reports whether a comparison met types that expand without end. The checker already knows more pairs of types
-// than a new one would at this place, and those decide where such a comparison stops.
+// than a new one would at this place, and those decide where such a comparison stops. Where that was so in the kept
+// program too, check looks at what came out.
 func (r *recheck) expanded() bool {
 	_, expanded := r.checker.TakeAssumptions()
-	return expanded
+	return expanded || slices.ContainsFunc(r.checker.TakeDecided(), func(node *ast.Node) bool {
+		return !warm.decided[node] || !r.reaches(node)
+	})
+}
+
+// sameAsBefore reports whether the errors are those that the kept program had.
+func (r *recheck) sameAsBefore(errors []*ast.Diagnostic) bool {
+	var before []*ast.Diagnostic
+	for _, known := range r.errors {
+		before = append(before, known...)
+	}
+	return slices.EqualFunc(SortAndDeduplicateDiagnostics(before), errors, ast.EqualDiagnostics)
+}
+
+// reachesDecided reports whether something is checked again where only the order of checks decided the result.
+func (r *recheck) reachesDecided() bool {
+	for node := range warm.decided {
+		if r.reaches(node) {
+			return true
+		}
+	}
+	return false
+}
+
+// reaches reports whether a node is part of what is to be checked again.
+func (r *recheck) reaches(node *ast.Node) bool {
+	if node == nil {
+		return true
+	}
+	index := int32(r.program.fileIndex(ast.GetSourceFileOfNode(node)))
+	return ast.FindAncestor(node, func(node *ast.Node) bool { return r.whole[index][node] || slices.Contains(r.parts[index], node) }) != nil
 }
 
 // checkFiles checks what was reached in some files, and returns the errors of each. It reports whether these are certain.
