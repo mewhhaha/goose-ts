@@ -979,6 +979,8 @@ func (r *recheck) check() ([]*ast.Diagnostic, bool) {
 		return nil, false
 	}
 	slices.Sort(files)
+	r.checker.TakeAssumptions()
+	r.checker.ForgetLoops()
 	found, ok := r.checkFiles(files)
 	if !ok {
 		return nil, false
@@ -1020,6 +1022,13 @@ func (r *recheck) check() ([]*ast.Diagnostic, bool) {
 	return SortAndDeduplicateDiagnostics(all), true
 }
 
+// expanded reports whether a comparison met types that expand without end. The checker already knows more pairs of types
+// than a new one would at this place, and those decide where such a comparison stops.
+func (r *recheck) expanded() bool {
+	_, expanded := r.checker.TakeAssumptions()
+	return expanded
+}
+
 // checkFiles checks what was reached in some files, and returns the errors of each. It reports whether these are certain.
 func (r *recheck) checkFiles(files []int32) (map[int32][]*ast.Diagnostic, bool) {
 	files = slices.DeleteFunc(slices.Clone(files), func(index int32) bool { return r.program.skipsFile(int(index)) })
@@ -1045,7 +1054,7 @@ func (r *recheck) checkFiles(files []int32) (map[int32][]*ast.Diagnostic, bool) 
 			found[index] = r.checkFile(index)
 		}
 		others, ok := r.otherErrors(found)
-		return found, ok && len(others) == 0
+		return found, ok && len(others) == 0 && !r.expanded()
 	}
 
 	// Each process has a copy of the checker, and takes the largest file that is left.
@@ -1057,7 +1066,7 @@ func (r *recheck) checkFiles(files []int32) (map[int32][]*ast.Diagnostic, bool) 
 			found := r.takeFiles(files, next)
 			others, ok := r.otherErrors(found)
 			e := &ast.Encoder{}
-			e.Bool(ok && checkcache.Active().Safe())
+			e.Bool(ok && checkcache.Active().Safe() && !r.expanded())
 			e.Int(len(found))
 			for index, errors := range found {
 				e.Int(int(index))
@@ -1074,6 +1083,7 @@ func (r *recheck) checkFiles(files []int32) (map[int32][]*ast.Diagnostic, bool) 
 	}
 	found := r.takeFiles(files, next)
 	others, ok := r.otherErrors(found)
+	ok = ok && !r.expanded()
 	for _, child := range children {
 		data, received := host.Receive(child)
 		if !received {

@@ -18,14 +18,60 @@ type memos struct {
 	members             []memberMemo
 	modules             []moduleMemo
 	recursive, expanded bool
+	nested              bool // whether the last isDeeplyNestedType met enough types, in any order
 }
 
 // TakeAssumptions reports comparisons that used a provisional result since
-// the previous call. Image builders collect them after each file.
+// the previous call, or an earlier failure where a fresh checker could have
+// used one. Image builders collect them after each file.
 func (c *Checker) TakeAssumptions() (bool, bool) {
 	recursive, expanded := c.memos.recursive, c.memos.expanded
 	c.memos.recursive, c.memos.expanded = false, false
 	return recursive, expanded
+}
+
+// nests is isDeeplyNestedType for the last type of a stack. Upstream counts only types that were made after the ones
+// around them, and what else was checked decides that. So depth gets the length of the stack at which there are enough
+// types made in any order.
+func (r *Relater) nests(t *Type, stack []*Type, known *[]knownRecursionId, depth *int) bool {
+	if *depth >= len(stack) {
+		*depth = 0
+	}
+	r.c.memos.nested = false
+	result := r.c.isDeeplyNestedType(t, stack, 3, known)
+	if r.c.memos.nested && *depth == 0 {
+		*depth = len(stack)
+	}
+	return result
+}
+
+// nestBoth reports whether there are enough such types around the ones that are being compared.
+func (r *Relater) nestBoth() bool {
+	return r.sourceNested != 0 && r.targetNested != 0 && r.sourceNested <= len(r.sourceStack) && r.targetNested <= len(r.targetStack)
+}
+
+// couldExpand reports whether both sides could be found to expand without end, if they were compared now.
+func (r *Relater) couldExpand(source, target *Type, recursionFlags RecursionFlags) bool {
+	if len(r.sourceStack) < 2 || len(r.targetStack) < 2 {
+		return false
+	}
+	return nestsWith(r, source, recursionFlags&RecursionFlagsSource != 0, &r.sourceStack, &r.sourceIds, r.sourceNested) &&
+		nestsWith(r, target, recursionFlags&RecursionFlagsTarget != 0, &r.targetStack, &r.targetIds, r.targetNested)
+}
+
+func nestsWith(r *Relater, t *Type, push bool, stack *[]*Type, known *[]knownRecursionId, depth int) bool {
+	length := len(*stack)
+	if depth != 0 && depth <= length {
+		return true
+	}
+	if !push {
+		return false
+	}
+	*stack = append(*stack, t)
+	depth = 0
+	r.nests(t, *stack, known, &depth)
+	*stack = (*stack)[:length]
+	return depth != 0
 }
 
 type relatedMemo struct {
