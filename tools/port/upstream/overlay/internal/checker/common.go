@@ -4,6 +4,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/collections"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
+	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/sync"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"
 	"github.com/microsoft/TypeScript/tsc/internal/jsnum"
@@ -135,6 +136,8 @@ func (c *Checker) PrepareCommon(weight int) {
 	if c.moduleImportAttributesTypes == nil {
 		c.moduleImportAttributesTypes = make(map[*ast.Symbol]*Type)
 	}
+	c.containerParts = make(map[int]*containerPart)
+	c.nextContainers = host.ShareWords(1)
 	if c.enumRelation == nil {
 		c.enumRelation = make(map[EnumRelationKey]RelationComparisonResult)
 	}

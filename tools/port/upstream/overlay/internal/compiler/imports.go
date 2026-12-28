@@ -165,7 +165,7 @@ func (r *recheck) takeImports(file *ast.SourceFile) bool {
 		if resolved.IsResolved() {
 			target := p.GetSourceFileForResolvedModule(resolved)
 			if target == nil {
-				target = r.addFile(resolved.ResolvedFileName, resolved.ResolvedPath, &resolved.PackageId)
+				target = r.addFile(resolved.ResolvedFileName, resolved.ResolvedPath, &resolved.PackageId, resolved.IsExternalLibraryImport || p.IsSourceFileFromExternalLibrary(file))
 			}
 			if target == nil {
 				return false
@@ -206,7 +206,7 @@ func (r *recheck) takePackages(changed []string) (others []string, ok bool) {
 	if len(packages) == 0 {
 		return others, true
 	}
-	r.isLed = true
+	r.isLed, r.hasPackages = true, true
 	if r.names.leads == nil || len(p.opts.Config.ContentMapperExtensions()) > 0 {
 		return nil, false
 	}
@@ -264,8 +264,8 @@ func samePackage(a, b *packagejson.Fields) bool {
 }
 
 // addFile loads a file that the program does not have yet, and what that imports. It returns nil if the file does more
-// than to declare a module of its own.
-func (r *recheck) addFile(name tspath.RootedFilePath, path tspath.PathKey, packageId *module.PackageId) *ast.SourceFile {
+// than to declare a module of its own. isLibrary says whether the file belongs to a package: see leadsIntoLibrary.
+func (r *recheck) addFile(name tspath.RootedFilePath, path tspath.PathKey, packageId *module.PackageId, isLibrary bool) *ast.SourceFile {
 	p := r.program
 	if len(p.opts.Config.ContentMapperExtensions()) > 0 || !name.ExtensionIsOneOf(typescriptExtensions) {
 		return nil
@@ -320,6 +320,9 @@ func (r *recheck) addFile(name tspath.RootedFilePath, path tspath.PathKey, packa
 	r.names.leads = append(r.names.leads, nil)
 	r.names.isOrdered = append(r.names.isOrdered, false)
 	r.added = append(r.added, index)
+	if isLibrary {
+		p.addToNodeModules(path)
+	}
 	if !r.takeImports(file) {
 		return nil
 	}

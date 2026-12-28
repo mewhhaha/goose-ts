@@ -114,9 +114,10 @@ pages in use take memory.
     that owns the file, as upstream does it. An error without a file, or one that leaves a type unknown because of a circle,
     makes every file be checked again.
   - With `declaration` or `composite`, upstream looks for errors in declarations after it found no others, with the
-    checkers that checked the files. Here each process first does that with the common checker, for the files that it
-    checked (`declaresInCommon`). If there is an error anywhere, the processes make checkers of their own, check their
-    files again, and do it as upstream does.
+    checkers that checked the files. Here each process does that with the common checker, after each file that it checked
+    (`declarer`), so that others can take the files that are left. If there is an error anywhere, the processes make
+    checkers of their own, check their files again, and do it as upstream does (`declaresInCommon`). The list of modules
+    that export something is made by all processes together (`checker/containers.go`).
   - One type can take a fifth of a whole check, and most files need it. The processes would all work it out at the same
     time, step by step together. So each tells the others which symbol or signature it is working on, and one that needs
     the same sets aside what it has begun and checks other files until the type is there (`aside.go`). It goes on from
@@ -212,6 +213,10 @@ pages in use take memory.
     - In this order, the checker forgets a statement (`forget.go`) and finds out anew what it declares. If that is the same as
       before, the change goes no further. `result.go` compares two versions of a type by describing the types that the
       statement itself makes. All other types are the same if they are the same object.
+    - Statements that depend on each other, such as a component and its route, are forgotten together and then compared
+      (`StayTogether`). An error that such a comparison meets in the statement itself is dropped, and the check finds it again.
+    - Where the checker enters a circle of inferred types decides what it finds there. So a change is refused if the checker
+      met one (`meetsCircle`), or one that a call hid and there are errors. No such circle is reported in code without errors.
     - An application that adds its own types to a library makes most of both depend on each other. So what a statement adds to
       another module only counts if it did change, and then the change is followed once more from there
       (`followJoined`).

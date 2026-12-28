@@ -1,6 +1,8 @@
 package checker
 
 import (
+	"slices"
+
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/collections"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
@@ -12,8 +14,47 @@ import (
 // What others know of these symbols is only right if they are the same afterwards. See compiler/recheck.go.
 // It reports whether that is possible: a member can be merged for good with one that has a computed name.
 func (c *Checker) Forget(node *ast.Node) bool {
+	c.forgetErrors(node)
 	c.forgetDeferred(node)
 	return c.forgetBelow(node)
+}
+
+// forgetErrors drops the errors below a node that the search for what changed has met. It reports whether there are any.
+func (c *Checker) forgetErrors(node *ast.Node) bool {
+	file := ast.GetSourceFileOfNode(node)
+	isBelow := func(d *ast.Diagnostic) bool { return d.File() == file && d.Pos() >= node.Pos() && d.Pos() < node.End() }
+	errors := c.diagnostics.GetDiagnostics()
+	if !slices.ContainsFunc(errors, isBelow) {
+		return false
+	}
+	c.diagnostics = ast.DiagnosticsCollection{}
+	for _, d := range errors {
+		if !isBelow(d) {
+			c.diagnostics.Add(d)
+		}
+	}
+	c.nonExistentProperties = collections.Set[NonExistentPropertyKey]{}
+	return true
+}
+
+// forgetDescribed makes the checker find errors in a statement again, after the description of what it declares met some.
+// That asks for types in another way than a check, which can give other errors, but remembers the types that have them.
+func (c *Checker) forgetDescribed(statement *ast.Node) {
+	c.reportDeferred()
+	if c.forgetErrors(statement) {
+		c.Forget(statement)
+	}
+}
+
+// reportDeferred reports the errors that wait for the end of the check of a file, also those that turn up on the way.
+func (c *Checker) reportDeferred() {
+	for len(c.deferredDiagnosticCallbacks) > 0 {
+		callbacks := c.deferredDiagnosticCallbacks
+		c.deferredDiagnosticCallbacks = nil
+		for _, report := range callbacks {
+			report()
+		}
+	}
 }
 
 // forgetDeferred takes what is below a node from the list for the end of the check. An earlier question can have left it
@@ -60,6 +101,11 @@ func (c *Checker) forgetBelow(node *ast.Node) bool {
 	if data := node.LocalsContainerData(); data != nil {
 		for _, symbol := range data.Locals.All() {
 			c.ForgetSymbol(symbol)
+		}
+	}
+	if ast.IsInJSFile(node) {
+		for _, comment := range node.EagerJSDoc(nil) {
+			c.forgetBelow(comment)
 		}
 	}
 	// What a statement adds to a module or to the global scope was merged before anything was known, and a change of it
@@ -187,6 +233,7 @@ func (c *Checker) StartAgain() {
 	c.symbolTableAliasCache = nil
 	c.classExpressionNameTables = nil
 	c.externalModuleContainers = nil
+	c.modulesByImporter = nil
 	c.symbolContainerLinks = core.LinkStore[*ast.Symbol, ContainingSymbolLinks]{}
 }
 
@@ -203,6 +250,8 @@ func (c *Checker) ForgetLoops() {
 type Declared struct {
 	statement *ast.Node
 	values    []declaredValue
+	isAll     bool // whether these are all that it declares
+	isOld     bool // whether the statement has other code now
 }
 
 type declaredValue struct {
@@ -211,15 +260,26 @@ type declaredValue struct {
 	links  ValueSymbolLinks
 }
 
-// DeclaredBy returns what a statement declares, before Forget.
-func (c *Checker) DeclaredBy(statement *ast.Node) *Declared {
+// DeclaredBefore returns what a statement declares before anything changes.
+func (c *Checker) DeclaredBefore(statement *ast.Node) *Declared {
 	// An error that is found here is about the old version.
 	errors, properties := c.diagnostics, c.nonExistentProperties
 	c.diagnostics = ast.DiagnosticsCollection{}
 	c.nonExistentProperties = collections.Set[NonExistentPropertyKey]{}
-	d := c.declaredBy(statement)
+	d := c.DeclaredTogether([]*ast.Node{statement})[0]
 	c.diagnostics, c.nonExistentProperties = errors, properties
-	// So is what these know of nodes. Forget only takes care of the rest.
+	return d
+}
+
+// DeclaredTogether returns what each of some statements declares, before Forget of any. They can lead to others of which
+// the checker does not know yet what they declare now. It keeps the errors in those, because it does not find them again.
+func (c *Checker) DeclaredTogether(statements []*ast.Node) []*Declared {
+	var result []*Declared
+	for _, statement := range statements {
+		result = append(result, c.declaredBy(statement, statements))
+	}
+	c.reportDeferred()
+	// What these know of nodes is about the old version. Forget only takes care of the rest.
 	if len(c.instantiationExpressionTypes) > 0 {
 		c.instantiationExpressionTypes = make(map[InstantiationExpressionKey]*Type)
 	}
@@ -234,10 +294,55 @@ func (c *Checker) DeclaredBy(statement *ast.Node) *Declared {
 		c.flowNodePostSuper = make(map[*ast.FlowNode]bool)
 	}
 	c.lastFlowNode = nil
-	return d
+	return result
 }
 
-func (c *Checker) declaredBy(statement *ast.Node) *Declared {
+// At returns the same for the version of the statement that replaces it.
+func (d *Declared) At(statement *ast.Node) *Declared {
+	return &Declared{statement: statement, values: d.values, isAll: d.isAll, isOld: true}
+}
+
+// StayTogether reports whether statements that depend on each other declare the same as before, after Forget of them all.
+// They become what they were before then. One that leads back to itself without an end is an error, and counts as different.
+func (c *Checker) StayTogether(before []*Declared) bool {
+	var statements []*ast.Node
+	for _, d := range before {
+		statements = append(statements, d.statement)
+	}
+	reports, same := c.reports, true
+	for _, d := range before {
+		together := statements
+		if d.isOld {
+			together = []*ast.Node{d.statement} // as DeclaredBefore did
+		}
+		now := c.declaredBy(d.statement, together)
+		if !d.isAll || !now.isAll || c.reports != reports || !slices.EqualFunc(d.values, now.values, func(old, value declaredValue) bool {
+			return old.symbol == value.symbol && old.text == value.text && old.text != ""
+		}) {
+			same = false
+			break
+		}
+	}
+	for _, statement := range statements {
+		c.forgetDescribed(statement)
+	}
+	if !same {
+		return false
+	}
+	for _, d := range before {
+		if d.isOld {
+			continue
+		}
+		for _, old := range d.values {
+			if links := c.knownLinksOf(old.symbol); links != nil {
+				*links = old.links
+			}
+		}
+	}
+	return true
+}
+
+func (c *Checker) declaredBy(statement *ast.Node, together []*ast.Node) *Declared {
 	c.ctx = context.Background()
 	d := &Declared{statement: statement}
 	add := func(declaration *ast.Node) {
@@ -245,7 +350,7 @@ func (c *Checker) declaredBy(statement *ast.Node) *Declared {
 		if symbol == nil {
 			return
 		}
-		value := declaredValue{symbol: symbol, text: c.describeDeclaration(statement, declaration)}
+		value := declaredValue{symbol: symbol, text: c.describeDeclaration(together, declaration)}
 		if links := c.knownLinksOf(symbol); links != nil {
 			value.links = *links
 		}
@@ -253,6 +358,7 @@ func (c *Checker) declaredBy(statement *ast.Node) *Declared {
 	}
 	if ast.IsFunctionDeclaration(statement) {
 		add(statement)
+		d.isAll = len(d.values) == 1
 	} else if ast.IsImportDeclaration(statement) {
 		c.addImported(d)
 	} else if ast.IsVariableStatement(statement) {
@@ -261,6 +367,7 @@ func (c *Checker) declaredBy(statement *ast.Node) *Declared {
 				add(declaration)
 			}
 		}
+		d.isAll = len(d.values) == len(statement.AsVariableStatement().DeclarationList.AsVariableDeclarationList().Declarations.Nodes)
 	}
 	return d
 }
@@ -269,14 +376,15 @@ func (c *Checker) declaredBy(statement *ast.Node) *Declared {
 // itself after Forget. If it is the statement itself, they become what they were before.
 func (d *Declared) SameIn(c *Checker, statement *ast.Node) map[string]bool {
 	result := make(map[string]bool)
-	now := c.declaredBy(statement)
+	now := c.declaredBy(statement, []*ast.Node{statement})
+	c.forgetDescribed(statement)
 	for _, value := range now.values {
 		for _, old := range d.values {
 			if old.symbol != value.symbol || old.text != value.text || old.text == "" {
 				continue
 			}
 			result[old.symbol.Name()] = true
-			if statement == d.statement {
+			if statement == d.statement && !d.isOld {
 				if links := c.knownLinksOf(old.symbol); links != nil {
 					*links = old.links
 				}
@@ -286,13 +394,13 @@ func (d *Declared) SameIn(c *Checker, statement *ast.Node) map[string]bool {
 	return result
 }
 
-func (c *Checker) describeDeclaration(statement *ast.Node, declaration *ast.Node) string {
+func (c *Checker) describeDeclaration(together []*ast.Node, declaration *ast.Node) string {
 	symbol := c.getSymbolOfDeclaration(declaration)
 	if len(symbol.Declarations()) != 1 || symbol.Exports().Len() > 0 {
 		return ""
 	}
 	t := c.getTypeOfSymbol(symbol)
-	d := &describer{c: c, root: statement}
+	d := &describer{c: c, roots: together}
 	d.number(uint32(declaration.Kind))
 	d.number(uint32(symbol.Flags()))
 	d.number(uint32(ast.GetCombinedModifierFlags(declaration)))

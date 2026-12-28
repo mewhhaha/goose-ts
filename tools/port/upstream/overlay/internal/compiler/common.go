@@ -105,6 +105,7 @@ func (p *checkerPool) prepareCommon(activeCount int, weight int) int {
 	if !checker.InCommon {
 		return activeCount
 	}
+	p.stopDeclaring = host.ShareWords(1)
 	p.common, p.commonLock = checker.NewChecker(p.program)
 	p.common.PrepareCommon(weight)
 	return processes
@@ -135,7 +136,7 @@ func (p *checkerPool) leaveCommon() {
 func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(c *checker.Checker, file *ast.SourceFile) []*ast.Diagnostic) {
 	files, w := p.program.files, p.workers
 	c := p.common
-	p.declarer = &declarer{checker: c}
+	p.declarer = &declarer{checker: c, stop: p.stopDeclaring}
 	lists := make([][]int, len(p.checkers))
 	for i, file := range files {
 		if !p.skipped[i] {
@@ -158,10 +159,23 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 	var second *checker.Checker
 	checkHidden := true
 	reaches := false // whether an error can be the reason that another file has none
+	nested := 0 // checks begun and not ended: one that waits for another process goes on with other files
+	declares := p.program.Options().GetEmitDeclarations() && p.declarer.stop != 0
+	for i := range files {
+		// No checker looks at these.
+		if p.skipped[i] && i%w.count == w.rank {
+			p.declarer.files = append(p.declarer.files, i)
+		}
+	}
 	check := func(i int) {
 		p.declarer.files = append(p.declarer.files, i)
+		nested++
 		errors := collect(c, files[i])
+		nested--
 		bad[i] = len(errors) > 0
+		if declares && bad[i] {
+			p.declarer.giveUp()
+		}
 		if !bad[i] && p.hasErrors(c, files[i]) && !c.HasErrorsWith(files[i], checker.DependsOnOrder) {
 			clean[i] = true
 		} else if checkHidden && !reaches && !bad[i] && p.hasErrors(c, files[i]) {
@@ -184,6 +198,10 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 	}
 	begun := 0 // of its own files
 	checkNext := func() bool {
+		if declares && nested == 0 {
+			// Not after all files, because others can take those that are left, so that all processes end at about the same time.
+			p.declarer.declare(p)
+		}
 		for begun < len(own) {
 			i := own[begun]
 			begun++
@@ -206,12 +224,19 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 	c.CheckOther = nil
 
 	e := &ast.Encoder{}
+	isBad := reaches || slices.Contains(bad, true)
 	e.Bool(reaches || len(c.GetGlobalDiagnostics()) > 0)
 	withErrors := c.FilesWithErrors()
 	for i, file := range files {
 		if bad[i] || !clean[i] && withErrors[file] && p.hasErrors(c, file) && !p.skipped[i] {
 			e.Int(i)
 		}
+	}
+	if declares {
+		if isBad {
+			p.declarer.giveUp()
+		}
+		p.declarer.declare(p)
 	}
 	all := false
 	again := make([]bool, len(files))
@@ -241,50 +266,50 @@ func (p *checkerPool) hasErrors(c *checker.Checker, file *ast.SourceFile) bool {
 	return c.HasErrors(file)
 }
 
-// declarer has what a process needs to look for errors in declarations after it found none elsewhere.
+// declarer has what a process needs to look for errors in declarations.
 type declarer struct {
 	checker *checker.Checker // the common one
-	files   []int            // those that this process checked with it
+	files   []int            // those that this process has to look at
+	stop    uint32           // a word that all processes have, which is set if there is an error of any kind.
 }
 
+// declare looks for errors in the declarations of the files that this process checked since the last time. It does not
+// take those of others, because a checker keeps for itself what it found out about a node.
+func (d *declarer) declare(p *checkerPool) {
+	p.declaring = d.checker
+	for _, i := range d.files {
+		d.declareFile(p, i)
+	}
+	d.files = d.files[:0]
+	p.declaring = nil
+}
+
+func (d *declarer) declareFile(p *checkerPool, i int) {
+	file := p.program.files[i]
+	if !file.IsDeclarationFile && host.CompareAndSwap(d.stop, 0, 0) == 0 {
+		emitHost, done := newEmitHost(context.Background(), p.program, file)
+		if len(getDeclarationDiagnostics(emitHost, file)) > 0 {
+			d.giveUp()
+		}
+		done()
+	}
+}
+
+// giveUp makes that no process looks for more.
+func (d *declarer) giveUp() { host.CompareAndSwap(d.stop, 0, 1) }
+
 // declaresInCommon reports whether the common checker finds no errors in the declarations of the program. As for the other
-// errors, only that answer counts. Each process looks at the files that it checked, because a checker keeps for itself what
-// it found out about a node. If there are errors, or the processes had checkers of their own from the start, it returns
-// false, and upstream's way is next: it needs checkers that checked the same files as upstream's.
+// errors, only that answer counts. If there are errors, or the processes had checkers of their own from the start, it
+// returns false, and upstream's way is next: it needs checkers that checked the same files as upstream's.
 func (p *checkerPool) declaresInCommon(ctx context.Context) bool {
 	d := p.declarer
-	if d == nil {
+	if d == nil || d.stop == 0 {
 		return false
 	}
 	p.declarer = nil
-	files, w := p.program.files, p.workers
-	checker.InCommon = true
-	p.declaring = d.checker
-	isClean := true
-	declare := func(i int) {
-		if isClean && !files[i].IsDeclarationFile {
-			host, done := newEmitHost(ctx, p.program, files[i])
-			isClean = len(getDeclarationDiagnostics(host, files[i])) == 0
-			done()
-		}
-	}
-	for _, i := range d.files {
-		declare(i)
-	}
-	for i := range files {
-		// No checker has looked at these.
-		if p.skipped[i] && i%w.count == w.rank {
-			declare(i)
-		}
-	}
-	p.declaring = nil
-	checker.InCommon = false
-	e := &ast.Encoder{}
-	e.Bool(isClean)
-	for _, part := range w.exchange(e.String()) {
-		isClean = ast.NewDecoder(part).Bool() && isClean
-	}
-	if isClean {
+	files := p.program.files
+	// All processes have been here, because they told each other their other errors after that.
+	if host.CompareAndSwap(d.stop, 0, 0) == 0 {
 		return true
 	}
 	if own := p.ownIndex(); own >= 0 {

@@ -155,6 +155,19 @@ func (c *Checker) Circles() (string, bool) {
 	return strings.Join(slices.Sorted(maps.Keys(c.circles)), "\n"), c.circularities == 0
 }
 
+// CirclesMet counts how often the checker came back to a type that it was working out. It goes on with a guess then, most
+// often any, so types and errors depend on where it entered the circle, whether or not that gives an error itself.
+func (c *Checker) CirclesMet() int { return c.circularities + c.discarded }
+
+// HiddenCircles counts the circles that the checker could not see at first, because a call was between their ends. Such a
+// circle often is none, for example where a function calls itself with a callback. But if there are errors, which ones can
+// depend on where the checker entered it.
+func (c *Checker) HiddenCircles() int { return c.hiddenCircles }
+
+// Discards reports whether an error is missing because the checker met it when it wrote the text of another one. It has it
+// if it meets it first, so an edit elsewhere can bring it to light.
+func (c *Checker) Discards() bool { return c.discarded > 0 }
+
 // HasErrors reports whether the checker has found errors in a file, also without checking all of it.
 func (c *Checker) HasErrors(file *ast.SourceFile) bool {
 	return len(c.diagnostics.GetDiagnosticsForFile(file)) != 0

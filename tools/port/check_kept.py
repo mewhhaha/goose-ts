@@ -447,6 +447,30 @@ def images(cache):
     return []
 
 
+# Declarations that depend on themselves. Where the checker enters such a circle decides what it finds there.
+CIRCLES = [
+    ("a function that becomes a value which calls itself", {"m.ts": "export function f(q?: any): unknown { return q; }\n", "a.ts": "import { f } from './m';\nexport const a = f(1);\n"},
+     {"m.ts": "export const f = { p: 1, h: () => f(1) };\n"}),
+    ("a value that can be undefined and is called twice", {"m.ts": "export class c { static p = 1; }\n", "a.ts": "import { c } from './m';\nconst a: undefined | string = c(c(1));\n"},
+     {"m.ts": "export const c = null! as undefined | string;\n"}),
+    ("errors that wait for the end of a file", {"u.ts": "export const u = [1];\n", "m.ts": "export class c { static p = c; }\n", "a.ts": "import { c } from './m';\nexport const a = c.v;\n"},
+     {"u.ts": "export const u = 1;\n", "m.ts": "export function c(q?: any) { const w = c.m; return w; }\n"}),
+    ("an error in the text of another one", {"a.ts": "export function f(q?: any): number { const v = { h: () => ({ p: g(1) }) }; return v; }\nexport const g = { p: 1, h: () => g('t'), m: 't' };\n"},
+     {"a.ts": "export function f(q?: any) { const w = f; return w; }\nexport const g = { p: 1, h: () => g('t'), m: 't' };\n"}),
+]
+ROUTE = {"m.ts": "export function make<T>(o: { component: T }) { return { o, use: () => ({ id: 1 }) }; }\n",
+         "r.ts": "import { make } from './m';\nexport const Route = make({ component: Page });\nexport function Page() { const id = Route.use().id; return id > 0 ? 'a' : null; }\n",
+         "a.ts": "import { Route } from './r';\nexport const a: string | null = Route.o.component();\n"}
+TOGETHER = [
+    ("a component and its route with the same types", ROUTE, {"r.ts": ROUTE["r.ts"].replace("id > 0", "id > 1")}, True),
+    ("a component and its route with another type", ROUTE, {"r.ts": ROUTE["r.ts"].replace("'a'", "2")}, True),
+    ("the module of a route with another type", ROUTE, {"m.ts": ROUTE["m.ts"].replace("id: 1", "id: ''")}, True),
+    ("a component and its route that cannot be worked out any more", ROUTE, {"r.ts": ROUTE["r.ts"].replace("component: Page", "component: Page()")}, False),
+    ("the same name in two functions", {"m.ts": "export function f() { const v = 1; return v; }\nexport function g() { const v = ''; return v; }\n", "a.ts": "import { g } from './m';\nexport const a: string = g();\n"},
+     {"m.ts": "export function f() { const v = 2 > 1; return v; }\nexport function g() { const v = ''; return v; }\n"}, True),
+]
+
+
 def check_direct(compiler, before, after):
     """Asks both images of one program about another. Which of the two answers a run depends on how soon the one with a
     checker is there, so each has to be right. Returns what was wrong, or None."""
@@ -486,14 +510,14 @@ def check_direct(compiler, before, after):
 def main():
     compiler = str(Path(sys.argv[1]).resolve() / "ts-goose")
     failed = 0
-    for name, before, edit, _ in COMPARISONS + UNREACHED:
+    for name, before, edit in [case[:3] for case in COMPARISONS + UNREACHED + CIRCLES + TOGETHER]:
         for step, first, second in ("edit", before, {**before, **edit}), ("taken back", {**before, **edit}, before):
             problem = check_direct(compiler, first, second)
             if problem:
                 failed += 1
                 print(f"{name}, {step}: {problem}")
     # Each edit is made while there is only the image without a checker, or perhaps both, and then when there are both.
-    for name, before, edit, answers, wait in [(*case, None, wait) for case in CASES for wait in (False, True)] + [(*case, True) for case in INSIDE + DECLARED + FILES]:
+    for name, before, edit, answers, wait in [(*case, None, wait) for case in CASES for wait in (False, True)] + [(*case, True) for case in INSIDE + DECLARED + TOGETHER + FILES]:
         with TemporaryDirectory(prefix="kept", ignore_cleanup_errors=True) as scratch:
             project, cache = Path(scratch).resolve() / "parent/project", Path(scratch) / "cache"
             project.mkdir(parents=True)
@@ -641,7 +665,7 @@ def main():
                 if not entries:
                     failed += 1
                     print("a result that cannot be kept is not stored")
-    total = 2 * len(CASES) + len(INSIDE) + len(DECLARED) + len(FILES) + 16
+    total = 2 * len(CASES) + len(INSIDE) + len(DECLARED) + len(TOGETHER) + len(CIRCLES) + len(FILES) + 16
     print(f"{failed} of {total} failed" if failed else f"All {total} matched")
     return 1 if failed else 0
 

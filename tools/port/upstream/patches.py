@@ -733,6 +733,15 @@ func (m *SymbolMap) GetHashed(key string, hash uint32) *Symbol {
                                 "	reports                                     int                     // of errors\n"
                                 "	circles                                     map[string]bool         // see Circles\n")
     f["checker/checker.go"].regex(r"(?s)(func \(c \*Checker\) pushTypeResolution\(.*?)\t\treturn false\n", r"\1\t\tc.circularities++\n\t\treturn false\n")
+    f["checker/checker.go"].sub("		return c.diagnostics.Add(diagnostic)\n	}\n	return diagnostic\n",
+                                "		return c.diagnostics.Add(diagnostic)\n	}\n	c.discarded++\n	return diagnostic\n")
+    # A call within a call hides what is being resolved around it, so that a circle is only met the second time round.
+    f["checker/checker.go"].sub("	c.typeResolutions = append(c.typeResolutions, TypeResolution{target: target", """	for i := range min(c.resolutionStart, len(c.typeResolutions)) {
+		if c.typeResolutions[i].target == target && c.typeResolutions[i].propertyName == propertyName {
+			c.hiddenCircles++
+		}
+	}
+	c.typeResolutions = append(c.typeResolutions, TypeResolution{target: target""")
     # A union can have thousands of literals, which all lack the property. Their undefined types are one for the result,
     # and a union of two types is remembered.
     f["checker/relater.go"].body("Checker.getTypeOfPropertyInTypes", """
@@ -1937,6 +1946,7 @@ func (p *fileLoader) parseOptions(t *parseTask) ast.SourceFileParseOptions {
 	noGlobals          bool // whether checkers that are not made yet would have no global errors: see common.go
 	declarer           *declarer        // after a check with the common checker
 	declaring          *checker.Checker // set while that looks for errors in declarations
+	stopDeclaring      uint32           // see declarer.stop
 	cleanLibrary       bool // the prepared library files are known to have no errors: see prepared.go
 """)
     pool.sub("""		checkerCount := len(p.checkers)
@@ -2145,8 +2155,67 @@ func (p *checkerPool) checker(idx int) *checker.Checker {
 			}
 			alias := c.tryResolveAlias(candidate)
 """)
+    # Most files import the same few modules.
+    f["symlinks/knownsymlinks.go"].sub("""	forEachResolvedModule(func(resolution *module.ResolvedModule, moduleName string, mode core.ResolutionMode, filePath tspath.PathKey) {
+		cache""", """	seen := make(map[tspath.RootedFilePath]tspath.RootedFilePath)
+	forEachResolvedModule(func(resolution *module.ResolvedModule, moduleName string, mode core.ResolutionMode, filePath tspath.PathKey) {
+		if resolution.OriginalPath == "" || seen[resolution.OriginalPath] == resolution.ResolvedFileName {
+			return
+		}
+		seen[resolution.OriginalPath] = resolution.ResolvedFileName
+		cache""")
     # What the declarations of a file name in others: see checker/named.go.
-    f["checker/checker.go"].sub("type Checker struct {\n", "type Checker struct {\n	named *Named // what is noted now, or nil\n")
+    f["checker/checker.go"].sub("type Checker struct {\n", "type Checker struct {\n	named *Named // what is noted now, or nil\n	hiddenCircles int // see CirclesMet\n	discarded int // errors that were met in the text of others, see addDiagnostic\n	modulesByImporter map[importsOfFile][]*ast.Symbol // see importedModules\n	containerParts map[int]*containerPart // see containers.go\n	nextContainers uint32 // a word that all processes have: the first part that none has begun\n")
+    # Which modules a file imports is asked for each symbol that a declaration of it names.
+    f["checker/symbolaccessibility.go"].regex(
+        r"^\t\tfor _, importRef := range containingFile\.Imports\(\) \{\n(?:.*\n)*?\t\t\tif resolvedModule == nil \{\n\t\t\t\tcontinue\n\t\t\t\}\n",
+        "\t\tfor _, resolvedModule := range c.importedModules(containingFile, enclosingDeclaration) {\n")
+    f["checker/symbolaccessibility.go"].drop("Checker.getExternalModuleContainers", "Checker.buildExternalModuleContainerIndex",
+                                             "externalModuleContainerIndex.add")
+    c = f["checker/checker.go"]
+    begin = c.text.index("	var (\n		contextSpecifier *ast.Node\n")
+    end = c.text.index("	resolvedModule := c.program.GetResolvedModule(importingSourceFile, moduleReference, mode)\n", begin)
+    mode = c.text[begin:end].split("	)\n\n", 1)[1].replace("mode = c.program.", "return c.program.").rstrip()
+    c.text = c.text[:begin] + "	mode := c.modeOfImport(location, importingSourceFile)\n" + c.text[end:] + f"""
+func (c *Checker) modeOfImport(location *ast.Node, importingSourceFile *ast.SourceFile) core.ResolutionMode {{
+	var contextSpecifier *ast.Node
+{mode}
+}}
+"""
+    # Only an assignment to a property that the binder gave a symbol adds to a declaration, and few files have any.
+    f["transformers/declarations/transform.go"].sub("""	tx.cjsExportAssignmentVisitor.VisitNode(node.AsNode()) // collect nested module.exports= assignments
+	tx.expressionVisitor.VisitNode(node.AsNode())          // collect expando members (requires any export assignment be located in advance)
+""", """	if ast.IsInJSFile(node.AsNode()) {
+		tx.cjsExportAssignmentVisitor.VisitNode(node.AsNode()) // collect nested module.exports= assignments
+	}
+	if ast.IsInJSFile(node.AsNode()) || assignsToProperty(node.AsNode()) {
+		tx.expressionVisitor.VisitNode(node.AsNode()) // collect expando members (requires any export assignment be located in advance)
+	}
+""")
+    f["transformers/declarations/transform.go"].text += """
+type assignmentFinder struct {
+	found bool
+}
+
+func (f *assignmentFinder) BindChild(node *ast.Node) {
+	if f.found {
+		return
+	}
+	if node.Kind == ast.KindBinaryExpression {
+		if symbol := node.Symbol(); symbol != nil && symbol.Flags()&ast.SymbolFlagsAssignment != 0 {
+			f.found = true
+			return
+		}
+	}
+	ast.BindChildren(node, f)
+}
+
+func assignsToProperty(file *ast.Node) bool {
+	f := &assignmentFinder{}
+	ast.BindChildren(file, f)
+	return f.found
+}
+"""
     f["checker/symbolaccessibility.go"].sub("""	return c.getAccessibleSymbolChainEx(accessibleSymbolChainContext{symbol, enclosingDeclaration, meaning, useOnlyExternalAliasing, make(map[ast.SymbolId]map[symbolTableID]struct{})})
 """, """	chain := c.getAccessibleSymbolChainEx(accessibleSymbolChainContext{symbol, enclosingDeclaration, meaning, useOnlyExternalAliasing, make(map[ast.SymbolId]map[symbolTableID]struct{})})
 	c.noteNamed(symbol)

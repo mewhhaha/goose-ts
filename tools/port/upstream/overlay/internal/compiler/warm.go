@@ -98,6 +98,9 @@ func Warm(superseded func() bool) string {
 	if found.String() != expected.String() {
 		return "different diagnostics"
 	}
+	if c.Discards() {
+		return "discarded errors"
+	}
 	if options.GetEmitDeclarations() {
 		warm.named = make(map[*ast.SourceFile]*checker.Named)
 		for i, file := range p.files {
