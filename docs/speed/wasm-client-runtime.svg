@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="420" height="192" viewBox="0 0 420 192" role="img">
-<title>WebAssembly on packages/client-runtime: ts-goose, release 0.26 s, ts-goose, wtime-aot 1.71 s, tsrs, V8 2.10 s, tsc-rs, V8 2.77 s, ts-goose, V8 4.12 s</title>
+<title>WebAssembly on packages/client-runtime: ts-goose, release 0.29 s, ts-goose, wtime-aot 1.83 s, tsrs, V8 2.34 s, tsc-rs, V8 3.04 s, ts-goose, V8 4.50 s</title>
 <style>
 .card { fill: #ffffff; stroke: #dddddd }
 text { font: 13px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #191919 }
@@ -22,19 +22,19 @@ text { fill: #efefef }
 <text x="16" y="27" class="title">packages/client-runtime</text>
 <text x="16" y="46" class="note">Seconds for a full check, less is better</text>
 <text x="138" y="75" text-anchor="end" class="strong">ts-goose, release</text>
-<path class="goose" d="M146 62h8.5a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-8.5z"/>
-<text x="164.5" y="75" class="strong">0.26 s</text>
+<path class="goose" d="M146 62h9.0a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-9.0z"/>
+<text x="165.0" y="75" class="strong">0.29 s</text>
 <text x="138" y="99" text-anchor="end" class="strong">ts-goose, wtime-aot</text>
-<path class="goose" d="M146 86h79.5a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-79.5z"/>
-<text x="235.5" y="99" class="strong">1.71 s</text>
+<path class="goose" d="M146 86h77.9a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-77.9z"/>
+<text x="233.9" y="99" class="strong">1.83 s</text>
 <text x="138" y="123" text-anchor="end">tsrs, V8</text>
-<path class="other" d="M146 110h99.0a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-99.0z"/>
-<text x="255.0" y="123">2.10 s</text>
+<path class="other" d="M146 110h100.7a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-100.7z"/>
+<text x="256.7" y="123">2.34 s</text>
 <text x="138" y="147" text-anchor="end">tsc-rs, V8</text>
-<path class="other" d="M146 134h131.9a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-131.9z"/>
-<text x="287.9" y="147">2.77 s</text>
+<path class="other" d="M146 134h132.5a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-132.5z"/>
+<text x="288.5" y="147">3.04 s</text>
 <text x="138" y="171" text-anchor="end" class="strong">ts-goose, V8</text>
 <path class="goose" d="M146 158h198.0a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-198.0z"/>
-<text x="354.0" y="171" class="strong">4.12 s</text>
+<text x="354.0" y="171" class="strong">4.50 s</text>
 <path class="base" d="M145.5 58V180"/>
 </svg>
