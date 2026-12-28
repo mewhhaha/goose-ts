@@ -118,6 +118,11 @@ pages in use take memory.
     the same sets aside what it has begun and checks other files until the type is there (`aside.go`). It goes on from
     where it was afterwards. Whatever `Checker` keeps about something in progress must be in `begun` there. To test a
     change to this, set `minAsideWeight` to 0 together with `minForkWeight`.
+  - The number of checkers is upstream's four on every machine, because what they report can depend on which files each
+    one has. But a larger program (`minHelpedWeight`) is checked by as many processes as there are processors, up to
+    eight. Those beyond the fourth own no files. They only find files without errors, so the output stays the same.
+    With `--checkers`, there are as many processes as checkers. To test eight on a smaller machine, let `processesFor`
+    return 8.
   - A program too large for the shared memory, or a run with more than eight checkers, gets separate checkers.
     `fitsInCommon` decides.
   - To test a change here, set `minForkWeight` to 0 and run the conformance cases several times: every case with several

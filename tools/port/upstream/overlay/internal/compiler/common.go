@@ -19,6 +19,8 @@ const (
 	// T3 projects take 57, and a process that checks files again can need as much once more. It must fit into the lanes,
 	// which are equal parts of 2^31 words. Without the common checker, each process has nearly all of its own memory.
 	commonWordsPerWeight = 150
+	// Smaller programs do not have enough work for more processes than upstream has checkers.
+	minHelpedWeight = 200000
 )
 
 // laneCount is the number of lanes, or 0 if they are not open.
@@ -26,15 +28,21 @@ var laneCount int
 
 // openLanes prepares memory for the parsers and the common checker. It reports whether that is possible.
 func openLanes(options *core.CompilerOptions) bool {
-	workers := 4
-	if options.Checkers != nil {
-		workers = max(1, min(*options.Checkers, maxCommonWorkers))
-	}
-	laneCount = checker.CommonLane + workers
+	laneCount = checker.CommonLane + processesFor(options)
 	if !host.OpenLanes(laneCount) {
 		laneCount = 0
 	}
 	return laneCount != 0
+}
+
+// processesFor returns how many processes can use the common checker. Upstream has four checkers on every machine, and what
+// they report can depend on which files each one has. Here there are four as well, so the output is the same everywhere,
+// but the other processors help to find the files without errors.
+func processesFor(options *core.CompilerOptions) int {
+	if options.Checkers != nil {
+		return max(1, min(*options.Checkers, maxCommonWorkers))
+	}
+	return max(4, min(host.Processors(), maxCommonWorkers))
 }
 
 // lanesInImage is set in the memory of an image that was made when the lanes were open.
@@ -72,8 +80,9 @@ func (p *checkerPool) fitsInCommon(count int) bool {
 	return checker.CommonLane+count <= laneCount && weight/count*commonWordsPerWeight < 1<<31/laneCount
 }
 
-// prepareCommon makes the common checker if this check can start with one.
-func (p *checkerPool) prepareCommon(activeCount int, weight int) {
+// prepareCommon makes the common checker if this check can start with one. It returns how many processes are to check: one
+// for each active checker, and with the common checker maybe more.
+func (p *checkerPool) prepareCommon(activeCount int, weight int) int {
 	defer func() {
 		if !checker.InCommon {
 			ownTrees()
@@ -82,21 +91,27 @@ func (p *checkerPool) prepareCommon(activeCount int, weight int) {
 	options := p.program.Options()
 	if activeCount < 2 || weight < minForkWeight ||
 		!options.NoEmit.IsTrue() || options.GetEmitDeclarations() || p.statements != nil || p.tookOver {
-		return
+		return activeCount
 	}
 	if laneCount == 0 {
 		openLanes(options)
 	}
-	checker.InCommon = p.fitsInCommon(activeCount) && (!lanesInImage || reopenLanes())
-	if checker.InCommon {
-		p.common, p.commonLock = checker.NewChecker(p.program)
-		p.common.PrepareCommon(weight)
+	processes := activeCount
+	if all := laneCount - checker.CommonLane; options.Checkers == nil && all > activeCount && weight >= minHelpedWeight && p.fitsInCommon(all) {
+		processes = all
 	}
+	checker.InCommon = p.fitsInCommon(processes) && (!lanesInImage || reopenLanes())
+	if !checker.InCommon {
+		return activeCount
+	}
+	p.common, p.commonLock = checker.NewChecker(p.program)
+	p.common.PrepareCommon(weight)
+	return processes
 }
 
 // enterCommon goes on after the fork.
-func (p *checkerPool) enterCommon(activeCount int) {
-	if checker.InCommon && p.workers.count == activeCount {
+func (p *checkerPool) enterCommon(processes int) {
+	if checker.InCommon && p.workers.count == processes {
 		p.common.EnterCommon(p.workers.rank, p.workers.count)
 	} else {
 		p.leaveCommon()
@@ -118,7 +133,6 @@ func (p *checkerPool) leaveCommon() {
 // collectInCommon sets the diagnostics of every file of the program.
 func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(c *checker.Checker, file *ast.SourceFile) []*ast.Diagnostic) {
 	files, w := p.program.files, p.workers
-	own := p.ownIndex()
 	c := p.common
 	lists := make([][]int, len(p.checkers))
 	for i, file := range files {
@@ -129,6 +143,10 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 			// The callback does not use a checker for these.
 			results[i] = collect(nil, file)
 		}
+	}
+	var own []int // stays empty in a process that only helps the others
+	if index := p.ownIndex(); index >= 0 {
+		own = lists[index]
 	}
 	bad := make([]bool, len(files))
 	// Errors that a comment hides count as much as finding none in other files, unless they depend on the order. Files with
@@ -163,8 +181,8 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 	}
 	begun := 0 // of its own files
 	checkNext := func() bool {
-		for begun < len(lists[own]) {
-			i := lists[own][begun]
+		for begun < len(own) {
+			i := own[begun]
 			begun++
 			if checker.TakeFile(i, true) {
 				check(i)
@@ -204,9 +222,9 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 
 	p.leaveCommon()
 	p.noGlobals = !all
-	for _, i := range lists[own] {
+	for _, i := range own {
 		if all || again[i] {
-			results[i] = collect(p.checker(own), files[i])
+			results[i] = collect(p.checker(p.ownIndex()), files[i])
 		}
 	}
 	p.program.shareDiagnostics(w, results)
