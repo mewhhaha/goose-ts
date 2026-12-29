@@ -10,7 +10,7 @@ import tempfile
 
 from compare import (command, digest, expect, flags_for, invoke, profile_inputs, project_options,
                      select_projects, subreaper)
-from hotspots import wasm_names
+from hotspots import source_hashes, wasm_names
 
 HERE = Path(__file__).resolve().parent
 
@@ -68,7 +68,8 @@ def summarize(table, names):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    parser.add_argument("build", type=Path, help="directory made with PROFILE=1")
+    parser.add_argument("build", type=Path, help="build directory, normally made with PROFILE=1")
+    parser.add_argument("--names-from", type=Path, help="copy of the exact module with a Wasm name section")
     parser.add_argument("--out", type=Path, required=True, help="new directory for binaries, raw counts and summaries")
     parser.add_argument("--wtime", type=Path, default=HERE.parents[2] / "wtime", help="sources matching wtime-aot")
     parser.add_argument("--reference", required=True, help="native TypeScript 7.1.2 tsc")
@@ -85,7 +86,8 @@ def main():
         parser.error("--verify needs --single because the order of parallel work can change")
     root, out = args.root.resolve(), args.out.resolve()
     wasm = args.build.resolve() / "tsc.wasm"
-    names = wasm_names(wasm)
+    original = source_hashes(wasm=wasm, names=args.names_from)
+    names = wasm_names(wasm, names_from=args.names_from)
     projects, configs = select_projects(root, args, parser)
     subreaper()
     out.mkdir(parents=True)
@@ -117,7 +119,9 @@ def main():
                 raise ValueError(f"{project}: single-checker block counts changed between runs")
             table = subprocess.check_output([out / "reader", "--allow-files", "/", "--", wasm, counts], text=True)
             report = summarize(table, names)
-            report.update(info, command=cmd, project=project, wasm_sha256=digest(wasm.read_bytes()),
+            if original != source_hashes(wasm=wasm, names=args.names_from):
+                raise ValueError("module or symbols changed while counting")
+            report.update(info, **original, command=cmd, project=project,
                           counts_sha256=digest(counts.read_bytes()), repeated=args.verify)
             (dest / "summary.json").write_text(json.dumps(report, indent=1) + "\n")
             for row in report["bodies"][:15]:

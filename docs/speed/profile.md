@@ -253,6 +253,29 @@ the native executable without it. On V8, `--prepared` selects `library.wasm`
 and omitting it selects `tsc.wasm`. For timing, build without `PROFILE=1`
 and pass the desired module path explicitly. See [running in V8](../../tools/port/README.md#running-in-v8).
 
+To sample the same stripped module used for timing, give `hotspots.py` or
+`blocks.py` a second file with `--names-from`. The tool removes the Wasm
+`name` section from that copy and compares every other byte before using
+the function numbers. Both file digests go into the report. Build any
+prepared library **once**. Preparing another copy can change the cache
+identity in its data. For example, with Binaryen 134 and a named input
+from the previous commands, use the following.
+
+```sh
+mkdir build/release-v8
+input=build/named-v8/library.wasm
+BINARYEN_CORES=1 PROFILE=0 "$NODE" tools/port/optimize.mjs "$input" build/release-v8/library.wasm
+BINARYEN_CORES=1 PROFILE=1 "$NODE" tools/port/optimize.mjs "$input" build/release-v8/named.wasm
+python3 -B docs/speed/hotspots.py ../t3code build/release-v8 --node "$NODE" --single \
+    --project packages/contracts --reference "$TSC" --out build/v8-release-contracts \
+    --prepared --names-from build/release-v8/named.wasm
+```
+
+For the bounded wasm32 build, use `STACK_RESERVE=256M WORD_RESERVE=2G`
+when building the named input and pass `--wasm32` before `"$input"` on
+**both** optimizer commands. For native PC sampling, a matching
+`tsc-plain.map` from the exact AOT build is still required.
+
 Use `--reference "$TSC"` to check the profile against TypeScript 7.1.2.
 This is necessary on projects with diagnostics, including Server. It compares
 file lists using separate `--listFilesOnly` commands, records the order of

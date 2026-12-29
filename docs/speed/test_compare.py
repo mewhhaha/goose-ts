@@ -462,6 +462,25 @@ class Comparison(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "clock"):
                 hotspots.native(samples, hotspots.addresses(self.root, {2: "foo"}))
 
+    def test_profile_names_must_match_the_actual_module(self):
+        module = self.root / "release.wasm"
+        named = self.root / "named.wasm"
+        header = b"\0asm\1\0\0\0"
+        names = b"\0\x0d\x04name\x01\x06\x01\x02\x03foo"
+        extra = b"\0\x04\x03tag"
+        module.write_bytes(header + extra)
+        for data in (header + extra + names, header + names + extra):
+            named.write_bytes(data)
+            self.assertEqual(hotspots.wasm_names(module, names_from=named), {2: "foo"})
+        named.write_bytes(header + names + extra.replace(b"tag", b"TAG"))
+        with self.assertRaisesRegex(ValueError, "differs"):
+            hotspots.wasm_names(module, names_from=named)
+        for bad in (header + names[:-1], header + names + names, header + names.replace(b"\x03foo", b"\x04foo"),
+                    header + b"\x00\x80", header + b"\x00\xff\xff\xff\xff\x10"):
+            named.write_bytes(bad)
+            with self.assertRaises(ValueError):
+                hotspots.wasm_names(named)
+
     def test_shared_memory_is_charged_proportionally(self):
         path = self.root / "resident.tsv"
         path.write_text("0 10 70 70 60 10 0 500\n"
