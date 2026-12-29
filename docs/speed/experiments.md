@@ -109,6 +109,24 @@ describe repeatability on these projects and this machine. The per-project
 intervals use binomial ranks. For the mean the plan is to resample 12 blocks
 independently within each project 10,000 times.
 
+The planned seeds are 581039 for native and 273161 for V8. Check the
+reports against each other with `--same-inputs`. Select one Goose command
+per track before these runs and keep it for every project. Include an
+identical competitor command under a second label. Report a lead on this
+suite only if the upper interval bound for the mean is below one against
+each competing tool. If the identical-command interval misses one, or the
+control's point estimate moves as much as the apparent lead, treat close
+comparisons as unresolved and repeat on the other CPU set. Report
+individual projects too. A lead on the mean can hide losses, and the
+individual intervals do not give simultaneous coverage.
+
+I reserved the source of Zod 4.6.5 for a separate check after selection
+(seed 5211). Use the package from the frozen T3 install, with
+`src/index.ts` as the sole root, `target: ES2024`, `module: NodeNext`,
+`strict: true`, `types: []` and `skipLibCheck: false`. Keep it out of the
+six-project mean. It exercises library checking with a different config.
+Zod itself is a T3 dependency.
+
 I chose this method before the final comparison because in an earlier
 12-round trial the same command under two labels appeared 7.1% apart on
 Server. Its six paired blocks are too few to distinguish a small change
@@ -175,6 +193,26 @@ had 14,230 unique case IDs and the same SHA-256 digest,
 The conformance suite normalizes project and library paths and accounts
 for ordering changes when library paths differ. The timed T3 checks
 require byte-for-byte matches with no such normalization of diagnostics.
+
+### Checking edits separately
+
+The fresh-process timings never use `--check-cache`. The edit tests also
+exercise the saved parser and saved checker directly. They exposed three
+wrong results that I could reproduce on the original build.
+
+- Deleting a `.d.node.ts` file or renaming a `.d.html.ts` file left
+  a stale TS6263 in both images. TypeScript and a fresh check gave
+  TS2307. The parser now invalidates its module lookups when a source
+  disappears and the checker declines requests with an obsolete target.
+- In a declaration file, adding `export {}` can turn implicitly exported
+  interfaces into local declarations. The saved checker reported TS2304
+  on a name that the file could still see. It now checks the binder's
+  export context before reusing unchanged statements.
+
+On all three reproductions and nine variations of the declaration edit,
+the checker declined reuse and the parser image matched a fresh check
+and TypeScript 7.1.2. The regression cases are in `tools/port/check_kept.py`.
+Count declined answers separately when measuring reuse.
 
 ## Where time goes
 
