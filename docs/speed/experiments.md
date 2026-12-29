@@ -25,12 +25,19 @@ to audit the raw times, order and worker cleanup.
 python3 -B docs/speed/analyze.py docs/speed/evidence/pilot-native.json.gz current rusty --noise
 python3 -B docs/speed/analyze.py docs/speed/evidence/pilot-native.json.gz control rusty
 python3 -B docs/speed/analyze.py docs/speed/evidence/pilot-native.json.gz current rusty --balanced
+python3 -B docs/speed/analyze.py docs/speed/evidence/pilot-native.json.gz dense rusty --balanced --control control
 python3 -B docs/speed/analyze.py docs/speed/evidence/pilot-v8.json.gz wasm32 tsrs --balanced
 ```
 
 Combining the two orders before taking the median gives 0.928
 (0.864–1.002) on native. The identical-command check below motivates using
 this estimate for fresh runs. Do not select an estimator by which tool wins.
+
+The same exploratory session included a build with dense callback tags.
+Its balanced ratio was 0.925 (0.839–0.978) against fast Rust ts-rattle,
+0.942 (0.889–1.023) against tsc-rs and 0.971 (0.909–1.039) against
+the original. Thus the pilot does not establish a lead over the field
+or isolate the effect of this compiler change.
 
 ## What changed
 
@@ -194,6 +201,16 @@ The conformance suite normalizes project and library paths and accounts
 for ordering changes when library paths differ. The timed T3 checks
 require byte-for-byte matches with no such normalization of diagnostics.
 
+After both cache fixes, all 256 kept-program cases passed. I repeated
+the two native runs and checked every ID, suite, filename, option set
+and expected-error classification against the prepared TypeScript 7.1.2
+index. Both reports retained the digest above. The index SHA-256 was
+`9e75f646bc6981f3924d1794297a5898fbb91712e0c4a9ff73b8dcf08bd1a8e7`.
+The merged goose-to-wasm source also passed its own qualification,
+including 11,787 general cases, 4,799 memory64 cases and 58 native checks.
+One memory64 case passed on the suite's retry. All 10,885 baseline
+outputs in the equivalence test matched byte for byte.
+
 ### Checking edits separately
 
 The fresh-process timings never use `--check-cache`. The edit tests also
@@ -300,6 +317,17 @@ allocation patterns can change when a long probe triggers a resize.
 Do not attribute the entire 2.68% reduction to fewer syntax walks or
 add the two estimates.
 
+To isolate that effect, I compared the larger table alone against the
+same table with the context memo on Server. Neither build copied the
+table. Both made 2,338,044 calls to `answers_place`. Counting instructions
+gave 89,199,824,047 and 87,207,459,446 respectively, a 2.23% reduction.
+The memo computed 41,948 of 125,926 requests. One repeat of the counting
+run timed out under load. I discarded the partial file and repeated it
+with a longer timeout. The complete files matched byte for byte.
+These early exploratory runs checked diagnostics and repeated counters.
+They predate the profile tools' separate checks of input hashes and file
+order. Use the current tools when reproducing a comparison.
+
 For example, to inspect the callers and check the arithmetic from the
 repository root, use the following.
 
@@ -308,7 +336,7 @@ python3 -B - <<'PY'
 import gzip, json
 with gzip.open("docs/speed/evidence/counted-work.json.gz") as f:
     reports = json.load(f)
-for label in ("single", "dense", "custom-memo", "table"):
+for label in ("single", "dense", "custom-memo", "table", "custom-memo-table"):
     data = reports[label]["apps/server"]
     print(label, data["instructions"])
     row = next(b for b in data["top_and_selected"] if b["name"] == "answers_place")
