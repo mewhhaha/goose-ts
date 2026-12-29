@@ -149,6 +149,18 @@ comparisons as unresolved and repeat on the other CPU set. Report
 individual projects too. A lead on the mean can hide losses, and the
 individual intervals do not give simultaneous coverage.
 
+For the last screen, compare the corrected build with two versions
+of the checker. One replaces sparse leaf tables with short linked lists.
+The other adds the context memo, a larger initial answer table and
+an odd stride between groups of four probes. Use fresh release builds
+with the same training commands on native, and prepared, optimized
+wasm32 with one checker on V8. The native screen covers the six
+projects. The V8 screen covers Contracts, Mobile and Server to include
+both small and large heaps. Check memory as well as time. Prefer the
+simpler implementation if the apparent saving is within the variation
+between identical commands. Keep all screening rounds out of the final
+comparison.
+
 I reserved the source of Zod 4.6.5 for a separate check after selection
 (seed 5211). Use the package from the frozen T3 install, with
 `src/index.ts` as the sole root, `target: ES2024`, `module: NodeNext`,
@@ -186,6 +198,7 @@ variation over time is why the timing experiments interleave commands.
 | Original ts-goose | `00a312a5a87ca114bf873140441c447a159ef283` |
 | goose-to-wasm before the fix | `1fe852d4086bb53baea5d23bbefdb7d498078a5a` |
 | goose-to-wasm with the extra word reserve | [PR 123](https://github.com/mewhhaha/goose-to-wasm/pull/123), merged as `d3e026e15f2d7a3c5148bbbe1359da486430d04b` |
+| goose-to-wasm after the bootstrap updates | `773efac8cec90a5918d8075d1c3ff0b79ed0e096` |
 | wtime before the fix | `a922774326c8887908fd5cc28c7e7c88b0ef06fc` |
 | wtime with corrected function maps | [PR 141](https://github.com/mewhhaha/wtime/pull/141), merged as `22972083b421f5ad67f64ed8a11c2a43d499eca6` |
 | wtime after the x64 live range and atomic updates | `58a4d382990c6486fa8242afb79b741492a60a5a` |
@@ -201,6 +214,16 @@ variation over time is why the timing experiments interleave commands.
 The two PR builds (`aeb8e3e2` and `c03fc2ac`) have the same Git trees as
 their respective merges. The original pilot timings used the earlier
 toolchain. The corrected native profiles use the new function maps.
+
+I repeated the verified GCC bootstrap with `773efac8`. It reached the
+same fixed point as `d3e026e1`. Both release builds of `goosew` had
+SHA-256 `3f5d2e3942c11c7c9de26a9b9915da6437d92c14a106102091e3fc194e48cb7b`.
+The development compiler used earlier had the same generated C but a
+different executable hash. Building wtime `58a4d382` with the release
+compiler changed exactly 32 bytes in each of the two Wasm modules and
+the two native executables. I recomputed both values using wtime's
+`scripts/build.py`. They match the embedded `aot.id`, which includes
+the compiler's executable hash. The launcher was identical.
 
 The native Goose build uses the repository's `tools/port/build.sh`, including
 the x86-64-v3 target, huge pages, unchecked release mode and a profile
@@ -261,7 +284,11 @@ the profile from the initial training of the updated module (`original`).
 reader rejected that file when given the updated module.
 
 Replaying `original` through the usual build produced the same
-`tsc.wasm` and `tsc-plain` byte for byte. Run the following from the
+`tsc.wasm` and `tsc-plain` byte for byte. Their SHA-256 digests were
+`8da9f447921bf60889421a8de5686c01057d9804c7d7b752d29825df5f3efd7a`
+and `fc3cd765ff90bd7c79e3dc046aae9589f64ccc9385b814ce7449e2858ac3169f`.
+The separately prepared executables contained their respective output
+paths and build identities. Run the following from the
 checkout containing this evidence with the toolchain versions above.
 The separate worktree fixes the port sources at `cedcf83`.
 If the module differs, regenerate the training data for that module.
@@ -299,6 +326,9 @@ the two native runs and checked every ID, suite, filename, option set
 and expected-error classification against the prepared TypeScript 7.1.2
 index. Both reports retained the digest above. The index SHA-256 was
 `9e75f646bc6981f3924d1794297a5898fbb91712e0c4a9ff73b8dcf08bd1a8e7`.
+With wtime `58a4d382`, the corrected native compiler in both checker
+modes and the build using the saved counts in default mode all produced
+the same report digest. Each run had zero crashes and zero timeouts.
 The merged goose-to-wasm source also passed its own qualification,
 including 11,787 general cases, 4,799 memory64 cases and 58 native checks.
 One memory64 case passed on the suite's retry. All 10,885 baseline
