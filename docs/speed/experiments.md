@@ -367,6 +367,23 @@ python3 -B docs/speed/training.py --wtime "$wt" build/port/tsc.wasm \
     "$d/1-blocks.wtcount.gz" "$d/2-blocks.wtcount.gz" "$d/original.wtcount.gz"
 ```
 
+I also rebuilt the [two list experiments](#replacing-the-sparse-leaves)
+from the archived source changes. The first builds kept Wasm names.
+Removing the name section gave byte-for-byte matches with the ordinary
+release modules, with 12,543 names in the list build and 12,544 in the
+combined build. I trained the second pair again on the TypeScript sources.
+The [binary comparisons](evidence/training-trials.json) show why the two
+versions of each experiment have separate labels. The machine code inside
+each native image matched its own unprepared executable. Across builds
+the executable segment grew by 1,188 bytes in the list experiment and
+shrank by 1,440 in the combined one. Timing differences between those
+builds cannot be attributed to names alone.
+
+The [saved counts](evidence/training) for these trials are `chain` and
+`combo` for standard builds and `chain-named` and `combo-named` for
+the builds with names. The wtime reader needs the exact module,
+including the name section if present during training.
+
 ### Checking translation and diagnostics
 
 The dense-tag native build passed the 12 translator cases and all 254

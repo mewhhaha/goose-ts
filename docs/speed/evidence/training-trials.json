@@ -1,0 +1,170 @@
+{
+  "chain": {
+    "trial": "custom-chain",
+    "names": 12543,
+    "named": {
+      "code": {
+        "entry": 10534821,
+        "segments": [
+          {
+            "start": 4198400,
+            "end": 10567393,
+            "sha256": "36d68457413cb1e1366e339f377d6e2e05c8c4018d1e897873256004bf9d94f0"
+          }
+        ]
+      },
+      "files": [
+        {
+          "path": "build/x-custom-chain/native/ts-goose",
+          "sha256": "5819e1da2506311921baff47cd91e473706a3ae5975464c4e3d18c4bd90a759b",
+          "bytes": 2961
+        },
+        {
+          "path": "build/x-custom-chain/native/tsc",
+          "sha256": "660327cb2f5cbbad51795b3aad7cf70a7eae1f08fd84b30b9d26c5949e0b09d1",
+          "bytes": 32874496
+        },
+        {
+          "path": "build/x-custom-chain/native/tsc-plain",
+          "sha256": "95b76a1685712f32ff69d2c96d80ac1bf91ddd5f0acfc9075dc6f0196b9baecb",
+          "bytes": 10642205
+        },
+        {
+          "path": "build/x-custom-chain/native/tsc.wasm",
+          "sha256": "20abf36fa0be9ccf2b6a8d180867e54529f4c9ea32265960a7af53803875a283",
+          "bytes": 10132189
+        },
+        {
+          "path": "build/x-custom-chain/native/blocks",
+          "sha256": "bc3a1c7492dae1a2fb2f9b302c5b97f919044f203e029e18a16153f0577c843c",
+          "bytes": 9488076
+        }
+      ],
+      "saved_counts": "docs/speed/evidence/training/chain-named.wtcount.gz"
+    },
+    "standard": {
+      "code": {
+        "entry": 10536009,
+        "segments": [
+          {
+            "start": 4198400,
+            "end": 10568581,
+            "sha256": "6c458f79faa6d2806a4ce4fefcc35923dce709bfc12f83eadfb3cc7f8d68cfe0"
+          }
+        ]
+      },
+      "files": [
+        {
+          "path": "build/trained-chain/ts-goose",
+          "sha256": "89e12d98113da8e880fa78db7143f4aeeec577938ae93d3c44fa3a23ea112f9d",
+          "bytes": 2959
+        },
+        {
+          "path": "build/trained-chain/tsc",
+          "sha256": "69c494f8bfbe4829fe4bafb5cd7f402b6e738b4283704f6b0cb682d9012fe17d",
+          "bytes": 32878592
+        },
+        {
+          "path": "build/trained-chain/tsc-plain",
+          "sha256": "1ab4d7c6b3d70b21db282127a50d82c27b997615fa7fd9915f8941513d3e89c5",
+          "bytes": 10646301
+        },
+        {
+          "path": "build/trained-chain/tsc.wasm",
+          "sha256": "521ab7d22c79af869ce60135d6168d87521c5afea91ee7caedaee2b11b1d11ec",
+          "bytes": 9562799
+        },
+        {
+          "path": "build/trained-chain/blocks",
+          "sha256": "a0a8e5a6c8abca72cd91b2f21f100d52c7b86f455b5adf1f08385bfd9d296775",
+          "bytes": 9488076
+        }
+      ],
+      "saved_counts": "docs/speed/evidence/training/chain.wtcount.gz"
+    }
+  },
+  "combo": {
+    "trial": "custom-memo-table-stride-chain",
+    "names": 12544,
+    "named": {
+      "code": {
+        "entry": 10531663,
+        "segments": [
+          {
+            "start": 4198400,
+            "end": 10564235,
+            "sha256": "2f10ed1ae35aacb405432cffa641018b1b6f666436707f28f1fe33accbaddf4e"
+          }
+        ]
+      },
+      "files": [
+        {
+          "path": "build/x-custom-memo-table-stride-chain/native/ts-goose",
+          "sha256": "1dbffa0e23714ba919f0603d137284c6dd9645a0aa221da8ff421fae0576edcf",
+          "bytes": 2961
+        },
+        {
+          "path": "build/x-custom-memo-table-stride-chain/native/tsc",
+          "sha256": "4a84be11376ac1221e958c5d9d1fefff3d618a94d4367eb4b16e167b3f087b4f",
+          "bytes": 32874496
+        },
+        {
+          "path": "build/x-custom-memo-table-stride-chain/native/tsc-plain",
+          "sha256": "619e4e6c59be23a64618471bc5e3044227b7ea0e72eeb250a40c9ddc98b37919",
+          "bytes": 10642205
+        },
+        {
+          "path": "build/x-custom-memo-table-stride-chain/native/tsc.wasm",
+          "sha256": "a7c0c2925240e353b1298d27c997ecf61fe982ded21772b93cd92a82e159f9b3",
+          "bytes": 10133511
+        },
+        {
+          "path": "build/x-custom-memo-table-stride-chain/native/blocks",
+          "sha256": "af69c240161ac89546df60452c3127ee10540c854e4653887909c7753e622d96",
+          "bytes": 9490836
+        }
+      ],
+      "saved_counts": "docs/speed/evidence/training/combo-named.wtcount.gz"
+    },
+    "standard": {
+      "code": {
+        "entry": 10530223,
+        "segments": [
+          {
+            "start": 4198400,
+            "end": 10562795,
+            "sha256": "39d8b946a714e143c28c0035cfcb6ae021f31b796c21a70697a5f0765c9faa7d"
+          }
+        ]
+      },
+      "files": [
+        {
+          "path": "build/trained-combo/ts-goose",
+          "sha256": "f4f13049bf6772f81f942b97c78fdb3ddd177f7b9692ef55768f8393541b1c36",
+          "bytes": 2961
+        },
+        {
+          "path": "build/trained-combo/tsc",
+          "sha256": "72ade7c69826058017730270e6f5f47ca5087d88b4b9c9824276be17a668a4a5",
+          "bytes": 32870400
+        },
+        {
+          "path": "build/trained-combo/tsc-plain",
+          "sha256": "1d7f74945f8f70fe65f065f38fe9e148e81a1ae2668bf19df1ef48fec790e713",
+          "bytes": 10638109
+        },
+        {
+          "path": "build/trained-combo/tsc.wasm",
+          "sha256": "0d9fa79d9f087f03baa7b25b452fd2126213b711f74a01488470a36654a2be8b",
+          "bytes": 9564085
+        },
+        {
+          "path": "build/trained-combo/blocks",
+          "sha256": "26e8f0acdcb4345472f7ddac2bd59323c178da0e9a5c029f34b66e387116910b",
+          "bytes": 9490836
+        }
+      ],
+      "saved_counts": "docs/speed/evidence/training/combo.wtcount.gz"
+    }
+  }
+}
