@@ -483,6 +483,27 @@ class Comparison(unittest.TestCase):
         self.assertEqual(weights, {"leaf": 2, "rec": 1})
         self.assertEqual(inclusive, {"leaf": 2, "rec": 3, "host: run": 3})
 
+    def test_v8_tiers_count_each_compilation_but_each_body_once(self):
+        baseline = ("Compiled function 0xab#3 using Liftoff, took 4 μs and 52 bytes; "
+                    "bodysize 72 codesize 324\n").encode()
+        optimized = ("Compiled function 0xab#3 using TurboFan, took 200 μs and 42 / 88 max/total bytes; "
+                     "bodysize 72 codesize 140 name wasm-function#3\n").encode()
+        diagnostic = b"main.ts(1,7): error TS2322: Compiled function 0xab#3 using Liftoff\n"
+        log = baseline + diagnostic + optimized * 2
+        out, code, stats = hotspots.compilations(log, {3: "check"})
+        self.assertEqual(out, diagnostic)
+        self.assertEqual(code, {"Liftoff: check": 324, "TurboFan: check": 280})
+        self.assertEqual(stats["distinct_functions"], 1)
+        self.assertEqual(stats["body_bytes"], 72)
+        self.assertEqual(stats["tiers"]["TurboFan"], {"functions": 1, "events": 2, "code_bytes": 280})
+        self.assertEqual(stats["log_sha256"], compare.digest(log))
+        self.assertEqual(hotspots.compilations(baseline, {})[1], {"Liftoff: function[3]": 324})
+        with self.assertRaisesRegex(ValueError, "no V8"):
+            hotspots.compilations(diagnostic, {})
+        for bad in (baseline.replace(b"0xab", b"0xbc"), baseline.replace(b"72", b"73")):
+            with self.assertRaisesRegex(ValueError, "inconsistent"):
+                hotspots.compilations(bad + optimized, {})
+
     def test_allocation_weights_and_cross_check(self):
         names = {3: "new_words", 4: "make_table", 5: "load"}
         frames = [f"wasm://m:wasm-function[{i}]:0x100" for i in names]
