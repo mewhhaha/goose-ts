@@ -306,9 +306,35 @@ differ from the total by a few KiB due to rounding.
 The sweeps are sequential. A short-lived worker can escape a sweep,
 and memory can change between reads. The report counts incomplete sweeps
 and excludes them from the maximum. Check sweep duration and sample count,
-especially for short commands. The sampler follows `fork` events, counts
+especially for short commands. As a sensitivity check,
+`highest_interior_pss` keeps only complete sweeps with the same set of
+process IDs in the preceding and following complete sweeps. An incomplete
+sweep on either side also disqualifies a sample. This can miss short
+peaks but limits the effect of worker turnover on PSS. A null result
+means no sweep qualified. The sampler follows `fork` events, counts
 threads sharing an address space once, and does not follow `vfork`.
 Use an ordinary run for timing.
+
+For a second view of shared storage on Linux, run a fork-enabled native
+build under `lanes.py`. Use a new log path for each run.
+
+```sh
+python3 -B docs/speed/lanes.py build/lanes.json build/port/ts-goose \
+    -p "$CONFIG" --noEmit --incremental false --composite false --pretty false
+```
+
+In wtime `58a4d382` the parent keeps an open memory file named `l`
+for the workers' shared allocations. The sampler follows that descriptor
+in the launched process and records pairs of elapsed nanoseconds and
+allocated bytes every 10 ms by default. It counts allocated blocks once,
+even when workers map the same pages. It also sees blocks still in the
+file after a worker exits. The file's logical size includes unused space.
+Keep this measure separate from PSS and from private allocations.
+
+An empty sample list and a null peak mean the sampler missed the file or
+the program did not open one. Check the sample count before comparing
+peaks. This command preserves the program's output and exit status.
+Use it separately from timing.
 
 ## Locating hot code
 

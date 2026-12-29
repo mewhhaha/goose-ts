@@ -2,6 +2,7 @@
 
 import gzip
 import json
+import os
 from pathlib import Path
 import random
 import sys
@@ -14,6 +15,7 @@ import bench
 import blocks
 import compare
 import hotspots
+import lanes
 import resident
 import training
 import view
@@ -561,6 +563,25 @@ class Comparison(unittest.TestCase):
             with self.assertRaises(ValueError):
                 hotspots.wasm_names(named)
 
+    @unittest.skipUnless(hasattr(os, "memfd_create"), "needs a Linux memory file")
+    def test_shared_file_charges_only_allocated_blocks(self):
+        size = 1 << 30
+        with os.fdopen(os.memfd_create("l"), "wb") as file:
+            self.assertIsNone(lanes.backing(os.getpid()))
+            os.ftruncate(file.fileno(), size)
+            os.pwrite(file.fileno(), b"x", size - 1)
+            with os.fdopen(os.dup(file.fileno()), "wb"):
+                key, span, used = lanes.backing(os.getpid())
+                info = os.fstat(file.fileno())
+                self.assertEqual(key, (info.st_dev, info.st_ino))
+                self.assertEqual((span, used), (size, info.st_blocks * 512))
+                self.assertTrue(0 < used < span)
+            with os.fdopen(os.memfd_create("l"), "wb") as second:
+                os.ftruncate(second.fileno(), size)
+                with self.assertRaisesRegex(ValueError, "ambiguous"):
+                    lanes.backing(os.getpid())
+        self.assertIsNone(lanes.backing(os.getpid()))
+
     def test_shared_memory_is_charged_proportionally(self):
         path = self.root / "resident.tsv"
         path.write_text("0 10 70 70 60 10 0 500\n"
@@ -571,6 +592,17 @@ class Comparison(unittest.TestCase):
         peak = report["highest_sampled_pss"]
         self.assertEqual((peak["sum_rss_kib"], peak["pss_kib"], peak["shared_memory_kib"]), (230, 130, 100))
         self.assertEqual(peak["sweep_ns"], 240)
+        self.assertIsNone(report["highest_interior_pss"])
+        path.write_text("0 10 70 70 60 10 0 500\n"
+                        "1000 10 100 100 90 10 0 240\n"
+                        "2000 10 130 130 120 10 0 270\n"
+                        "3000 11 180 180 170 10 0 280\n"
+                        "4000 11 150 150 140 10 0 290\n"
+                        "5000 11 -1 -1 -1 -1 -1 100\n")
+        report = resident.summarize(path)
+        self.assertEqual(report["interior"], 1)
+        self.assertEqual(report["highest_sampled_pss"]["pss_kib"], 180)
+        self.assertEqual(report["highest_interior_pss"]["pss_kib"], 100)
         path.write_text("0 10 -1 -1 -1 -1 -1 0\n")
         with self.assertRaisesRegex(ValueError, "no complete"):
             resident.summarize(path)
