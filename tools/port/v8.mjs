@@ -1,9 +1,10 @@
 // Runs the WebAssembly module of ts-goose in V8, to compare it with wtime-aot.
 //
-// STACK_RESERVE=2728M sh tools/port/build.sh TYPESCRIPT_TSC_DIR build/v8
+// V8=1 sh tools/port/build.sh TYPESCRIPT_TSC_DIR build/v8
 // node tools/port/v8.mjs build/v8/tsc.wasm TSC_ARGUMENTS
+// node tools/port/v8.mjs --prepare build/v8/tsc.wasm build/v8/library.wasm
 //
-// Without STACK_RESERVE the module needs more memory than V8 allows. There is no fork here, so one process does all the
+// The native build needs more memory than V8 allows. There is no fork here, so one process does all the
 // work, as in build/v8/tsc-plain without --allow-fork. It needs Node.js 24 or newer.
 import * as fs from "node:fs";
 import { Worker, isMainThread, workerData } from "node:worker_threads";
@@ -15,7 +16,7 @@ class Exit extends Error {
   }
 }
 
-// V8 has at most 16 GiB for a module. Each growable array has a region of the size in --wasm-stack-reserve, and region k
+// Fallback for goosew before --wasm-word-reserve. Each array has a region of the size in --wasm-stack-reserve, and region k
 // starts at (k + 1) times that, except that region 0 starts below 2 GiB. The compiler keeps nearly everything in region 1,
 // so all should be as large as fits. Regions 2 to 5 have a few bytes in arrays of small numbers, whose place is constant.
 // The module looks up where the later ones start, so they can move to the room between regions 0 and 1.
@@ -36,16 +37,17 @@ function placeRegions(memory, exports) {
   }
 }
 
-// The module declares room for all regions where the compiler put them. V8 refuses more than 262144 pages.
+// Only older modules need to move the last regions to fit in 262144 pages.
 function lowerMaximum(module) {
   let at = 8;
   const number = () => {
     let value = 0;
-    for (let shift = 0; ; shift += 7) {
+    for (let shift = 0; shift < 53 && at < module.length; shift += 7) {
       const byte = module[at++];
       value += (byte & 127) * 2 ** shift;
       if (byte < 128) return value;
     }
+    throw new Error("malformed Wasm section or memory limits");
   };
   while (at < module.length) {
     const section = module[at++];
@@ -57,16 +59,17 @@ function lowerMaximum(module) {
       if (number() > 262144) {
         if (at - start !== 3) throw new Error("the maximum has another size than expected");
         module.set([0x80, 0x80, 0x10], start);
+        return true;
       }
-      return module;
+      return false;
     }
     at = end;
   }
   throw new Error("the module has no memory");
 }
 
-function run(file, programArguments) {
-  let memory, reserve;
+function execute(module, programArguments, relocate, trace, setup) {
+  let memory, reserve, words;
   let output = [];
   const bytes = (pointer, length) => new Uint8Array(memory.buffer, Number(pointer), Number(length));
   // A copy, because the text decoder and the file system do not take all views of a memory this large.
@@ -90,8 +93,11 @@ function run(file, programArguments) {
     writeAll(1, Buffer.concat(output));
     output = [];
   };
+  // Module resolution probes many paths that don't exist.
+  const stat = (pointer, length) => fs.statSync(text(pointer, length), { throwIfNoEntry: false });
   const storeStat = (path, target) => {
-    const stat = fs.statSync(path, { bigint: true });
+    const stat = fs.statSync(path, { bigint: true, throwIfNoEntry: false });
+    if (!stat) return false;
     const view = new DataView(memory.buffer, target, 48);
     [stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs, stat.ino, stat.dev].forEach((value, index) => view.setBigInt64(index * 8, BigInt.asIntN(64, value), true));
   };
@@ -136,10 +142,14 @@ function run(file, programArguments) {
         return -1n;
       }
     },
+    ...setup?.(copy, append),
     wt_word_cas: (pointer, length, old, next) => {
-      const word = new Uint32Array(memory.buffer, Number(pointer), 1);
-      const held = word[0];
-      if (held === Number(old & 0xffffffffn)) word[0] = Number(next & 0xffffffffn);
+      // This worker owns the memory. Growth detaches the old view.
+      // host_CompareAndSwap widens two u32 operands to i64.
+      if (!words?.byteLength) words = new Uint32Array(memory.buffer);
+      const index = Number(pointer) / 4;
+      const held = words[index];
+      if (held === Number(old)) words[index] = Number(next);
       return BigInt(held);
     },
     wt_memory_share: () => 1,
@@ -147,9 +157,9 @@ function run(file, programArguments) {
     gs_os_is_terminal: () => 0,
     gs_os_read_file: (pointer, length, control) => attempt(() => append(control, fs.readFileSync(text(pointer, length)))),
     gs_os_write_file: (pointer, length, data, size) => attempt(() => fs.writeFileSync(text(pointer, length), copy(data, size))),
-    gs_os_file_exists: (pointer, length) => attempt(() => fs.statSync(text(pointer, length)).isFile()),
+    gs_os_file_exists: (pointer, length) => attempt(() => stat(pointer, length)?.isFile() ?? false),
     gs_os_make_dir: (pointer, length) => attempt(() => fs.mkdirSync(text(pointer, length))),
-    gs_os_is_dir: (pointer, length) => attempt(() => fs.statSync(text(pointer, length)).isDirectory()),
+    gs_os_is_dir: (pointer, length) => attempt(() => stat(pointer, length)?.isDirectory() ?? false),
     gs_os_list_dir: (pointer, length, control) =>
       attempt(() => append(control, Buffer.from(fs.readdirSync(text(pointer, length)).sort().map((name) => name + "\n").join("")))),
     gs_os_write_stdout: (pointer, length) => output.push(copy(pointer, length)),
@@ -160,37 +170,83 @@ function run(file, programArguments) {
     gs_os_getenv: (pointer, length, control) => attempt(() => append(control, Buffer.from(process.env[text(pointer, length)]))),
     gs_os_time_ns: () => BigInt(Date.now()) * 1000000n,
   };
-  const module = new WebAssembly.Module(lowerMaximum(fs.readFileSync(file)));
   const imports = {};
+  const calls = trace && process.env.TS_GOOSE_COUNT_IMPORTS === "1" ? Object.create(null) : undefined;
   for (const { module: from, name } of WebAssembly.Module.imports(module)) {
     // A process that cannot fork does without the rest.
     imports[from] ??= {};
-    imports[from][name] = answers[name] ?? (name === "wt_fork" ? () => -1n : /^wt_fork_(wait|poll)$/.test(name) ? () => 0n : () => 0);
+    const fn = answers[name] ?? (name === "wt_fork" ? () => -1n : /^wt_fork_(wait|poll)$/.test(name) ? () => 0n : () => 0);
+    if (calls) calls[name] = 0;
+    imports[from][name] = calls ? (...args) => { calls[name]++; return fn(...args); } : fn;
   }
   const { exports } = new WebAssembly.Instance(module, imports);
   memory = exports.memory;
   reserve = exports["goose.reserve"];
-  placeRegions(memory, exports);
-  let code = 0;
+  if (relocate) placeRegions(memory, exports);
+  const cpu = trace && process.cpuUsage();
+  const worker = trace && process.threadCpuUsage?.();
+  const ready = trace && performance.now();
+  let code = null;
   try {
     exports._start();
+    code = 0;
   } catch (error) {
     if (!(error instanceof Exit)) throw error;
     code = error.code;
+  } finally {
+    // Keep the region sizes on a trap, including a data stack overflow.
+    if (trace) trace({ exports, code, ready, cpu, worker, calls });
   }
   flush();
-  return code;
+  return { code, exports };
+}
+
+async function run(file, programArguments, image) {
+  const trace = !image && process.env.TS_GOOSE_TRACE;
+  const started = trace && performance.now();
+  const binary = fs.readFileSync(file);
+  const relocate = lowerMaximum(binary);
+  const loaded = trace && performance.now();
+  const module = new WebAssembly.Module(binary);
+  const compiled = trace && performance.now();
+  const launch = (setup) => execute(module, programArguments, relocate, trace && record, setup);
+  if (image) {
+    const { prepare } = await import("./library.mjs");
+    prepare(image, binary, launch);
+    return 0;
+  }
+  return launch().code;
+
+  function record({ exports, code, ready, cpu, worker, calls }) {
+    // Lazy compilation and tier-up during _start are part of runMs.
+    const finished = performance.now();
+    const runWorkerCpuUs = worker && process.threadCpuUsage(worker);
+    const runProcessCpuUs = process.cpuUsage(cpu);
+    const count = exports["goose.region_count"].value;
+    const table = new BigUint64Array(exports.memory.buffer, Number(exports["goose.region_meta"].value), count * 4);
+    const regions = (field) => Array.from({ length: count }, (_, i) => Number(table[4 * i + field] - table[4 * i + 2]));
+    fs.writeFileSync(trace, JSON.stringify({
+      node: process.version, v8: process.versions.v8, wasmBytes: binary.length, code, relocate,
+      readMs: loaded - started, moduleMs: compiled - loaded, instanceMs: ready - compiled,
+      runMs: finished - ready, runWorkerCpuUs, runProcessCpuUs, importCalls: calls,
+      regionBytesAtExit: regions(0), regionCapacityBytes: regions(1)
+    }) + "\n", { flag: "wx" });
+  }
 }
 
 if (isMainThread) {
-  const [file, ...programArguments] = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  const prepare = args[0] === "--prepare";
+  if (prepare && (args.length !== 3 || !args[2])) throw new Error("usage: v8.mjs --prepare MODULE OUTPUT");
+  const [file, ...programArguments] = prepare ? [args[1], "--write-image", "stdlib"] : args;
+  const image = prepare ? args[2] : undefined;
   // The checker recurses deeper than the stack of the main thread allows.
-  const worker = new Worker(new URL(import.meta.url), { workerData: { file, programArguments }, resourceLimits: { stackSizeMb: 900, maxOldGenerationSizeMb: 4096 } });
+  const worker = new Worker(new URL(import.meta.url), { workerData: { file, programArguments, image }, resourceLimits: { stackSizeMb: 900, maxOldGenerationSizeMb: 4096 } });
   worker.on("error", (error) => {
     console.error(error);
     process.exitCode = 70;
   });
   worker.on("exit", (code) => (process.exitCode ||= code));
 } else {
-  process.exit(run(workerData.file, workerData.programArguments));
+  process.exit(await run(workerData.file, workerData.programArguments, workerData.image));
 }

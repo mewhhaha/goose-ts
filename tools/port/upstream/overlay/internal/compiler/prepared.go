@@ -65,8 +65,8 @@ func PrepareLibrary(fs vfs.FS, directory tspath.RootedDirectoryPath) {
 				if lib != "" {
 					options.Lib = []string{lib}
 				}
-				// Each check runs in its own process, so that the image does not keep what it made.
-				handle := host.Fork()
+				// Keep everything the check creates out of the parent image.
+				handle := host.ForkForLibrary()
 				if handle == 0 {
 					host.Send(0, checkLibrary(fs, directory, root, options))
 					host.Exit(0)

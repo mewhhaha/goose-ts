@@ -2,7 +2,7 @@
 
   prepare  write each input and the TypeScript result once, for every checkout to share
   build    translate TypeScript and compile it through goosew and wtime-aot
-  run      check the prepared inputs, list changes from a baseline and write a report
+  run      check the prepared inputs with the AOT executable or --v8 MODULE, list changes and write a report
   claim    reserve the most common failure nobody else holds
   release  give a reserved failure back
 
@@ -121,7 +121,15 @@ def build(args):
 
 
 def run(args):
-    binary = args.aot.resolve(strict=True)
+    if args.v8:
+        node = shutil.which(args.node)
+        if not node:
+            raise SystemExit(f"cannot find Node executable: {args.node}")
+        command = [Path(node).absolute(), ROOT / "tools/port/v8.mjs", args.v8.resolve(strict=True)]
+    else:
+        command = [args.aot.resolve(strict=True), "--allow-files", "/", "--allow-fork", "--"]
+    if args.single:
+        command.append("--singleThreaded")
     baseline = {row["id"]: row["exact_match"] for row in load(args.baseline)} if args.baseline else {}
     rows = load(STORE / "index.jsonl")
     if args.suite != "all":
@@ -133,13 +141,11 @@ def run(args):
     if not rows:
         raise SystemExit("no prepared input matches")
 
-    grants = ["--allow-files", "/", "--allow-fork"]
-
     def check(row):
         directory = STORE / "cases" / row["id"]
         prefix = str(directory).encode() + b"/"
         try:
-            result = subprocess.run([binary, *grants, "--", *ARGUMENTS], cwd=directory,
+            result = subprocess.run([*command, *ARGUMENTS], cwd=directory,
                                     capture_output=True, timeout=30)
             code, stdout, stderr = result.returncode, result.stdout, result.stderr
         except subprocess.TimeoutExpired:
@@ -224,7 +230,11 @@ def main():
     sub.add_argument("source", type=Path, help="the tsc directory of a TypeScript 7.1.2 checkout")
     sub.set_defaults(action=build)
     sub = commands.add_parser("run")
-    sub.add_argument("--aot", type=Path, default=ROOT / "build/port/tsc")
+    tool = sub.add_mutually_exclusive_group()
+    tool.add_argument("--aot", type=Path, default=ROOT / "build/port/tsc")
+    tool.add_argument("--v8", type=Path, metavar="MODULE", help="run this Wasm module through tools/port/v8.mjs")
+    sub.add_argument("--node", default="node", help="Node executable for --v8")
+    sub.add_argument("--single", action="store_true", help="pass --singleThreaded to the candidate")
     sub.add_argument("--suite", choices=("all", *SUITES), default="all")
     sub.add_argument("--case", action="append", metavar="PATTERN")
     sub.add_argument("--baseline", type=Path, help="earlier report; exit 1 if any of its matches now differs")
