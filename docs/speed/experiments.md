@@ -151,6 +151,12 @@ the guest charged about 832 ms of task CPU per worker but also reported
 a sign of contention. Subtracting it from wall time, or summing it with
 task CPU time, gives a misleading estimate of performance.
 
+I [repeated the calibration](evidence/cpu-calibration.json.gz) eight
+times before the V8 checker settings trial. The corresponding medians
+were 867, 918, 800 and 809 ms, and 835, 841, 832 and 831 ms. The large
+advantage of logical CPU 4 in the first test did not persist. The
+variation over time is why the timing experiments interleave commands.
+
 ## Build inputs
 
 | Component | Input |
@@ -428,3 +434,81 @@ in the profiler. The other four also recorded and checked file membership
 and have matching file order hashes. The instrumentation can change
 addresses. On Server the final word cursor moved by 28,548 bytes
 compared with a separate run without the observer.
+
+### How much code does V8 compile?
+
+In one set of traces on Contracts I ran the same single-checker CLI
+arguments through four ts-goose modules. I also traced two other Wasm
+CLIs with their usual settings, tsrs with `--fast` and the speed build
+of tsc-rs. The [compilation records](evidence/v8-compilation.json.gz)
+include the raw log, arguments and summaries for each run. All six
+commands exited 0 with empty stderr and no diagnostics after removing
+compilation records. These traces predate the final compiler. I took the
+artifact hashes when packaging the logs.
+
+| Module | Distinct functions | Wasm body bytes | Liftoff bytes | TurboFan bytes |
+|---|---:|---:|---:|---:|
+| Original (`legacy`) | 6,349 | 2,800,301 | 8,889,720 | 1,433,404 |
+| Local word updates (`raw`) | 6,349 | 2,800,292 | 8,684,732 | 1,474,380 |
+| Same build with prepared library (`pr`) | 3,908 | 1,776,132 | 5,695,700 | 1,360,084 |
+| Prepared, optimized wasm32 (`lowered`) | 2,258 | 1,785,627 | 4,710,896 | 1,539,484 |
+| tsrs | 2,826 | 2,005,904 | 6,110,920 | 2,622,460 |
+| tsc-rs | 2,083 | 2,818,306 | 7,563,420 | 3,582,808 |
+
+Preparing the library cut the number of distinct functions by 38%.
+The tradeoff was a larger file, 32,048,247 bytes compared with 9,461,945.
+The optimized wasm32 module had fewer functions than the prepared
+memory64 module, but almost the same amount of input code. The table
+counts a Wasm function's body only once across both tiers. The generated
+byte counts include repeated compilations. For example, tsrs had 2,834
+Liftoff events for 2,826 functions. These counts do not measure startup
+time. To audit the distinction, run the following.
+
+```sh
+PYTHONPATH=docs/speed python3 -B - <<'PY'
+import gzip, json, hotspots
+with gzip.open("docs/speed/evidence/v8-compilation.json.gz") as f:
+    for label, record in json.load(f).items():
+        diagnostics, _, counts = hotspots.compilations(record["log"].encode(), {})
+        assert not diagnostics
+        assert all(record[name] == value for name, value in counts.items())
+        print(label, counts["distinct_functions"], counts["tiers"])
+PY
+```
+
+### The effect of checker settings on V8
+
+Each Wasm CLI has one execution thread. A compiler can still divide
+the work between several logical checkers on that thread. The extra
+`--singleThreaded` flag matters for tsc-rs. The tsrs Wasm package
+documents a single checker regardless of this flag.
+
+The [settings trial](evidence/v8-checkers.json.gz) used six measured
+rounds, one warmup, seed 750659 and the extra project error in each
+preflight. The table shows median CLI times in milliseconds. Each
+command gave the same files in the same order as TypeScript, both
+with and without that error.
+
+| Command | Contracts | Client Runtime |
+|---|---:|---:|
+| ts-goose optimized wasm32, `--singleThreaded` | 2,380 | 4,443 |
+| tsc-rs speed | 3,407 | 7,200 |
+| tsc-rs speed, `--singleThreaded` | 2,525 | 4,205 |
+| tsc-rs size | 3,541 | 8,025 |
+| tsc-rs size, `--singleThreaded` | 2,546 | 4,769 |
+| tsrs | 2,689 | 4,788 |
+| tsrs `--fast` | 2,690 | 4,951 |
+| Same tsrs `--fast` command again | 2,507 | 4,897 |
+| tsrs `--singleThreaded` | 2,500 | 5,032 |
+| tsrs `--fast --singleThreaded` | 2,457 | 4,974 |
+
+The balanced ratio for Goose relative to tsc-rs speed fell on opposite
+sides of one across the two projects at the stronger setting, 0.921 and
+1.042. The mean ratio of 0.979 is much closer to one than the 0.913
+ratio between identical commands. Three paired blocks do not establish
+a lead. Include the explicit one-checker tsc-rs builds in a fresh trial.
+
+```sh
+python3 -B docs/speed/analyze.py docs/speed/evidence/v8-checkers.json.gz goose speed-one --balanced --noise
+python3 -B docs/speed/analyze.py docs/speed/evidence/v8-checkers.json.gz goose tsrs-fast --balanced --control aa
+```

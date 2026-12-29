@@ -510,6 +510,16 @@ class Comparison(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "inconsistent"):
                 hotspots.compilations(bad + optimized, {})
 
+    def test_v8_wrappers_are_separate_from_wasm_bodies(self):
+        body = "Compiled function 0xab#3 using Liftoff, took 4 μs and 52 bytes; bodysize 72 codesize 324\n".encode()
+        wrapper = "Compiled WasmToJS wrapper wasm-to-js-5-llll-l, took 225 μs; codesize 520\n".encode()
+        diagnostic = b"main.ts(1,7): error TS2322: " + wrapper
+        out, code, stats = hotspots.compilations(body + wrapper * 2 + diagnostic + wrapper.rstrip(), {})
+        self.assertEqual(out, diagnostic + wrapper.rstrip())
+        self.assertEqual(code, {"Liftoff: function[3]": 324})
+        self.assertEqual(stats["body_bytes"], 72)
+        self.assertEqual(stats["wasm_to_js"], {"events": 2, "code_bytes": 1040})
+
     def test_allocation_weights_and_cross_check(self):
         names = {3: "new_words", 4: "make_table", 5: "load"}
         frames = [f"wasm://m:wasm-function[{i}]:0x100" for i in names]

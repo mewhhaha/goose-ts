@@ -144,14 +144,21 @@ def compilations(output, names):
     event = re.compile(
         rb"Compiled function (0x[0-9a-f]+)#(\d+) using (Liftoff|TurboFan), took \d+ \xce\xbcs and "
         rb"\d+(?: / \d+ max/total)? bytes; bodysize (\d+) codesize (\d+)(?: name [^\r\n]+)?\n")
+    wrapper = re.compile(
+        rb"Compiled WasmToJS wrapper wasm-to-js-\d+-[a-z]+-[a-z]+, took \d+ \xce\xbcs; codesize (\d+)\n")
     diagnostics = bytearray()
     sizes, modules = {}, set()
     code = Counter()
     tiers = {}
+    wrappers = dict(events=0, code_bytes=0)
     for line in output.splitlines(keepends=True):
         match = event.fullmatch(line)
         if not match:
-            diagnostics.extend(line)
+            if bridge := wrapper.fullmatch(line):
+                wrappers["events"] += 1
+                wrappers["code_bytes"] += int(bridge[1])
+            else:
+                diagnostics.extend(line)
             continue
         module, index, tier, body, generated = match.groups()
         index, body, generated = int(index), int(body), int(generated)
@@ -168,7 +175,7 @@ def compilations(output, names):
         raise ValueError("no V8 compilation records")
     for counts in tiers.values():
         counts["functions"] = len(counts["functions"])
-    return bytes(diagnostics), code, dict(tiers=tiers, distinct_functions=len(sizes),
+    return bytes(diagnostics), code, dict(tiers=tiers, wasm_to_js=wrappers, distinct_functions=len(sizes),
                                          body_bytes=sum(sizes.values()), log_sha256=digest(output))
 
 
