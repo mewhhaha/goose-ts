@@ -48,6 +48,26 @@ this estimate for fresh runs. Do not select an estimator by which tool wins.
   checked and release builds. The 2 GiB wasm32 variant needs the explicit
   single-checker mode on this project. A failed check is never a timing.
 
+### Isolating the Server overflow
+
+The [capacity evidence](evidence/regions.json.gz) uses a single translation
+of ts-goose `00a312a` and the compiler from goose-to-wasm PR 123. For each
+pair I changed only the reservation flags. Both release runs used the
+original Node launcher from `00a312a`. Both checked runs used the launcher
+from `4eb6871` with tracing enabled to capture the region cursors even
+when the module trapped.
+
+| Reservation | Word region used / usable, bytes | Checked | Release |
+|---|---:|---|---|
+| `--wasm-stack-reserve 2728M` | 2,860,343,436 / 2,860,449,792 | overflow, exit 70 | overflow, exit 70 |
+| `--wasm-stack-reserve 512M --wasm-word-reserve 10G` | 2,880,495,088 / 10,737,352,704 | matched tsc | matched tsc |
+
+Both successful checks exited 2 with exactly 1,741 bytes on stdout and
+empty stderr. This isolates the capacity fix from the new launcher,
+prepared image, callback dispatch and single-checker experiments.
+The same evidence file includes a separate comparison of prepared
+single-checker modules with two answer table sizes.
+
 ## Inputs and comparison
 
 All six projects come from [T3 Code at cd41c4a](https://github.com/pingdotgg/t3code/tree/cd41c4ada0c70cc2eec95ecd7266f3dab010c58c).
@@ -134,6 +154,18 @@ four-checker modes, and prepared its standard library. The Rattle repository
 provides no V8 build. V8 comparisons use the competing Wasm CLIs from
 tsrs and tsc-rs. The tsc-rs builds use `scripts/wasm/build.sh` with its defaults
 and with `WASM_PROFILE=release WASM_OPT=-O3`. Its Wasm CLI rejects `--fast`.
+
+### Checking translation and diagnostics
+
+The dense-tag native build passed the 12 translator cases and all 254
+kept-program cases. In both default and single-checker mode the conformance
+suite matched 10,893 single-file and 3,337 multi-file inputs. Of these,
+6,563 and 2,132 respectively expected diagnostics. Both JSONL reports
+had 14,230 unique case IDs and the same SHA-256 digest,
+`5d169fcae32446fd017cb930a1dcf817633381c7c6ef69ccd6df72ff133baf40`.
+The conformance suite normalizes project and library paths and accounts
+for ordering changes when library paths differ. The timed T3 checks
+require byte-for-byte matches with no such normalization of diagnostics.
 
 ## Where time goes
 
