@@ -352,8 +352,16 @@ python3 -B docs/speed/hotspots.py ../t3code build/named-v8 --node "$NODE" --sing
     --project packages/contracts --reference "$TSC" --out build/v8-contracts --prepared
 ```
 
-The default native profile uses the library snapshot. Use `--plain` to profile
-the native executable without it. On V8, `--prepared` selects `library.wasm`
+The default native profile uses the library snapshot. Keep `tsc-plain` as
+well. Before sampling, the profiler compares the entry points, virtual
+addresses and SHA-256 digests of the executable load segments in the two
+x86-64 ELF files. It also checks that all addresses in the map fall
+inside executable code. A different build's map can still have plausible
+addresses, so keep the map emitted by that exact compilation. The report
+includes the map and executable hashes. Use `--plain` to sample
+the native executable without the snapshot.
+
+On V8, `--prepared` selects `library.wasm`
 and omitting it selects `tsc.wasm`. For timing, build without `PROFILE=1`
 and pass the desired module path explicitly. See [running in V8](../../tools/port/README.md#running-in-v8).
 

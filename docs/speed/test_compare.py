@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import random
+import struct
 import sys
 import tempfile
 import unittest
@@ -543,6 +544,31 @@ class Comparison(unittest.TestCase):
             samples.write_text(data)
             with self.assertRaisesRegex(ValueError, "clock"):
                 hotspots.native(samples, hotspots.addresses(self.root, {2: "foo"}))
+
+    def test_native_snapshot_must_match_the_mapped_code(self):
+        plain, image = self.root / "tsc-plain", self.root / "tsc"
+        data = bytearray(120)
+        data[:7] = b"\x7fELF\x02\x01\x01"
+        struct.pack_into("<HHIQQ", data, 16, 2, 62, 1, 0x401000, 64)
+        struct.pack_into("<HH", data, 54, 56, 1)
+        struct.pack_into("<IIQQQQQQ", data, 64, 1, 5, 120, 0x401000, 0, 4, 4, 1)
+        plain.write_bytes(data + b"code")
+        image.write_bytes(data + b"code and data")
+        starts = [0x401000, 0x401003]
+        result = hotspots.verify_code(plain, image, starts)
+        self.assertEqual(result["segments"][0]["sha256"], compare.digest(b"code"))
+        with self.assertRaisesRegex(ValueError, "map points outside"):
+            hotspots.verify_code(plain, image, [0x401004])
+        image.write_bytes(data + b"else")
+        with self.assertRaisesRegex(ValueError, "different code"):
+            hotspots.verify_code(plain, image, starts)
+        image.write_bytes(data + b"cut")
+        with self.assertRaisesRegex(ValueError, "invalid executable segment"):
+            hotspots.verify_code(plain, image, starts)
+        struct.pack_into("<Q", data, 24, 0x401004)
+        image.write_bytes(data + b"code")
+        with self.assertRaisesRegex(ValueError, "entry outside"):
+            hotspots.verify_code(plain, image, starts)
 
     def test_profile_names_must_match_the_actual_module(self):
         module = self.root / "release.wasm"

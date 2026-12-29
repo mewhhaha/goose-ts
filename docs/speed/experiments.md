@@ -298,9 +298,26 @@ Replaying `original` through the usual build produced the same
 `tsc.wasm` and `tsc-plain` byte for byte. Their SHA-256 digests were
 `8da9f447921bf60889421a8de5686c01057d9804c7d7b752d29825df5f3efd7a`
 and `fc3cd765ff90bd7c79e3dc046aae9589f64ccc9385b814ce7449e2858ac3169f`.
-The separately prepared executables contained their respective output
-paths and build identities. Run the following from the
-checkout containing this evidence with the toolchain versions above.
+The [image comparison](evidence/image-replay.json) explains why two
+preparations of that same executable give different file hashes.
+`checkcache.Identify` saves the current time in nanoseconds as the
+compiler identity. I prepared each image twice at the same path,
+first from the two identical native executables and then from the
+same V8 input module. Each image contained exactly two copies of a
+single 19-digit identity within a second of the preparation window.
+Replacing just those digits with zeros in memory left zero other
+differences in each pair (32,882,688 native bytes and 32,037,810 V8
+bytes). I ran the unmodified files with `--version`.
+
+The native snapshot also contains its output path. A third snapshot
+at `build/port/tsc` matched the two at `build/slot/tsc` after also
+masking that path with an equal number of underscores. The longer
+path in the initial build moved other data. This test makes no claim
+of equivalence after such a change. All benchmarks and profiles use
+the actual file hashes.
+
+To reproduce the training replay, run the following from the checkout
+containing this evidence with the toolchain versions above.
 The separate worktree fixes the port sources at `cedcf83`.
 If the module differs, regenerate the training data for that module.
 See [replaying a training profile](profile.md#replaying-a-training-profile)
@@ -416,6 +433,10 @@ executable and its forks four times per project and matched instruction
 addresses to the compiler's function map. The original map attributed the
 compare-and-swap instruction to the previous import. The corrected map puts
 the instruction 39 bytes inside `wt_word_cas`. Results use this corrected map.
+I checked the saved binary, module and map digests for all six projects,
+then verified that the snapshot and its unprepared executable had the
+same entry point and identical code at the same virtual addresses.
+The [segment digest](evidence/image-replay.json) is under `native_profile`.
 
 | Project | Start of checker workers | MADV_COLLAPSE | wt_word_cas |
 |---|---:|---:|---:|

@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import random
 import re
+import struct
 import subprocess
 
 from compare import command, digest, expect, flags_for, profile_inputs, project_options, select_projects, subreaper
@@ -80,8 +81,38 @@ def wasm_names(path, *, required=True, names_from=None):
     return {}
 
 
+def executable_segments(path):
+    """Identify the executable load segments of a fixed-address x64 wtime binary."""
+    data = path.read_bytes()
+    if (len(data) < 64 or data[:7] != b"\x7fELF\x02\x01\x01"
+            or struct.unpack_from("<HH", data, 16) != (2, 62)):
+        raise ValueError(f"{path}: expected an x86-64 ELF executable")
+    entry, offset = struct.unpack_from("<QQ", data, 24)
+    size, count = struct.unpack_from("<HH", data, 54)
+    if size != 56 or offset + size * count > len(data):
+        raise ValueError(f"{path}: invalid program headers")
+    segments = []
+    for i in range(count):
+        kind, flags, start, address, _, length, memory, _ = struct.unpack_from("<IIQQQQQQ", data, offset + i*size)
+        if kind == 1 and flags & 1:  # PT_LOAD with PF_X
+            if not 0 < length <= memory or start + length > len(data):
+                raise ValueError(f"{path}: invalid executable segment")
+            segments.append((address, address + length, digest(data[start:start+length])))
+    if not any(start <= entry < end for start, end, _ in segments):
+        raise ValueError(f"{path}: entry outside executable segments")
+    return entry, sorted(segments)
+
+
+def verify_code(plain, binary, starts):
+    entry, segments = executable_segments(plain)
+    if binary != plain and (entry, segments) != executable_segments(binary):
+        raise ValueError("the snapshot and plain executable have different code or addresses")
+    if not all(any(start <= pc < end for start, end, _ in segments) for pc in starts):
+        raise ValueError("function map points outside executable code")
+    return dict(entry=entry, segments=[dict(start=a, end=b, sha256=h) for a, b, h in segments])
+
+
 def addresses(build, names):
-    # The snapshot uses the same machine code and addresses as tsc-plain.
     entries = {}
     for line in (build / "tsc-plain.map").read_text().splitlines():
         pc, index = line.split()
@@ -299,12 +330,14 @@ def main():
         if args.allocations:
             sources["observer"] = HOST.with_name("allocations.mjs")
     else:
-        sources.update(binary=binary, map=build / "tsc-plain.map")
+        sources.update(binary=binary, plain=build / "tsc-plain", map=build / "tsc-plain.map")
     original = source_hashes(**sources)
     names = wasm_names(wasm, required=not args.compilations, names_from=args.names_from)
-    out.mkdir(parents=True)
     if not args.node:
         mapping = addresses(build, names)
+        report["code"] = verify_code(sources["plain"], binary, mapping[0])
+    out.mkdir(parents=True)
+    if not args.node:
         subprocess.run(["cc", "-O2", HERE / "sample.c", "-o", out / "sample"], check=True)
     if args.compilations:
         del report["interval_us"]
