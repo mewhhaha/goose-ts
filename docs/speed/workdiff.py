@@ -8,9 +8,12 @@ from analyze import read_report
 
 
 def changes(before, after, metric):
-    for key in ("project", "inputs_sha256", "file_order_sha256"):
+    for key in ("project", "inputs_sha256", "file_order_sha256", "candidate_order_sha256",
+                "reference_sha256", "stdout_sha256"):
         if not before.get(key) or before[key] != after.get(key):
             raise ValueError(f"missing or different {key}")
+    if before.get("reference_exit") not in (0, 2) or before["reference_exit"] != after.get("reference_exit"):
+        raise ValueError("missing or different reference exit status")
     if before["command"][1:] != after["command"][1:]:
         raise ValueError("different flags")
 

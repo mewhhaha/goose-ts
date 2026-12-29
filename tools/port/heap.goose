@@ -20,6 +20,7 @@ var in_common: bool = false; // other processes use what this one makes, see pub
 var slice_lock: u32 = 0;
 
 inline fn new_words(n: i64) -> u32 {
+    // profile: word_request(n);
     let p = free_word;
     if p + n > free_end { return new_words_grown(n); }
     free_word = p + n;
@@ -92,6 +93,7 @@ fn extend_words(n: i64) -> bool {
             if in_common { wt_lanes_save(my_lane); }
         }
     }
+    // profile: word_request(n);
     free_word += n;
     return true;
 }

@@ -238,12 +238,12 @@ Build separate copies with function names. The native build also emits a
 ```sh
 PROFILE=1 sh tools/port/build.sh ../TypeScript-7.1.2/tsc build/named
 python3 -B docs/speed/hotspots.py ../t3code build/named \
-    --project packages/contracts --out build/native-contracts --runs 5
+    --project packages/contracts --reference "$TSC" --out build/native-contracts --runs 5
 
 PROFILE=1 V8=1 sh tools/port/build.sh ../TypeScript-7.1.2/tsc build/named-v8
 "$NODE" tools/port/v8.mjs --prepare build/named-v8/tsc.wasm build/named-v8/library.wasm
 python3 -B docs/speed/hotspots.py ../t3code build/named-v8 --node "$NODE" --single \
-    --project packages/contracts --out build/v8-contracts --prepared
+    --project packages/contracts --reference "$TSC" --out build/v8-contracts --prepared
 ```
 
 The default native profile uses the library snapshot. Use `--plain` to profile
@@ -251,8 +251,13 @@ the native executable without it. On V8, `--prepared` selects `library.wasm`
 and omitting it selects `tsc.wasm`. For timing, build without `PROFILE=1`
 and pass the desired module path explicitly. See [running in V8](../../tools/port/README.md#running-in-v8).
 
-Use `--reference "$TSC"` on projects with diagnostics, including Server. Without
-it, the profiler expects a silent successful check. Use a fresh output directory.
+Use `--reference "$TSC"` to check the profile against TypeScript 7.1.2.
+This is necessary on projects with diagnostics, including Server. It compares
+file lists using separate `--listFilesOnly` commands, records the order of
+each list and rechecks the input hashes and reference order afterwards.
+Every profiled run must match the exit code and both output streams of a full
+reference check. Without the option, the profiler only checks for a silent
+successful exit. Use a fresh output directory.
 Keep profiled results out of speed comparisons. The default sampling interval
 is 1 ms. Use `--interval-us 500` to check a result at twice the sampling rate.
 
@@ -293,6 +298,45 @@ TS_GOOSE_TRACE="$PWD/build/calls.json" TS_GOOSE_COUNT_IMPORTS=1 \
   "$NODE" tools/port/v8.mjs build/v8/tsc.wasm --singleThreaded --noEmit -p PATH_TO_CONFIG
 ```
 
+## Finding large allocations
+
+Build a separate V8 module to see where the compiler requests storage in
+`MEM`, its main array of 32-bit words. Use the plain module. It initializes
+the library on each run so that the counters and the host start together.
+
+```sh
+V8=1 ALLOC_PROFILE=1 sh tools/port/build.sh ../TypeScript-7.1.2/tsc build/alloc
+python3 -B docs/speed/hotspots.py ../t3code build/alloc --node "$NODE" \
+    --project apps/server --reference "$TSC" --single --allocations \
+    --runs 3 --seed 41 --out build/server-words
+```
+
+`summary.json` reports the number of requests and words, including successful
+in-place extensions and requests served from recycled blocks. This measures
+allocation traffic. It excludes other arrays, reserved slack and host
+allocations. Use the region trace for storage at exit and the benchmark
+for process peak RSS.
+
+The observer places one mark every 8,192 words (32 KiB). Each run starts
+at a different random offset. The guest calls the host once per request
+crossing a mark and gives the number of marks crossed. The host checks
+the total against the word counter. Every allocation of at least 8,192
+words is observed, so the sum of those requests (`large_words`) is exact.
+Shares of marks by caller are estimates. Check how much they vary with
+the offset, especially for regularly spaced allocations.
+
+`self` charges the marks to the innermost Wasm function visible outside
+the allocator. `inclusive` counts all visible callers once per stack.
+Each run also gives the 20 most frequent allocation paths in
+`allocations.top_paths`. These group by two frames, innermost first,
+skipping the allocator and the three generic slice helpers. Look there
+to see which operations allocate large slices. Divide `marks` by 32 for
+estimated MiB and `large_words` by 262,144 for the MiB from large requests.
+The host keeps up to 20 frames including the observer. Each `trace.json`
+has the frame strings and an array of sites indexed by stack, starting
+with the innermost frame. This build requires a trace and cannot be used
+for timings. Use a normal build to test any change it suggests.
+
 ## Counting work separately
 
 Use the checkout of wtime matching the `wtime-aot` on PATH. With the named
@@ -307,7 +351,9 @@ python3 -B docs/speed/blocks.py ../t3code build/named --wtime ../wtime \
 The reader is a small Goose program. It uses wtime's decoder, module hash
 check and control-flow graph to match the counters to the original functions.
 The output keeps each project's raw `WTCOUNT1` file and a JSON summary.
-Counters start at zero per project. These runs begin without the library
+The same input and diagnostic checks apply. The candidate listing itself
+increments counters, so the tool resets them before each counted run.
+Use `--limit SECONDS` for slow instrumented runs. These runs begin without the library
 snapshot and include initialization. Never feed their counts back to an
 optimized build that will be benchmarked on the same projects.
 `--verify` repeats a single-checker run from zero and requires every raw
@@ -315,8 +361,9 @@ counter to match. Multiple processes can schedule a different amount of
 work on different runs.
 
 Run this again with another build and output directory, then compare the
-verified counts. `workdiff.py` checks the project, reference inputs, file
-order and flags. It adds counts for duplicate function names. Changes in
+verified counts. `workdiff.py` checks the project, inputs, reference executable,
+exit status, diagnostics, both file orders and flags. It adds counts for
+duplicate function names. Changes in
 inlining or names can move work between rows. Check the total too.
 
 ```sh
@@ -339,7 +386,8 @@ python3 -B docs/speed/workdiff.py build/work/packages/contracts/summary.json \
 
 ## Verification
 
-Run the harness tests with `python3 -B -m unittest discover -s docs/speed`.
+Run the harness tests with `python3 -B -m unittest discover -s docs/speed`
+and the V8 tests with `"$NODE" --test tools/port/*.test.mjs`.
 After preparing the [conformance corpus](../../AGENTS.md#conformance-runs),
 check the same V8 mode used for the timings. Leave out `--single` to check the
 default mode.

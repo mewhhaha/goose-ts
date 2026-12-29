@@ -3,14 +3,16 @@
 import argparse
 from bisect import bisect_right
 from collections import Counter
+from contextlib import ExitStack
 import io
 import json
 import os
 from pathlib import Path
+import random
 import re
 import subprocess
 
-from compare import check_reference, command, digest, expect, flags_for, project_options, select_projects
+from compare import command, digest, expect, flags_for, profile_inputs, project_options, select_projects, subreaper
 
 HERE = Path(__file__).resolve().parent
 HOST = HERE.parents[1] / "tools/port/v8.mjs"
@@ -129,7 +131,56 @@ def v8(directory, names):
                 inclusive[label] += count
     if found != 1:
         raise ValueError(f"expected one Wasm worker profile, found {found}")
-    return weights, inclusive, json.loads((directory / "trace.json").read_text())
+    trace = json.loads((directory / "trace.json").read_text())
+    if "allocations" in trace:
+        raise ValueError("use --allocations for an instrumented module")
+    return weights, inclusive, trace
+
+
+def allocations(directory, names):
+    raw = (directory / "trace.json").read_bytes()
+    trace = json.loads(raw)
+    trace["trace_sha256"] = digest(raw)
+    if "allocations" not in trace:
+        raise ValueError("--allocations requires V8=1 ALLOC_PROFILE=1")
+    data = trace["allocations"]
+    if data["step"] != 8192 or not 0 <= data["offset"] < data["step"]:
+        raise ValueError("invalid allocation sampling interval or offset")
+    labels = []
+    for frame in data.pop("frames"):
+        i = int(re.search(r"wasm-function\[(\d+)\]", frame)[1])
+        labels.append(names.get(i, f"wasm-function[{i}]"))
+    weights, inclusive = Counter(), Counter()
+    paths, large_by_path = Counter(), Counter()
+    allocator = {"word_request", "new_words", "extend_words"}
+    helpers = allocator | {"words_slice_new", "words_append_grown", "words_append_all"}
+    events = large = 0
+    for site in data.pop("sites"):
+        hits = site["marks"]
+        if not 0 < site["events"] <= hits or not 0 <= site["largeWords"] < (hits + site["events"]) * data["step"]:
+            raise ValueError("invalid number of sampled requests")
+        # A request that crosses several marks still calls the observer only once.
+        events += site["events"]
+        large += site["largeWords"]
+        if not site["stack"] or not all(0 <= i < len(labels) for i in site["stack"]):
+            raise ValueError("invalid allocation stack")
+        stack = [labels[i] for i in site["stack"]]
+        caller = next((f for f in stack if f not in allocator), "(allocator)")
+        weights[caller] += hits
+        # Slice helpers can account for very different allocations. Preserve
+        # the two innermost application frames and the exact large requests.
+        path = tuple(f for f in stack if f not in helpers)[:2] or (caller,)
+        paths[path] += hits
+        large_by_path[path] += site["largeWords"]
+        for label in set(stack):
+            inclusive[label] += hits
+    if (weights.total() != data["marks"] or events > data["requests"] or large > data["words"]
+            or data["marks"] != (data["words"] + data["offset"]) // data["step"]):
+        raise ValueError("allocation sample count mismatch")
+    data.update(sampled_requests=events, large_words=large,
+                top_paths=[dict(stack=list(path), marks=n, large_words=large_by_path[path])
+                           for path, n in paths.most_common(20)])
+    return weights, inclusive, trace
 
 
 def main():
@@ -139,6 +190,9 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="new directory for raw profiles and summary")
     project_options(parser, one=True)
     parser.add_argument("--node", help="use this Node executable to profile V8 instead of native")
+    parser.add_argument("--allocations", action="store_true", help="sample requests for words instead of CPU time")
+    parser.add_argument("--seed", type=int, default=1, help="seed for allocation sample offsets")
+    parser.add_argument("--limit", type=int, default=300, help="maximum seconds for each run")
     parser.add_argument("--prepared", action="store_true", help="profile the V8 library.wasm image in BUILD")
     parser.add_argument("--plain", action="store_true", help="profile the native executable before library preparation")
     parser.add_argument("--reference", help="tsc to obtain the exact expected diagnostics (default assumes clean)")
@@ -146,8 +200,10 @@ def main():
     parser.add_argument("--interval-us", type=int, default=1000, help="mean sampling interval in microseconds")
     parser.add_argument("--single", action="store_true", help="add --singleThreaded")
     args = parser.parse_args()
-    if args.runs < 1:
-        parser.error("--runs must be positive")
+    if args.runs < 1 or args.limit < 1:
+        parser.error("--runs and --limit must be positive")
+    if args.allocations and (not args.node or args.prepared or args.runs > 8192):
+        parser.error("--allocations needs --node, an unprepared module and at most 8192 runs")
     if args.prepared and not args.node or args.plain and args.node:
         parser.error("--prepared needs --node and --plain needs a native build")
     if not 100 <= args.interval_us <= 100000:
@@ -172,23 +228,33 @@ def main():
     else:
         report["host_sha256"] = digest(HOST.read_bytes())
         report["node_command"] = command(args.node)
+    if args.allocations:
+        del report["interval_us"]
+        report.update(units="word marks", seed=args.seed, observer_sha256=digest(HOST.with_name("allocations.mjs").read_bytes()))
+        offsets = random.Random(args.seed).sample(range(8192), args.runs)
     flags = flags_for(config) + (["--singleThreaded"] if args.single else [])
     report["flags"] = flags
     total = Counter()
     inclusive = Counter()
-    with configs:
+    subreaper()
+    with configs, ExitStack() as checks:
         expected = (0, b"", b"")
         if args.reference:
             oracle = command(args.reference)
             version = subprocess.run(oracle + ["--version"], capture_output=True, timeout=120)
             expect("reference", (version.returncode, version.stdout, version.stderr), (0, b"Version 7.1.2\n", b""))
-            ref = subprocess.run(oracle + flags_for(config), cwd=cwd, capture_output=True, timeout=300)
-            expected = (ref.returncode, ref.stdout, ref.stderr)
-            check_reference(expected)
+            tool = ([*report["node_command"], str(HOST), str(wasm)] if args.node else
+                    [str(binary), "--allow-files", "/", "--allow-fork", "--"])
+            env = {**os.environ, "TS_GOOSE_TRACE": str(out / "listing.json")} if args.node else None
+            expected, info = checks.enter_context(
+                profile_inputs(root, config, not args.config, oracle, tool, flags, args.limit, env=env))
+            report.update(info)
         for i in range(args.runs):
             dest = out / str(i)
             dest.mkdir()
-            if args.node:
+            if args.allocations:
+                cmd = [*report["node_command"], HOST, wasm]
+            elif args.node:
                 cmd = [*report["node_command"], "--cpu-prof", f"--cpu-prof-interval={args.interval_us}",
                        f"--cpu-prof-dir={dest}", HOST, wasm]
             else:
@@ -197,10 +263,14 @@ def main():
             env = None
             if args.node:
                 env = {**os.environ, "TS_GOOSE_TRACE": str(dest / "trace.json")}
-            run = subprocess.run(cmd + flags, cwd=cwd, env=env, capture_output=True, timeout=300)
+                if args.allocations:
+                    env["TS_GOOSE_ALLOC_OFFSET"] = str(offsets[i])
+            run = subprocess.run(cmd + flags, cwd=cwd, env=env, capture_output=True, timeout=args.limit)
             expect(f"profile run {i}", (run.returncode, run.stdout, run.stderr), expected)
             if args.node:
-                weights, callers, details = v8(dest, names)
+                weights, callers, details = (allocations if args.allocations else v8)(dest, names)
+                if args.allocations and details["allocations"]["offset"] != offsets[i]:
+                    raise ValueError("wrong allocation offset")
                 inclusive.update(callers)
             else:
                 weights, details = native(dest / "pc.tsv", mapping)

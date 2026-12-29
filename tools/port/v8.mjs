@@ -221,13 +221,20 @@ async function run(file, programArguments, image) {
   const loaded = trace && performance.now();
   const module = new WebAssembly.Module(binary);
   const compiled = trace && performance.now();
+  let samples;
+  if (WebAssembly.Module.exports(module).some(({ name }) => name === "wt_word_total")) {
+    if (!trace) throw new Error("allocation profiling needs TS_GOOSE_TRACE and an unprepared module");
+    const { allocations } = await import("./allocations.mjs");
+    const offset = process.env.TS_GOOSE_ALLOC_OFFSET;
+    samples = allocations(offset === undefined ? undefined : Number(offset));
+  }
   const launch = (setup) => execute(module, programArguments, relocate, trace && record, setup);
   if (image) {
     const { prepare } = await import("./library.mjs");
     prepare(image, binary, launch);
     return 0;
   }
-  return launch().code;
+  return launch(samples && (() => samples.imports)).code;
 
   function record({ exports, code, ready, cpu, worker, calls }) {
     // Lazy compilation and tier-up during _start are part of runMs.
@@ -241,6 +248,7 @@ async function run(file, programArguments, image) {
       node: process.version, v8: process.versions.v8, wasmBytes: binary.length, code, relocate,
       readMs: loaded - started, moduleMs: compiled - loaded, instanceMs: ready - compiled,
       runMs: finished - ready, runWorkerCpuUs, runProcessCpuUs, importCalls: calls,
+      allocations: samples?.report(exports),
       regionBytesAtExit: regions(0), regionCapacityBytes: regions(1)
     }) + "\n", { flag: "wx" });
   }

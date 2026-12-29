@@ -6,7 +6,7 @@ failed comparison is used, including earlier rounds of the same experiment.
 
 import argparse
 from collections import Counter
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 import ctypes
 import datetime
 import hashlib
@@ -159,7 +159,7 @@ def subreaper():
         raise OSError(ctypes.get_errno(), "prctl(PR_SET_CHILD_SUBREAPER)")
 
 
-def invoke(argv, cwd, limit):
+def invoke(argv, cwd, limit, *, env=None):
     def expired(*_):
         raise TimeoutError(f"{shlex.join(argv)} took over {limit}s")
 
@@ -178,7 +178,7 @@ def invoke(argv, cwd, limit):
         ticks = cpu_ticks()
         before = cpu_stat()
         start = time.perf_counter_ns()
-        child = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+        child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                                  start_new_session=True)
         previous = signal.signal(signal.SIGALRM, expired)
         try:
@@ -254,11 +254,11 @@ def sentinel(commands, limit):
             expect(name + " on bad.ts", result, expected)
 
 
-def files(cmd, cwd, limit, root, reference=None, flags=FLAGS):
+def files(cmd, cwd, limit, root, reference=None, flags=FLAGS, *, env=None):
     # --listFilesOnly can skip semantic checking. For a full-check experiment
     # verify the actual program with diagnostics and the listing in one run.
     flag = "--listFiles" if reference else "--listFilesOnly"
-    _, (code, out, err) = invoke([*cmd, *flags, flag], cwd, limit)
+    _, (code, out, err) = invoke([*cmd, *flags, flag], cwd, limit, env=env)
     if reference and reference[1]:
         # Compilers can print the list before or after the diagnostics.
         if out.startswith(reference[1]):
@@ -295,6 +295,26 @@ def inputs(root, config, names, generated):
         if (root / path).is_file() and path not in paths:
             paths.append(path)
     return digest(json.dumps([(p, digest((root / p).read_bytes())) for p in paths]).encode())
+
+
+@contextmanager
+def profile_inputs(root, config, generated, ref, tool, flags, limit, *, env=None):
+    """Keep the listing checks out of the samples and counters."""
+    cwd = root / config.parent
+    expected_flags = flags_for(config)
+    listed, _, order = files(ref, cwd, limit, root, flags=expected_flags)
+    before = inputs(root, config, listed, generated)
+    found, _, actual_order = files(tool, cwd, limit, root, flags=flags, env=env)
+    if listed != found:
+        raise ValueError(f"{config}: profiled compiler lists different files")
+    _, expected = invoke(ref + expected_flags, cwd, limit)
+    check_reference(expected)
+    yield expected, dict(inputs_sha256=before, files=len(listed), file_order_sha256=order,
+                         candidate_order_sha256=actual_order, reference_sha256=digest(Path(ref[0]).read_bytes()),
+                         reference_exit=expected[0], stdout_sha256=digest(expected[1]))
+    if (before != inputs(root, config, listed, generated)
+            or order != files(ref, cwd, limit, root, flags=expected_flags)[2]):
+        raise ValueError(f"{config}: inputs changed during profiling")
 
 
 def configuration(cmd, cwd, limit, flags=FLAGS, *, candidate=False, roots=None):

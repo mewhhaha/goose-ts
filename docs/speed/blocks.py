@@ -8,8 +8,8 @@ import shutil
 import subprocess
 import tempfile
 
-from compare import (check_reference, command, digest, expect, files, flags_for, inputs, invoke,
-                     project_options, select_projects, subreaper)
+from compare import (command, digest, expect, flags_for, invoke, profile_inputs, project_options,
+                     select_projects, subreaper)
 from hotspots import wasm_names
 
 HERE = Path(__file__).resolve().parent
@@ -74,10 +74,13 @@ def main():
     parser.add_argument("--reference", required=True, help="native TypeScript 7.1.2 tsc")
     project_options(parser)
     parser.add_argument("--single", action="store_true", help="count a single checker without fork")
+    parser.add_argument("--limit", type=int, default=600, help="maximum seconds for each invocation")
     parser.add_argument("--verify", action="store_true", help="repeat a single-checker run and require identical counters")
     parser.add_argument("--callers", action="append", default=[], metavar="FUNCTION",
                         help="also print the largest sources of direct calls to a named function")
     args = parser.parse_args()
+    if args.limit < 1:
+        parser.error("--limit must be positive")
     if args.verify and not args.single:
         parser.error("--verify needs --single because the order of parallel work can change")
     root, out = args.root.resolve(), args.out.resolve()
@@ -95,28 +98,26 @@ def main():
     with configs:
         for project, config in projects.items():
             cwd = root / config.parent
-            cmd = [str(out / "counting"), "--allow-files", "/", *flags, *flags_for(config)]
+            tool = [str(out / "counting"), "--allow-files", "/", *flags]
+            cmd = tool + flags_for(config)
             dest = out / project
             dest.mkdir(parents=True)
             print(project, flush=True)
-            _, expected = invoke(ref + flags_for(config), cwd, 600)
-            check_reference(expected)
-            listed, _, order = files(ref, cwd, 600, root, flags=flags_for(config))
-            before = inputs(root, config, listed, not args.config)
             counts = dest / "counts"
-            for path in [counts, dest / "repeat"] if args.verify else [counts]:
+            with profile_inputs(root, config, not args.config, ref, tool, flags_for(config), args.limit) as (expected, info):
+                # The candidate's listing also runs the counting binary.
+                # Reset its backing file before collecting any observations.
+                for path in [counts, dest / "repeat"] if args.verify else [counts]:
+                    (out / "current").write_bytes(empty)
+                    _, actual = invoke(cmd, cwd, args.limit)
+                    expect(project, actual, expected)
+                    (out / "current").rename(path)
                 (out / "current").write_bytes(empty)
-                _, actual = invoke(cmd, cwd, 600)
-                expect(project, actual, expected)
-                (out / "current").rename(path)
             if args.verify and counts.read_bytes() != (dest / "repeat").read_bytes():
                 raise ValueError(f"{project}: single-checker block counts changed between runs")
-            if before != inputs(root, config, listed, not args.config):
-                raise ValueError(f"{project}: inputs changed during counting")
             table = subprocess.check_output([out / "reader", "--allow-files", "/", "--", wasm, counts], text=True)
             report = summarize(table, names)
-            report.update(command=cmd, project=project, wasm_sha256=digest(wasm.read_bytes()),
-                          inputs_sha256=before, file_order_sha256=order,
+            report.update(info, command=cmd, project=project, wasm_sha256=digest(wasm.read_bytes()),
                           counts_sha256=digest(counts.read_bytes()), repeated=args.verify)
             (dest / "summary.json").write_text(json.dumps(report, indent=1) + "\n")
             for row in report["bodies"][:15]:

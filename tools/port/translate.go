@@ -69,6 +69,7 @@ type translator struct {
 	origins     map[*types.Var]*types.Var
 	checked     bool
 	noFork      bool
+	wordSamples bool
 	boxed       map[*types.Var]bool  // fields and variables that need an address of their own
 	unpathable  map[*types.Func]bool // methods whose receiver escapes
 	wordsOf     map[string]int       // size of the elements of arrays in MEM
@@ -769,7 +770,7 @@ func (t *translator) fileOf(pkg *types.Package) string {
 
 // assemble joins the generated pieces into files.
 func (t *translator) assemble() map[string]string {
-	runtime := runtimeText + "\n" + heapText
+	runtime := runtimeText + "\n" + heapSource(t.wordSamples)
 	cyclic := t.recursion.cyclic()
 	inlined := t.inlined(cyclic)
 	out := map[string]string{}

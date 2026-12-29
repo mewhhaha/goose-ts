@@ -11,6 +11,7 @@
 # that the processor of the build has.
 # PROFILE=1 adds Wasm function names and tsc-plain.map for docs/speed/hotspots.py.
 # V8=1 builds only the module for tools/port/v8.mjs.
+# V8=1 ALLOC_PROFILE=1 makes a separate module that samples word allocations.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 source=$(cd "$1" && pwd)
@@ -43,6 +44,14 @@ fi
 if [ "${PROFILE:-0}" = 1 ]; then
   names=--wasm-names
   map=--function-map
+fi
+if [ "${ALLOC_PROFILE:-0}" = 1 ]; then
+  if [ "${V8:-0}" != 1 ]; then
+    echo "build.sh: ALLOC_PROFILE requires V8=1" >&2
+    exit 1
+  fi
+  names=--wasm-names
+  port_flags="$port_flags -profile-words"
 fi
 if [ "${CHECKED:-0}" = 1 ]; then
   indexes=

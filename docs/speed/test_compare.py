@@ -62,7 +62,7 @@ class Comparison(unittest.TestCase):
         listing = f"{main}\n{source}\n".encode()
 
         def verify(output, listing=listing, skip_check=False):
-            def fake(argv, cwd, limit):
+            def fake(argv, cwd, limit, *, env=None):
                 self.assertEqual(cwd, self.project)
                 self.assertTrue(source.is_file())
                 self.assertEqual(json.loads(overlay.read_text())["files"], roots + ["src/" + source.name])
@@ -98,7 +98,7 @@ class Comparison(unittest.TestCase):
         main.write_text("export const n = 1")
         out = self.root / "trial.json"
 
-        def fake(argv, cwd, limit):
+        def fake(argv, cwd, limit, *, env=None):
             if "--version" in argv:
                 return {}, (0, b"Version 7.1.2\n", b"")
             if cwd != self.project:
@@ -483,9 +483,59 @@ class Comparison(unittest.TestCase):
         self.assertEqual(weights, {"leaf": 2, "rec": 1})
         self.assertEqual(inclusive, {"leaf": 2, "rec": 3, "host: run": 3})
 
+    def test_allocation_weights_and_cross_check(self):
+        names = {3: "new_words", 4: "make_table", 5: "load"}
+        frames = [f"wasm://m:wasm-function[{i}]:0x100" for i in names]
+        data = dict(offset=1, step=8192, requests=25, words=32767, marks=4, frames=frames,
+                    sites=[dict(stack=[0, 1, 1, 2], events=1, marks=3, largeWords=24576),
+                           dict(stack=[2], events=1, marks=1, largeWords=0)])
+        path = self.root / "trace.json"
+        path.write_text(json.dumps({"allocations": data}))
+        weights, inclusive, details = hotspots.allocations(self.root, names)
+        self.assertEqual(weights, {"make_table": 3, "load": 1})
+        self.assertEqual(inclusive, {"make_table": 3, "new_words": 3, "load": 4})
+        self.assertEqual(details["allocations"]["sampled_requests"], 2)
+        self.assertEqual(details["allocations"]["large_words"], 24576)
+        self.assertEqual(details["trace_sha256"], compare.digest(path.read_bytes()))
+        self.assertEqual(details["allocations"]["top_paths"], [
+            {"stack": ["make_table", "make_table"], "marks": 3, "large_words": 24576},
+            {"stack": ["load"], "marks": 1, "large_words": 0}])
+        names[4] = "words_slice_new"
+        _, _, grouped = hotspots.allocations(self.root, names)
+        self.assertEqual(grouped["allocations"]["top_paths"],
+                         [{"stack": ["load"], "marks": 4, "large_words": 24576}])
+        data["words"] -= 1
+        path.write_text(json.dumps({"allocations": data}))
+        with self.assertRaisesRegex(ValueError, "count mismatch"):
+            hotspots.allocations(self.root, names)
+
+    def test_profile_verifies_candidate_inputs_and_rechecks_afterwards(self):
+        config = Path("packages/contracts/tsconfig.json")
+        src = self.project / "a.ts"
+        src.write_text("export {}")
+        ref = [sys.executable]
+        def verify():
+            return compare.profile_inputs(self.root, config, False, ref, ["candidate"], ["--singleThreaded"], 1)
+
+        with patch.object(compare, "files", return_value=(["packages/contracts/a.ts"], b"", "order")) as listing, \
+                patch.object(compare, "invoke", return_value=({}, (0, b"", b""))):
+            with verify() as (expected, info):
+                self.assertEqual(expected, (0, b"", b""))
+                self.assertEqual(info["candidate_order_sha256"], "order")
+                self.assertEqual(info["reference_exit"], 0)
+                self.assertEqual(info["stdout_sha256"], compare.digest(b""))
+            self.assertEqual(listing.call_args_list[1].args[0], ["candidate"])
+            self.assertEqual(listing.call_args_list[1].kwargs["flags"], ["--singleThreaded"])
+            with self.assertRaisesRegex(ValueError, "inputs changed"), verify():
+                src.write_text("export const x = 1")
+            listing.side_effect = [listing.return_value, (["different.ts"], b"", "order")]
+            with self.assertRaisesRegex(ValueError, "lists different files"), verify():
+                self.fail("profiling started before checking the candidate")
+
     def test_work_comparison_uses_names_and_matching_inputs(self):
         meta = dict(project="p", command=["old", "--singleThreaded"], repeated=True,
-                    inputs_sha256="same", file_order_sha256="same")
+                    inputs_sha256="same", file_order_sha256="same", candidate_order_sha256="same",
+                    reference_sha256="same", stdout_sha256="same", reference_exit=2)
         before = dict(meta, **blocks.summarize("body 0 1 1 4 0\nbody 1 1 1 6 0", {0: "a", 1: "a"}))
         after = dict(meta, **blocks.summarize("body 0 1 1 3 0\nbody 5 1 1 8 0", {0: "b", 5: "a"}))
         after["command"] = ["new", "--singleThreaded"]

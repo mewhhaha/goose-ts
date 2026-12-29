@@ -2,8 +2,19 @@ package main
 
 import (
 	"go/types"
+	"strings"
 	"testing"
 )
+
+func TestWordSamples(t *testing.T) {
+	plain, profile := heapSource(false), heapSource(true)
+	if strings.Contains(plain, "wt_word_sample") || !strings.Contains(profile, "wt_word_sample") {
+		t.Fatal("only a profiling build should import the observer")
+	}
+	if strings.Count(profile, "\n    word_request(n);") != 2 || strings.Contains(plain, "\n    word_request(n);") {
+		t.Fatal("expected to sample new words and successful extensions only in a profiling build")
+	}
+}
 
 func TestFunctionTagsPerSignature(t *testing.T) {
 	tr := newTranslator(nil)

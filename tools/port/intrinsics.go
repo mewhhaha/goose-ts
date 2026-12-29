@@ -13,6 +13,17 @@ var runtimeText string
 //go:embed heap.goose
 var heapText string
 
+//go:embed allocations.goose
+var allocationText string
+
+// Only profiling builds import the observer and update allocation counters.
+func heapSource(profile bool) string {
+	if profile {
+		return allocationText + "\n" + strings.ReplaceAll(heapText, "// profile: ", "")
+	}
+	return heapText
+}
+
 //go:embed templates.goose
 var templateText string
 
