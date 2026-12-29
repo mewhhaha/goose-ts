@@ -521,6 +521,34 @@ class Comparison(unittest.TestCase):
             self.assertAlmostEqual(row["without"]["p"], ratio*1.5)
             self.assertAlmostEqual(row["without"]["q"], ratio/1.5)
 
+    def test_independent_interval_check(self):
+        try:
+            import verify_intervals
+        except ModuleNotFoundError as e:
+            if e.name == "numpy":
+                self.skipTest("the independent interval check uses NumPy")
+            raise
+        commands = {"reference": ["tsc"], "one": ["v1"], "two": ["v2"], "again": ["v1"]}
+        report = dict(commands=commands, projects={}, rounds=24, seed=201, warmups=1, complete=True)
+        start = 0
+        for project in ("p", "q"):
+            rows = []
+            for i in range(-1, 24):
+                order = ["one", "two", "again"]
+                for name in order if i % 2 == 0 else reversed(order):
+                    duration = 1 if i < 0 else 40 + (i // 2 if name == "two" else 0)
+                    rows.append(dict(tool=name, warmup=i < 0, round=i, start_ns=start,
+                                     wall_ns=duration, tree_ns=duration))
+                    start += duration
+            report["projects"][project] = {"rows": rows}
+        result = analyze.field(report, "two", "one", "again", balanced=True, simultaneous=2)
+        verify_intervals.audit(report, result)
+        row = result["comparisons"]["one"]
+        for field in ("interval95", "simultaneous95"):
+            with self.subTest(field=field), patch.dict(row, {field: [1, 1]}):
+                with self.assertRaises(AssertionError):
+                    verify_intervals.audit(report, result)
+
     def test_identical_control_decision(self):
         lead = dict(ratio=.95, interval95=[.92, .99])
         loss = dict(ratio=1.05, interval95=[1.01, 1.08])

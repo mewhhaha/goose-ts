@@ -216,6 +216,19 @@ gives the range of point estimates after omitting one project at a time.
 The JSON `without` field identifies the omitted project. If the range
 crosses one, the ranking depends on the project mix.
 
+For a second calculation, use [verify_intervals.py](verify_intervals.py)
+with NumPy (tested with 2.3.5). It reconstructs the timing array from
+the raw rounds, generates the same block indices from uniform draws and
+checks the overall estimates, percentile intervals, simultaneous bands,
+omissions and control. It does not import the runner or analyzer.
+
+```sh
+report=docs/speed/evidence/pilot-native.json.gz
+python3 -B docs/speed/analyze.py "$report" dense rusty --balanced --control control \
+    --simultaneous 1 --json > build/pilot-analysis.json
+python3 -B docs/speed/verify_intervals.py "$report" build/pilot-analysis.json
+```
+
 `wall_ns` starts just before process creation and ends when the CLI exits. It
 includes launcher, file I/O, JIT work, checking, diagnostics and normal shutdown.
 Caches in the OS can be warm. The Linux subreaper waits for remaining workers
