@@ -359,6 +359,45 @@ provides no V8 build. V8 comparisons use the competing Wasm CLIs from
 tsrs and tsc-rs. The tsc-rs builds use `scripts/wasm/build.sh` with its defaults
 and with `WASM_PROFILE=release WASM_OPT=-O3`. Its Wasm CLI rejects `--fast`.
 
+### Training with the merged wtime fixes
+
+I ran the two training commands from `tools/port/build.sh` for the
+original and updated ts-goose modules with wtime `47afe324`. I used
+the release flags and requested a separate x64 function map. The last
+training invocation in each build returned identical diagnostics
+(17,607 bytes). I also passed each **previous** profile through that
+same compiler to separate the effect of training from code generation.
+Reusing those profiles reproduced the previous plain executables and
+maps byte for byte. Replaying the new profiles reproduced the newly
+trained executables and maps.
+
+The [build and profile record](evidence/merged-tools.json.gz) links
+each module, counter file, function map, executable and prepared image
+by hash. The two releases use separate [training files](evidence/training)
+because the modules differ. For each profile I compared direct calls to
+defined functions with recorded function entries. A positive deficit
+is a lower bound on calls the counters missed.
+
+| Module | Previous profile | New profile | Previous functions with missing entries | Missing entries before | Missing entries now |
+|---|---|---|---:|---:|---:|
+| Original | `before` | `merged-before` | 12 | 80,786 | 0 |
+| Updated | `trained` | `merged-trained` | 12 | 80,784 | 0 |
+
+This fixes a measurement error. Counts also change when parallel
+workers divide a check differently. The difference in the two totals
+does not estimate the time saved by a compiler change. To replay the
+updated build with its matching profile, use the toolchain pinned in
+the release workflow.
+
+```sh
+mkdir -p build
+d=docs/speed/evidence/training
+gzip -dc "$d/merged-trained.wtcount.gz" > build/merged-training
+BLOCK_COUNTS="$PWD/build/merged-training" sh tools/port/build.sh ../TypeScript-7.1.2/tsc build/merged
+python3 -B docs/speed/training.py build/merged/tsc.wasm \
+    "$d/trained.wtcount.gz" "$d/merged-trained.wtcount.gz"
+```
+
 ### Separating training variation from compiler changes
 
 I retrained the exact same native module twice with wtime `58a4d382`,
@@ -532,6 +571,13 @@ for at most 144 checks. The wasm32 module used one checker and the
 memory64 module used the default settings. Both reproduced the ordered
 report digest above. The evidence includes the full hashes of each
 module, launcher, runner and Node executable, and each group's digest.
+
+After both wtime fixes merged I repeated the two native modes with
+the [newly trained executable](evidence/conformance-merged-native.json.gz)
+(`2573c30e9ad87559a8d9449cd72d351a6f1a86454617a3741ac87a4d2dc465e0`).
+Both matched 14,230 of 14,230 on the first attempt, with identical
+ordered reports. I used the same groups of 576 source paths and two
+workers per run.
 
 For the worker stress test I set both `minForkWeight` and
 `minAsideWeight` to zero in a separate build. Under load,
