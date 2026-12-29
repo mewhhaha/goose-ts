@@ -493,6 +493,15 @@ cases in that group gave 147 matches. Each assembled report had the
 same digest as the two native modes. The record includes module hashes,
 original timeout IDs and digests for repeated groups.
 
+I repeated both native modes with the [exact prepared executable](evidence/conformance-exact-native.json.gz)
+from the `47113269` build. Its SHA-256 is
+`45e070da8e55b2f01a57d6688bf11da49cbbde726acd431ec0319bb407c982cd`.
+All 14,230 cases matched in each mode on the first attempt. I divided
+the 11,946 source paths in index order into 21 groups of at most 576
+paths. A source may have multiple sets of compiler options. I checked
+each group by case ID and reassembled the rows in the original order.
+The two reports were byte-identical to the earlier reference report.
+
 For the worker stress test I set both `minForkWeight` and
 `minAsideWeight` to zero in a separate build. Under load,
 `declarationEmitPrivatePromiseLikeInterface.ts` timed out once and
