@@ -8,7 +8,7 @@ from pathlib import Path
 import random
 import statistics
 
-from compare import digest, paired
+from compare import digest, paired, planned_orders
 
 
 def read_report(path):
@@ -21,21 +21,27 @@ def read_report(path):
 
 def check_order(report):
     """Audit the observations in execution order, including warmups."""
-    tools = set(report["commands"]) - {"reference"}
+    names = [name for name in report["commands"] if name != "reference"]
+    tools = set(names)
     rounds, warmups = report["rounds"], report["warmups"]
-    if not tools or not rounds or rounds % 2:
+    if not tools or rounds < 2 or rounds % 2 or warmups < 0:
         raise ValueError("need tools and complete forward/reverse blocks")
+    if report.get("order_scheme") not in (None, "seeded-reverse"):
+        raise ValueError("unknown order scheme")
     previous_end = 0
     for project, data in report["projects"].items():
         rows = data["rows"]
         if len(rows) != len(tools) * (rounds + warmups):
             raise ValueError(f"{project}: unexpected number of observations")
+        planned = planned_orders(names, project, report.get("seed"), warmups, rounds)
         for i in range(-warmups, rounds):
             start = (i + warmups) * len(tools)
             runs = rows[start:start + len(tools)]
             order = [row["tool"] for row in runs]
             if set(order) != tools or any(r["round"] != i or r["warmup"] != (i < 0) for r in runs):
                 raise ValueError(f"{project}: invalid observations in round {i}")
+            if report.get("order_scheme") and order != next(planned):
+                raise ValueError(f"{project}: round {i} does not match the recorded seed")
             if i >= 0:
                 if i % 2 == 0:
                     reverse = order[::-1]
@@ -58,6 +64,48 @@ def check_order(report):
                 if row["start_ns"] < previous_end or not 0 < row["wall_ns"] <= row["tree_ns"]:
                     raise ValueError(f"{project}: overlapping or invalid times in round {i}")
                 previous_end = row["start_ns"] + row["tree_ns"]
+
+
+def workload(report):
+    """Keep the reference inputs and answers, independent of the tools and host."""
+    if report.get("complete") is not True or not report["projects"]:
+        raise ValueError("incomplete experiment")
+    if not report.get("libraries"):
+        raise ValueError("comparing inputs requires --library in both experiments")
+    try:
+        exe, *args = report["commands"]["reference"]
+        common = {k: report[k] for k in ("workload", "revision", "preflight", "reference_version")}
+        common.update(reference_sha256=report["sha256"][exe], reference_args=args,
+                      libraries=report["libraries"]["sha256"])
+        projects = {}
+        for project, data in report["projects"].items():
+            spec = {k: data[k] for k in ("flags", "config", "inputs_sha256", "files", "files_sha256",
+                                         "reference_exit", "diagnostics")}
+            spec["reference_order"] = data["file_order_sha256"]["reference"]
+            if "project_error" in data:
+                gate = data["project_error"]
+                spec["project_error"] = {k: gate[k] for k in ("flags", "files", "config_sha256", "source_sha256",
+                                                               "exit", "stdout_sha256")}
+                spec["error_order"] = gate["file_order_sha256"]["reference"]
+            projects[project] = spec
+        return common, projects
+    except KeyError as exc:
+        raise ValueError(f"missing workload evidence for {exc}") from exc
+
+
+def check_inputs(report, other):
+    def equal(context, left, right):
+        for key in sorted(left.keys() | right.keys()):
+            if key not in left or key not in right or left[key] != right[key]:
+                raise ValueError(f"{context}: different {key}")
+
+    common, projects = workload(report)
+    also, others = workload(other)
+    equal("workload", common, also)
+    if projects.keys() != others.keys():
+        raise ValueError("different project sets")
+    for project, data in projects.items():
+        equal(project, data, others[project])
 
 
 def duration(row, metric):
@@ -165,9 +213,15 @@ def main():
     parser.add_argument("--metric", choices=["wall", "tree", "cpu"], default="wall")
     parser.add_argument("--noise", action="store_true", help="also show host contention and worker cleanup")
     parser.add_argument("--balanced", action="store_true", help="combine each order and its reverse before taking medians")
+    parser.add_argument("--same-inputs", type=Path, action="append", default=[],
+                        help="also audit another complete report and require the same reference workload")
     parser.add_argument("--json", action="store_true", help="write the comparison to stdout as JSON")
     args = parser.parse_args()
     report = read_report(args.report)
+    for path in args.same_inputs:
+        other = read_report(path)
+        check_order(other)
+        check_inputs(report, other)
     comparison = compare(report, args.candidate, args.baseline, args.metric, args.balanced, args.noise)
     if args.json:
         print(json.dumps(comparison, indent=1))

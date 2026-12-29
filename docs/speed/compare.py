@@ -370,6 +370,13 @@ def schedule(names, rounds, rng):
         yield order[::-1]
 
 
+def planned_orders(names, project, seed, warmups, rounds):
+    rng = random.Random(f"{seed}/{project}")
+    for _ in range(warmups):
+        yield rng.sample(list(names), len(names))
+    yield from schedule(names, rounds, rng)
+
+
 def paired(values, seed):
     """Median paired log ratio, resampling forward/reverse blocks for a percentile interval."""
     logs = [math.log(x) for x in values]
@@ -436,9 +443,7 @@ def measure(report, root, project, config, commands, args):
         data["listing_sha256"] = {name: digest(reply[1]) for name, reply in expected.items()}
     if args.project_error:
         data["project_error"] = project_error(commands, root, config, roots, names, reference, args.limit)
-    rng = random.Random(f"{args.seed}/{project}")
-    orders = [rng.sample(list(tools), len(tools)) for _ in range(args.warmups)]
-    orders.extend(schedule(tools, args.rounds, rng))
+    orders = planned_orders(tools, project, args.seed, args.warmups, args.rounds)
     print(project, len(names), "files verified", flush=True)
     for i, order in enumerate(orders):
         for name in order:
@@ -506,7 +511,7 @@ def main():
                   harness_sha256={f: digest(Path(__file__).with_name(f).read_bytes()) for f in ("compare.py", "bench.py")},
                   preflight="--listFilesOnly" if args.list_only else "--listFiles",
                   sha256=fingerprints(commands.values(), args.artifact), libraries=libraries(args.library),
-                  output_hashes="sha256",
+                  output_hashes="sha256", order_scheme="seeded-reverse",
                   rounds=args.rounds, warmups=args.warmups, seed=args.seed, projects={})
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("x") as stream:

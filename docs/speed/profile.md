@@ -56,6 +56,17 @@ python3 -B docs/speed/compare.py ../t3code --reference "$TSC" \
   contenders. Record CPU limits, Node version, build options, training data and
   ambient load. Compare independent runs if the differences are small.
 
+To check that the native and V8 experiments used the same inputs, add
+`--same-inputs build/native.json` when analyzing `build/v8.json`. This
+audits both reports. It requires the same TypeScript executable digest,
+reference flags, library hashes, project set, revision, effective settings,
+file contents, reference file order and diagnostics. It also checks the
+extra error test when present. Both runs need `--library`.
+The comparison still uses paired times within the first report only.
+New reports record how the order was drawn. Keep the command order in
+the JSON and use the same Python version to replay the random choices
+for warmups and measured rounds.
+
 On Linux, check the candidate CPU sets before benchmarking. For example, on
 a guest with CPUs 0 through 4, run the following on an otherwise idle machine.
 

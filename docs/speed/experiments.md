@@ -154,7 +154,12 @@ from TypeScript's own source tree. No T3 project is in that training set.
 The [Rust branch of ts-rattle](https://github.com/pingdotgg/ts-rattle/tree/8b3c3541572c84c2cc52c5ad210a009c75c7e3d9)
 is the one named in the original ts-goose charts. I trained this build
 on the same TypeScript files, in default, single-checker and fast
-four-checker modes, and prepared its standard library. The Rattle repository
+four-checker modes, and prepared its standard library. An explicit
+`--fast --checkers 4` matters on this VM. With at most four CPUs, the
+[Rattle scheduler](https://github.com/pingdotgg/ts-rattle/blob/7816fdbcce30d89ebb68157f62fccedd50874434/crates/goport_core/src/program.rt#L2830-L2849)
+can use its shared store on eligible projects with that setting. With
+`--fast` alone it falls back to default checking here. Both branches
+use that rule. The Rattle repository
 provides no V8 build. V8 comparisons use the competing Wasm CLIs from
 tsrs and tsc-rs. The tsc-rs builds use `scripts/wasm/build.sh` with its defaults
 and with `WASM_PROFILE=release WASM_OPT=-O3`. Its Wasm CLI rejects `--fast`.

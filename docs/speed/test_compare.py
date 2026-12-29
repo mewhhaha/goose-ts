@@ -356,6 +356,44 @@ class Comparison(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reverse"):
             analyze.check_order(report)
 
+    def test_seed_audit_includes_warmups(self):
+        names = ["goose", "other", "control"]
+        rows = []
+        for i, order in enumerate(compare.planned_orders(names, "demo", 37, 2, 4), start=-2):
+            for name in order:
+                rows.append(dict(tool=name, warmup=i < 0, round=i, start_ns=20*len(rows), wall_ns=10, tree_ns=14))
+        report = dict(commands=dict.fromkeys(names), projects={"demo": {"rows": rows}},
+                      rounds=4, warmups=2, seed=37, order_scheme="seeded-reverse")
+        analyze.check_order(report)
+        # A different valid permutation still fails if it was not the one drawn.
+        rows[0]["tool"], rows[1]["tool"] = rows[1]["tool"], rows[0]["tool"]
+        with self.assertRaisesRegex(ValueError, "recorded seed"):
+            analyze.check_order(report)
+
+    def test_cross_report_inputs(self):
+        gate = dict(flags=["-p", "overlay"], files=3, config_sha256="overlay", source_sha256="sentinel",
+                    file_order_sha256={"reference": "012"}, exit=2, stdout_sha256="error")
+        project = dict(flags=["-p", "app"], config={"roots": 2}, inputs_sha256="source", files=2,
+                       files_sha256="files", reference_exit=0, diagnostics="", project_error=gate,
+                       file_order_sha256={"reference": "01"})
+        first = dict(complete=True, commands={"reference": ["/bin/tsc"]}, sha256={"/bin/tsc": "tsc"},
+                     revision="abc", preflight="--listFiles", reference_version="7.1.2", workload="custom",
+                     libraries={"sha256": {"lib.d.ts": "lib"}}, projects={"app": project})
+        second = json.loads(json.dumps(first))
+        second.update(commands={"reference": ["another/tsc"], "test": ["new"]}, sha256={"another/tsc": "tsc"})
+        second["projects"]["app"]["file_order_sha256"]["test"] = "01"
+        analyze.check_inputs(first, second)
+        for obj, key in [(first, "revision"), (project, "inputs_sha256"), (gate, "stdout_sha256"),
+                         (first["libraries"], "sha256"), (first["sha256"], "/bin/tsc")]:
+            with patch.dict(obj, {key: "changed"}), self.assertRaisesRegex(ValueError, "different"):
+                analyze.check_inputs(first, second)
+        del project["project_error"]
+        with self.assertRaisesRegex(ValueError, "different"):
+            analyze.check_inputs(first, second)
+        first["libraries"] = None
+        with self.assertRaisesRegex(ValueError, "library"):
+            analyze.check_inputs(first, second)
+
     def test_reverse_order_balance_and_sign_interval(self):
         runs = [(1, 2), (2, 1)] * 6
         self.assertEqual(analyze.balanced_median(runs), {"ratio": 1, "interval95": [1, 1]})
