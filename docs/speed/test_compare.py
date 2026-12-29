@@ -15,6 +15,7 @@ import blocks
 import compare
 import hotspots
 import resident
+import view
 import workdiff
 
 
@@ -395,6 +396,32 @@ class Comparison(unittest.TestCase):
         self.assertEqual(analyze.assessment(lead, loss), "control excludes tie")
         shift = dict(ratio=1.06, interval95=[.98, 1.09])
         self.assertEqual(analyze.assessment(lead, shift), "within control shift")
+
+    def test_view_uses_verified_pairs_and_treats_labels_as_text(self):
+        project = "p</script><script>unexpected()"
+        commands = {"goose": ["fast"], "rust": ["other"], "again": ["other"]}
+        rows = []
+        for i, order in enumerate(compare.planned_orders(commands, project, 42, 1, 2), start=-1):
+            for name in order:
+                ms = 100 if i < 0 else 8 if name == "goose" else 10
+                rows.append(dict(tool=name, warmup=i < 0, round=i, start_ns=200_000_000*len(rows),
+                                 wall_ns=ms*1_000_000, tree_ns=ms*2_000_000, user_us=ms*1000, system_us=1000))
+        report = dict(commands={**commands, "reference": ["tsc"]}, projects={project: {"rows": rows}},
+                      rounds=2, seed=42, warmups=1, complete=True, order_scheme="seeded-reverse")
+        entry = view.suite("Test", report, "goose", "rust", "again")
+        field = entry["metrics"]["wall"]
+        row = field["comparisons"][0]["projects"][project]
+        self.assertEqual(row["blocks"], [.8])
+        self.assertEqual(row["rounds"], [[8, 10, row["rounds"][0][2]], [8, 10, not row["rounds"][0][2]]])
+        self.assertEqual(field["check"]["overall"], {"ratio": 1})
+        self.assertAlmostEqual(entry["metrics"]["cpu"]["comparisons"][0]["overall"]["ratio"], 9/11)
+        page = view.render([entry])
+        self.assertNotIn(project, page)
+        data = page.split('id="data">', 1)[1].split('</script>', 1)[0]
+        self.assertEqual(json.loads(data), [entry])
+        rows[-1]["start_ns"] = 0
+        with self.assertRaisesRegex(ValueError, "overlap"):
+            view.suite("Test", report, "goose", "rust", "again")
 
     def test_seed_audit_includes_warmups(self):
         names = ["goose", "other", "control"]

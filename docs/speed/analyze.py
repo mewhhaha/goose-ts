@@ -220,7 +220,7 @@ def assessment(result, control):
     return "less time" if high < 1 else "more time"
 
 
-def field(report, candidate, baseline, control, metric="wall", balanced=False):
+def control_labels(report, candidate, baseline, control):
     names = [name for name in report["commands"] if name != "reference"]
     labels = {candidate, baseline, control}
     if len(labels) != 3 or not labels.issubset(names):
@@ -228,11 +228,14 @@ def field(report, candidate, baseline, control, metric="wall", balanced=False):
     for key in ("commands", "versions"):
         if key in report and report[key][baseline] != report[key][control]:
             raise ValueError(f"baseline and control differ in {key}")
+    return [name for name in names if name not in (candidate, control)]
+
+
+def field(report, candidate, baseline, control, metric="wall", balanced=False):
+    names = control_labels(report, candidate, baseline, control)
     check = compare(report, control, baseline, metric, balanced)
     comparisons = {}
     for name in names:
-        if name in (candidate, control):
-            continue
         summary = compare(report, candidate, name, metric, balanced)["overall"]
         comparisons[name] = dict(**summary, assessment=assessment(summary, check["overall"]))
     return dict(candidate=candidate, baseline=baseline, control=control, metric=metric,

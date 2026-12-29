@@ -205,6 +205,30 @@ The host can schedule other work on virtual CPUs, even if the guest looks
 idle. An identical-command control spanning the apparent improvement
 warrants more measurements.
 
+### Exploring the paired runs
+
+Make an offline report with one `--run` per experiment. The five arguments
+are the title, input file, candidate, baseline and the label that repeats
+the baseline. Try the two pilot reports on this branch.
+
+```sh
+d=docs/speed/evidence
+python3 -B docs/speed/view.py --out build/pilots.html \
+    --run 'Native pilot' "$d/pilot-native.json.gz" current rusty control \
+    --run 'V8 settings' "$d/v8-checkers.json.gz" goose tsrs-fast aa
+```
+
+Open the HTML file locally. Choose a comparison and a metric, then open a
+project row to inspect the launch order and times of the two commands
+in each round. The control stays fixed as you change opponents. All
+estimates come from `analyze.py --balanced`. With only six rounds the
+V8 example shows three points per project and no interval.
+
+Each experiment is separate. When the reports are meant to cover the
+same projects and settings, add `--same-inputs` to require that before
+writing the page. The file embeds the results, input digests and command
+lines, including local paths. It needs no server or network connection.
+
 ## Shared memory across workers
 
 For a separate memory profile, run the same command under the Linux sampler.
