@@ -259,6 +259,7 @@ For example, the Client Runtime launch accounted for 3,904,579 of
 | goose-to-wasm before the fix | `1fe852d4086bb53baea5d23bbefdb7d498078a5a` |
 | goose-to-wasm with the extra word reserve | [PR 123](https://github.com/mewhhaha/goose-to-wasm/pull/123), merged as `d3e026e15f2d7a3c5148bbbe1359da486430d04b` |
 | goose-to-wasm after the bootstrap updates | `773efac8cec90a5918d8075d1c3ff0b79ed0e096` |
+| goose-to-wasm after the native line reader update | `471132699ef385745e6ddedfc88c4f72a2d6f1da` |
 | wtime before the fix | `a922774326c8887908fd5cc28c7e7c88b0ef06fc` |
 | wtime with corrected function maps | [PR 141](https://github.com/mewhhaha/wtime/pull/141), merged as `22972083b421f5ad67f64ed8a11c2a43d499eca6` |
 | wtime after the x64 live range and atomic updates | `58a4d382990c6486fa8242afb79b741492a60a5a` |
@@ -284,6 +285,32 @@ compiler changed exactly 32 bytes in each of the two Wasm modules and
 the two native executables. I recomputed both values using wtime's
 `scripts/build.py`. They match the embedded `aot.id`, which includes
 the compiler's executable hash. The launcher was identical.
+
+With goose-to-wasm `47113269`, the first and second generated C files
+differed in four copies of the native line reader. The second and third
+generations matched. I checked the compiler's 68 source, runtime and
+standard library digests against the Git tree and used the installed
+compiler to emit the C again. Its SHA-256 was
+`5b83275f87be624b981599d2d5b6eeac5fe7183910109ced2edd1e77e228b497`
+in all three matching files. The verified GCC build of `goosew` had
+SHA-256 `085fcfccd0177c57c3498d08e32c0ad15ccdf13d49e34268b2d87263e628c4fb`.
+I rebuilt wtime and recomputed `aot.id` for both compilers. Replacing
+the old 32-byte identifier with the new one reproduced both the Wasm
+and ELF files of wtime-aot and its host byte for byte. The wrapper was
+unchanged. The release workflow pins the same two source revisions.
+It uses the bootstrap script's default C compiler, so compare the module
+hashes separately from the hashes of the tools used to build them.
+
+I regenerated four modules with that compiler, from the original and
+corrected native translations and the two V8 layouts. All four hashes
+matched the earlier modules. I replayed the `before` and `trained`
+[block counts](evidence/training) and got both unprepared native
+executables back byte for byte. I checked the executable segments
+and entry points against each prepared image. The [build record](evidence/tool-replay.json)
+also includes the compiler inputs, wtime identifier offsets, function
+maps and the exact positions of the clock values in the prepared Wasm
+images. Both V8 layouts matched their earlier preparations when masking
+only the clock values, including after Binaryen optimization.
 
 The native Goose build uses the repository's `tools/port/build.sh`, including
 the x86-64-v3 target, huge pages, unchecked release mode and a profile
@@ -427,6 +454,16 @@ The merged goose-to-wasm source also passed its own qualification,
 including 11,787 general cases, 4,799 memory64 cases and 58 native checks.
 One memory64 case passed on the suite's retry. All 10,885 baseline
 outputs in the equivalence test matched byte for byte.
+
+I checked a prepared, optimized wasm32 build with one checker on Node
+26.15.1. In 63 groups of up to 192 source cases, each check had a fresh
+Wasm instance and reused compiled code within its batch. All 14,230
+results in input order reproduced the JSONL digest above. Two groups
+initially stopped at the 30-second limit on a busy machine. I checked
+`emptyAnonymousObjectNarrowing.ts` and `relationComplexityError.ts`
+individually in fresh processes and repeated both whole groups, with
+214 of 214 and 218 of 218 matches. These checks are for correctness.
+The speed measurements start a separate process every time.
 
 ### Checking edits separately
 

@@ -1,0 +1,386 @@
+{
+  "tools": {
+    "goose_to_wasm": "471132699ef385745e6ddedfc88c4f72a2d6f1da",
+    "wtime": "58a4d382990c6486fa8242afb79b741492a60a5a",
+    "ts_source": "715a8bf8d11b6ffac48be74167ea8caefa09e7a7",
+    "goosew": {
+      "file": "../goose-to-wasm/build/latest-47113269/bin/goosew",
+      "bytes": 8039144,
+      "sha256": "085fcfccd0177c57c3498d08e32c0ad15ccdf13d49e34268b2d87263e628c4fb"
+    },
+    "bootstrap": {
+      "fixed_point": true,
+      "generated_c_sha256": "b40513b60683f37ea774d83faf82f371c74fdb3842ca9dc10a7f022e2262725b",
+      "next_generation_c_sha256": "5b83275f87be624b981599d2d5b6eeac5fe7183910109ced2edd1e77e228b497",
+      "third_generation_c_sha256": "5b83275f87be624b981599d2d5b6eeac5fe7183910109ced2edd1e77e228b497",
+      "executable_c_sha256": "5b83275f87be624b981599d2d5b6eeac5fe7183910109ced2edd1e77e228b497",
+      "source_sha256": {
+        "codegen.goose": "e8f6d4406941245bfa53f6d382f3ffe264631c858aeab8631e1556914feffc0e",
+        "codegen_c_images.goose": "7f201576320b6ff808a937af7479fae9f10a394922d312b33932b93dfaafc8f3",
+        "expansion_bind.goose": "62d8481e7843b17ec4faa595cc468edabf80aa1bd61f639eef7763ee3c52c8ca",
+        "codegen_c_threads.goose": "3fb189b7df68ca91b2fbca45d07288b43923e1e4078c3be7663aa79ea187e9c6",
+        "model.goose": "2a7aa7f384fa8fb80331171c8816a2b05a814006e9bf8d0ae4a1e57963b4a71c",
+        "diagnostic_widths.goose": "233c56981a0153398c7e7b6a935778c44f9b328810554aebfed1f5ea0e16b5f7",
+        "tidy.goose": "63e449faf38ca08d6273c8947aa4f6b2a860c850b91118cd99fcf9c8fc499544",
+        "optimizer.goose": "23d9a531ddb3e9c1148a90b811ebaa3485a7b08a40f107d806deb4c25814756e",
+        "cache.goose": "1b0bca2a1a64d3ad934bcac00b3dd48279b3d643754917cb399e0a725004c933",
+        "codegen_c.goose": "12750f9d53e82c5e504aa351615b6a7421e77eb70114ff735b2c1e3ae787cdb2",
+        "codegen_c_split.goose": "e3097bee8a8c5462c0763c5427a8c1b41499588c1d7425c1020b898e5aa16395",
+        "checker_operations.goose": "ff2bafe02a6b9745636dfa662ee8ac3d575d2a457ebbe215832f3f2b543e0cbc",
+        "watch_session.goose": "82e3c6c4af788827937d2f0d2e139d4751c0b89157f7921731ab745a1c5bee11",
+        "checker_validation.goose": "e2fec894141158622d94c3d94675385469626c9ab46776cadd53ffcb0d6f3043",
+        "driver.goose": "3643bafe5a8bd3c5a037e97ae27569cb4b39544b25e7974cc8fee09d5c60fe9a",
+        "checker_lifetimes.goose": "cda1e35253da2c258a3e627faf55cdf3d6041ecce27a165e297f513e9ba6644f",
+        "checker_rendering.goose": "8200bcc3a9861e0df15072afec3994cee6d021baf79a68fc36b82f344e3a2a7a",
+        "wasm.goose": "b7c8be48b8ce973a9a165d58099011288073fb9ffe9e09348bfe4e7dc5aaf526",
+        "region_plan.goose": "0ae8d2ada8ecff6ca17b10185897ef31828a0f9e54a3a05210435e8be0816a75",
+        "watch.goose": "1369a471bc9aaf083f87e4e3ec4d7b9cbefa115837fa4b1e0ff650410a96d3dc",
+        "codegen_c_storage.goose": "71c79a0bb579c7ff5256c67d94d9084ef6b051945f8ff9be82e4d2805f9adbf7",
+        "main.goose": "aedbadf2bb4536fc059812d4eeec6151d57de2bf25c1005fa6f5d4470aa45d1e",
+        "sources.goose": "8a8c63ab11c738b70b4b765f5877b188797405d5172adf04d64dfb5a4d0bbee4",
+        "parallel.goose": "f74fc244ce1bfa320c4f42757b654e1a4f5705eab75fe33ed213585fc60f9e5b",
+        "parser.goose": "da0aa19a45a3475a8b55d628323fcaa48072fa2b22ddc5478174151f9d8dd96a",
+        "lexer.goose": "3229d962a7132828716ca44665f7aac5df0ea7a170297836903bc19c818ce3af",
+        "guide.goose": "3ecd5c9bf6adb9b0a3a5c2fdaafac486e985f0e8d89be59c919761e978411b26",
+        "checker.goose": "f217df40bc0c721a9960c64716781e0f2b79a9c20d7f9582755582adf83ba054",
+        "checker_threads.goose": "bc66dd187f34e52deee55b5f709d2ac04cfc8b1cdfa350040984676dcd93ba60",
+        "thread_plan.goose": "878081a30cb2f7a382cf1def0cd485e0a8c1525498c2a41ff15787af7339b32d"
+      },
+      "asset_sha256": {
+        "native/runtime/runtime.h": "7cece4930fa5a407bc72fc5af99e9402c87b3448efec85c023a0f47bd41258f6",
+        "native/runtime/runtime_impl.h": "bb4a1b327872c9fdec11cd851421f0ad22ffd338fe4a2459a93215c606820149",
+        "native/runtime/runtime_threads.h": "6fb375a2ef15271aa150aaf73b8a2d43008f3f4e90ad12ed6067948f4fb9cd39",
+        "native/runtime/runtime_ext.h": "72a35a7fbd8aa1c4497742854d603150bf8d1fe97ff90385363f1d0925116ea1",
+        "native/runtime/runtime_os.h": "165e98f9d788ccb2304939f6d8d96f72f9dc12384bb179814e5a17788eeb2c61",
+        "native/copy.h": "3300a43ac6d6bf2489e49805c93f80092fe57771b5a745ac0c7f79f967c0259a",
+        "native/storage.h": "164d2237255b9265392a70c60eaafc5ecc63ce280c8176c1e0b6f5e2d9303c69",
+        "native/storage_runtime.h": "90bd7361ceb27241545fb97c08a772046ebf3bd821125121c0ff0a90603beff9",
+        "native/relative.h": "8b404c42f72938d3ecc74bd8d7253af78acd2dbaedbf141f348fc6507cecea42",
+        "native/pools.h": "605222620207c068a7f22f6b2417fb2a0e2642409a01efe950d03ba408a4f2ec",
+        "native/slice_pool.h": "d664e4830831b05fcdf17c3c86025511ce7380873d0e4cd8cd0c5574fbf923f5",
+        "native/images.h": "83d9a899af2d38e1600abf89c43d3435a1a909d14b6841423936feeb73aa7335",
+        "native/runs.h": "3042381a521680e5991439ba553b7fa093ea67c2e84be54adcb0f4049451a271",
+        "native/threads.h": "6b615f2cfd002f3f108db9cb615b93a372c9fb0583c8f412789ceb8a7f08cab1",
+        "native/compiler_watch.h": "e4989487360870352e75a3c418ab7d9cfd69dac7dc555a166f859c83876e9eab",
+        "native/compiler_daemon.h": "1ca7c579fa74b1c1de4e71aed8e633d9265b236863356245bc0d853a4da211e5",
+        "native/compiler_sha.h": "a22c2b5845fecf81756990641b3f6dba69620a64be17f588454296187e5780a4",
+        "native/compiler_editor.h": "db3e2006624803d24e6f45d2fe61841e1854db5d61699c53612d2ba7b98facb2",
+        "native/compiler_parallel.h": "1b47d6581f866426a85e89786f73d6e2a1c8d986cd8e0966513e75eca83ef8ce",
+        "native/units.h": "23b0395c15dc4ea9a7fc3545560a49427007d1d1f0019a9a46a920b3de5d5560",
+        "native/runtime_unit.h": "44be08c60bd41768400c6185ef3ef489b5a3398e17f9bc0d0784f645e36cbfe2"
+      },
+      "executable_sha256": "085fcfccd0177c57c3498d08e32c0ad15ccdf13d49e34268b2d87263e628c4fb"
+    },
+    "wtime_files": [
+      {
+        "file": "../wtime/build/dec29-47113269/wtime-aot",
+        "bytes": 18543,
+        "sha256": "42c33b5c9d75f87baf49dfd8e2bd8487c8c078b1945490f08c4c74be27766e0d"
+      },
+      {
+        "file": "../wtime/build/dec29-47113269/wtime-aot.elf",
+        "bytes": 5505097,
+        "sha256": "d3d010d7bd09dc3bdb2d809e243cfa603f01f209ffab123c6c314ba0cbc3b922"
+      },
+      {
+        "file": "../wtime/build/dec29-47113269/wtime-aot.wasm",
+        "bytes": 3387430,
+        "sha256": "4d9fd7868f72df51c180c41405b7781a13badb92ebcd8d3b7be1a313f355070e"
+      },
+      {
+        "file": "../wtime/build/dec29-47113269/wtime-aot.host.wasm",
+        "bytes": 3381198,
+        "sha256": "736f2b77302211aaff7869c24afb5e0912123b748e00efa75e8796fc83b8c366"
+      },
+      {
+        "file": "../wtime/build/dec29-47113269/wtime-aot.host.elf",
+        "bytes": 5990498,
+        "sha256": "27035d82a1832c24c1b15035dc6ec107d13779161311a8e180cc6ea68a004c70"
+      }
+    ],
+    "node": {
+      "file": "/workspace/scratch/v8/node_modules/.bin/node",
+      "bytes": 153670584,
+      "sha256": "6ed25b3b5f44fc7cc4802bd4e71535b0a55a0b693f4d60c7f134b0ee06042a33"
+    },
+    "optimizer": {
+      "file": "/workspace/ts-rust/target/wasm-tools/binaryen-version_134.a/bin/wasm-opt",
+      "bytes": 19379168,
+      "sha256": "125b4f8d52b69b4192275dd06aaac77f3dafe6503916af25994ba50fc3537ffa"
+    },
+    "wtime_replay": {
+      "previous_goose_to_wasm": "773efac8cec90a5918d8075d1c3ff0b79ed0e096",
+      "previous_goosew": {
+        "file": "../goose-to-wasm/build/latest-773/bin/goosew",
+        "bytes": 8039144,
+        "sha256": "3f5d2e3942c11c7c9de26a9b9915da6437d92c14a106102091e3fc194e48cb7b"
+      },
+      "earlier_id": "8aa5284455fd359954a8174ee370e111eba920f428093c69e67fdf2608b7b82e",
+      "updated_id": "18e7bdce63878cd64f31d13ec084b6161ae9f7f494a0da3d1a82ace8709b59f9",
+      "previous_files": [
+        {
+          "file": "../wtime/build/dec29-773/wtime-aot",
+          "bytes": 18543,
+          "sha256": "42c33b5c9d75f87baf49dfd8e2bd8487c8c078b1945490f08c4c74be27766e0d",
+          "identity_offset": null,
+          "matched_sha256": "42c33b5c9d75f87baf49dfd8e2bd8487c8c078b1945490f08c4c74be27766e0d"
+        },
+        {
+          "file": "../wtime/build/dec29-773/wtime-aot.elf",
+          "bytes": 5505097,
+          "sha256": "12b50d9581f3c05d4460e15e62dfb09657ff354ad0ef79ff982632e6b186664c",
+          "identity_offset": 5499475,
+          "matched_sha256": "d3d010d7bd09dc3bdb2d809e243cfa603f01f209ffab123c6c314ba0cbc3b922"
+        },
+        {
+          "file": "../wtime/build/dec29-773/wtime-aot.wasm",
+          "bytes": 3387430,
+          "sha256": "9b7e2783e1be6cb44010fda51dd7ec8dddfb1c0dffe736c1052524a931883d85",
+          "identity_offset": 3381751,
+          "matched_sha256": "4d9fd7868f72df51c180c41405b7781a13badb92ebcd8d3b7be1a313f355070e"
+        },
+        {
+          "file": "../wtime/build/dec29-773/wtime-aot.host.wasm",
+          "bytes": 3381198,
+          "sha256": "ae87088292580da0aa0010db57d7f580a96ec2c9d9e5eba1e49a54b2a2786346",
+          "identity_offset": 3375549,
+          "matched_sha256": "736f2b77302211aaff7869c24afb5e0912123b748e00efa75e8796fc83b8c366"
+        },
+        {
+          "file": "../wtime/build/dec29-773/wtime-aot.host.elf",
+          "bytes": 5990498,
+          "sha256": "991e8bcfbf52bdb9d117a0d36342fe6ddcf2bb46867981e370dccc1de332bf81",
+          "identity_offset": 5984899,
+          "matched_sha256": "27035d82a1832c24c1b15035dc6ec107d13779161311a8e180cc6ea68a004c70"
+        }
+      ]
+    }
+  },
+  "wasm32": {
+    "raw": {
+      "file": "build/x-custom-identity/32source/tsc.wasm",
+      "bytes": 9451587,
+      "sha256": "1d8abd11ed51a5538d60af5a6640c93a9678393f5375f11dc53787631a45ec01",
+      "matched": "build/current-32/tsc.wasm"
+    },
+    "recompiled": {
+      "file": "build/x-custom-identity/32source/tsc.wasm",
+      "bytes": 9451587,
+      "sha256": "1d8abd11ed51a5538d60af5a6640c93a9678393f5375f11dc53787631a45ec01",
+      "matched": "build/47113269-current-32/tsc.wasm"
+    },
+    "library": {
+      "earlier": {
+        "file": "build/x-custom-identity/32source/library.wasm",
+        "sha256": "3a562620f4c691024e6f2eb9683afb7857763431f05301413ed6f9fbc45715d7",
+        "bytes": 32037810,
+        "identity": "1798542586666000000",
+        "positions": [
+          14306228,
+          14306251
+        ],
+        "masked": "f9749172b8d41efde590eda9ee784e250ece2cc590dccb7bf654bfae4c2fe47a"
+      },
+      "updated": {
+        "file": "build/current-32/library.wasm",
+        "sha256": "bfe21ac4a53a5a9893f186ba84ba3ea5bb39a2ca2073ceadd49013cec80856d4",
+        "bytes": 32037810,
+        "identity": "1798551840857000000",
+        "positions": [
+          14306228,
+          14306251
+        ],
+        "masked": "f9749172b8d41efde590eda9ee784e250ece2cc590dccb7bf654bfae4c2fe47a"
+      }
+    },
+    "optimized": {
+      "earlier": {
+        "file": "build/x-custom-identity/32/tsc.wasm",
+        "sha256": "a130b67afdd5e5938608ee5e8018c1545763d07ec8be652a83d223ec8151f586",
+        "bytes": 24513794,
+        "identity": "1798542586666000000",
+        "positions": [
+          7920380,
+          7920403
+        ],
+        "masked": "1cc3833e68279f4f07ae4de1081632952c8301a15b38eb0f08a6b80a1eb9516d"
+      },
+      "updated": {
+        "file": "build/current-32/o3.wasm",
+        "sha256": "850908b1558960d813974270b5d0053518f9decc57894c5d761a9ef57f5ced12",
+        "bytes": 24513794,
+        "identity": "1798551840857000000",
+        "positions": [
+          7920380,
+          7920403
+        ],
+        "masked": "1cc3833e68279f4f07ae4de1081632952c8301a15b38eb0f08a6b80a1eb9516d"
+      }
+    }
+  },
+  "memory64": {
+    "raw": {
+      "file": "build/x-custom-identity/v8/tsc.wasm",
+      "bytes": 9451587,
+      "sha256": "352ad8d5092f337cdb11fea76ce6720c577d54edf3357fd77cb62951438aa4ba",
+      "matched": "build/current-wide/tsc.wasm"
+    },
+    "recompiled": {
+      "file": "build/x-custom-identity/v8/tsc.wasm",
+      "bytes": 9451587,
+      "sha256": "352ad8d5092f337cdb11fea76ce6720c577d54edf3357fd77cb62951438aa4ba",
+      "matched": "build/47113269-current-wide/tsc.wasm"
+    },
+    "library": {
+      "earlier": {
+        "file": "build/x-custom-identity/v8/library.wasm",
+        "sha256": "eee9dc9d5618387233991b7a005f565cf5319c287478e3a836b1af29811cab54",
+        "bytes": 32037810,
+        "identity": "1798540317936000000",
+        "positions": [
+          14306228,
+          14306251
+        ],
+        "masked": "5941dfe96eae64116795ec4319a560307d713755574cc375f1680806587c8791"
+      },
+      "updated": {
+        "file": "build/current-wide/library.wasm",
+        "sha256": "d6e882441e92e2e16c667f93d2847809acc8bfe6eef0f0d130ca1a8dab993727",
+        "bytes": 32037810,
+        "identity": "1798556575533000000",
+        "positions": [
+          14306228,
+          14306251
+        ],
+        "masked": "5941dfe96eae64116795ec4319a560307d713755574cc375f1680806587c8791"
+      }
+    },
+    "optimized": {
+      "earlier": {
+        "file": "build/x-custom-identity/o3/tsc.wasm",
+        "sha256": "e5497a72ff5083f4fa0040cbe1163fd564604372c740f574bff898d38ff4d1c8",
+        "bytes": 24403483,
+        "identity": "1798540317936000000",
+        "positions": [
+          7810069,
+          7810092
+        ],
+        "masked": "b0de9b310340ee655cfd3c98fe529e5aa39b60a2fb211f721b453123acbecab2"
+      },
+      "updated": {
+        "file": "build/current-wide/o3.wasm",
+        "sha256": "1bdf98e6acdce045299b1db01c5a1152ff0e77c502720f2fce2ca92145431627",
+        "bytes": 24403483,
+        "identity": "1798556575533000000",
+        "positions": [
+          7810069,
+          7810092
+        ],
+        "masked": "b0de9b310340ee655cfd3c98fe529e5aa39b60a2fb211f721b453123acbecab2"
+      }
+    }
+  },
+  "before": {
+    "tsc.wasm": {
+      "file": "build/dec773-original-pinned/tsc.wasm",
+      "bytes": 9574379,
+      "sha256": "21b0698ecb255efd51774b9bec37b23f7c7b7a506148298b919d2a49ea947e4a",
+      "matched": "build/47113269-original-pinned/tsc.wasm"
+    },
+    "tsc-plain": {
+      "file": "build/dec773-original-pinned/tsc-plain",
+      "bytes": 10674973,
+      "sha256": "982eed40c582bbdaaa2c969995de6ff62e5d579c225c522b4fc5d59532bc317c",
+      "matched": "build/47113269-original-pinned/tsc-plain"
+    },
+    "blocks": {
+      "file": "build/dec773-original-pinned/blocks",
+      "bytes": 9506112,
+      "sha256": "280cedd2514359c6d9d72f908692cc5bff20aef76ae7c6f7c15798eb3519c4b5",
+      "matched": "build/47113269-original-pinned/blocks"
+    },
+    "map": {
+      "file": "build/dec773-original-pinned/tsc-plain.map",
+      "bytes": 277632,
+      "sha256": "082f1fd6de7d90fc086d3c46bd163cc5d00d1f4ca26811934d805036e400116e",
+      "matched": "build/47113269-original-pinned/tsc-plain.map"
+    },
+    "code": {
+      "entry": 10567143,
+      "segments": [
+        {
+          "start": 4198400,
+          "end": 10599715,
+          "sha256": "acc716de47be12bc3b5f5313d9a03b1fff8c12d7c3f66bf76ad97f851142f670"
+        }
+      ]
+    },
+    "snapshot": {
+      "file": "build/47113269-original-pinned/tsc",
+      "sha256": "94b3943ca1d546bdd298bb4bb255a6a26dd936fadb4acd17aafa728154e06037",
+      "bytes": 32903168,
+      "identity": "1798561769264326326",
+      "positions": [
+        15512493,
+        15512516
+      ],
+      "masked": "ebd03b990884ff21f735d43075fd8e456f1333ab2563ca64dee7fa7607f7eec8"
+    },
+    "launcher": {
+      "file": "build/47113269-original-pinned/ts-goose",
+      "bytes": 2961,
+      "sha256": "e9d23528fd5ed396e8cb4ec4ece2a523410ee5181badc76b8c7a35c5a4140a94"
+    }
+  },
+  "trained": {
+    "tsc.wasm": {
+      "file": "build/trained-latest/tsc.wasm",
+      "bytes": 9563899,
+      "sha256": "8da9f447921bf60889421a8de5686c01057d9804c7d7b752d29825df5f3efd7a",
+      "matched": "build/47113269-port/tsc.wasm"
+    },
+    "tsc-plain": {
+      "file": "build/trained-latest/tsc-plain",
+      "bytes": 10662685,
+      "sha256": "5b2c0936dde035a6e6b0058200e47b9092ef469f74fc7aa465bc54dd6418c7d4",
+      "matched": "build/47113269-port/tsc-plain"
+    },
+    "blocks": {
+      "file": "build/trained-latest/blocks",
+      "bytes": 9492788,
+      "sha256": "d228cc9621cce890e6b40b81a330f6589d19187c6782af78887f99277655c99b",
+      "matched": "build/47113269-port/blocks"
+    },
+    "map": {
+      "file": "build/47113269-port/tsc-plain.map",
+      "bytes": 277563,
+      "sha256": "1f393c79549b50f6cedf46699e862d5efefe69ba71d859770f31cc57db86184d"
+    },
+    "code": {
+      "entry": 10552098,
+      "segments": [
+        {
+          "start": 4198400,
+          "end": 10584670,
+          "sha256": "e74c340b6d583d1efbeaf25249a7e2a0517bffa22764cf3568bf0a5408d06504"
+        }
+      ]
+    },
+    "snapshot": {
+      "file": "build/47113269-port/tsc",
+      "sha256": "45e070da8e55b2f01a57d6688bf11da49cbbde726acd431ec0319bb407c982cd",
+      "bytes": 32886784,
+      "identity": "1798562017427275641",
+      "positions": [
+        15496098,
+        15496121
+      ],
+      "masked": "19ebffc0574f2dd92e5f82631a3080ed6ba8844c13aa085eb533585988b4b132"
+    },
+    "launcher": {
+      "file": "build/47113269-port/ts-goose",
+      "bytes": 2961,
+      "sha256": "5a2232dcea4020881a3c2c77702437ea2c4bebb93430ec00a5947b151cf58ed4"
+    }
+  }
+}
