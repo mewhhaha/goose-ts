@@ -462,6 +462,9 @@ func Changes() Change {
 			case answer != "" || isJSON:
 				result.Unclear = true
 			case r.kind == readFile:
+				// A successful read can stand in for FileExists. Its disappearance
+				// invalidates that answer and any resolution that depended on it.
+				result.Lookups = true
 				result.Gone = append(result.Gone, r.path)
 			case r.kind == fileExists, r.kind == realpath:
 				missing = append(missing, r.path)

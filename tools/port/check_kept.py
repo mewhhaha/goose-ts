@@ -382,6 +382,10 @@ FILES = [
     ("a removed file and its import", {"a.ts": "import { x } from './x';\nexport const n = x;\n", "x.ts": "export const x: string = 1;\n"}, {"x.ts": None, "a.ts": "export const n: string = 1;\n"}, True),
     ("a removed file that nothing imports", {"a.ts": "export const a: string = 1;\n", "x.ts": "import { a } from './a';\nexport const x: number = a;\n"}, {"x.ts": None}, True),
     ("a removed file that is still imported", {"a.ts": "import { x } from './x';\nexport const n: number = x;\n", "x.ts": "export const x = 1;\n"}, {"x.ts": None}, False),
+    ("a removed file that an import resolved to but could not load", {
+        "tsconfig.json": {"compilerOptions": {"noEmit": True, "module": "node20", "allowArbitraryExtensions": False}},
+        "a.ts": "import x = require('./native.node');\nx.f();\n", "native.d.node.ts": "export function f(): void;\n",
+    }, {"native.d.node.ts": None}, False),
     ("a removed file and a change of what it imported", {"a.ts": "export const a = 1;\n", "x.ts": "import { a } from './a';\nexport const x: number = a;\n"},
      {"x.ts": None, "a.ts": "export const a = '';\nexport const b: number = a;\n"}, True),
     ("a removed file of global declarations", {"a.ts": "export const a = g;\n", "g.ts": "const g = 1;\n"}, {"g.ts": None}, False),

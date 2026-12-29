@@ -505,6 +505,21 @@ func (r *recheck) arrange(names []tspath.RootedFilePath, gone []string) bool {
 			return false
 		}
 	}
+	if len(gone) > 0 {
+		// An import can resolve to a file that cannot be loaded. Then the walk
+		// has no edge to it, but a diagnostic can still name the file.
+		for _, at := range order {
+			file := p.files[at]
+			for _, resolved := range p.resolvedModules[file.PathKey()] {
+				if resolved != nil && resolved.IsResolved() {
+					target := p.filesByPath[resolved.ResolvedPath]
+					if target != nil && r.dropped[int32(p.fileIndex(target))] && !p.loads(file, resolved) {
+						return false
+					}
+				}
+			}
+		}
+	}
 	for at := range r.dropped {
 		delete(p.filesByPath, p.files[at].PathKey())
 	}
