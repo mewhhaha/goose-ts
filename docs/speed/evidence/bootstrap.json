@@ -1,0 +1,61 @@
+{
+  "verified_goosew": {
+    "revision": "471132699ef385745e6ddedfc88c4f72a2d6f1da",
+    "sha256": "085fcfccd0177c57c3498d08e32c0ad15ccdf13d49e34268b2d87263e628c4fb"
+  },
+  "wtime_source": "58a4d382990c6486fa8242afb79b741492a60a5a",
+  "bootstraps": {
+    "v0.18.52": {
+      "archive_sha256": "6c2a5669b9160bdf1ce2d47b8738cf2a0e42525a3524289a272e729ba62fcd28",
+      "wtime_aot_sha256": "437de5d4bf5e242f4867be7e60ce6a4811c981e239966383329a0a7679400610",
+      "built": {
+        "wtime-aot": "42c33b5c9d75f87baf49dfd8e2bd8487c8c078b1945490f08c4c74be27766e0d",
+        "wtime-aot.wasm": "4d9fd7868f72df51c180c41405b7781a13badb92ebcd8d3b7be1a313f355070e",
+        "wtime-aot.host.wasm": "736f2b77302211aaff7869c24afb5e0912123b748e00efa75e8796fc83b8c366",
+        "wtime-aot.elf": "d3d010d7bd09dc3bdb2d809e243cfa603f01f209ffab123c6c314ba0cbc3b922",
+        "wtime-aot.host.elf": "27035d82a1832c24c1b15035dc6ec107d13779161311a8e180cc6ea68a004c70"
+      },
+      "generated": {
+        "before": {
+          "tsc-plain": "982eed40c582bbdaaa2c969995de6ff62e5d579c225c522b4fc5d59532bc317c",
+          "tsc-plain.map": "082f1fd6de7d90fc086d3c46bd163cc5d00d1f4ca26811934d805036e400116e"
+        },
+        "trained": {
+          "tsc-plain": "5b2c0936dde035a6e6b0058200e47b9092ef469f74fc7aa465bc54dd6418c7d4",
+          "tsc-plain.map": "1f393c79549b50f6cedf46699e862d5efefe69ba71d859770f31cc57db86184d"
+        }
+      }
+    },
+    "v0.18.59": {
+      "archive_sha256": "c3d6761af1bf893e35b3472561c90de052fa955bb7d544d31615cef5c7e2bdec",
+      "wtime_aot_sha256": "717322b5263079a99b70220665b1c3c9ab478a17f5be992c0f1e738521657932",
+      "built": {
+        "wtime-aot": "42c33b5c9d75f87baf49dfd8e2bd8487c8c078b1945490f08c4c74be27766e0d",
+        "wtime-aot.wasm": "4d9fd7868f72df51c180c41405b7781a13badb92ebcd8d3b7be1a313f355070e",
+        "wtime-aot.host.wasm": "736f2b77302211aaff7869c24afb5e0912123b748e00efa75e8796fc83b8c366",
+        "wtime-aot.elf": "ae147faaa41d3b17cc174005ce80a3bd34baaaffd684169f33003222a7cc3a68",
+        "wtime-aot.host.elf": "27035d82a1832c24c1b15035dc6ec107d13779161311a8e180cc6ea68a004c70"
+      },
+      "generated": {
+        "before": {
+          "tsc-plain": "982eed40c582bbdaaa2c969995de6ff62e5d579c225c522b4fc5d59532bc317c",
+          "tsc-plain.map": "082f1fd6de7d90fc086d3c46bd163cc5d00d1f4ca26811934d805036e400116e"
+        },
+        "trained": {
+          "tsc-plain": "5b2c0936dde035a6e6b0058200e47b9092ef469f74fc7aa465bc54dd6418c7d4",
+          "tsc-plain.map": "1f393c79549b50f6cedf46699e862d5efefe69ba71d859770f31cc57db86184d"
+        }
+      }
+    }
+  },
+  "checker_inputs": {
+    "before": {
+      "tsc.wasm": "21b0698ecb255efd51774b9bec37b23f7c7b7a506148298b919d2a49ea947e4a",
+      "blocks": "280cedd2514359c6d9d72f908692cc5bff20aef76ae7c6f7c15798eb3519c4b5"
+    },
+    "trained": {
+      "tsc.wasm": "8da9f447921bf60889421a8de5686c01057d9804c7d7b752d29825df5f3efd7a",
+      "blocks": "d228cc9621cce890e6b40b81a330f6589d19187c6782af78887f99277655c99b"
+    }
+  }
+}

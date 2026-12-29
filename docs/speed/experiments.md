@@ -312,6 +312,14 @@ maps and the exact positions of the clock values in the prepared Wasm
 images. Both V8 layouts matched their earlier preparations when masking
 only the clock values, including after Binaryen optimization.
 
+I also changed the release used to **build** wtime from v0.18.52 to
+v0.18.59. Both builds used wtime source at `58a4d382` and goosew at
+`47113269`. I checked the [artifacts at each step](evidence/bootstrap.json).
+The intermediate `wtime-aot.elf` changed. The wrapper and the executable
+it selects, `wtime-aot.host.elf`, were identical. With the same modules
+and saved training data, both native checker executables and both
+function maps matched before library preparation.
+
 The native Goose build uses the repository's `tools/port/build.sh`, including
 the x86-64-v3 target, huge pages, unchecked release mode and a profile
 from TypeScript's own source tree. No T3 project is in that training set.
