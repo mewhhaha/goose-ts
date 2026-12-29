@@ -814,6 +814,11 @@ class Comparison(unittest.TestCase):
         after["command"] = ["new", "--singleThreaded"]
         self.assertEqual(workdiff.changes(before, after, "instructions"),
                          (10, 11, [(3, "b", 0, 3), (-2, "a", 10, 8)]))
+        gap = dict(before, coverage={"gaps": [{"index": 1, "deficit": 1}], "entry_deficit": 1})
+        with self.assertRaisesRegex(ValueError, "more direct calls"):
+            workdiff.changes(after, gap, "instructions")
+        self.assertEqual(workdiff.changes(gap, after, "instructions", allow_incomplete=True),
+                         workdiff.changes(before, after, "instructions"))
         for key in [*meta, "instructions"]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 workdiff.changes(before, {**after, key: False if key != "command" else ["new"]}, "instructions")
@@ -834,6 +839,22 @@ class Comparison(unittest.TestCase):
                                 ("62 1", "63 1", "memory"), ("18 1", "17 1", "direct_calls")]:
             with self.subTest(change=new), self.assertRaisesRegex(ValueError, error):
                 blocks.summarize(body + mix.replace(old, new), {})
+
+    def test_direct_calls_check_defined_entries_only(self):
+        table = ("functions 1 4\nbody 1 1 2 24 0\nbody 2 5 5 10 0\nbody 3 2 3 16 1\n"
+                 "calls 0 7\ncaller 0 1 7\ncalls 2 3\ncaller 2 1 3\n"
+                 "calls 3 3\ncaller 3 1 3\ncalls 4 4\ncaller 4 1 4\n")
+        names = {3: "short", 4: "missing"}
+        coverage = blocks.summarize(table, names)["coverage"]
+        self.assertEqual(coverage, dict(imports=1, defined=4, entry_deficit=5,
+                                        gaps=[dict(index=4, name="missing", deficit=4),
+                                              dict(index=3, name="short", deficit=1)]))
+        complete = table.replace("body 3 2", "body 3 3") + "body 4 4 4 8 0\n"
+        self.assertEqual(blocks.summarize(complete, names)["coverage"]["gaps"], [])
+        for invalid in ("functions 1 4", "body 0 1 1 1 0", "body 1 1 1 1 0", "body 5 1 1 1 0",
+                        "calls 2 1", "calls 1 2", "caller 4 2 -1", "calls 1 1\ncaller 1 4 1"):
+            with self.subTest(extra=invalid), self.assertRaises(ValueError):
+                blocks.summarize(table + invalid, names)
 
     def test_work_counts(self):
         data = "body 0 7 7 49 14\nbody 1 1 10 47 0\ncalls 0 7\ncalls 2 3\n"

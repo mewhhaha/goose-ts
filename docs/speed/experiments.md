@@ -602,6 +602,70 @@ functions with their ten largest direct callers. These are separate runs of
 the counting compiler before library preparation. The two data sets have
 different units and different checker counts.
 
+### Checking which blocks the profiler missed
+
+Two runs from zero gave identical raw counters. But the optimized
+Contracts module showed 32,961 direct calls to
+`Checker_inferFromMatchingTypes` and **zero function entries**. Ten
+defined functions had this problem. The original wtime x64 profiler
+skipped code emitted by its stack generator. Earlier work counts here
+use that profiler and can undercount these functions.
+
+I repeated the comparison with [wtime#146](https://github.com/mewhhaha/wtime/pull/146).
+The input is the prepared memory64 module built with 256 MiB strides
+and 2 GiB for words. The second version lowers that same module to
+wasm32 and applies Binaryen `-O3`. Both run one checker under the x64
+counting host. Each row uses two identical runs per module per profiler.
+
+| Project | Entry deficit before fix, memory64 / wasm32 | Corrected memory64 work | Corrected wasm32 work | Change |
+|---|---:|---:|---:|---:|
+| Contracts | 70,568 / 43,879 | 7,106,072,885 | 6,030,178,088 | −15.14% |
+| Mobile | 220,862 / 129,497 | 29,695,485,675 | 25,342,445,611 | −14.66% |
+| Server | 945,174 / 577,460 | 89,758,941,694 | 76,645,959,755 | −14.61% |
+
+Every previously nonzero counter stayed the same. The largest corrected
+counter was 39,918,150. All six observed entry deficits fell to zero.
+An independent reader using `wasmparser` matched all 242,140 rows for
+function bodies, direct calls, caller edges and opcodes across twelve
+profiles. Both readers weight decoded block spans by visits. An exit
+inside a span can still leave trailing instructions in the estimate.
+
+On Server the lowered module has 215 million fewer direct calls but
+3.85 billion more `i32.wrap_i64` operations. This is a useful place to
+inspect address generation. V8 may remove conversions, and it can inline
+calls. Use independent wall times to assess the combined change.
+
+The [coverage report](evidence/coverage/report.json.gz) includes the
+independent reader's Rust source and dependency lock, module and symbol
+hashes, opcode totals and the indices of recovered counters. Uncompress
+the [raw profiles](evidence/coverage) to use them with the matching
+modules. To reconstruct an original profile, clear the four bytes at
+`4096 + 4 * index` for every `new_nonzero_indices` entry. The result must
+match `before_sha256`. Keep these project counts out of training.
+
+I also repeated the separate TypeScript training workload with one
+checker. Native recovered 217 previously empty counters and wasm32
+recovered 246. This increased estimated work by 0.116% and 0.027%
+respectively. Recompiling with the same saved profile gave the same
+native executable and function map. Feeding the new counters to the
+compiler changed both. These training profiles let you check that
+distinction with the exact native module.
+
+```sh
+python3 -B docs/speed/training.py build/port/tsc.wasm \
+    docs/speed/evidence/training/1-single.wtcount.gz \
+    docs/speed/evidence/coverage/train-native.wtcount.gz --wtime ../wtime
+```
+
+Reducing the counter problem exposed a separate
+[x64 arithmetic bug](https://github.com/mewhhaha/wtime/pull/147).
+Calling a function that returns six values twice and summing the
+results could lose five values from the second call. The original
+compiler failed 14 of 108 runs, three without instrumentation. The fix
+passed all 108. V8 and Wasmtime agreed on each of the 54 inputs.
+With the same saved training data, this fix left the native checker
+and its map byte-identical.
+
 ### Native layout and page experiments
 
 The largest sample was a useful optimization already in place. I tested

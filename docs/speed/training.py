@@ -50,6 +50,8 @@ def compare_profiles(wasm, files, reader, names_from, tmp):
         result = summarize(table, names)
         row = dict(path=str(path), counts_sha256=digest(data), instructions=result["instructions"],
                    visits=sum(r.get("visits", 0) for r in result["bodies"]))
+        if "coverage" in result:
+            row["coverage"] = result["coverage"]
         if profiles:
             row["relative_to_first"] = difference(first, result)
         else:

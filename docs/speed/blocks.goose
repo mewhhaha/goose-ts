@@ -24,6 +24,7 @@ fn main() {
     if !waot::read_counts(inputs[2], raw, m.insns.len) { abort("counts do not match this module"); }
     let validated = wval::validate_for_codegen(m, features, limits, false, true);
     if !wtype::err_is_ok(validated) { abort("module validation failed"); }
+    print("functions ", m.imported_funcs, " ", m.bodies.len);
     var s = waot::Ssa {};
     var totals: u64[>..] = [];
     totals.resize(m.imported_funcs + m.bodies.len, 0);

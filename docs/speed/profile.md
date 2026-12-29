@@ -589,9 +589,18 @@ python3 -B docs/speed/workdiff.py build/work/packages/contracts/summary.json \
 - `direct_calls` counts call sites executed in instrumented bodies, including
   calls to imports. `callers` breaks that number down by calling function.
   Use `--callers NAME` to print the top ten. The JSON retains all callers.
-  A function can receive calls from an uninstrumented body,
-  or have calls and no entry counter. wtime counts functions compiled by its
-  SSA backend. It uses 32-bit counters, which can wrap on very large runs.
+- `coverage.gaps` lists defined functions with more direct calls than
+  counted entries. `coverage.entry_deficit` sums those shortfalls. Imports
+  have no Wasm bodies. Exports and indirect calls can add entries without
+  direct calls. A clean report cannot detect a missing caller and callee
+  together. Also check for traps, calls that never return and 32-bit
+  counter wrap on unusually large jobs.
+- wtime at `58a4d382` instruments only the register generator. The
+  [x64 counter fix](https://github.com/mewhhaha/wtime/pull/146) adds
+  coverage in the stack generator for functions with a control-flow graph.
+  `workdiff.py` rejects known gaps unless you pass `--allow-incomplete` to
+  investigate. Profiles made with an older reader lack the coverage field
+  and produce a warning. Rebuild the reader to check saved training counts.
 - Neither counts nor samples predict a wall-time saving. Measure changes
   using uninstrumented builds with `compare.py`.
 

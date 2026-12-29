@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 from compare import (command, digest, expect, flags_for, invoke, profile_inputs, project_options,
@@ -42,9 +43,15 @@ def summarize(table, names):
     rows = {}
     callers = defaultdict(Counter)
     opcodes = {}
+    imports = None
     for line in table.splitlines():
         kind, index, *values = line.split()
         i = int(index)
+        if kind == "functions":
+            if imports is not None or i < 0 or len(values) != 1 or int(values[0]) <= 0:
+                raise ValueError(f"invalid function counts: {line}")
+            imports, defined = i, int(values[0])
+            continue
         if kind == "opcode":
             if not 0 <= i <= 65535 or i in opcodes or len(values) != 1 or int(values[0]) <= 0:
                 raise ValueError(f"invalid opcode row: {line}")
@@ -52,11 +59,17 @@ def summarize(table, names):
             continue
         row = rows.setdefault(i, dict(index=i, name=names.get(i, f"function[{i}]")))
         if kind == "body":
+            if "entries" in row:
+                raise ValueError(f"duplicate body: {i}")
             row.update(zip(("entries", "visits", "instructions", "memory"), map(int, values), strict=True))
         elif kind == "calls":
+            if "direct_calls" in row or len(values) != 1 or int(values[0]) <= 0:
+                raise ValueError(f"invalid direct calls: {line}")
             row["direct_calls"] = int(values[0])
         elif kind == "caller":
             caller, count = map(int, values)
+            if count <= 0:
+                raise ValueError(f"invalid caller: {line}")
             callers[i][caller] += count
         else:
             raise ValueError(f"unknown row: {line}")
@@ -69,6 +82,26 @@ def summarize(table, names):
     if not total:
         raise ValueError("no block counts")
     result = dict(instructions=total, bodies=sorted(rows.values(), key=lambda row: -row.get("instructions", 0)))
+    if imports is not None:
+        # A call to an import has no Wasm entry to count. Conversely a
+        # function may have *more* entries than direct calls (indirect calls,
+        # exports). The reverse is evidence to investigate, even if a repeat
+        # produced exactly the same bytes.
+        missing = []
+        for i, row in rows.items():
+            if not 0 <= i < imports + defined or (i < imports and "entries" in row):
+                raise ValueError(f"invalid function index: {i}")
+            if "direct_calls" in row and "callers" not in row:
+                raise ValueError(f"missing callers for function {i}")
+            for caller in row.get("callers", []):
+                if "entries" not in rows.get(caller["index"], {}):
+                    raise ValueError(f"missing caller body: {caller['index']}")
+            gap = row.get("direct_calls", 0) - row.get("entries", 0)
+            if i >= imports and gap > 0:
+                missing.append(dict(index=i, name=row["name"], deficit=gap))
+        missing.sort(key=lambda r: (-r["deficit"], r["index"]))
+        result["coverage"] = dict(imports=imports, defined=defined, gaps=missing,
+                                  entry_deficit=sum(r["deficit"] for r in missing))
     if opcodes:
         if sum(opcodes.values()) != total:
             raise ValueError("opcode counts disagree with instruction total")
@@ -135,6 +168,11 @@ def main():
                 raise ValueError(f"{project}: single-checker block counts changed between runs")
             table = subprocess.check_output([out / "reader", "--allow-files", "/", "--", wasm, counts], text=True)
             report = summarize(table, names)
+            coverage = report["coverage"]
+            if coverage["gaps"]:
+                print(f"{project}: {coverage['entry_deficit']:,} more direct calls than entries across "
+                      f"{len(coverage['gaps'])} defined functions. Check coverage.gaps before comparing.",
+                      file=sys.stderr)
             if original != source_hashes(wasm=wasm, names=args.names_from):
                 raise ValueError("module or symbols changed while counting")
             report.update(info, **original, command=cmd, project=project,
