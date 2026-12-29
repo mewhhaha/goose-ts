@@ -451,6 +451,48 @@ class Comparison(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "differ in versions"):
             analyze.field(report, "new", "old", "repeat")
 
+    def test_joint_draws_reuse_orders_and_keep_adjacent_blocks(self):
+        # A pair of adjacent blocks must contain both signs, even at wraparound.
+        alternating = [-1., 1.] * 6
+        one = analyze.joint_width([[alternating]], 7, 1, repeats=100)
+        self.assertEqual(one, 1.)
+        self.assertEqual(analyze.joint_width([[alternating]], 7, 2, repeats=100), 0.)
+        # A second column with opposite shifts has the same absolute error
+        # for every draw, so it leaves the joint width unchanged.
+        ratios = [float(2**i) for i in range(12)]
+        width = analyze.joint_width([[ratios]], 7, 1, repeats=200)
+        joint = analyze.joint_width([[ratios, [-x for x in ratios]]], 7, 1, repeats=200)
+        self.assertEqual(joint, width)
+        self.assertEqual(analyze.joint_width([[ratios, [2*x for x in ratios]]], 7, 1, repeats=200), 2*width)
+        with self.assertRaisesRegex(ValueError, "at least six"):
+            analyze.joint_width([[ratios[:-1]]], 7, 2)
+
+    def test_joint_bands_and_project_sensitivity(self):
+        argv = {"new": ["v2"], "old": ["v1"], "other": ["other"], "repeat": ["v1"]}
+        report = dict(commands={**argv, "reference": ["tsc"]}, projects={}, rounds=12, seed=3,
+                      warmups=1, complete=True, order_scheme="seeded-reverse")
+        start = 0
+        for project, elapsed in [("p", 8), ("q", 18)]:
+            rows = []
+            for i, order in enumerate(compare.planned_orders(argv, project, 3, 1, 12), start=-1):
+                for name in order:
+                    duration = {"new": elapsed, "other": 20}.get(name, 10)
+                    rows.append(dict(tool=name, warmup=i < 0, round=i, start_ns=start,
+                                     wall_ns=1 if i < 0 else duration, tree_ns=24))
+                    start += 24
+            report["projects"][project] = {"rows": rows}
+        with self.assertRaisesRegex(ValueError, "require --balanced"):
+            analyze.field(report, "new", "old", "repeat", simultaneous=1)
+        result = analyze.field(report, "new", "old", "repeat", balanced=True, simultaneous=1)
+        self.assertNotIn("simultaneous95", result["identical"])
+        for name, ratio in [("old", 1.2), ("other", .6)]:
+            row = result["comparisons"][name]
+            self.assertAlmostEqual(row["ratio"], ratio)
+            for limit in row["simultaneous95"]:
+                self.assertAlmostEqual(limit, ratio)
+            self.assertAlmostEqual(row["without"]["p"], ratio*1.5)
+            self.assertAlmostEqual(row["without"]["q"], ratio/1.5)
+
     def test_identical_control_decision(self):
         lead = dict(ratio=.95, interval95=[.92, .99])
         loss = dict(ratio=1.05, interval95=[1.01, 1.08])

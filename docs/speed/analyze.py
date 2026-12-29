@@ -247,16 +247,62 @@ def control_labels(report, candidate, baseline, control):
     return [name for name in names if name not in (candidate, control)]
 
 
-def field(report, candidate, baseline, control, metric="wall", balanced=False):
+def joint_width(projects, seed, span, repeats=10000):
+    """Approximate simultaneous 95% half-width on the log scale.
+
+    Each project has one vector of balanced log ratios per competitor.
+    Draw the same blocks for all competitors to preserve the shared
+    candidate, execution order and changes in load across commands.
+    """
+    count = len(projects[0][0])
+    if span not in (1, 2) or count < 6 * span:
+        raise ValueError("need at least six groups of the requested length")
+    rng = random.Random(seed)
+    centered = []
+    for project in projects:
+        columns = []
+        for ratios in project:
+            median = statistics.median(ratios)
+            columns.append([x - median for x in ratios])
+        centered.append(columns)
+    maxima = []
+    for _ in range(repeats):
+        sums = [0.] * len(centered[0])
+        for project in centered:
+            # Circular moving blocks. A start at the last block can wrap
+            # around to the first, so every block has equal inclusion odds.
+            starts = rng.choices(range(count), k=math.ceil(count / span))
+            draw = [(s + i) % count for s in starts for i in range(span)][:count]
+            for i, ratios in enumerate(project):
+                sums[i] += statistics.median(ratios[j] for j in draw)
+        maxima.append(max(map(abs, sums)) / len(projects))
+    return sorted(maxima)[math.ceil(.95 * repeats) - 1]
+
+
+def field(report, candidate, baseline, control, metric="wall", balanced=False, simultaneous=None):
     names = control_labels(report, candidate, baseline, control)
     check = compare(report, control, baseline, metric, balanced)
     comparisons = {}
     for name in names:
         summary = compare(report, candidate, name, metric, balanced)["overall"]
         comparisons[name] = dict(**summary, assessment=assessment(summary, check["overall"]))
-    return dict(candidate=candidate, baseline=baseline, control=control, metric=metric,
-                method=check["method"], rounds=report["rounds"], projects=list(report["projects"]),
-                identical=check["overall"], comparisons=comparisons)
+    result = dict(candidate=candidate, baseline=baseline, control=control, metric=metric,
+                  method=check["method"], rounds=report["rounds"], projects=list(report["projects"]),
+                  identical=check["overall"], comparisons=comparisons)
+    if simultaneous is not None:
+        if not balanced:
+            raise ValueError("simultaneous bands require --balanced")
+        columns = [[balanced_logs(runs) for _, runs in pairs(report, candidate, name, metric)] for name in names]
+        width = joint_width(list(zip(*columns, strict=True)), report["seed"], simultaneous)
+        result["blocks_per_draw"] = simultaneous
+        for item, column in zip(comparisons.values(), columns, strict=True):
+            center = math.log(item["ratio"])
+            item["simultaneous95"] = [math.exp(center - width), math.exp(center + width)]
+            if len(column) > 1:
+                medians = list(map(statistics.median, column))
+                item["without"] = {p: math.exp(statistics.mean(medians[:i] + medians[i+1:]))
+                                   for i, p in enumerate(report["projects"])}
+    return result
 
 
 def main():
@@ -268,10 +314,14 @@ def main():
     parser.add_argument("--noise", action="store_true", help="also show host contention and worker cleanup")
     parser.add_argument("--balanced", action="store_true", help="combine each order and its reverse before taking medians")
     parser.add_argument("--control", help="label duplicating the baseline. Compare the candidate with the whole field")
+    parser.add_argument("--simultaneous", type=int, choices=[1, 2], metavar="BLOCKS",
+                        help="also estimate joint bands, sampling 1 or 2 adjacent forward/reverse blocks at a time")
     parser.add_argument("--same-inputs", type=Path, action="append", default=[],
                         help="also audit another complete report and require the same reference workload")
     parser.add_argument("--json", action="store_true", help="write the comparison to stdout as JSON")
     args = parser.parse_args()
+    if args.simultaneous and not (args.balanced and args.control):
+        parser.error("--simultaneous requires --balanced and --control")
     report = read_report(args.report)
     for path in args.same_inputs:
         other = read_report(path)
@@ -280,7 +330,7 @@ def main():
     if args.control is not None:
         if args.noise:
             parser.error("use --noise on a pair without --control")
-        table = field(report, args.candidate, args.baseline, args.control, args.metric, args.balanced)
+        table = field(report, args.candidate, args.baseline, args.control, args.metric, args.balanced, args.simultaneous)
         if args.json:
             print(json.dumps(table, indent=1))
             return
@@ -289,6 +339,14 @@ def main():
                             *((f"{args.candidate} / {n}", r) for n, r in table["comparisons"].items())]:
             bounds = " ".join(f"{n:.3f}" for n in item.get("interval95", []))
             print(f"{label:30} {item['ratio']:.3f}  {bounds:13}  {item.get('assessment', 'identical command')}")
+        if args.simultaneous:
+            unit = "block" if args.simultaneous == 1 else "blocks"
+            print(f"Joint 95% bands ({args.simultaneous} {unit} per draw), range after omitting one project")
+            for name, item in table["comparisons"].items():
+                lo, hi = item["simultaneous95"]
+                omitted = list(item.get("without", {}).values())
+                span = f"{min(omitted):.3f}–{max(omitted):.3f}" if omitted else ""
+                print(f"{args.candidate + ' / ' + name:30} {lo:.3f}–{hi:.3f}   {span}")
         return
     comparison = compare(report, args.candidate, args.baseline, args.metric, args.balanced, args.noise)
     if args.json:

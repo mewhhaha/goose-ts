@@ -39,6 +39,19 @@ Its balanced ratio was 0.925 (0.839–0.978) against fast Rust ts-rattle,
 the original. Thus the pilot does not establish a lead over the field
 or isolate the effect of this compiler change.
 
+For the same dense build, I computed approximate simultaneous 95% bands
+for all seven comparisons. Even against the Rust branch, the band
+includes a tie (0.837–1.023). Omitting one project at a time leaves the
+point estimate between 0.910 and 0.940. I independently checked every
+bound and omission using the raw observations in arrays indexed by
+project, round and command, drawing the same 10,000 resamples. The
+common factor for the bands was 1.105501. With only six blocks this
+is a sensitivity check.
+
+```sh
+python3 -B docs/speed/analyze.py docs/speed/evidence/pilot-native.json.gz dense rusty --balanced --control control --simultaneous 1
+```
+
 ## What changed
 
 - Dense function tags give the Wasm switch a shorter path. On Server,
@@ -170,6 +183,12 @@ control's point estimate moves as much as the apparent lead, treat close
 comparisons as unresolved and repeat on the other CPU set. Report
 individual projects too. A lead on the mean can hide losses, and the
 individual intervals do not give simultaneous coverage.
+
+As additional checks, use `--simultaneous 1` for the overall comparisons
+together and `--simultaneous 2` to resample two adjacent blocks at a time.
+Report when a lead depends on looking at one comparison in isolation,
+on serial dependence or on including a particular project. These checks
+keep the primary estimator and the project weights fixed.
 
 For the last screen, compare the corrected build with two versions
 of the checker. One replaces sparse leaf tables with short linked lists.

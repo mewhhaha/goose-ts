@@ -188,6 +188,33 @@ there are only six blocks and this interval spans the full range. The overall
 interval still uses a bootstrap of whole blocks within each project. Decide
 which estimator is primary before a new experiment.
 
+For a claim about the whole field, also check the uncertainty of the
+comparisons together. These commands retain the individual intervals
+and add **approximate simultaneous 95% bands** for the overall ratios.
+
+```sh
+python3 -B docs/speed/analyze.py build/native.json now rattle --balanced --control aa --simultaneous 1
+python3 -B docs/speed/analyze.py build/native.json now rattle --balanced --control aa --simultaneous 2 --json
+```
+
+In each of 10,000 resamples every competitor uses the same block indices
+within a project. This keeps the common candidate times and order effects
+paired. The block draws for different projects are independent. Take the largest absolute
+change in any overall log ratio, then use the 95th percentile of these
+maxima as the half-width for all the log ratios. Exponentiate both ends.
+The family includes every measured alternative to the candidate except
+the identical-command control. Its noise check remains separate. These
+bands cover one report and metric. They cannot correct for picking a
+candidate after looking at its timings.
+
+Use 1 to draw individual forward/reverse blocks. Use 2 to keep adjacent
+blocks together as a sensitivity check for short-term drift. A draw can
+wrap from the last block to the first. Both require at least six draws
+per project, so the second needs at least 24 rounds. The final column
+gives the range of point estimates after omitting one project at a time.
+The JSON `without` field identifies the omitted project. If the range
+crosses one, the ranking depends on the project mix.
+
 `wall_ns` starts just before process creation and ends when the CLI exits. It
 includes launcher, file I/O, JIT work, checking, diagnostics and normal shutdown.
 Caches in the OS can be warm. The Linux subreaper waits for remaining workers
