@@ -78,8 +78,9 @@ measurements cannot correct a compiler time.
    project. The harness briefly creates a source file next to a local root
    and a second config extending the first with the same roots plus that
    file. TypeScript must add exactly one TS2322 and keep every original
-   diagnostic. Each tool must reproduce the result and list exactly one
-   additional file. The report keeps the diagnostic and hashes. Both files
+   diagnostic. Each tool must reproduce the result with and without
+   `--listFiles` and list exactly one additional file. The report keeps
+   the diagnostic and hashes. Both files
    use exclusive creation and are removed before warmups. Omit this option
    when sources must be read-only or when another process watches the tree.
 2. All tools get copies of the configs in their original directories, without

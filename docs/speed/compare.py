@@ -350,6 +350,10 @@ def project_error(commands, root, config, roots, names, original, limit):
         expected = sorted([*names, str(source.relative_to(root))])
         orders = {}
         for name, cmd in commands.items():
+            # Asking for a listing can change the path a compiler takes.
+            if name != "reference":
+                _, reply = invoke(cmd + flags, cwd, limit)
+                expect(f"{name} with a type error in {config}", reply, result)
             found, _, orders[name] = files(cmd, cwd, limit, root, result, flags)
             if found != expected:
                 raise ValueError(f"{name}: file set changed while testing a type error in {config}")

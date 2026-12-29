@@ -61,11 +61,13 @@ class Comparison(unittest.TestCase):
         roots = ["./src/main.ts"]
         listing = f"{main}\n{source}\n".encode()
 
-        def verify(output, listing=listing):
+        def verify(output, listing=listing, skip_check=False):
             def fake(argv, cwd, limit):
                 self.assertEqual(cwd, self.project)
                 self.assertTrue(source.is_file())
                 self.assertEqual(json.loads(overlay.read_text())["files"], roots + ["src/" + source.name])
+                if skip_check and argv[0] == "goose" and "--listFiles" not in argv:
+                    return {}, original
                 return {}, (2, output + (listing if "--listFiles" in argv else b""), b"")
             with patch.object(compare, "invoke", side_effect=fake):
                 return compare.project_error({"reference": ["tsc"], "test": ["goose"]}, self.root, config,
@@ -77,6 +79,8 @@ class Comparison(unittest.TestCase):
                 verify(output)
         with self.assertRaises(ValueError):
             verify(extra + original[1], f"{source}\n".encode())
+        with self.assertRaises(ValueError):
+            verify(extra + original[1], skip_check=True)
         self.assertFalse(source.exists())
         self.assertFalse(overlay.exists())
         overlay.write_text("existing")
