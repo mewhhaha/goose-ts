@@ -305,5 +305,8 @@ pages in use take memory.
       a whole. `check_kept.py` has reductions of `nestedGenericArrayAssignabilityAfterErrors.ts` and
       `relationMaybeCheckOrder.ts`. Orders that involve several files and cycles across modules can still cause differences.
   - `check_kept.py BUILD` has edits that once went wrong. `check_edits.py BUILD PROGRAMS...` edits programs at random and
-    compares with full checks. `check_files.py BUILD PROGRAMS...` adds, removes, renames and reorders files. Run them
-    after any change here: these rules are not upstream's, so the conformance tests alone do not cover them.
+    compares with full checks. `check_files.py BUILD PROGRAMS...` adds, removes, renames and reorders files. It works
+    on temporary copies. Set `--jobs` to check several programs at once. Each program has its own random sequence.
+    Set `--seconds` high enough for a full pass and check the number visited. Use `--reference BUILD` for full checks
+    with an earlier compiler and `--keep DIRECTORY` to save a mismatched pair.
+    Run these tests after any change here. The conformance tests alone do not cover these rules.

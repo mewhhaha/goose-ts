@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import check_edits
 import check_files
@@ -64,6 +64,56 @@ class Comparison(unittest.TestCase):
             self.files((100, b"", b""), (0, b"", b""), setup=(70, b"", b""))
         with self.assertRaisesRegex(RuntimeError, "full check"):
             self.files((170, b"", b""), (70, b"", b""))
+
+    def test_copy_does_not_target_itself_or_a_previous_copy(self):
+        source = self.program / "new55.ts"
+        source.write_text("export const n = 1")
+        previous = self.program / "new55_1.ts"
+        previous.write_text("previous")
+        choose = Mock()
+        choose.choice.side_effect = ["copy", source, source, ""]
+        choose.randrange.return_value = 55
+        check_files.edit(self.program, [self.program], choose)
+        self.assertEqual(previous.read_text(), "previous")
+        self.assertEqual((self.program / "new55_2.ts").read_text(), "export const n = 1")
+        self.assertIn("import './new55_2';", source.read_text())
+
+    def test_rename_keeps_both_declarations_and_rewrites_the_import(self):
+        source = self.program / "a.d.ts"
+        source.write_text("export interface A {}")
+        occupied = self.program / "renamed_a.d.ts"
+        occupied.write_text("export interface Other {}")
+        client = self.program / "file.ts"
+        client.write_text("import { A } from './a';")
+        choose = Mock()
+        choose.choice.side_effect = ["rename", source, client]
+        check_files.edit(self.program, [self.program], choose)
+        self.assertFalse(source.exists())
+        self.assertEqual(occupied.read_text(), "export interface Other {}")
+        self.assertEqual((self.program / "renamed_a_1.d.ts").read_text(), "export interface A {}")
+        self.assertIn("from './renamed_a_1'", client.read_text())
+
+    def test_file_edits_do_not_depend_on_the_worker_count(self):
+        extra = self.root / "second"
+        extra.mkdir()
+        (extra / "tsconfig.json").write_text("{}")
+        (extra / "file.ts").write_text("2")
+
+        def replay(jobs):
+            samples = {}
+
+            def check(program, options, choose, counts):
+                samples[program.name] = choose.random()
+                counts["right"] += 1
+
+            args = [*self.args[:3], str(extra), "--jobs", str(jobs)]
+            with patch.object(sys, "argv", args), patch.object(check_files, "check", check), redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(check_files.main(), 0)
+            self.assertIn("visited 2/2", out.getvalue())
+            self.assertIn("'right': 2", out.getvalue())
+            return samples
+
+        self.assertEqual(replay(1), replay(2))
 
 
 if __name__ == "__main__":

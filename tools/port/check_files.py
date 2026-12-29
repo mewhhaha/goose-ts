@@ -1,6 +1,6 @@
 """Adds, removes, renames and reorders files of small programs at random, and compares the image with a checker to a full check.
 
-python3 -B tools/port/check_files.py BUILD PROGRAMS... [--edits N] [--seed N] [--seconds N] [--reference BUILD] [--keep DIRECTORY]
+python3 -B tools/port/check_files.py BUILD PROGRAMS... [--edits N] [--seed N] [--jobs N] [--seconds N] [--reference BUILD] [--keep DIRECTORY]
 
 PROGRAMS are directories with a tsconfig.json. check_warm.py edits the text of files instead.
 """
@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 
@@ -53,6 +54,17 @@ def rewrite(project, old, new):
             path.write_text(changed)
 
 
+def destination(path, stem):
+    """Keep earlier edits, including a previous copy with the same random name."""
+    extension = EXTENSION.search(path.name)[0]
+    target = path.with_name(stem + extension)
+    number = 0
+    while os.path.lexists(target):
+        number += 1
+        target = path.with_name(f"{stem}_{number}{extension}")
+    return target
+
+
 def edit(project, programs, choose):
     """Makes one change and says which."""
     files = sources(project)
@@ -62,7 +74,7 @@ def edit(project, programs, choose):
     imports = list(IMPORT.finditer(text))
     name = EXTENSION.sub("", path.name)
     if kind in ("copy", "foreign"):
-        new = path.with_name(f"new{choose.randrange(100)}" + EXTENSION.search(path.name)[0])
+        new = destination(path, f"new{choose.randrange(100)}")
         shutil.copy(path if kind == "copy" else choose.choice(sources(choose.choice(programs)) or [path]), new)
         what = choose.choice(["* as added from ", "{ a as added } from ", "", None])
         if what is not None:
@@ -72,8 +84,9 @@ def edit(project, programs, choose):
         if choose.random() < 0.8:
             rewrite(project, name, None)
     elif kind == "rename":
-        path.rename(path.with_name("renamed_" + path.name))
-        rewrite(project, name, "renamed_" + name)
+        new = destination(path, "renamed_" + name)
+        path.rename(new)
+        rewrite(project, name, EXTENSION.sub("", new.name))
     elif kind == "reorder" and len(imports) > 1:
         first, second = sorted(choose.sample(imports, 2), key=lambda match: match.start())
         path.write_text(text[: first.start()] + second[0] + text[first.end() : second.start()] + first[0] + text[second.end() :])
@@ -161,6 +174,7 @@ def main():
     parser.add_argument("programs", nargs="+", type=lambda text: Path(text).resolve())
     parser.add_argument("--edits", type=int, default=8, help="for each program")
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--jobs", type=int, default=1, help="how many independent copies to check at once")
     parser.add_argument("--seconds", type=float, default=60)
     parser.add_argument("--reference", type=lambda text: Path(text).resolve(), help="another build for the full checks")
     parser.add_argument("--keep", type=Path, help="where to save wrong answers")
@@ -171,12 +185,20 @@ def main():
     counts = collections.Counter()
     end = time.monotonic() + options.seconds
     visited = 0
-    for program in choose.sample(options.programs, len(options.programs)):
+
+    def run(program):
         if time.monotonic() > end:
-            break
-        # A missing image in one program must not change later edits.
-        check(program, options, random.Random(f"{options.seed} {program.name}"), counts)
-        visited += 1
+            return None
+        # A missing image or a different job count must not change later edits.
+        local = collections.Counter()
+        check(program, options, random.Random(f"{options.seed} {program.name}"), local)
+        return local
+
+    with ThreadPoolExecutor(options.jobs) as pool:
+        for result in pool.map(run, choose.sample(options.programs, len(options.programs))):
+            if result is not None:
+                counts.update(result)
+                visited += 1
     print(f"visited {visited}/{len(options.programs)} eligible programs")
     print(dict(counts))
     # A run without answers has shown nothing.
