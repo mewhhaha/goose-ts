@@ -72,8 +72,10 @@ for each type. A pointer is the `u32` position of a value's first word. Position
 Nothing is freed.
 
 `main.goose` also declares an array `T_in_MEM` for each type. These hold nothing: with `goosew --wasm-word-views`,
-`T_in_MEM[p]` is the `T` that starts at word `p` of `MEM`. An access is one instruction, because `MEM` starts at a fixed
-address below 2 GiB. `heap.go` has the sizes and `heap.goose` the allocator.
+`T_in_MEM[p]` is the `T` that starts at word `p` of `MEM`. Its byte address is the fixed base of `MEM` plus `4 * p`.
+The base depends on the build. With the native 16 GiB stride, `HEAP` starts at 128 MiB and `MEM` at 32 GiB.
+The V8 builds above put `MEM` at 1 GiB and 512 MiB respectively. These are offsets in the Wasm address space.
+Only the pages touched need physical memory. `heap.go` has the sizes and `heap.goose` the allocator.
 
 | Go | Goose |
 | --- | --- |
