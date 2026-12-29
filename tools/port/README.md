@@ -17,6 +17,10 @@ The program is compiled twice. The first one counts how often each block of code
 sources in `packages/typescript/src`, next to `tsc`. The second one uses the counts (`--block-counts` of `wtime-aot`) to
 decide which calls to inline and which code to keep together. This takes 15% to 20% off the instructions of a full check.
 
+For comparisons of native compilers, `KEEP_BLOCKS=1` leaves the counts in the output directory as `blocks`.
+To repeat with the same counts, set `BLOCK_COUNTS` to that file instead. This skips training. It requires the
+same Wasm module. See [replaying a profile](../../docs/speed/profile.md#replaying-a-training-profile).
+
 `-check` makes the program stop when it reads through a nil pointer. Without it such a read returns a zero value. An
 unsupported construct is listed with its position, and the command fails.
 

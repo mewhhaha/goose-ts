@@ -236,6 +236,53 @@ same projects and settings, add `--same-inputs` to require that before
 writing the page. The file embeds the results, input digests and command
 lines, including local paths. It needs no server or network connection.
 
+## Replaying a training profile
+
+The native release build trains on TypeScript's own sources with one checker
+and then with the normal checker count. Scheduling can change which workers
+do the work. To compare two wtime builds with training held fixed, run
+the following from the repository root.
+
+```sh
+KEEP_BLOCKS=1 WTIME_AOT="$FIRST" sh tools/port/build.sh ../TypeScript-7.1.2/tsc build/first
+BLOCK_COUNTS="$PWD/build/first/blocks" WTIME_AOT="$SECOND" \
+    sh tools/port/build.sh ../TypeScript-7.1.2/tsc build/second
+cmp build/first/tsc.wasm build/second/tsc.wasm
+sha256sum build/first/blocks build/{first,second}/{tsc.wasm,tsc-plain,tsc}
+```
+
+Use separate output directories. Both options require optimized native
+builds. wtime checks the hash and instruction count in the saved file.
+Changing the translator, the Wasm compiler or even the Wasm name section
+can require new training. Never use the counts from a measured T3 project
+to build a contender. To study variability from training itself, repeat
+the first command in a fresh directory. Compare `tsc-plain` before comparing
+the prepared executables. The latter include the library image and a
+build identity that can differ between runs.
+
+To see what changed across independent training runs of the **same**
+module, save a second set of counts and compare the completed files.
+
+```sh
+KEEP_BLOCKS=1 WTIME_AOT="$FIRST" sh tools/port/build.sh ../TypeScript-7.1.2/tsc build/repeat
+cmp build/first/tsc.wasm build/repeat/tsc.wasm
+python3 -B docs/speed/training.py build/first/tsc.wasm \
+    build/first/blocks build/repeat/blocks --wtime ../wtime > training.json
+```
+
+The helper uses the same wtime decoder as `blocks.py`. With a matching
+reader already built, use `--reader PATH` in place of `--wtime`. It
+accepts gzip files ending in `.gz`. Use `--names-from MODULE` to label
+the functions in a stripped build. As with the profiler, the module
+must match byte for byte outside its name section.
+
+Each comparison uses the first profile as its reference. The report
+counts original Wasm instructions by function index, including any
+functions called in only one run. `absolute_deltas` sums the absolute
+changes across functions so opposing changes cannot cancel out. These
+are training workloads. They do not predict how long the optimized
+binary will take to check a different project.
+
 ## Shared memory across workers
 
 For a separate memory profile, run the same command under the Linux sampler.

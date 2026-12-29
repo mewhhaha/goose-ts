@@ -10,6 +10,8 @@
 # another level of x86-64 than v3, which most processors since 2013 have. Without a name, wtime-aot would use everything
 # that the processor of the build has.
 # PROFILE=1 adds Wasm function names and tsc-plain.map for docs/speed/hotspots.py.
+# KEEP_BLOCKS=1 keeps the native training profile in OUTPUT_DIR/blocks.
+# BLOCK_COUNTS=PATH reuses one such profile for the exact same Wasm module.
 # V8=1 builds only the module for tools/port/v8.mjs.
 # V8=1 ALLOC_PROFILE=1 makes a separate module that samples word allocations.
 set -eu
@@ -26,6 +28,16 @@ map=
 reserve=${STACK_RESERVE:-16G}
 words=
 port_flags=
+if [ "${KEEP_BLOCKS:-0}" = 1 ] || [ -n "${BLOCK_COUNTS:-}" ]; then
+  if [ "${V8:-0}" = 1 ] || [ "${CHECKED:-0}" = 1 ]; then
+    echo "build.sh: training profiles require an optimized native build" >&2
+    exit 1
+  fi
+  if [ "${KEEP_BLOCKS:-0}" = 1 ] && [ -n "${BLOCK_COUNTS:-}" ]; then
+    echo "build.sh: use either KEEP_BLOCKS or BLOCK_COUNTS" >&2
+    exit 1
+  fi
+fi
 if [ "${V8:-0}" = 1 ]; then
   port_flags=-no-fork
   # With eight regions, eight small strides (including the stack) and
@@ -75,7 +87,10 @@ compile() {
   "${WTIME_AOT:-wtime-aot}" "$out/tsc.wasm" --backend x64 --target-cpu "${TARGET_CPU:-x86-64-v3}" --whole-program $optimize \
     --native-stack-mib 4096 --huge-pages $memory "$@"
 }
-if [ -n "$optimize" ]; then
+if [ -n "${BLOCK_COUNTS:-}" ]; then
+  # wtime-aot checks the module hash and instruction count before use.
+  compile -o "$out/tsc-plain" $map --block-counts "$BLOCK_COUNTS"
+elif [ -n "$optimize" ]; then
   # A run over TypeScript's own sources shows which code is worth optimizing. Errors in them do not matter, crashes do.
   compile -o "$out/tsc-counting" --count-blocks "$out/blocks"
   for single in true false; do
@@ -88,7 +103,8 @@ if [ -n "$optimize" ]; then
     fi
   done
   compile -o "$out/tsc-plain" $map --block-counts "$out/blocks"
-  rm "$out/tsc-counting" "$out/blocks" "$out/training.txt"
+  rm "$out/tsc-counting" "$out/training.txt"
+  if [ "${KEEP_BLOCKS:-0}" != 1 ]; then rm "$out/blocks"; fi
 else
   compile -o "$out/tsc-plain" $map
 fi

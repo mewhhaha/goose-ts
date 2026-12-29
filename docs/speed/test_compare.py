@@ -15,6 +15,7 @@ import blocks
 import compare
 import hotspots
 import resident
+import training
 import view
 import workdiff
 
@@ -31,6 +32,39 @@ class Comparison(unittest.TestCase):
         (self.project / "tsconfig.json").write_text(
             '{"extends":["../../tsconfig.base.json", "../../tsconfig.effect.json"], // note\n'
             '"compilerOptions":{"plugins":[{}]},"include":["src/*"],}')
+
+    def test_training_compares_function_indices(self):
+        names = {3: "repeat", 4: "repeat"}
+        first = blocks.summarize("body 3 2 2 12 0\ncalls 1 4", names)
+        larger = blocks.summarize("body 4 2 3 19 0", names)
+        delta = training.difference(first, larger)
+        self.assertEqual((delta["instruction_delta"], delta["absolute_deltas"]), (7, 31))
+        self.assertEqual([r["index"] for r in delta["largest"]], [4, 3])
+        self.assertEqual(training.difference(first, first)["changed_functions"], 0)
+        larger["instructions"] += 1
+        with self.assertRaisesRegex(ValueError, "breakdown"):
+            training.difference(first, larger)
+
+    def test_saved_training_profiles(self):
+        wasm = self.root / "compiler.wasm"
+        wasm.write_bytes(b"\0asm\1\0\0\0")
+        raw = self.root / "blocks"
+        raw.write_bytes(b"one")
+        packed = self.root / "blocks.gz"
+        packed.write_bytes(gzip.compress(raw.read_bytes()))
+        reader = self.root / "reader"
+        reader.write_bytes(b"wtime")
+
+        def decode(args, *, text):
+            self.assertEqual(args[-1].read_bytes(), b"one")
+            return "body 4 2 3 19 0"
+
+        with patch("training.subprocess.check_output", side_effect=decode):
+            data = training.compare_profiles(wasm, [raw, packed], reader, None, self.root)
+        a, b = data["profiles"]
+        self.assertEqual(a["counts_sha256"], b["counts_sha256"])
+        self.assertEqual(b["relative_to_first"]["instruction_delta"], 0)
+        self.assertEqual(a["visits"], 3)
 
     def test_scoped_config(self):
         with bench.temporary_configs(self.root, ["packages/contracts"]):
