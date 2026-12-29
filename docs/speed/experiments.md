@@ -510,6 +510,25 @@ The [saved counts](evidence/training) for these trials are `chain` and
 the builds with names. The wtime reader needs the exact module,
 including the name section if present during training.
 
+I retrained both variants and a third experiment that reuses local
+records while resolving type members. All used wtime `47afe324`.
+The [three build records](evidence/merged-trials.json.gz) include
+the module and image hashes, the x64 map hash, decoded training
+totals and the corresponding patch names in [the archive](evidence/trials.json.gz).
+To reproduce a variant, apply its patch at the recorded commit, then use
+the [same build commands](#training-with-the-merged-wtime-fixes) with
+the matching profile.
+
+| Experiment | Patch name | Profile | Missing entries |
+|---|---|---|---:|
+| Linked lists | `release-chain` | `merged-chain` | 0 |
+| Lists, context memo, table size and probe stride | `release-combo` | `merged-combo` | 0 |
+| Reuse local records | `release-members` | `merged-members` | 0 |
+
+These are candidates for the timing screen. The fourth patch,
+`release-recheck`, logs why a worker repeats a check. It changes
+stderr and is only for profiling.
+
 ### Checking translation and diagnostics
 
 The dense-tag native build passed the 12 translator cases and all 254
