@@ -196,6 +196,70 @@ provides no V8 build. V8 comparisons use the competing Wasm CLIs from
 tsrs and tsc-rs. The tsc-rs builds use `scripts/wasm/build.sh` with its defaults
 and with `WASM_PROFILE=release WASM_OPT=-O3`. Its Wasm CLI rejects `--fast`.
 
+### Separating training variation from compiler changes
+
+I retrained the exact same native module twice with wtime `58a4d382`,
+using the source list and command in `tools/port/build.sh`. I saved the
+block counters after each invocation. All four training invocations
+returned exit 2 with byte-identical diagnostics. In each repeat the
+second invocation added to the first set of counters.
+
+| State | Counters with different values | Wasm instructions in repeat 1 | Repeat 2 |
+|---|---:|---:|---:|
+| One checker | 0 | 6,705,910,245 | 6,705,910,245 |
+| After the default checker pass | 8,945 | 13,825,510,174 | 13,822,762,410 |
+
+The final totals differ by just 0.020%, but 907 functions had different
+instruction counts. The largest decreases in the second run were in
+`host_CompareAndSwap` (3,781,376 instructions) and `lock_word` (2,084,904).
+These calls include attempts to acquire a lock while another checker
+holds it. A counting build adds an atomic increment at each block, so
+the number of retries can itself depend on instrumentation.
+
+The resulting executable segments were 6,384,574 and
+6,386,618 bytes. Both the contents and the function maps differed. An
+identical pair of commands measures timing noise for a given executable.
+It cannot tell us how much variation a new training run introduces.
+
+I then compiled three fixed modules with wtime `22972083` and `58a4d382`,
+using the same saved profile for both revisions within each pair. The
+modules were the original release, a build with symbols for the native
+profiles and the updated release. In each pair the maps matched, and
+only five bytes differed in the executable segment at the same five
+addresses. The newer build includes an additional atomic alignment trap
+message. These checks cover unprepared `tsc-plain` files. A separate
+standard library preparation can change the final executable again.
+
+The [training evidence](evidence/training.json.gz) has the input, counter,
+binary and map hashes, the changed bytes and the largest differences by
+function. The [raw counts](evidence/training) include the two repeats
+(`1-blocks` and `2-blocks`), the identical first pass (`1-single`) and
+the profile from the initial training of the updated module (`original`).
+`before` belongs to the original ts-goose release at `00a312a5`. The
+reader rejected that file when given the updated module.
+
+Replaying `original` through the usual build produced the same
+`tsc.wasm` and `tsc-plain` byte for byte. Run the following from the
+checkout containing this evidence with the toolchain versions above.
+The separate worktree fixes the port sources at `cedcf83`.
+If the module differs, regenerate the training data for that module.
+See [replaying a training profile](profile.md#replaying-a-training-profile)
+for instructions.
+
+```sh
+d=$PWD/docs/speed/evidence/training
+src=$(cd ../TypeScript-7.1.2/tsc && pwd)
+wt=$(cd ../wtime && pwd)
+git worktree add --detach ../goose-training cedcf83
+cd ../goose-training
+mkdir build
+gzip -dc "$d/original.wtcount.gz" > build/saved
+BLOCK_COUNTS="$PWD/build/saved" sh tools/port/build.sh "$src" build/port
+sha256sum build/port/tsc.wasm build/port/tsc-plain
+python3 -B docs/speed/training.py --wtime "$wt" build/port/tsc.wasm \
+    "$d/1-blocks.wtcount.gz" "$d/2-blocks.wtcount.gz" "$d/original.wtcount.gz"
+```
+
 ### Checking translation and diagnostics
 
 The dense-tag native build passed the 12 translator cases and all 254
