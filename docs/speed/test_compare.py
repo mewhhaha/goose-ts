@@ -14,6 +14,7 @@ import bench
 import blocks
 import compare
 import hotspots
+import resident
 import workdiff
 
 
@@ -341,6 +342,20 @@ class Comparison(unittest.TestCase):
             samples.write_text(data)
             with self.assertRaisesRegex(ValueError, "clock"):
                 hotspots.native(samples, hotspots.addresses(self.root, {2: "foo"}))
+
+    def test_shared_memory_is_charged_proportionally(self):
+        path = self.root / "resident.tsv"
+        path.write_text("0 10 70 70 60 10 0 500\n"
+                        "1000 10 110 60 10 0 50 100\n1000 11 120 70 20 0 50 240\n"
+                        "2000 10 300 290 0 0 290 200\n2000 11 -1 -1 -1 -1 -1 220\n")
+        report = resident.summarize(path)
+        self.assertEqual((report["complete"], report["incomplete"]), (2, 1))
+        peak = report["highest_sampled_pss"]
+        self.assertEqual((peak["sum_rss_kib"], peak["pss_kib"], peak["shared_memory_kib"]), (230, 130, 100))
+        self.assertEqual(peak["sweep_ns"], 240)
+        path.write_text("0 10 -1 -1 -1 -1 -1 0\n")
+        with self.assertRaisesRegex(ValueError, "no complete"):
+            resident.summarize(path)
 
     def test_v8_recursion_and_launcher(self):
         def frame(i, name, url, children):

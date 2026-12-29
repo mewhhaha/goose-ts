@@ -169,6 +169,33 @@ The host can schedule other work on virtual CPUs, even if the guest looks
 idle. An identical-command control spanning the apparent improvement
 warrants more measurements.
 
+## Shared memory across workers
+
+For a separate memory profile, run the same command under the Linux sampler.
+For example, set `CONFIG` to an existing project config and run these commands
+from the repository root.
+
+```sh
+cc -O2 docs/speed/sample.c -o build/sample
+build/sample --resident build/memory.tsv 25000 build/port/ts-goose \
+    -p "$CONFIG" --noEmit --incremental false --composite false --pretty false
+python3 -B docs/speed/resident.py build/memory.tsv
+```
+
+The sampler follows the launched process and its forks. Every 25 ms on
+average it reads `/proc/PID/smaps_rollup` for each one. The kernel divides
+the cost of shared pages among their mappings for proportional set size
+(PSS). Summing RSS would count each mapping at full size. The report
+includes both sums **at the highest observed PSS**. The components can
+differ from the total by a few KiB due to rounding.
+
+The sweeps are sequential. A short-lived worker can escape a sweep,
+and memory can change between reads. The report counts incomplete sweeps
+and excludes them from the maximum. Check sweep duration and sample count,
+especially for short commands. The sampler follows `fork` events, counts
+threads sharing an address space once, and does not follow `vfork`.
+Use an ordinary run for timing.
+
 ## Locating hot code
 
 Build separate copies with function names. The native build also emits a

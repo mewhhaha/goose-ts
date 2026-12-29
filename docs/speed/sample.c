@@ -2,6 +2,9 @@
 // Columns are pid, elapsed ns, on-CPU ns since the previous stop, PC,
 // interrupted syscall (-1 in userspace) and madvise advice (-1 otherwise).
 // PC zero accounts for the time before the initial stop and after the last sample.
+// In --resident mode read smaps_rollup without interrupting the running workers.
+// Columns are sweep start (ns), pid, RSS, PSS, anonymous/file/shared-memory PSS
+// (all KiB), elapsed time within the sweep (ns). Missing values are -1.
 // Never use a traced run as a timing. A stop can interrupt a system call.
 #define _GNU_SOURCE
 #include <errno.h>
@@ -9,6 +12,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/ptrace.h>
 #include <sys/syscall.h>
 #include <sys/user.h>
@@ -46,9 +50,35 @@ static struct process *find(pid_t pid) {
     return workers + count++;
 }
 
+static void resident(FILE *log, long long start) {
+    long long offset = nanos(CLOCK_MONOTONIC) - start;
+    for (size_t i = 0; i < count; ++i) {
+        pid_t pid = workers[i].pid;
+        char path[80], line[256];
+        snprintf(path, sizeof path, "/proc/%d/smaps_rollup", pid);
+        FILE *map = fopen(path, "r");
+        long rss = -1, pss = -1, anon = -1, file = -1, shared = -1;
+        if (map) {
+            while (fgets(line, sizeof line, map)) {
+                if (sscanf(line, "Rss: %ld", &rss) == 1) continue;
+                if (sscanf(line, "Pss: %ld", &pss) == 1) continue;
+                if (sscanf(line, "Pss_Anon: %ld", &anon) == 1) continue;
+                if (sscanf(line, "Pss_File: %ld", &file) == 1) continue;
+                if (sscanf(line, "Pss_Shmem: %ld", &shared) == 1) continue;
+            }
+            if (ferror(map) && errno != ESRCH && errno != ENOENT) fail(path);
+            fclose(map);
+        } else if (errno != ESRCH && errno != ENOENT) fail(path);
+        fprintf(log, "%lld %d %ld %ld %ld %ld %ld %lld\n", offset, pid, rss, pss, anon, file, shared,
+                nanos(CLOCK_MONOTONIC) - start - offset);
+    }
+}
+
 int main(int argc, char **argv) {
+    int memory = argc > 1 && !strcmp(argv[1], "--resident");
+    if (memory) { ++argv; --argc; }
     if (argc < 4) {
-        fprintf(stderr, "usage: sample FILE INTERVAL_US PROGRAM [ARGS...]\n");
+        fprintf(stderr, "usage: sample [--resident] FILE INTERVAL_US PROGRAM [ARGS...]\n");
         return 125;
     }
     char *end;
@@ -102,6 +132,10 @@ int main(int argc, char **argv) {
             } else {
                 // Jitter avoids sampling a fixed point in a periodic loop.
                 next = now + interval / 2 + random() % interval;
+                if (memory) {
+                    resident(log, start);
+                    continue;
+                }
                 for (size_t i = 0; i < count; ++i) {
                     struct process *p = workers + i;
                     // A concurrent fork stop may have consumed the last interrupt.
@@ -119,7 +153,7 @@ int main(int argc, char **argv) {
             continue;
         }
         int event = status >> 16;
-        if (event == PTRACE_EVENT_STOP || event == PTRACE_EVENT_EXIT) {
+        if (!memory && (event == PTRACE_EVENT_STOP || event == PTRACE_EVENT_EXIT)) {
             clockid_t clock;
             int err = clock_getcpuclockid(pid, &clock);
             if (err) { errno = err; fail("clock_getcpuclockid"); }
