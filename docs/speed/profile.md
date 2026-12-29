@@ -208,6 +208,15 @@ from wall times or discard slow runs.
 `--noise` reports stolen ticks as a fraction of available CPU time during
 the whole process tree, runs with throttling, total major faults, total
 adopted children and median time from CLI exit to the last worker's exit.
+The CPU gap compares total cgroup CPU usage with the sum of user and
+system CPU time for the measured children and their workers. A gap of
+5% means the cgroup reported 1.05 CPU seconds per second of measured
+process CPU. `peak @ round` gives the largest such fraction and its
+zero-based round number, excluding warmups. A large gap can flag
+interference from other work in this guest. The two counters cover
+slightly different intervals and can update at different times, so
+even a negative difference is possible. Neither changes the estimate.
+
 The host can schedule other work on virtual CPUs, even if the guest looks
 idle. An identical-command control spanning the apparent improvement
 warrants more measurements.

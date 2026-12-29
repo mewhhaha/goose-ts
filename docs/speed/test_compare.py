@@ -362,7 +362,16 @@ class Comparison(unittest.TestCase):
         rows = [trial, {**trial, "warmup": True}, {**trial, "tool": "b"}]
         report = dict(cpus=[1, 4], ticks_per_second=100, projects={"pkg": {"rows": rows}})
         self.assertEqual(analyze.noise(report, "pkg", "a"),
-                         dict(steal=.15, throttled=1, major=1, orphans=2, drain_ms=10))
+                         dict(steal=.15, throttled=1, major=1, orphans=2, drain_ms=10, cgroup_gap=None))
+
+    def test_cpu_gap_uses_totals_and_points_to_the_largest_fraction(self):
+        short = dict(round=1, user_us=800, system_us=200, cgroup_usage_usec=1500)
+        long = dict(round=0, user_us=8500, system_us=500, cgroup_usage_usec=9600)
+        self.assertEqual(analyze.cgroup_gap([long, short]), dict(total=.11, peak=.5, round=1))
+        # A delayed charge can make the measured interval look low.
+        self.assertEqual(analyze.cgroup_gap([dict(short, cgroup_usage_usec=950)])["total"], -.05)
+        self.assertIsNone(analyze.cgroup_gap([short, dict(long, user_us=0, system_us=0)]))
+        self.assertIsNone(analyze.cgroup_gap([short, {}]))
 
     def test_raw_and_compressed_reports(self):
         trial = self.root / "trial.json"

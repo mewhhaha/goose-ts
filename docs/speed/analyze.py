@@ -181,13 +181,27 @@ def overall(projects, seed, balanced=False):
     return {"ratio": value, "interval95": [estimates[249], estimates[9749]]}
 
 
+def cgroup_gap(rows):
+    """Compare CPU charged to the cgroup with CPU collected for the child tree."""
+    if not rows or not all("cgroup_usage_usec" in r for r in rows):
+        return None
+    expected = [r["user_us"] + r["system_us"] for r in rows]
+    if min(expected) <= 0:
+        return None
+    extra = [r["cgroup_usage_usec"] - t for r, t in zip(rows, expected)]
+    ratios = [n / t for n, t in zip(extra, expected)]
+    i = max(range(len(rows)), key=ratios.__getitem__)
+    return dict(total=sum(extra) / sum(expected), peak=ratios[i], round=rows[i]["round"])
+
+
 def noise(report, project, name):
     rows = [r for r in report["projects"][project]["rows"] if r["tool"] == name and not r["warmup"]]
     ticks = sum(r["steal_ticks"] for r in rows)
     available = sum(r["tree_ns"] for r in rows) * len(report["cpus"]) * report["ticks_per_second"] / 1e9
     throttled = (sum(r["cgroup_nr_throttled"] > 0 for r in rows)
                  if all("cgroup_nr_throttled" in r for r in rows) else None)
-    return dict(steal=ticks / available, throttled=throttled, major=sum(r["major_faults"] for r in rows),
+    return dict(steal=ticks / available, throttled=throttled, cgroup_gap=cgroup_gap(rows),
+                major=sum(r["major_faults"] for r in rows),
                 orphans=sum(r["orphans"] for r in rows),
                 drain_ms=statistics.median(r["tree_ns"] - r["wall_ns"] for r in rows) / 1e6)
 
@@ -289,13 +303,15 @@ def main():
         interval = " ".join(f"{n:.3f}" for n in result.get("interval95", []))
         print(f"{project:26} {times}  {result['ratio']:.3f}  {interval}")
     if args.noise:
-        print("project                    tool               steal   throttled   majflt  adopted  drain ms")
+        print("project                    tool               steal   throttled   majflt  adopted  drain ms   CPU gap  peak @ round")
         for project, data in projects.items():
             for name, stats in data["noise"].items():
                 count = stats["throttled"]
                 throttle = "-" if count is None else f"{count}/{report['rounds']}"
+                gap = stats["cgroup_gap"]
+                extra = "-" if gap is None else f"{gap['total']:8.1%} {gap['peak']:7.1%} @ {gap['round']}"
                 print(f"{project:26} {name:16} {stats['steal']:7.1%} {throttle:>11} {stats['major']:8} "
-                      f"{stats['orphans']:8} {stats['drain_ms']:9.3f}")
+                      f"{stats['orphans']:8} {stats['drain_ms']:9.3f} {extra}")
 
 
 if __name__ == "__main__":

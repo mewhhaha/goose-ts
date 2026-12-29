@@ -202,6 +202,25 @@ were 867, 918, 800 and 809 ms, and 835, 841, 832 and 831 ms. The large
 advantage of logical CPU 4 in the first test did not persist. The
 variation over time is why the timing experiments interleave commands.
 
+I also checked CPU usage inside the guest. The table compares cgroup
+CPU time with the sum of user and system time returned by `wait4` for
+the commands and any adopted workers. It covers the measured rounds
+only. The first percentage uses the totals. A much larger gap in a
+single run can indicate interference. The accounting windows and
+counter updates can differ too. I kept all runs and used the original
+wall times throughout.
+
+| Experiment | Launches | CPU gap | Largest individual gap | Project, label and round starting at zero |
+|---|---:|---:|---:|---|
+| Native pilot | 648 | 0.35% | 18.24% | Contracts, rusty, 10 |
+| Native layouts | 792 | 0.38% | 19.41% | Client Runtime, wide, 3 |
+| V8 checker settings | 120 | 1.09% | 13.17% | Contracts, tsrs-fast, 3 |
+| V8 startup and Binaryen | 360 | 0.36% | 5.45% | Contracts, parallel, 0 |
+
+For example, the Client Runtime launch accounted for 3,904,579 of
+4,662,371 microseconds of group CPU time. Inspect that run with
+`python3 -B docs/speed/analyze.py docs/speed/evidence/native-layouts.json.gz wide map --balanced --noise`.
+
 ## Build inputs
 
 | Component | Input |
