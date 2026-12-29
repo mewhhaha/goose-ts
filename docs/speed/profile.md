@@ -550,8 +550,13 @@ check and control-flow graph to match the counters to the original functions.
 The output keeps each project's raw `WTCOUNT1` file and a JSON summary.
 The same input and diagnostic checks apply. The candidate listing itself
 increments counters, so the tool resets them before each counted run.
-Use `--limit SECONDS` for slow instrumented runs. These runs begin without the library
-snapshot and include initialization. Never feed their counts back to an
+Use `--limit SECONDS` for slow instrumented runs. The directory form
+above reads `tsc.wasm` without the library snapshot and includes initialization.
+To count the work after preparation, pass the exact prepared Wasm file instead.
+This still uses wtime's x64 counting backend, even for an optimized module
+built for V8. It measures the Wasm the checker executes with this host.
+It cannot measure V8 compilation, machine instructions or time in JS imports.
+Never feed these counts back to an
 optimized build that will be benchmarked on the same projects.
 `--verify` repeats a single-checker run from zero and requires every raw
 counter to match. Multiple processes can schedule a different amount of
@@ -566,12 +571,20 @@ inlining or names can move work between rows. Check the total too.
 ```sh
 python3 -B docs/speed/workdiff.py build/work/packages/contracts/summary.json \
     build/work-after/packages/contracts/summary.json --metric instructions
+python3 -B docs/speed/workdiff.py build/work/packages/contracts/summary.json \
+    build/work-after/packages/contracts/summary.json --metric opcodes
 ```
 
 - `entries` and `visits` count function entries and basic block visits.
   `instructions` weights the decoded Wasm spans, including control
   instructions, by the number of visits. `memory` counts scalar loads and
-  stores in those spans. These are estimates of work before optimization.
+  stores in those spans. These are estimates of work before wtime optimization.
+- `opcodes` groups the same counts by wtime's hexadecimal opcode. For
+  example, `0x20` is `local.get`, `0xa7` is `i32.wrap_i64` and `0xfc0a`
+  is `memory.copy`. A bulk operation counts once regardless of length.
+  The reader checks the breakdown against the totals by body, the scalar
+  memory operations and the direct calls. Compare the total when
+  inlining changes how often each function appears.
 - `direct_calls` counts call sites executed in instrumented bodies, including
   calls to imports. `callers` breaks that number down by calling function.
   Use `--callers NAME` to print the top ten. The JSON retains all callers.

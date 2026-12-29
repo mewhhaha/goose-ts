@@ -789,6 +789,23 @@ class Comparison(unittest.TestCase):
         for key in [*meta, "instructions"]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 workdiff.changes(before, {**after, key: False if key != "command" else ["new"]}, "instructions")
+        with self.assertRaisesRegex(ValueError, "opcode counts"):
+            workdiff.changes(before, after, "opcodes")
+        before["opcodes"] = {"0x20": 8, "0xfc0a": 2}
+        after["opcodes"] = {"0x20": 11}
+        self.assertEqual(workdiff.changes(before, after, "opcodes"),
+                         (10, 11, [(3, "0x20", 8, 11), (-2, "0xfc0a", 2, 0)]))
+
+    def test_instruction_mix_agrees_with_bodies(self):
+        body = "body 1 1 1 12 4\ncalls 0 2\ncaller 0 1 2\n"
+        mix = "opcode 16 1\nopcode 18 1\nopcode 40 3\nopcode 62 1\nopcode 64 1\nopcode 64522 5\n"
+        counts = blocks.summarize(body + mix, {})["opcodes"]
+        self.assertEqual(counts, {"0x10": 1, "0x12": 1, "0x28": 3, "0x3e": 1, "0x40": 1, "0xfc0a": 5})
+        for old, new, error in [("16 1", "18 1", "invalid"), ("64 1", "65536 1", "invalid"),
+                                ("64 1", "64 0", "invalid"), ("64 1", "64 2", "instruction total"),
+                                ("62 1", "63 1", "memory"), ("18 1", "17 1", "direct_calls")]:
+            with self.subTest(change=new), self.assertRaisesRegex(ValueError, error):
+                blocks.summarize(body + mix.replace(old, new), {})
 
     def test_work_counts(self):
         data = "body 0 7 7 49 14\nbody 1 1 10 47 0\ncalls 0 7\ncalls 2 3\n"

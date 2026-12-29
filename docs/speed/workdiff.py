@@ -20,6 +20,11 @@ def changes(before, after, metric):
     def totals(data):
         if not data.get("repeated") or "--singleThreaded" not in data["command"]:
             raise ValueError("use blocks.py --single --verify for both counts")
+        if metric == "opcodes":
+            counts = Counter(data.get("opcodes", {}))
+            if not counts or counts.total() != data["instructions"]:
+                raise ValueError("missing or incomplete opcode counts")
+            return counts
         # A name may label several generated bodies. Function indices change
         # between builds, so even equal indices cannot match unnamed bodies.
         counts = Counter()
@@ -40,7 +45,7 @@ def main():
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
     parser.add_argument("--metric", default="instructions",
-                        choices=["instructions", "memory", "entries", "visits", "direct_calls"])
+                        choices=["instructions", "memory", "entries", "visits", "direct_calls", "opcodes"])
     args = parser.parse_args()
     before, after = read_report(args.before), read_report(args.after)
     old, new, rows = changes(before, after, args.metric)

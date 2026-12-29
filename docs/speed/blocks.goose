@@ -27,6 +27,9 @@ fn main() {
     var s = waot::Ssa {};
     var totals: u64[>..] = [];
     totals.resize(m.imported_funcs + m.bodies.len, 0);
+    // Include prefixed instructions. The wtime decoder uses a u16 for the full opcode.
+    var opcodes: u64[>..] = [];
+    opcodes.resize(65536, 0);
     for body, bi in m.bodies {
         let start = body.insns_start;
         let end = start + body.insns_len;
@@ -52,6 +55,7 @@ fn main() {
             for ip in first..min(s.ranges[r].to + 1, end) {
                 instructions += n;
                 let ins = m.insns[ip];
+                opcodes[ins.opcode] += n;
                 if ins.opcode >= 0x28 && ins.opcode <= 0x3e { memory += n; }
                 if ins.opcode == 0x10 || ins.opcode == 0x12 {
                     totals[ins.a] += n;
@@ -63,4 +67,5 @@ fn main() {
         print("body ", m.imported_funcs + bi, " ", waot::x64_counts[start] as u64, " ", blocks, " ", instructions, " ", memory);
     }
     for count, i in totals { if count > 0 { print("calls ", i, " ", count); } }
+    for count, i in opcodes { if count > 0 { print("opcode ", i, " ", count); } }
 }

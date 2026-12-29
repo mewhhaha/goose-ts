@@ -1,4 +1,4 @@
-"""Count work in a separate, unprepared build. Never time the instrumented binary."""
+"""Count work in a separate wtime build. Never time the instrumented binary."""
 
 import argparse
 from collections import Counter, defaultdict
@@ -41,9 +41,15 @@ def build_counter(wasm, out):
 def summarize(table, names):
     rows = {}
     callers = defaultdict(Counter)
+    opcodes = {}
     for line in table.splitlines():
         kind, index, *values = line.split()
         i = int(index)
+        if kind == "opcode":
+            if not 0 <= i <= 65535 or i in opcodes or len(values) != 1 or int(values[0]) <= 0:
+                raise ValueError(f"invalid opcode row: {line}")
+            opcodes[i] = int(values[0])
+            continue
         row = rows.setdefault(i, dict(index=i, name=names.get(i, f"function[{i}]")))
         if kind == "body":
             row.update(zip(("entries", "visits", "instructions", "memory"), map(int, values), strict=True))
@@ -62,13 +68,21 @@ def summarize(table, names):
     total = sum(row.get("instructions", 0) for row in rows.values())
     if not total:
         raise ValueError("no block counts")
-    return dict(instructions=total, bodies=sorted(rows.values(), key=lambda row: -row.get("instructions", 0)))
+    result = dict(instructions=total, bodies=sorted(rows.values(), key=lambda row: -row.get("instructions", 0)))
+    if opcodes:
+        if sum(opcodes.values()) != total:
+            raise ValueError("opcode counts disagree with instruction total")
+        for field, codes in (("memory", range(0x28, 0x3f)), ("direct_calls", (0x10, 0x12))):
+            if sum(opcodes.get(code, 0) for code in codes) != sum(r.get(field, 0) for r in rows.values()):
+                raise ValueError(f"opcode counts disagree with {field}")
+        result["opcodes"] = {f"0x{code:02x}": n for code, n in opcodes.items()}
+    return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    parser.add_argument("build", type=Path, help="build directory, normally made with PROFILE=1")
+    parser.add_argument("build", type=Path, help="build directory or exact .wasm file to instrument")
     parser.add_argument("--names-from", type=Path, help="copy of the exact module with a Wasm name section")
     parser.add_argument("--out", type=Path, required=True, help="new directory for binaries, raw counts and summaries")
     parser.add_argument("--wtime", type=Path, default=HERE.parents[2] / "wtime", help="sources matching wtime-aot")
@@ -85,7 +99,9 @@ def main():
     if args.verify and not args.single:
         parser.error("--verify needs --single because the order of parallel work can change")
     root, out = args.root.resolve(), args.out.resolve()
-    wasm = args.build.resolve() / "tsc.wasm"
+    wasm = args.build.resolve(strict=True)
+    if wasm.is_dir():
+        wasm /= "tsc.wasm"
     original = source_hashes(wasm=wasm, names=args.names_from)
     names = wasm_names(wasm, names_from=args.names_from)
     projects, configs = select_projects(root, args, parser)
