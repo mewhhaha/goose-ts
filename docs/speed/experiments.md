@@ -393,3 +393,38 @@ On Server, 4,194,304 places took up to 53 probes for 2,240,198 records.
 These replays hold the keys fixed. Changing the allocation size in a
 real build can also change the keys. The `proposed` histograms model
 that fixed set only, and `atLimit` counts failed placements.
+
+### Allocation traffic
+
+The [allocation profiles](evidence/allocations.json.gz) count word
+requests in the compiler and sample their stacks on V8. I checked the
+raw traces again against the counters, the module hash and the seeded
+offsets. Each project used three fresh processes with one checker,
+the plain module and a different offset for each run. All three
+agreed on both the request count and the total number of words.
+This includes the work of initializing the standard library.
+
+| Project | Requests | Requested MiB | Of which ≥32 KiB each | Estimated MiB under `answers_copy` |
+|---|---:|---:|---:|---:|
+| Contracts | 5,484,485 | 172.05 | 25.71 | 21.31 |
+| Shared | 7,191,233 | 215.51 | 27.24 | 21.31 |
+| Client Runtime | 11,635,810 | 324.36 | 29.95 | 21.32 |
+| Mobile | 20,404,479 | 639.95 | 115.22 | 85.31 |
+| Web | 32,272,304 | 981.14 | 116.72 | 85.31 |
+| Server | 60,742,975 | 1,524.54 | 121.65 | 85.31 |
+
+The last column counts all requests with a visible `answers_copy`
+frame, using the sum of `inclusive.answers_copy` marks divided by
+three runs and 32 marks per MiB. On Server, large requests alone
+account for 65 MiB under `Checker_addInstantiation` and 20.25 MiB
+under `Checker_setRelated` through that path. These totals count
+reused space each time the allocator grants it. See
+[allocation sampling](profile.md#finding-large-allocations) for which
+requests are visible, and the difference between exact and sampled counts.
+
+These traces predate the final compiler. The first two profiles collected
+(Contracts and Server) checked diagnostics but predate the input hashes
+in the profiler. The other four also recorded and checked file membership
+and have matching file order hashes. The instrumentation can change
+addresses. On Server the final word cursor moved by 28,548 bytes
+compared with a separate run without the observer.
