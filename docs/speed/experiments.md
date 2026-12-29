@@ -86,6 +86,17 @@ bytes. These are final positions in the arrays. Keep them separate from
 peak RAM. The smaller ordinary regions need a newer compiler and can
 limit other programs. The regular V8 build retains memory64.
 
+While testing the layout I found a separate correctness issue, fixed
+in [goose-to-wasm PR 128](https://github.com/mewhhaha/goose-to-wasm/pull/128).
+With 192 MiB of static data and a 257 MiB stride, alignment advanced
+the first region's base to 258 MiB while the next region still began
+at 514 MiB. A store of 11 in a byte array overwrote 77 in an unrelated
+word view. Node and both Wasmtime hosts reproduced this with equal
+strides and with a separate 512 MiB word stride. The test passed with
+the correction. Both existing ts-goose layouts produced byte-identical
+modules before and after the fix. The 128 MiB / 3 GiB experiment uses
+the smaller minimum ordinary stride from that same PR.
+
 ## Inputs and comparison
 
 All six projects come from [T3 Code at cd41c4a](https://github.com/pingdotgg/t3code/tree/cd41c4ada0c70cc2eec95ecd7266f3dab010c58c).
@@ -729,6 +740,42 @@ On Server, 4,194,304 places took up to 53 probes for 2,240,198 records.
 These replays hold the keys fixed. Changing the allocation size in a
 real build can also change the keys. The `proposed` histograms model
 that fixed set only, and `atLimit` counts failed placements.
+
+### Replacing the sparse leaves
+
+I tried a short linked list in place of each 16-entry leaf. Each
+record gets two more words for the key and the previous head. The
+second experiment combines that change with the context memo and an
+answer table sized for twice the file weight in single-checker mode
+(more than 64 files, at most 4,194,304 places). It tries four places
+per line and uses a key-dependent odd step between lines. The patches
+are `custom-chain` and `custom-memo-table-stride-chain` in the
+[trials archive](evidence/trials.json.gz).
+
+I measured the word region at exit in prepared memory64 modules on
+Node 26. All values are MiB. The first six rows use one checker.
+
+| Project | Control | Lists | Combined |
+|---|---:|---:|---:|
+| Contracts | 170.42 | 168.03 | 154.35 |
+| Shared | 213.74 | 207.05 | 202.06 |
+| Client Runtime | 318.15 | 306.13 | 317.10 |
+| Mobile | 617.18 | 530.34 | 572.86 |
+| Web | 929.62 | 885.85 | 864.19 |
+| Server | 1,495.51 | 1,431.05 | 1,409.01 |
+| Server, default | 2,755.16 | 2,657.55 | 2,592.49 |
+
+The [21 traces](evidence/link-memory.json.gz) agree on the file list
+and order, input hashes, diagnostics and exit code with the reference.
+For each row every import count matched across all three modules.
+No check called `wt_word_cas`. One default Server check of the combined
+build timed out under load at 1,200 seconds. I repeated it with a
+3,600-second limit. Each cell represents one completed check.
+
+The lists saved 86.85 MiB on Mobile but adding the other changes gave
+back 42.52 MiB. Server used the least space with the combined changes.
+Following a list adds dependent reads. These measurements tell us
+which changes save word storage and leave their effect on time open.
 
 ### Allocation traffic
 
