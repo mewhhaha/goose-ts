@@ -1022,6 +1022,35 @@ python3 -B docs/speed/hotspots.py ../t3code build/profile-release32 \
     --reference "$TSC" --limit 600
 ```
 
+### File operations and page faults on V8
+
+The checker settings run showed a difference in minor page faults.
+On Contracts, the median was 96,426 for optimized wasm32 Goose, 63,670
+for tsrs and 78,492 for tsc-rs speed with one checker. On Client Runtime
+it was 145,646, 84,178 and 106,658 respectively. These counts cover the
+whole process. They include Node, Wasm compilation and the compiler's data.
+
+I also counted [system calls](evidence/syscalls.json.gz) in six new
+processes, with `strace -qq -f -c` on Node 26.15.1. I used the prepared
+wasm32 module and `--singleThreaded`, tsrs with `--fast`, and tsc-rs speed
+with `--singleThreaded`. Each check matched TypeScript. I checked the sums
+of calls and errors against the totals in the trace and discarded the
+timings because of tracing overhead and concurrent work.
+
+| Project | Compiler | `read` | `openat` | `statx` | `readlink` | Successful `readlink` |
+|---|---|---:|---:|---:|---:|---:|
+| Contracts | Goose | 432 | 405 | 1,484 | 751 | 52 |
+| Contracts | tsrs | 447 | 415 | 1,513 | 746 | 52 |
+| Contracts | tsc-rs | 471 | 412 | 1,500 | 746 | 52 |
+| Mobile | Goose | 4,501 | 4,623 | 23,074 | 14,731 | 957 |
+| Mobile | tsrs | 4,524 | 4,633 | 23,170 | 13,245 | 957 |
+| Mobile | tsc-rs | 4,555 | 4,630 | 23,090 | 13,245 | 957 |
+
+Goose made 1,486 extra unsuccessful `readlink` calls on Mobile.
+Path resolution can call `readlink` on a file that is not a symlink.
+The counts give little reason to start by optimizing file reads.
+They tell us neither the bytes read nor the cost per call.
+
 ### Testing V8 startup and Binaryen options
 
 Launching a worker while the main thread loads the Wasm module might hide
