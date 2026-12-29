@@ -359,6 +359,10 @@ PACKAGE = {"name": "lib", "version": "1.0.0", "exports": {"./a": "./a.ts"}}
 LINKED = {"tsconfig.json": COMPOSITE, "node_modules/lib": Path("../../lib"), "../lib/package.json": PACKAGE, "../lib/a.ts": "import { d } from './d';\nexport const a = d;\n", "../lib/d.ts": "export const d = 1;\n",
           "d.ts": "import { a } from 'lib/a';\nexport const d: number = a;\n"}
 FILES = [
+    ("a declaration file stops exporting names implicitly",
+     {"a.d.ts": "interface T {}\ninterface U { x: T }\nexport declare function fn(): U;\n",
+      "b.ts": "import { fn } from './a';\nexport const v = fn();\n"},
+     {"a.d.ts": "export {};\ninterface T {}\ninterface U { x: T }\nexport declare function fn(): U;\n"}, False),
     ("a new file and its import", {"a.ts": "export const a = 1;\n"}, {"b.ts": "export const b = '';\n", "a.ts": "import { b } from './b';\nexport const a: number = b;\n"}, True),
     ("a new file with an error", {"a.ts": "export const a = 1;\n"}, {"b.ts": "import { a } from './a';\nexport const b: string = a;\n"}, True),
     ("a new file that leads to another", {"a.ts": "export const a = 1;\n"},
