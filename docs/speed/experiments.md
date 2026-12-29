@@ -510,6 +510,24 @@ digest, concatenate the absolute path, a zero byte and the lowercase
 hex SHA-256 of the file followed by a newline for each file, in Python
 `Path` order within each case. Then take the SHA-256 of that stream.
 
+I also replayed [two edit tests](evidence/edits.json.gz) on fresh copies
+of the same corpus. Both used the original build as a fresh reference.
+The archive includes the source manifests' digests, the replay scripts
+and per-program counts for the file test.
+
+| Test | Matches after a change | Other outcomes |
+|---|---|---|
+| `check_files.py`, two attempts per image, seed 441 | 1,093 direct answers on changed inputs | 510 direct answers with unchanged inputs and 1,605 declined requests |
+| `check_edits.py`, one attempt per program, seed 238 | 2,715 programs | 483 inapplicable operations, 135 with identical bytes and four without a source |
+
+The file test visited 2,502 eligible programs. Of those, 898 produced no
+checker image. The other 1,604 yielded 3,208 requests. I replayed their
+operations separately and verified the unchanged count for each program.
+The second test exercises the cache including its fallback. All
+3,337 programs matched the reference. An image was present for 2,160 attempts. Presence alone does not establish a cache hit.
+I also checked 36 edits on Contracts, Shared and Client Runtime with
+seed 612, twelve per project. All matched, with an image present each time.
+
 ### Repeating checks with several processes
 
 A diagnostic discrepancy in the edit experiment was in the fresh check.
