@@ -166,6 +166,7 @@ variation over time is why the timing experiments interleave commands.
 | goose-to-wasm with the extra word reserve | [PR 123](https://github.com/mewhhaha/goose-to-wasm/pull/123), merged as `d3e026e15f2d7a3c5148bbbe1359da486430d04b` |
 | wtime before the fix | `a922774326c8887908fd5cc28c7e7c88b0ef06fc` |
 | wtime with corrected function maps | [PR 141](https://github.com/mewhhaha/wtime/pull/141), merged as `22972083b421f5ad67f64ed8a11c2a43d499eca6` |
+| wtime after the x64 live range and atomic updates | `58a4d382990c6486fa8242afb79b741492a60a5a` |
 | TypeScript sources | `715a8bf8d11b6ffac48be74167ea8caefa09e7a7`, tag v7.1.2 |
 | TypeScript test inputs | `c3bd12d888b86f676718b16e64d7d2abcb423514` |
 | ts-rattle, main | `7816fdbcce30d89ebb68157f62fccedd50874434`, Rattle `3237c1496bb7566637d2bacf51c67d8c984d4e56` |
@@ -236,6 +237,13 @@ On all three reproductions and nine variations of the declaration edit,
 the checker declined reuse and the parser image matched a fresh check
 and TypeScript 7.1.2. The regression cases are in `tools/port/check_kept.py`.
 Count declined answers separately when measuring reuse.
+
+I ran `tools/port/check_warm.py` on Contracts, Shared and Client Runtime
+with seed 521973, 490 edit attempts per project and the corrected native
+compiler as its own fresh-check reference. Of the edits that produced
+requests, 423, 429 and 423 received direct answers, respectively. All
+1,275 matched the fresh exit code and both output streams. Another 7, 10
+and 9 requests needed the fallback. No-op edits do not count as requests.
 
 ### Repeating checks with several processes
 
@@ -353,6 +361,26 @@ python3 -B docs/speed/analyze.py "$data" layout map --balanced --control aa
 ```
 
 ## Which code to try next
+
+The [source changes for the trials](evidence/trials.json.gz) include
+the translator, runtime templates and wtime experiments. These are
+separate patches, including changes I would leave out of a release.
+For each trial, `base` is the Git revision to start from and `changed`
+maps paths to SHA-256 digests before and after the patch. I applied each
+patch to clean copies of the affected files and checked the resulting
+bytes against the trial sources. The archive excludes generated Goose.
+The host and build commands are separate from the translation changes.
+For example, to inspect the proposed context memo, run the following.
+
+```sh
+python3 -B - <<'PY'
+import gzip, json
+with gzip.open("docs/speed/evidence/trials.json.gz") as f:
+    trial = json.load(f)["goose-ts"]["custom-memo"]
+print(trial["base"])
+print(trial["patch"])
+PY
+```
 
 I measured these candidates in separate copies of the translator. Each
 starts from the dense callback build. Both runs of each candidate produced
