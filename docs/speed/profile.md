@@ -609,7 +609,7 @@ python3 -B docs/speed/workdiff.py build/work/packages/contracts/summary.json \
   together. Also check for traps, calls that never return and 32-bit
   counter wrap on unusually large jobs.
 - wtime at `58a4d382` instruments only the register generator. The
-  [x64 counter fix](https://github.com/mewhhaha/wtime/pull/146) adds
+  [x64 counter fix](https://github.com/mewhhaha/wtime/pull/146) in `47afe324` adds
   coverage in the stack generator for functions with a control-flow graph.
   `workdiff.py` rejects known gaps unless you pass `--allow-incomplete` to
   investigate. Profiles made with an older reader lack the coverage field

@@ -260,10 +260,12 @@ For example, the Client Runtime launch accounted for 3,904,579 of
 | goose-to-wasm with the extra word reserve | [PR 123](https://github.com/mewhhaha/goose-to-wasm/pull/123), merged as `d3e026e15f2d7a3c5148bbbe1359da486430d04b` |
 | goose-to-wasm after the bootstrap updates | `773efac8cec90a5918d8075d1c3ff0b79ed0e096` |
 | goose-to-wasm after the native line reader update | `471132699ef385745e6ddedfc88c4f72a2d6f1da` |
+| goose-to-wasm after the file watcher test fix | `ad1e5a32f08e7df7f0f6bd29e8633ab9f014f90a` |
 | wtime before the fix | `a922774326c8887908fd5cc28c7e7c88b0ef06fc` |
 | wtime with corrected function maps | [PR 141](https://github.com/mewhhaha/wtime/pull/141), merged as `22972083b421f5ad67f64ed8a11c2a43d499eca6` |
 | wtime after the x64 live range and atomic updates | `58a4d382990c6486fa8242afb79b741492a60a5a` |
 | wtime after the paired benchmark update | `b4aae3c8cf0c6efe0cddacdef39f890dc6937c37` |
+| wtime after the x64 sum and counter fixes | `47afe32494665893ec676c0fc2d19ba48904875c` |
 | TypeScript sources | `715a8bf8d11b6ffac48be74167ea8caefa09e7a7`, tag v7.1.2 |
 | TypeScript test inputs | `c3bd12d888b86f676718b16e64d7d2abcb423514` |
 | ts-rattle, main | `7816fdbcce30d89ebb68157f62fccedd50874434`, Rattle `3237c1496bb7566637d2bacf51c67d8c984d4e56` |
@@ -298,9 +300,9 @@ SHA-256 `085fcfccd0177c57c3498d08e32c0ad15ccdf13d49e34268b2d87263e628c4fb`.
 I rebuilt wtime and recomputed `aot.id` for both compilers. Replacing
 the old 32-byte identifier with the new one reproduced both the Wasm
 and ELF files of wtime-aot and its host byte for byte. The wrapper was
-unchanged. The release workflow pins the verified goosew revision.
-It uses the bootstrap script's default C compiler, so compare the module
-hashes separately from the hashes of the tools used to build them.
+unchanged. The release workflow uses the bootstrap script's default
+C compiler. Compare the module hashes separately from the hashes
+of the tools used to build them.
 
 I regenerated four modules with that compiler, from the original and
 corrected native translations and the two V8 layouts. All four hashes
@@ -325,7 +327,6 @@ The wtime update to `b4aae3c8` touched three files in the benchmark
 suite and documentation. I rebuilt that revision with v0.18.59. All
 five artifacts matched the earlier v0.18.59 build byte for byte. The two
 checker executables and maps also matched when I replayed the counts.
-The release workflow pins this newer revision.
 
 I also rebuilt the original V8 module with `47113269`, using the
 original translation and a 2,728 MiB stack reserve. Its SHA-256 was
@@ -333,6 +334,14 @@ original translation and a 2,728 MiB stack reserve. Its SHA-256 was
 The original module, the rebuild and the module that reproduced the
 overflow matched byte for byte. The baseline uses the launcher from
 `00a312a5` and the explicit single-checker option.
+
+The [file watcher fix](https://github.com/mewhhaha/goose-to-wasm/pull/129)
+at `ad1e5a32` changed just one test. I compared the Git trees of the
+PR and its merge, and checked that the bootstrapped compiler was
+byte-identical to the one at `47113269`. I used it to rebuild wtime
+after [the x64 sum fix](https://github.com/mewhhaha/wtime/pull/147)
+and [the counter fix](https://github.com/mewhhaha/wtime/pull/146)
+merged. The release pins these sources at `ad1e5a32` and `47afe324`.
 
 The native Goose build uses the repository's `tools/port/build.sh`, including
 the x86-64-v3 target, huge pages, unchecked release mode and a profile
@@ -515,6 +524,14 @@ the 11,946 source paths in index order into 21 groups of at most 576
 paths. A source may have multiple sets of compiler options. I checked
 each group by case ID and reassembled the rows in the original order.
 The two reports were byte-identical to the earlier reference report.
+
+The [exact prepared V8 modules](evidence/conformance-exact-targets.json.gz)
+also matched all 14,230 cases on the first attempt. I used 42 groups
+of up to 288 source paths and two workers, each reusing V8 compilation
+for at most 144 checks. The wasm32 module used one checker and the
+memory64 module used the default settings. Both reproduced the ordered
+report digest above. The evidence includes the full hashes of each
+module, launcher, runner and Node executable, and each group's digest.
 
 For the worker stress test I set both `minForkWeight` and
 `minAsideWeight` to zero in a separate build. Under load,
