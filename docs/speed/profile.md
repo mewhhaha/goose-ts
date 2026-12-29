@@ -2,7 +2,7 @@
 
 `compare.py` times a fresh CLI process for each check of T3 Code. Use Linux, Python 3.10+
 and an idle machine. `bench.py` still builds the README charts. Keep the two sets of
-results separate.
+results separate. See [measurements and build inputs](experiments.md).
 
 ## Comparing commands
 
