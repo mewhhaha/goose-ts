@@ -267,8 +267,8 @@ The smaller test below failed on both the original and the build with
 the cache fixes. On the corrected build I ran it four times, each with
 16 forked checks and a check without forks.
 The same build passed the 12 translator tests and 256 kept-program tests.
-Its default native conformance run matched all 14,230 cases with the
-same report digest as the earlier runs.
+Both its default and single-checker native conformance runs matched
+all 14,230 cases with the same report digest as the earlier runs.
 
 ```sh
 python3 -B tools/port/check_workers.py build/port/tsc "$TSC"
@@ -306,6 +306,51 @@ include totals, the 15 largest bodies by counted instructions and selected
 functions with their ten largest direct callers. These are separate runs of
 the counting compiler before library preparation. The two data sets have
 different units and different checker counts.
+
+### Native layout and page experiments
+
+The largest sample was a useful optimization already in place. I tested
+what would happen if the runtime skipped its three ways to prepare huge
+pages for shared arrays (`lane_ahead`, `wt_lanes_warm` and `wt_lanes_fill`).
+The result took **1.634 times as long** across the six projects. On Server,
+the median number of minor page faults for the process tree went from
+42,062 to 441,343. The median time between the CLI exit and the end of
+worker cleanup also rose, from 13 to 150 ms. Over all six projects, the
+ratio including cleanup was 1.660 (1.562–1.746). Skipping the system
+calls made the rest of the check more expensive.
+
+The [raw experiment](evidence/native-layouts.json.gz) has one warmup
+and 12 measured rounds with 11 commands on six projects, seed 1094.
+All 858 launches matched the reference diagnostics and exit code. The
+separate full file listings matched in content and order. The guest
+reported about 49% steal across the CPUs during the control runs.
+These are balanced ratios. Only the wall-time column shows intervals.
+
+| Candidate / baseline | Change | Wall time | 95% interval | CPU time |
+|---|---|---:|---:|---:|
+| `aa / map` | Identical command | 0.982 | 0.945–1.024 | 0.980 |
+| `nohuge / current` | Skip shared huge-page preparation | 1.634 | 1.535–1.719 | 1.765 |
+| `o3 / current` | Binaryen `-O3` before AOT | 0.975 | 0.933–1.018 | 0.976 |
+| `map / current` | Correct wtime import addresses | 0.980 | 0.934–1.035 | 0.990 |
+| `layout / map` | Emit frequently called functions together | 0.990 | 0.951–1.022 | 0.988 |
+| `cluster / map` | Also group frequent callers with callees | 1.030 | 0.976–1.061 | 1.022 |
+| `cas / map` | Pass compare-and-swap arguments in registers | 1.007 | 0.968–1.037 | 0.991 |
+| `aligned / map` | Align large lanes to 2 MiB | 1.001 | 0.950–1.051 | 0.993 |
+| `tight / map` | Lower the hot inlining limit from 600 to 256 | 1.015 | 0.961–1.052 | 1.016 |
+| `wide / map` | Raise it to 1,024 | 1.015 | 0.980–1.051 | 1.014 |
+
+These are experiments on the original translation with Wasm names.
+`current` is wtime `a9227743` and `map` is `c03fc2ac`. Except for
+`o3`, all the distinct builds used the same Wasm and the same training
+counts. The rewritten module needed its own training run. No change
+to the native optimization settings showed a clear overall win here.
+
+```sh
+data=docs/speed/evidence/native-layouts.json.gz
+python3 -B docs/speed/analyze.py "$data" nohuge current --balanced --noise
+python3 -B docs/speed/analyze.py "$data" nohuge current --balanced --metric tree
+python3 -B docs/speed/analyze.py "$data" layout map --balanced --control aa
+```
 
 ## Which code to try next
 
@@ -367,9 +412,15 @@ gave 89,199,824,047 and 87,207,459,446 respectively, a 2.23% reduction.
 The memo computed 41,948 of 125,926 requests. One repeat of the counting
 run timed out under load. I discarded the partial file and repeated it
 with a longer timeout. The complete files matched byte for byte.
-These early exploratory runs checked diagnostics and repeated counters.
-They predate the profile tools' separate checks of input hashes and file
-order. Use the current tools when reproducing a comparison.
+I repeated both sides of this Server comparison with input hashing and
+file listing enabled. The files, their order, the reference binary and
+the exact diagnostics matched. Both new counter files for each side
+matched the earlier ones byte for byte. Of the 1.99 billion fewer
+instructions, 644 million came from `Node_ForEachChild`, 380 million
+from the callback for finding yields and 321 million from dispatching
+node predicates. The other early exploratory comparisons above checked
+diagnostics and repeated counters before the profiler recorded input
+hashes separately.
 
 For example, to inspect the callers and check the arithmetic from the
 repository root, use the following.
