@@ -120,8 +120,9 @@ measurements cannot correct a compiler time.
    normalized file order in `file_order_sha256` before comparing sorted paths.
    Bundled standard libraries are compared by name. Other paths
    are relative to the checkout. The hashes cover these names, both temporary
-   configs and every listed non-library file. The oracle's file list and the
-   input contents are checked again at the end of the project. The first
+   configs and every listed non-library file. At the end of the project the
+   harness rechecks the input contents and the oracle's file list in the
+   same mode, including traversal order and, for full checks, diagnostics. The first
    `--library` names the directory with TypeScript's declarations. Each
    additional one verifies the same files by name and content in another
    directory, or finds every declaration's bytes in a binary. This establishes

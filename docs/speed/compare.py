@@ -497,9 +497,13 @@ def measure(report, root, project, config, commands, args):
                                      exit=result[0], stdout_sha256=digest(result[1]),
                                      stderr_sha256=digest(result[2]), **row))
             expect(f"{name} {project} round {i-args.warmups}", result, expected[name])
-    if (before != inputs(root, config, names, not args.config)
-            or settings != configuration(commands["reference"], cwd, args.limit, flags)
-            or names != files(commands["reference"], cwd, args.limit, root, flags=flags)[0]):
+    # Repeat the same listing mode. A sorted list alone can miss changes
+    # to traversal order, and --listFilesOnly does not verify diagnostics.
+    final_names, _, final_order = files(commands["reference"], cwd, args.limit, root,
+                                        None if args.list_only else reference, flags)
+    if (names != final_names or file_order["reference"] != final_order
+            or before != inputs(root, config, names, not args.config)
+            or settings != configuration(commands["reference"], cwd, args.limit, flags)):
         raise ValueError(f"inputs changed during {project}")
     data["summary"] = summarize(data["rows"], tools, args.seed)
     for name, s in data["summary"].items():

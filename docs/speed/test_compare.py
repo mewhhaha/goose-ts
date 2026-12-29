@@ -8,6 +8,7 @@ import random
 import struct
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -164,6 +165,33 @@ class Comparison(unittest.TestCase):
         with patch.object(sys, "argv", args), patch.object(compare, "invoke", side_effect=fake), self.assertRaises(FileExistsError):
             compare.main()
         self.assertTrue(json.loads(out.read_text())["complete"])
+
+    def test_reference_order_after_timing(self):
+        project = "packages/contracts"
+        config = Path(project, "tsconfig.json")
+        for name in ("a.ts", "b.ts"):
+            (self.project / name).write_text("export {}")
+        commands = {"reference": ["oracle"], "tool": ["trial"]}
+        for listing in (False, True):
+            args = SimpleNamespace(limit=5, config=True, list_only=listing, require_order=True,
+                                   project_error=False, seed=13, warmups=1, rounds=2)
+            calls = []
+
+            def fake(argv, cwd, limit, *, env=None):
+                reply = b""
+                if "--showConfig" in argv:
+                    reply = b'{"compilerOptions":{"noEmit":true},"files":["a.ts","b.ts"]}'
+                elif argv[-1] in ("--listFiles", "--listFilesOnly"):
+                    if argv[0] == "oracle":
+                        calls.append(argv[-1])
+                    changed = len(calls) == (2 if listing else 3)
+                    reply = b"b.ts\na.ts\n" if changed else b"a.ts\nb.ts\n"
+                return {"wall_ns": 10}, (0, reply, b"")
+
+            with patch.object(compare, "invoke", side_effect=fake), patch("builtins.print"):
+                with self.assertRaisesRegex(ValueError, "inputs changed"):
+                    compare.measure({"projects": {}}, self.root, project, config, commands, args)
+            self.assertEqual(calls, ["--listFilesOnly"] + (["--listFilesOnly"] if listing else ["--listFiles"] * 2))
 
     def test_refuse_project_caches_and_instrumentation(self):
         for flag in ["--check-cache DIR", "--check-image=path", "--parse-cache path", "--noCheck",
