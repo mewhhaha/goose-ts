@@ -85,8 +85,20 @@ function execute(module, programArguments, relocate, trace, setup) {
     }
   };
   const writeAll = (descriptor, data) => {
+    let pause;
     for (let at = 0; at < data.length;) {
-      at += fs.writeSync(descriptor, data, at);
+      try {
+        const n = fs.writeSync(descriptor, data, at);
+        if (!n) throw new Error("write made no progress");
+        at += n;
+      } catch (error) {
+        if (error.code === "EINTR") continue;
+        if (error.code !== "EAGAIN" && error.code !== "EWOULDBLOCK") throw error;
+        // A pipe can fill partway through a diagnostic. Give the reader
+        // time to drain it, then resume at the first unwritten byte.
+        pause ??= new Int32Array(new SharedArrayBuffer(4));
+        Atomics.wait(pause, 0, 0, 1);
+      }
     }
   };
   const flush = () => {
