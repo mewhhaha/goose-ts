@@ -75,6 +75,17 @@ prepared image, callback dispatch and single-checker experiments.
 The same evidence file includes a separate comparison of prepared
 single-checker modules with three initial answer table sizes.
 
+I also [checked the wasm32 limit](evidence/server-capacity.json.gz) with
+the prepared, optimized release modules. At 256 MiB per ordinary region
+and 2 GiB for words, the default checker count overflowed. The process
+exited 70 with a null Wasm return code. Its word cursor had reached
+2,147,031,584 of 2,147,418,112 usable bytes. With an experimental
+128 MiB / 3 GiB split the default and single-checker runs matched the
+reference. Their final word offsets were 2,888,996,464 and 1,568,154,808
+bytes. These are final positions in the arrays. Keep them separate from
+peak RAM. The smaller ordinary regions need a newer compiler and can
+limit other programs. The regular V8 build retains memory64.
+
 ## Inputs and comparison
 
 All six projects come from [T3 Code at cd41c4a](https://github.com/pingdotgg/t3code/tree/cd41c4ada0c70cc2eec95ecd7266f3dab010c58c).
@@ -476,6 +487,53 @@ python3 -B docs/speed/analyze.py "$data" nohuge current --balanced --metric tree
 python3 -B docs/speed/analyze.py "$data" layout map --balanced --control aa
 ```
 
+### Shared pages and process memory
+
+I traced the page preparation calls in [separate runs](evidence/page-hints.json.gz).
+Using two parsers or changing when they warm pages can affect how much
+work the checking processes have to do later. On Web, starting at six
+files instead of twelve increased successful 2 MiB `MADV_COLLAPSE`
+calls from 575 to 1,004. Disabling parser warming reduced them to 485
+and reduced `MADV_POPULATE_READ` calls from 444 to 30. On Server the
+corresponding changes were 794 to 769 and 258 to 30. Across the 24
+traces, no collapse request failed or repeated a start address within
+one check. Fewer calls can mean more faults later. Only the untraced
+comparison can tell us if this helps.
+
+The [memory samples](evidence/resident.json.gz) include three separate
+launches of each of eight commands per project, with the same files,
+order and diagnostics as in the layout trial. The table gives the
+median of the three highest sampled PSS values, in MiB, summed across
+the process tree. `current` is the original Goose build. `identity`
+includes the correctness changes, and `chain` is the experiment on
+storage for links described below. The three Rust compilers used
+`--fast --checkers 4`. Rattle here is still the Rust branch.
+
+| Project | current | identity | chain | Rust Rattle | tsrs | tsc-rs |
+|---|---:|---:|---:|---:|---:|---:|
+| Contracts | 204 | 204 | 201 | 150 | 168 | 151 |
+| Shared | 267 | 271 | 259 | 188 | 188 | 187 |
+| Client Runtime | 412 | 404 | 384 | 275 | 318 | 281 |
+| Mobile | 822 | 731 | 704 | 488 | 557 | 491 |
+| Web | 1,125 | 1,133 | 1,069 | 715 | 729 | 714 |
+| Server | 1,750 | 1,748 | 1,687 | 1,093 | 992 | 1,093 |
+
+The sampler completed 12,394 sweeps and discarded 140 incomplete
+ones. The median of the per-run median sweep durations was 8.1 ms.
+Reading one worker at a time matters when workers exit. On Mobile
+the highest of the three `identity` readings was 839 MiB. Restricting
+the measurement to sweeps between two other complete sweeps with the
+same processes lowered that to 768 MiB. The Server spikes survived
+this check. For instance, the three `current` peaks were 1,734, 1,750
+and 2,739 MiB. The last still reached 2,735 MiB under the restriction.
+The links experiment also reached 2,745 MiB on one run. Three samples
+do not establish the frequency of these spikes.
+
+Summing RSS would give a misleading impression of the cost of sharing.
+On Server, the median sum of RSS at the `identity` peaks was 6,107 MiB,
+compared with 1,748 MiB of PSS. Each entry in `records[].runs[].log`
+holds the original sweeps for [the memory reader](profile.md#shared-memory-across-workers).
+
 ## Which code to try next
 
 The [source changes for the trials](evidence/trials.json.gz) include
@@ -746,4 +804,77 @@ a lead. Include the explicit one-checker tsc-rs builds in a fresh trial.
 ```sh
 python3 -B docs/speed/analyze.py docs/speed/evidence/v8-checkers.json.gz goose speed-one --balanced --noise
 python3 -B docs/speed/analyze.py docs/speed/evidence/v8-checkers.json.gz goose tsrs-fast --balanced --control aa
+```
+
+### Profiling an optimized module on V8
+
+I kept the compiler's name section in a separate file and checked that
+removing just that section produced the exact optimized wasm32 bytes
+used by the `wasm32` command below. That supplied names for 4,622
+functions. The small number of samples for unnamed function 4620 stay
+in the totals, one on Web and two on Server.
+
+The [worker profiles](evidence/v8-exact.json.gz) use three fresh processes
+per project, a 1 ms requested interval, a prepared standard library and
+`--singleThreaded`. Each check used the reference file order and gave
+the reference output. The percentages count samples where the function
+was at the top of the stack, including all worker samples in the
+denominator. They do not measure other threads compiling Wasm, and the
+profiled times do not enter the speed comparisons.
+
+| Project | Samples | Most sampled function | Share | `answers_place` share |
+|---|---:|---|---:|---:|
+| Contracts | 4,038 | `answers_place` | 3.57% | 3.57% |
+| Shared | 5,862 | `answers_place` | 2.51% | 2.51% |
+| Client Runtime | 10,042 | `Checker_resolveStructuredTypeMembers` | 2.14% | 1.33% |
+| Mobile | 20,927 | `answers_place` | 3.99% | 3.99% |
+| Web | 34,577 | `answers_place` | 2.90% | 2.90% |
+| Server | 58,377 | `Checker_checkExpressionEx` | 2.36% | 0.94% |
+
+On Mobile the answer cache is worth investigating. The largest functions
+on Server cover different work. Creating type references accounts for
+2.26% of samples there and comparing types recursively for 2.21%.
+Even removing every sample in one of these functions leaves most work
+intact. Check the effect of changes on related functions and memory too.
+
+```sh
+python3 -B docs/speed/hotspots.py ../t3code build/profile-release32 \
+    --project apps/mobile --out build/mobile-exact --runs 3 \
+    --node "$NODE" --single --prepared --names-from build/v8-named32/tsc.wasm \
+    --reference "$TSC" --limit 600
+```
+
+### Testing V8 startup and Binaryen options
+
+Launching a worker while the main thread loads the Wasm module might hide
+some startup time. A [small error case](evidence/worker-screen.json.gz)
+gave a balanced ratio of 0.853 (0.766–1.047) over 24 rounds with two
+warmups. Identical launches gave 0.921 (0.792–1.298). System noise made
+this inconclusive.
+
+I compared the launchers and Binaryen passes on Contracts and Client
+Runtime with [12 new rounds](evidence/v8-combine.json.gz), one warmup
+and seed 418604. The [build inputs](evidence/v8-options.json.gz) include
+the launcher patches, test case, optimizer flags and input and output
+hashes. The reference is the existing launcher with the prepared wasm32
+module optimized at `-O3` and one checker. The ratios combine forward and
+reverse order as above.
+
+| Change | Contracts | Client Runtime | Overall | 95% resampling interval |
+|---|---:|---:|---:|---:|
+| Start worker while compiling on the main thread (`overlap`) | 0.992 | 0.994 | 0.993 | 0.835–1.054 |
+| Also use asynchronous compilation (`parallel`) | 0.979 | 0.966 | 0.972 | 0.891–1.041 |
+| `-O4` with global effect analysis (`effect32`) | 0.940 | 1.034 | 0.986 | 0.899–1.063 |
+| Also tune inlining of loops and conditionals (`loop32`) | 0.961 | 1.044 | 1.002 | 0.932–1.048 |
+| Optimize for size with `-Os` (`32small`) | 0.962 | 1.034 | 0.997 | 0.850–1.131 |
+| Keep memory64 (`optimized`) | 1.179 | 1.100 | 1.139 | 0.987–1.192 |
+| Identical reference command (`aa`) | 1.017 | 1.005 | 1.011 | 0.943–1.036 |
+
+The settings that helped Contracts often cost time on Client Runtime.
+I kept the simpler launcher and `-O3`. These screens cannot establish a
+lead over the other compilers.
+
+```sh
+python3 -B docs/speed/analyze.py docs/speed/evidence/v8-combine.json.gz parallel wasm32 --balanced --control aa
+python3 -B docs/speed/analyze.py docs/speed/evidence/v8-combine.json.gz effect32 wasm32 --balanced
 ```
