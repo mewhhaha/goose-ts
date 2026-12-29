@@ -8,7 +8,7 @@ from pathlib import Path
 import random
 import statistics
 
-from compare import paired
+from compare import digest, paired
 
 
 def read_report(path):
@@ -46,6 +46,13 @@ def check_order(report):
                     expected = 0 if "--listFilesOnly" in data.get("flags", []) else data["reference_exit"]
                     if row["exit"] != expected:
                         raise ValueError(f"{project}: unexpected exit status in round {i}")
+                if report.get("output_hashes") == "sha256":
+                    if "--listFilesOnly" in data["flags"]:
+                        expected_out = data["listing_sha256"][row["tool"]]
+                    else:
+                        expected_out = digest(data["diagnostics"].encode())
+                    if row.get("stdout_sha256") != expected_out or row.get("stderr_sha256") != digest(b""):
+                        raise ValueError(f"{project}: unexpected command output in round {i}")
                 if "start_ns" not in row:
                     raise ValueError(f"{project}: missing start timestamps, cannot verify non-overlap")
                 if row["start_ns"] < previous_end or not 0 < row["wall_ns"] <= row["tree_ns"]:

@@ -389,6 +389,8 @@ def measure(report, root, project, config, commands, args):
                                               file_order_sha256=file_order,
                                               reference_exit=reference[0], diagnostics=reference[1].decode(),
                                               flags=timed, inputs_sha256=before, rows=[])
+    if args.list_only:
+        data["listing_sha256"] = {name: digest(reply[1]) for name, reply in expected.items()}
     rng = random.Random(f"{args.seed}/{project}")
     orders = [rng.sample(list(tools), len(tools)) for _ in range(args.warmups)]
     orders.extend(schedule(tools, args.rounds, rng))
@@ -397,7 +399,8 @@ def measure(report, root, project, config, commands, args):
         for name in order:
             row, result = invoke(tools[name] + timed, cwd, args.limit)
             data["rows"].append(dict(tool=name, warmup=i < args.warmups, round=i-args.warmups,
-                                     exit=result[0], **row))
+                                     exit=result[0], stdout_sha256=digest(result[1]),
+                                     stderr_sha256=digest(result[2]), **row))
             expect(f"{name} {project} round {i-args.warmups}", result, expected[name])
     if (before != inputs(root, config, names, not args.config)
             or settings != configuration(commands["reference"], cwd, args.limit, flags)
@@ -456,6 +459,7 @@ def main():
                   harness_sha256={f: digest(Path(__file__).with_name(f).read_bytes()) for f in ("compare.py", "bench.py")},
                   preflight="--listFilesOnly" if args.list_only else "--listFiles",
                   sha256=fingerprints(commands.values(), args.artifact), libraries=libraries(args.library),
+                  output_hashes="sha256",
                   rounds=args.rounds, warmups=args.warmups, seed=args.seed, projects={})
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("x") as stream:

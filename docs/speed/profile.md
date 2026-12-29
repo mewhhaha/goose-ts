@@ -56,6 +56,20 @@ python3 -B docs/speed/compare.py ../t3code --reference "$TSC" \
   contenders. Record CPU limits, Node version, build options, training data and
   ambient load. Compare independent runs if the differences are small.
 
+On Linux, check the candidate CPU sets before benchmarking. For example, on
+a guest with CPUs 0 through 4, run the following on an otherwise idle machine.
+
+```sh
+python3 -B docs/speed/calibrate.py --group 0,1,2,4 --group 0,1,2,3 --out build/cpus.json
+```
+
+This builds a small program with `cc -O2`. Workers pin themselves to the
+requested CPUs and start together. Each checks the same 320 million dependent
+multiply-adds. The rows in `processes` contain the CPU number, elapsed ns, task
+CPU ns and final value. A large spread may indicate contention or differences
+between cores. Compare close results again with another CPU set. These
+measurements cannot correct a compiler time.
+
 ## What must agree
 
 1. A small project with a semantic error must match TypeScript's exit code,
@@ -87,7 +101,10 @@ python3 -B docs/speed/compare.py ../t3code --reference "$TSC" \
    packs them.
 4. TypeScript must succeed silently or report a source diagnostic and exit
    with 2. Every full run, including warmups, must match that exact result.
-   Listing runs must reproduce the tool's verified listing. A failed gate,
+   Listing runs must reproduce the tool's verified listing. The harness
+   also records both output hashes per observation after timing ends.
+   `analyze.py` checks these against the expected diagnostic text or
+   the verified listing hash when present. A failed gate,
    timeout or changing input invalidates the run. Only use reports with
    `complete` set to true. A matching file list and one bad program are useful
    checks alongside conformance. They cannot prove two compilers equivalent.

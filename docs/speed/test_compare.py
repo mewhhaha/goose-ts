@@ -275,6 +275,27 @@ class Comparison(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exit status"):
             analyze.check_order(report)
 
+    def test_audit_warmup_and_measured_output(self):
+        error = "test.ts(1,2): error TS1234: source error\n"
+        rows = [dict(tool="test", warmup=i < 0, round=i, start_ns=20*(i+1), wall_ns=10, tree_ns=19,
+                     exit=2, stdout_sha256=compare.digest(error.encode()), stderr_sha256=compare.digest(b""))
+                for i in range(-1, 2)]
+        project = dict(flags=[], reference_exit=2, diagnostics=error, rows=rows)
+        report = dict(commands={"test": [], "reference": []}, projects={"p": project},
+                      rounds=2, warmups=1, output_hashes="sha256")
+        analyze.check_order(report)
+        rows[0]["stdout_sha256"] = compare.digest(b"another error")
+        with self.assertRaisesRegex(ValueError, "command output"):
+            analyze.check_order(report)
+        project["flags"] = ["--listFilesOnly"]
+        project["listing_sha256"] = {"test": compare.digest(b"test.ts\n")}
+        for row in rows:
+            row.update(exit=0, stdout_sha256=project["listing_sha256"]["test"])
+        analyze.check_order(report)
+        rows[2]["stderr_sha256"] = compare.digest(b"unexpected warning")
+        with self.assertRaisesRegex(ValueError, "command output"):
+            analyze.check_order(report)
+
     def test_recorded_order_and_no_overlap(self):
         rows = [dict(tool=name, warmup=False, round=i//2, start_ns=20*i, wall_ns=10, tree_ns=19)
                 for i, name in enumerate("abba")]
