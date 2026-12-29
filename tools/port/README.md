@@ -69,6 +69,22 @@ memory64 build for larger programs. The optimizer never changes the number of ch
 Run `node --test tools/port/library.test.mjs` to check the image writer. See
 [measuring full checks](../../docs/speed/profile.md) for profiling builds and how to verify the output.
 
+After preparing the conformance store, check the exact file you plan to use.
+For example, to check a prepared wasm32 build with one checker, run
+
+```sh
+python3 -B tools/conform.py run --v8 build/v8-small/o3.wasm --single \
+    --v8-batch 144 --jobs 2 --report build/v8-small/cases.jsonl
+```
+
+`--v8-batch N` compiles the module once per group of up to N cases. Each
+case gets new imports, a fresh Wasm instance and its own working directory.
+The runner records the exit code and byte boundaries of both output streams
+before moving to the next directory. A worker fault or timeout stops the
+group. Use `--case` to reproduce a failure and repeat the whole group.
+Omit `--v8-batch` to start Node for every case. Use `--node PATH` to
+choose the runtime. Neither check measures startup performance.
+
 ## Memory
 
 One global array of 32-bit words, `MEM`, holds every value except `bool` and numbers of 8 and 16 bits, which have an array

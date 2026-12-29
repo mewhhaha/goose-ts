@@ -267,6 +267,9 @@ if (isMainThread) {
     process.exitCode = 70;
   });
   worker.on("exit", (code) => (process.exitCode ||= code));
+} else if (workerData.batch) {
+  const { checkMany } = await import("./check-v8.mjs");
+  checkMany(lowerMaximum, execute);
 } else {
   process.exit(await run(workerData.file, workerData.programArguments, workerData.image));
 }

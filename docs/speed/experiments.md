@@ -392,6 +392,16 @@ path in the initial build moved other data. This test makes no claim
 of equivalence after such a change. All benchmarks and profiles use
 the actual file hashes.
 
+I checked the [snapshots from the later rebuild](evidence/snapshots.json)
+separately. The two batched V8 conformance runs used modules with the
+same code as their respective rebuilt counterparts. Replacing the two
+copies of the old compiler identity with the new one reproduced the
+entire file, including the Binaryen output for wasm32. The earlier
+fresh-process trial used different code. Three native snapshots from
+the same training data had different file hashes but identical executable
+segments at the same virtual addresses. The record includes the hashes
+of each Wasm section and of the native executable segments.
+
 To reproduce the training replay, run the following from the checkout
 containing this evidence with the toolchain versions above.
 The separate worktree fixes the port sources at `cedcf83`.
@@ -462,8 +472,26 @@ results in input order reproduced the JSONL digest above. Two groups
 initially stopped at the 30-second limit on a busy machine. I checked
 `emptyAnonymousObjectNarrowing.ts` and `relationComplexityError.ts`
 individually in fresh processes and repeated both whole groups, with
-214 of 214 and 218 of 218 matches. These checks are for correctness.
-The speed measurements start a separate process every time.
+214 of 214 and 218 of 218 matches.
+
+The [conformance record](evidence/conformance.json.gz) also covers
+the default memory64 trial, a separate wasm32 trial with a new Node
+process per check, and a native rebuild in a new directory. All three
+V8 trials used distinct modules. The memory64 run had one timeout.
+`enumAssignmentCompat7.ts` matched on its own and the full group
+matched 214 of 214. With a fresh process per check, 14,225 matched
+on the first pass. Five timed out in one group. Replaying all 147
+cases in that group gave 147 matches. Each assembled report had the
+same digest as the two native modes. The record includes module hashes,
+original timeout IDs and digests for repeated groups.
+
+For the worker stress test I set both `minForkWeight` and
+`minAsideWeight` to zero in a separate build. Under load,
+`declarationEmitPrivatePromiseLikeInterface.ts` timed out once and
+matched on three individual replays. With the other builds paused,
+two complete runs produced the reference digest with no retries.
+The timing runs use the normal thresholds and start a fresh process
+for every command.
 
 ### Checking edits separately
 

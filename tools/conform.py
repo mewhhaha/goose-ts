@@ -21,7 +21,7 @@ import re
 import shutil
 import subprocess
 import sys
-from tempfile import mkdtemp
+from tempfile import TemporaryDirectory, TemporaryFile, mkdtemp
 from threading import local
 from time import perf_counter, time
 
@@ -120,7 +120,32 @@ def build(args):
     return 0
 
 
+def check_many(command, directories):
+    """Reuse the V8 compiler, never the state of a previous type check."""
+    node, launcher, module, *flags = command
+    with TemporaryDirectory() as work, TemporaryFile() as out, TemporaryFile() as err:
+        index = Path(work) / "index.json"
+        result = subprocess.run([node, launcher.with_name("check-v8.mjs"), module, index, *flags, *ARGUMENTS],
+                                input=json.dumps(directories).encode(), stdout=out, stderr=err,
+                                timeout=30 * len(directories) + 60)
+        if result.returncode:
+            err.seek(max(0, err.tell() - 2048))
+            raise ValueError(f"V8 verification process exited {result.returncode}: {err.read()!r}")
+        out.seek(0)
+        err.seek(0)
+        for directory, (cwd, code, stdout, stderr) in zip(directories, json.loads(index.read_bytes()), strict=True):
+            if directory != cwd or out.tell() > stdout or err.tell() > stderr:
+                raise ValueError(f"invalid V8 result for {directory}")
+            yield code, out.read(stdout - out.tell()), err.read(stderr - err.tell())
+            if out.tell() != stdout or err.tell() != stderr:
+                raise ValueError(f"short V8 result for {directory}")
+        if out.read(1) or err.read(1):
+            raise ValueError("unexpected output after the last V8 check")
+
+
 def run(args):
+    if args.v8_batch is not None and (not args.v8 or args.v8_batch < 1):
+        raise SystemExit("--v8-batch needs --v8 and a positive number of cases")
     if args.v8:
         node = shutil.which(args.node)
         if not node:
@@ -143,13 +168,21 @@ def run(args):
 
     def check(row):
         directory = STORE / "cases" / row["id"]
-        prefix = str(directory).encode() + b"/"
         try:
             result = subprocess.run([*command, *ARGUMENTS], cwd=directory,
                                     capture_output=True, timeout=30)
             code, stdout, stderr = result.returncode, result.stdout, result.stderr
         except subprocess.TimeoutExpired:
             code, stdout, stderr = None, b"", b"candidate timed out"
+        return compare(row, code, stdout, stderr)
+
+    def batch(group):
+        directories = [str(STORE / "cases" / row["id"]) for row in group]
+        replies = check_many(command, directories)
+        return [compare(row, *reply) for row, reply in zip(group, replies, strict=True)]
+
+    def compare(row, code, stdout, stderr):
+        prefix = str(STORE / "cases" / row["id"]).encode() + b"/"
         candidate = {"exit": code, "stdout": stdout.replace(prefix, b"<project>/").decode(errors="replace"),
                      "stderr": stderr.replace(prefix, b"<project>/").decode(errors="replace")}
         reference = {key: row[key] for key in candidate}
@@ -162,7 +195,12 @@ def run(args):
 
     start = perf_counter()
     with ThreadPoolExecutor(args.jobs) as pool:
-        results = list(pool.map(check, rows))
+        if args.v8_batch:
+            size = args.v8_batch
+            groups = (rows[i:i+size] for i in range(0, len(rows), size))
+            results = [r for group in pool.map(batch, groups) for r in group]
+        else:
+            results = list(pool.map(check, rows))
     if args.report:
         save(args.report, results)
     for suite in SUITES:
@@ -234,6 +272,8 @@ def main():
     tool.add_argument("--aot", type=Path, default=ROOT / "build/port/tsc")
     tool.add_argument("--v8", type=Path, metavar="MODULE", help="run this Wasm module through tools/port/v8.mjs")
     sub.add_argument("--node", default="node", help="Node executable for --v8")
+    sub.add_argument("--v8-batch", type=int, metavar="N",
+                     help="verify N cases per Node process, with a new Wasm instance for each (requires --v8)")
     sub.add_argument("--single", action="store_true", help="pass --singleThreaded to the candidate")
     sub.add_argument("--suite", choices=("all", *SUITES), default="all")
     sub.add_argument("--case", action="append", metavar="PATTERN")
