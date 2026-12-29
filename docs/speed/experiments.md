@@ -517,11 +517,14 @@ reused space each time the allocator grants it. See
 requests are visible, and the difference between exact and sampled counts.
 
 These traces predate the final compiler. The first two profiles collected
-(Contracts and Server) checked diagnostics but predate the input hashes
-in the profiler. The other four also recorded and checked file membership
-and have matching file order hashes. The instrumentation can change
-addresses. On Server the final word cursor moved by 28,548 bytes
-compared with a separate run without the observer.
+(Contracts and Server) checked diagnostics before the profiler recorded
+input hashes. I repeated the first offset for each with the same observer,
+checking the inputs and file order as well. In both `repeat_first` reports
+the allocation counters, stack samples, region cursors and diagnostics
+matched the original run. The other four projects recorded matching file
+orders on the first pass. The instrumentation can change addresses. On
+Server the final word cursor moved by 28,548 bytes compared with a
+separate run without the observer.
 
 ### How much code does V8 compile?
 
