@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"go/ast"
+	"go/token"
 	"go/types"
 	"os"
 	"path/filepath"
@@ -564,5 +565,14 @@ func (f *function) panicText(e ast.Expr) string {
 	if b, ok := types.Unalias(typ).Underlying().(*types.Basic); ok && b.Info()&types.IsString != 0 {
 		return f.convert(e, types.Typ[types.String])
 	}
-	return "({ let _ = " + f.expr(e) + "; " + f.t.literal("panic at "+f.t.fset.Position(e.Pos()).String()) + " })"
+	return "({ let _ = " + f.expr(e) + "; " + f.t.literal("panic at "+panicLocation(f.pkg, f.t.fset.Position(e.Pos()))) + " })"
+}
+
+// Keep the build directory out of the literal pool. Its length used to move
+// the strings after a panic even for two builds of the same program.
+func panicLocation(pkg *types.Package, pos token.Position) string {
+	if filepath.IsAbs(pos.Filename) && pkg != nil && pkg.Path() != "" {
+		pos.Filename = pkg.Path() + "/" + filepath.Base(pos.Filename)
+	}
+	return pos.String()
 }
