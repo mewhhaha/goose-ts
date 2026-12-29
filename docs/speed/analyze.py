@@ -1,0 +1,187 @@
+"""Recompute any paired comparison from a complete compare.py report."""
+
+import argparse
+import gzip
+import json
+import math
+from pathlib import Path
+import random
+import statistics
+
+from compare import paired
+
+
+def read_report(path):
+    with path.open("rb") as stream:
+        if stream.peek(2).startswith(b"\x1f\x8b"):
+            with gzip.GzipFile(fileobj=stream) as data:
+                return json.load(data)
+        return json.load(stream)
+
+
+def check_order(report):
+    """Audit the observations in execution order, including warmups."""
+    tools = set(report["commands"]) - {"reference"}
+    rounds, warmups = report["rounds"], report["warmups"]
+    if not tools or not rounds or rounds % 2:
+        raise ValueError("need tools and complete forward/reverse blocks")
+    previous_end = 0
+    for project, data in report["projects"].items():
+        rows = data["rows"]
+        if len(rows) != len(tools) * (rounds + warmups):
+            raise ValueError(f"{project}: unexpected number of observations")
+        for i in range(-warmups, rounds):
+            start = (i + warmups) * len(tools)
+            runs = rows[start:start + len(tools)]
+            order = [row["tool"] for row in runs]
+            if set(order) != tools or any(r["round"] != i or r["warmup"] != (i < 0) for r in runs):
+                raise ValueError(f"{project}: invalid observations in round {i}")
+            if i >= 0:
+                if i % 2 == 0:
+                    reverse = order[::-1]
+                elif order != reverse:
+                    raise ValueError(f"{project}: round {i} did not reverse the previous order")
+            for row in runs:
+                if "reference_exit" in data:
+                    expected = 0 if "--listFilesOnly" in data.get("flags", []) else data["reference_exit"]
+                    if row["exit"] != expected:
+                        raise ValueError(f"{project}: unexpected exit status in round {i}")
+                if "start_ns" not in row:
+                    raise ValueError(f"{project}: missing start timestamps, cannot verify non-overlap")
+                if row["start_ns"] < previous_end or not 0 < row["wall_ns"] <= row["tree_ns"]:
+                    raise ValueError(f"{project}: overlapping or invalid times in round {i}")
+                previous_end = row["start_ns"] + row["tree_ns"]
+
+
+def duration(row, metric):
+    if metric == "cpu":
+        return (row["user_us"] + row["system_us"]) * 1000
+    return row[metric + "_ns"]
+
+
+def pairs(report, candidate, baseline, metric):
+    if report.get("complete") is not True:
+        raise ValueError("incomplete experiment")
+    if candidate == baseline or not report["projects"]:
+        raise ValueError("need two different tools and at least one project")
+    for project, observations in report["projects"].items():
+        times = {}
+        for row in observations["rows"]:
+            if not row["warmup"] and row["tool"] in (candidate, baseline):
+                key = (row["round"], row["tool"])
+                if key in times:
+                    raise ValueError(f"{project}: duplicate observation for {key}")
+                times[key] = duration(row, metric)
+        expected = [(i, tool) for i in range(report["rounds"]) for tool in (candidate, baseline)]
+        if times.keys() != set(expected) or min(times.values()) <= 0:
+            raise ValueError(f"{project}: missing, extra or nonpositive times")
+        yield project, [(times[i, candidate], times[i, baseline]) for i in range(report["rounds"])]
+
+
+def balanced_logs(runs):
+    logs = [math.log(a/b) for a, b in runs]
+    return [(x + y)/2 for x, y in zip(logs[::2], logs[1::2], strict=True)]
+
+
+def balanced_median(runs):
+    """Median of forward/reverse log means and a distribution-free interval.
+
+    Under independent blocks with a common median the number below that
+    median is binomial(n, 1/2). Use the tightest symmetric ranks covering
+    at least 95%. With fewer than six blocks there are no finite ranks.
+    """
+    ordered = sorted(balanced_logs(runs))
+    result = {"ratio": math.exp(statistics.median(ordered))}
+    n = len(ordered)
+    tail = 0
+    for k in range(n // 2):
+        tail += math.comb(n, k)
+        if 40 * tail > 2**n:
+            break
+        result["interval95"] = [math.exp(ordered[k]), math.exp(ordered[-1-k])]
+    return result
+
+
+def overall(projects, seed, balanced=False):
+    # The projects are fixed. Independently resample each project's pairs of
+    # rounds, then take the geometric mean across projects in every replicate.
+    blocks = []
+    for runs in projects:
+        if balanced:
+            blocks.append([(v,) for v in balanced_logs(runs)])
+        else:
+            logs = [math.log(a/b) for a, b in runs]
+            blocks.append(list(zip(logs[::2], logs[1::2], strict=True)))
+    value = math.exp(statistics.mean(statistics.median(x for pair in p for x in pair) for p in blocks))
+    if min(map(len, blocks)) < 6:
+        return {"ratio": value}
+    rng = random.Random(seed)
+    estimates = []
+    for _ in range(10000):
+        medians = [statistics.median(x for block in rng.choices(p, k=len(p)) for x in block) for p in blocks]
+        estimates.append(math.exp(sum(medians) / len(medians)))
+    estimates.sort()
+    return {"ratio": value, "interval95": [estimates[249], estimates[9749]]}
+
+
+def noise(report, project, name):
+    rows = [r for r in report["projects"][project]["rows"] if r["tool"] == name and not r["warmup"]]
+    ticks = sum(r["steal_ticks"] for r in rows)
+    available = sum(r["tree_ns"] for r in rows) * len(report["cpus"]) * report["ticks_per_second"] / 1e9
+    throttled = (sum(r["cgroup_nr_throttled"] > 0 for r in rows)
+                 if all("cgroup_nr_throttled" in r for r in rows) else None)
+    return dict(steal=ticks / available, throttled=throttled, major=sum(r["major_faults"] for r in rows),
+                orphans=sum(r["orphans"] for r in rows),
+                drain_ms=statistics.median(r["tree_ns"] - r["wall_ns"] for r in rows) / 1e6)
+
+
+def compare(report, candidate, baseline, metric="wall", balanced=False, show_noise=False):
+    check_order(report)
+    projects = dict(pairs(report, candidate, baseline, metric))
+    stats = {}
+    for project, data in projects.items():
+        result = balanced_median(data) if balanced else paired([x/y for x, y in data], report["seed"])
+        result["candidate_ms"], result["baseline_ms"] = (statistics.median(values) / 1e6 for values in zip(*data))
+        if show_noise:
+            result["noise"] = {name: noise(report, project, name) for name in (candidate, baseline)}
+        stats[project] = result
+    return dict(candidate=candidate, baseline=baseline, metric=metric, rounds=report["rounds"],
+                method="balanced" if balanced else "paired", projects=stats,
+                overall=overall(projects.values(), report["seed"], balanced))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("report", type=Path, help="compare.py report in JSON or gzipped JSON")
+    parser.add_argument("candidate")
+    parser.add_argument("baseline")
+    parser.add_argument("--metric", choices=["wall", "tree", "cpu"], default="wall")
+    parser.add_argument("--noise", action="store_true", help="also show host contention and worker cleanup")
+    parser.add_argument("--balanced", action="store_true", help="combine each order and its reverse before taking medians")
+    parser.add_argument("--json", action="store_true", help="write the comparison to stdout as JSON")
+    args = parser.parse_args()
+    report = read_report(args.report)
+    comparison = compare(report, args.candidate, args.baseline, args.metric, args.balanced, args.noise)
+    if args.json:
+        print(json.dumps(comparison, indent=1))
+        return
+    projects = comparison["projects"]
+    print(f"{args.metric} ms   {args.candidate} / {args.baseline}   ({comparison['method']} ratio, 95% interval)")
+    for project, result in [*projects.items(), ("geometric mean", comparison["overall"])]:
+        times = " " * 19
+        if "candidate_ms" in result:
+            times = f"{result['candidate_ms']:9.2f} {result['baseline_ms']:9.2f}"
+        interval = " ".join(f"{n:.3f}" for n in result.get("interval95", []))
+        print(f"{project:26} {times}  {result['ratio']:.3f}  {interval}")
+    if args.noise:
+        print("project                    tool               steal   throttled   majflt  adopted  drain ms")
+        for project, data in projects.items():
+            for name, stats in data["noise"].items():
+                count = stats["throttled"]
+                throttle = "-" if count is None else f"{count}/{report['rounds']}"
+                print(f"{project:26} {name:16} {stats['steal']:7.1%} {throttle:>11} {stats['major']:8} "
+                      f"{stats['orphans']:8} {stats['drain_ms']:9.3f}")
+
+
+if __name__ == "__main__":
+    main()

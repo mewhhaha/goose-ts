@@ -1,0 +1,262 @@
+# Measuring full checks
+
+`compare.py` times a fresh CLI process for each check of T3 Code. Use Linux, Python 3.10+
+and an idle machine. `bench.py` still builds the README charts. Keep the two sets of
+results separate.
+
+## Comparing commands
+
+Use the T3 checkout and lockfile from the experiment and the **native** TypeScript
+7.1.2 `tsc` binary as the oracle. Install dependencies with the project's pinned
+pnpm, `pnpm install --frozen-lockfile --ignore-scripts`. Make a copy of the compiler
+before rebuilding, including the `tsc` next to `ts-goose`. Run from the repository root.
+
+```sh
+python3 -B docs/speed/compare.py ../t3code --reference "$TSC" \
+    --tool "rattle=$RATTLE --fast --checkers 4" \
+    --tool "before=build/before/ts-goose" --tool "now=build/port/ts-goose" \
+    --library "$(dirname "$TSC")" --library "$(dirname "$RATTLE")" \
+    --rounds 24 --warmups 2 --seed 41 --out build/native.json
+
+python3 -B docs/speed/compare.py ../t3code --reference "$TSC" \
+    --tool "tsrs=$NODE $TSRS/bin/tsrs-wasm.js --fast" --artifact "$TSRS" \
+    --tool "goose=$NODE tools/port/v8.mjs build/v8/tsc.wasm --singleThreaded" \
+    --library "$(dirname "$TSC")" --library "$TSRS/tsrs.wasm" --library build/v8/tsc.wasm \
+    --rounds 24 --warmups 2 --seed 41 --out build/v8.json
+```
+
+- `$RATTLE` is the actual executable. Record which branch, commit and build it came
+  from. The Rust port and the Rattle implementation are different baselines.
+  `$NODE` is the same Node executable throughout the V8 track. `$TSRS` is the
+  directory of `@tsrs/wasm`. V8 runs Wasm. Native runs a Linux executable.
+- Commands are shell-split once, then executed directly in the project directory.
+  Supply unique names for different modes, including default and fast. Existing
+  file arguments are made absolute. Use `--artifact PATH` for files loaded
+  indirectly, or a package directory to include its worker scripts and modules.
+  The harness hashes those files, executables, scripts, modules
+  and the compiler next to each `ts-goose` before and after the experiment.
+  It records the output of `--version` separately. Also record package versions.
+  For instance several ports identify themselves by their upstream TypeScript
+  version. The harness rejects known project-cache and profiling flags. Check
+  any wrapper scripts and environment variables for the same settings. Unset
+  `TSRS_FAST` and `NODE_OPTIONS`, and pass explicit flags in the command.
+- All six projects run by default. Repeat `--project packages/contracts` with
+  other names for a subset. Add `--list-only` for a separate experiment timing
+  file discovery and listing. The list includes work such as parsing and
+  printing. Subtracting these medians cannot isolate checker time.
+- For a different codebase, give its root as the first argument and one
+  or more `--config packages/core/tsconfig.json` paths relative to it.
+  The harness leaves these configs untouched. Each compiler starts in the
+  config's own directory with the usual command-line overrides. Use a root
+  containing every project input, including dependencies. Keep unsupported
+  plugins out of the config and record the revision or package checksum.
+  The two profilers below accept the same `--config` option.
+- Give an identical command two different names for an A/A control. Consider
+  pinning the whole command with `taskset -c`, with the same CPU set for all
+  contenders. Record CPU limits, Node version, build options, training data and
+  ambient load. Compare independent runs if the differences are small.
+
+## What must agree
+
+1. A small project with a semantic error must match TypeScript's exit code,
+   stdout and stderr byte for byte. It catches tools silently doing less work.
+2. All tools get copies of the configs in their original directories, without
+   the Effect plugin. The harness uses `--noEmit --incremental false --composite
+   false --pretty false`. It never uses a project cache. Exclusive creation
+   keeps another experiment's temporary configs safe.
+   The harness checks the effective `--showConfig` output against TypeScript's,
+   including the root list and inherited options. It records `singleThreaded`
+   and `checkers` separately. ts-goose explicitly rejects `--showConfig`.
+   Its entry in `tool_configs` is null, so the file list and diagnostics are
+   particularly important for this compiler. Other errors stop the run.
+3. Before timing, each candidate must reproduce TypeScript's file list,
+   including multiplicity. In full checks, `--listFiles` must produce the
+   diagnostics and the list in the same process for every candidate and
+   TypeScript itself. For listing experiments and the independent reference
+   list we use `--listFilesOnly`. The report retains the hash of each CLI's
+   normalized file order in `file_order_sha256` before comparing sorted paths.
+   Bundled standard libraries are compared by name. Other paths
+   are relative to the checkout. The hashes cover these names, both temporary
+   configs and every listed non-library file. The oracle's file list and the
+   input contents are checked again at the end of the project. The first
+   `--library` names the directory with TypeScript's declarations. Each
+   additional one verifies the same files by name and content in another
+   directory, or finds every declaration's bytes in a binary. This establishes
+   the presence of the files. A tool can still use them differently. For
+   compressed libraries, pass their source directory and record how the tool
+   packs them.
+4. TypeScript must succeed silently or report a source diagnostic and exit
+   with 2. Every full run, including warmups, must match that exact result.
+   Listing runs must reproduce the tool's verified listing. A failed gate,
+   timeout or changing input invalidates the run. Only use reports with
+   `complete` set to true. A matching file list and one bad program are useful
+   checks alongside conformance. They cannot prove two compilers equivalent.
+
+## Reading the numbers
+
+The first command is the denominator. A ratio below 1 means the row took less
+time. Each measured round runs every tool once. Each random order is followed by
+its reverse. No sample is dropped. The median wall time and quartiles describe
+individual tools. The paired ratio is the exponential of the median log of the
+within-round time ratios. It can differ from the ratio of medians. At 12 or more
+rounds, the 95% percentile interval resamples whole forward/reverse pairs 10,000
+times. Treat it as descriptive, especially with few pairs, VM contention or slow
+drift. The overall geometric mean gives each project equal weight. Look at
+individual projects before drawing conclusions.
+
+Compare a different pair without rerunning anything. `analyze.py` accepts
+JSON and gzipped JSON. It matches rounds by number, checks exit statuses and
+order reversal, and verifies that the next CLI started after the previous
+tree drained. It calculates a 95% interval for the geometric mean by
+independently resampling the paired blocks within each project.
+The interval describes the fixed project set. It does not account for
+testing multiple hypotheses or generalize to other projects or machines.
+
+```sh
+python3 -B docs/speed/analyze.py build/native.json now before --noise
+python3 -B docs/speed/analyze.py build/native.json now rattle --metric tree
+python3 -B docs/speed/analyze.py build/native.json now rattle --metric cpu
+python3 -B docs/speed/analyze.py build/native.json now rattle --balanced
+python3 -B docs/speed/analyze.py build/native.json now rattle --balanced --json > build/pair.json
+```
+
+As an order check, `--balanced` first takes the geometric mean of the two
+ratios from each order and its reverse. It takes the median on the log scale
+across these blocks. The per-project interval uses binomial ranks for at least
+95% coverage under independent blocks with a common median. With 12 rounds
+there are only six blocks and this interval spans the full range. The overall
+interval still uses a bootstrap of whole blocks within each project. Decide
+which estimator is primary before a new experiment.
+
+`wall_ns` starts just before process creation and ends when the CLI exits. It
+includes launcher, file I/O, JIT work, checking, diagnostics and normal shutdown.
+Caches in the OS can be warm. The Linux subreaper waits for remaining workers
+before the next process starts. `tree_ns` includes that cleanup. Neither uses a
+polling loop to detect completion. Output goes to regular temporary files and
+is compared outside the timer.
+
+CPU, page faults and involuntary context switches come from `wait4` including
+reaped descendants. `max_rss_kib` is the largest individual high-water mark.
+It does not measure total memory across workers. `cpu_ticks` records guest busy,
+idle plus I/O wait, and stolen ticks in the order of `cpus` from `/proc/stat`.
+`steal_ticks` sums Linux steal time over the allowed CPUs. Guest process CPU
+accounting can overlap reported steal time on a VM. These counters measure
+different things and must not be added. Cgroup v2 counters apply to the entire group and
+include the extra cleanup time. Inspect them for noise. Do not subtract them
+from wall times or discard slow runs.
+
+`--noise` reports stolen ticks as a fraction of available CPU time during
+the whole process tree, runs with throttling, total major faults, total
+adopted children and median time from CLI exit to the last worker's exit.
+The host can schedule other work on virtual CPUs, even if the guest looks
+idle. An identical-command control spanning the apparent improvement
+warrants more measurements.
+
+## Locating hot code
+
+Build separate copies with function names. The native build also emits a
+`tsc-plain.map`. Keep that map, binary and Wasm module together.
+
+```sh
+PROFILE=1 sh tools/port/build.sh ../TypeScript-7.1.2/tsc build/named
+python3 -B docs/speed/hotspots.py ../t3code build/named \
+    --project packages/contracts --out build/native-contracts --runs 5
+
+PROFILE=1 V8=1 sh tools/port/build.sh ../TypeScript-7.1.2/tsc build/named-v8
+"$NODE" tools/port/v8.mjs --prepare build/named-v8/tsc.wasm build/named-v8/library.wasm
+python3 -B docs/speed/hotspots.py ../t3code build/named-v8 --node "$NODE" --single \
+    --project packages/contracts --out build/v8-contracts --prepared
+```
+
+The default native profile uses the library snapshot. Use `--plain` to profile
+the native executable without it. On V8, `--prepared` selects `library.wasm`
+and omitting it selects `tsc.wasm`. For timing, build without `PROFILE=1`
+and pass the desired module path explicitly. See [running in V8](../../tools/port/README.md#running-in-v8).
+
+Use `--reference "$TSC"` on projects with diagnostics, including Server. Without
+it, the profiler expects a silent successful check. Use a fresh output directory.
+Keep profiled results out of speed comparisons. The default sampling interval
+is 1 ms. Use `--interval-us 500` to check a result at twice the sampling rate.
+
+- On Linux x86-64, a small C sampler follows the launched binary and its
+  forks via ptrace. It interrupts each process at jittered intervals around
+  1 ms. The raw TSV retains each sampled instruction address, elapsed time,
+  on-CPU nanoseconds since the preceding sample and syscall data. Samples
+  are weighted by those CPU deltas. Intervals without a PC remain in the
+  denominator. Stops can interrupt system calls and change scheduling.
+  Each run's `timeline` gives the first and last observed stop and ten largest
+  CPU weights for each process. Use these to tell parser and checker workers
+  apart. Their lifetimes can overlap, and stops only approximate phase boundaries.
+  This method is useful where hardware performance counters are unavailable.
+- The function map lists starts. Shared labels, unlisted host helpers and
+  inlined callees limit attribution. Inspect addresses and instructions
+  before blaming a specific function. A syscall sample includes the CPU time
+  leading up to that stop. Use an untraced A/B comparison for any proposed fix.
+- On V8, `--cpu-prof` captures the launcher and the worker. The report counts
+  samples at the top frame (`self`) and anywhere on the stack (`inclusive`)
+  in the Wasm worker, including JS and engine frames. Recursive calls count
+  once per sample. Inclusive counts overlap across functions. V8 does not
+  sample background compiler threads. `TS_GOOSE_TRACE` records worker-side
+  durations for reading, building the module, creating the instance and running
+  the entry point. Lazy compilation and tiering overlap execution. For the entry
+  point, subtract worker CPU from process CPU to estimate work on other threads,
+  including background compilation and profiling. Both CPU fields have user
+  and system time in microseconds. Older Node versions can omit worker CPU.
+  `regionBytesAtExit` gives final cursor offsets. Compare with
+  `regionCapacityBytes` for space left in each array. These numbers differ
+  from peak usage, RSS and virtual memory reservation. A trap in the entry
+  point also leaves a trace, with a null exit code.
+
+To count transitions to JavaScript, run a separate check with a fresh trace path.
+The extra wrappers perturb the timings, so keep them out of profiles and benchmarks.
+
+```sh
+TS_GOOSE_TRACE="$PWD/build/calls.json" TS_GOOSE_COUNT_IMPORTS=1 \
+  "$NODE" tools/port/v8.mjs build/v8/tsc.wasm --singleThreaded --noEmit -p PATH_TO_CONFIG
+```
+
+## Counting work separately
+
+Use the checkout of wtime matching the `wtime-aot` on PATH. With the named
+native module above, run a separate build that counts executed blocks.
+
+```sh
+python3 -B docs/speed/blocks.py ../t3code build/named --wtime ../wtime \
+    --reference "$TSC" --project packages/contracts --single --verify --out build/work \
+    --callers call_Node_to_bool --callers wt_word_cas
+```
+
+The reader is a small Goose program. It uses wtime's decoder, module hash
+check and control-flow graph to match the counters to the original functions.
+The output keeps each project's raw `WTCOUNT1` file and a JSON summary.
+Counters start at zero per project. These runs begin without the library
+snapshot and include initialization. Never feed their counts back to an
+optimized build that will be benchmarked on the same projects.
+`--verify` repeats a single-checker run from zero and requires every raw
+counter to match. Multiple processes can schedule a different amount of
+work on different runs.
+
+- `entries` and `visits` count function entries and basic block visits.
+  `instructions` weights the decoded Wasm spans, including control
+  instructions, by the number of visits. `memory` counts scalar loads and
+  stores in those spans. These are estimates of work before optimization.
+- `direct_calls` counts call sites executed in instrumented bodies, including
+  calls to imports. `callers` breaks that number down by calling function.
+  Use `--callers NAME` to print the top ten. The JSON retains all callers.
+  A function can receive calls from an uninstrumented body,
+  or have calls and no entry counter. wtime counts functions compiled by its
+  SSA backend. It uses 32-bit counters, which can wrap on very large runs.
+- Neither counts nor samples predict a wall-time saving. Measure changes
+  using uninstrumented builds with `compare.py`.
+
+## Verification
+
+Run the harness tests with `python3 -B -m unittest discover -s docs/speed`.
+After preparing the [conformance corpus](../../AGENTS.md#conformance-runs),
+check the same V8 mode used for the timings. Leave out `--single` to check the
+default mode.
+
+```sh
+python3 -B tools/conform.py run --node "$NODE" --v8 build/v8/tsc.wasm --single \
+    --jobs 3 --report build/v8-conformance.jsonl
+```

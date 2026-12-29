@@ -1,5 +1,8 @@
 """Times full checks of the T3 Code projects for the README and writes results.json.
 
+For profiling and paired speed comparisons use compare.py and profile.md.
+This chart generator compares error counts and groups modes under one name.
+
 python3 -B docs/speed/bench.py T3_CODE --chart checks --rounds 7 --tool "ts-goose=build/port/ts-goose" --tool "tsc=.../tsc" \\
     --tool "tsc-rs=.../tsc" --tool "tsc-rs=.../tsc --fast --checkers 4"
 
@@ -19,6 +22,7 @@ times of apps/web with it on. To renew them, leave out both options and delete t
 """
 
 import argparse
+from contextlib import contextmanager, ExitStack
 import datetime
 import json
 import os
@@ -47,25 +51,30 @@ def read_config(path):
     return config
 
 
-def write_configs(root):
+def configurations(root, projects):
     base = read_config(root / "tsconfig.base.json")
     # In newer versions the plugin has a file of its own.
     if base.get("extends") == "./tsconfig.effect.json":
         del base["extends"]
-    (root / BASE).write_text(json.dumps(base))
-    for project in PROJECTS:
+    yield root / BASE, base
+    for project in projects:
         config = read_config(root / project / "tsconfig.json")
         extends = config.get("extends", [])
         extends = [extends] if isinstance(extends, str) else extends
         config["extends"] = [name.replace("tsconfig.base.json", BASE) if name.startswith("../../") else name
                              for name in extends if name != "../../tsconfig.effect.json"]
-        (root / project / CONFIG).write_text(json.dumps(config))
+        yield root / project / CONFIG, config
 
 
-def remove_configs(root):
-    (root / BASE).unlink(missing_ok=True)
-    for project in PROJECTS:
-        (root / project / CONFIG).unlink(missing_ok=True)
+@contextmanager
+def temporary_configs(root, projects):
+    """Keep the original resolution directories. Never overwrite another run's files."""
+    with ExitStack() as stack:
+        for path, config in configurations(root, projects):
+            with path.open("x") as stream:
+                stack.callback(path.unlink, missing_ok=True)
+                json.dump(config, stream)
+        yield
 
 
 def processor():
@@ -93,8 +102,7 @@ def main():
     section["processor"] = f"{processor()}, {os.cpu_count()} threads"
     section["versions"] = dict(item.split("=", 1) for item in args.version)
     section["t3code"] = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=True).stdout.strip()
-    write_configs(root)
-    try:
+    with temporary_configs(root, args.project or PROJECTS):
         for project in args.project or PROJECTS:
             shared = ["-p", CONFIG, "--noEmit", "--incremental", "false", "--composite", "false"]
             times = [[] for _ in tools]
@@ -136,8 +144,6 @@ def main():
                 if median < row.get(name, {}).get("seconds", float("inf")):
                     row[name] = {"seconds": round(median, 4), "options": options}
             section["projects"][project] = row
-    finally:
-        remove_configs(root)
     section["projects"] = {name: section["projects"][name] for name in PROJECTS if name in section["projects"]}
     RESULTS.write_text(json.dumps(results, indent=1) + "\n")
 

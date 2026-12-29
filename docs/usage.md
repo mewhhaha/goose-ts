@@ -42,6 +42,9 @@ GOOSEW=../goose-to-wasm/build/bin/goosew WTIME_AOT=../wtime/build/wtime-aot \
 The build takes about a minute and writes about 14 MB of Goose to `build/port/goose`. That source is not in the
 repository, because the build derives it.
 
+See [running in V8](../tools/port/README.md#running-in-v8) for the Node.js build and
+[measuring full checks](speed/profile.md) for native and V8 benchmarks and profiles.
+
 ## Conformance
 
 `tools/conform.py` compares exit code, diagnostics and stderr with TypeScript 7.1.2 on the test inputs of TypeScript

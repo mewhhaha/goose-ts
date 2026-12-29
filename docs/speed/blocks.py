@@ -1,0 +1,126 @@
+"""Count work in a separate, unprepared build. Never time the instrumented binary."""
+
+import argparse
+from collections import Counter, defaultdict
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+from compare import check_reference, command, digest, expect, flags_for, invoke, project_options, select_projects, subreaper
+from hotspots import wasm_names
+
+HERE = Path(__file__).resolve().parent
+
+
+def build_reader(wtime, out):
+    # Use wtime's own decoder, hash check and control-flow graph. Copy the
+    # sources to give the reader the same import root without editing wtime.
+    with tempfile.TemporaryDirectory() as tmp, (out / "build.log").open("w") as log:
+        def run(*cmd):
+            subprocess.run(cmd, check=True, stdout=log, stderr=subprocess.STDOUT)
+
+        src = Path(tmp) / "src"
+        shutil.copytree(wtime / "src", src)
+        shutil.copy(HERE / "blocks.goose", src)
+        run("goosew", src / "blocks.goose", "-O2", "--wasm-memory64", "--wasm-fixed-regions",
+            "--target", "wasm-direct", "--wasm-max-pages", "1048576", "--wasm-outline",
+            "--reachable-program", "-o", out / "reader.wasm")
+        run("wtime-aot", out / "reader.wasm", "-o", out / "reader", "--backend", "x64")
+
+
+def build_counter(wasm, out):
+    with (out / "build.log").open("a") as log:
+        subprocess.run(["wtime-aot", wasm, "--backend", "x64", "--target-cpu", "x86-64-v3", "--whole-program",
+                        "--optimize", "--native-stack-mib", "4096", "--huge-pages", "--unsafe-no-memory-checks",
+                        "--count-blocks", out / "current", "-o", out / "counting"], check=True, stdout=log, stderr=log)
+
+
+def summarize(table, names):
+    rows = {}
+    callers = defaultdict(Counter)
+    for line in table.splitlines():
+        kind, index, *values = line.split()
+        i = int(index)
+        row = rows.setdefault(i, dict(index=i, name=names.get(i, f"function[{i}]")))
+        if kind == "body":
+            row.update(zip(("entries", "visits", "instructions", "memory"), map(int, values), strict=True))
+        elif kind == "calls":
+            row["direct_calls"] = int(values[0])
+        elif kind == "caller":
+            caller, count = map(int, values)
+            callers[i][caller] += count
+        else:
+            raise ValueError(f"unknown row: {line}")
+    for i, sources in callers.items():
+        if sources.total() != rows[i].get("direct_calls"):
+            raise ValueError(f"caller counts disagree for function {i}")
+        rows[i]["callers"] = [dict(index=j, name=names.get(j, f"function[{j}]"), calls=n)
+                              for j, n in sources.most_common()]
+    total = sum(row.get("instructions", 0) for row in rows.values())
+    if not total:
+        raise ValueError("no block counts")
+    return dict(instructions=total, bodies=sorted(rows.values(), key=lambda row: -row.get("instructions", 0)))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("build", type=Path, help="directory made with PROFILE=1")
+    parser.add_argument("--out", type=Path, required=True, help="new directory for binaries, raw counts and summaries")
+    parser.add_argument("--wtime", type=Path, default=HERE.parents[2] / "wtime", help="sources matching wtime-aot")
+    parser.add_argument("--reference", required=True, help="native TypeScript 7.1.2 tsc")
+    project_options(parser)
+    parser.add_argument("--single", action="store_true", help="count a single checker without fork")
+    parser.add_argument("--verify", action="store_true", help="repeat a single-checker run and require identical counters")
+    parser.add_argument("--callers", action="append", default=[], metavar="FUNCTION",
+                        help="also print the largest sources of direct calls to a named function")
+    args = parser.parse_args()
+    if args.verify and not args.single:
+        parser.error("--verify needs --single because the order of parallel work can change")
+    root, out = args.root.resolve(), args.out.resolve()
+    wasm = args.build.resolve() / "tsc.wasm"
+    names = wasm_names(wasm)
+    projects, configs = select_projects(root, args, parser)
+    subreaper()
+    out.mkdir(parents=True)
+    build_reader(args.wtime, out)
+    build_counter(wasm, out)
+    empty = (out / "current").read_bytes()
+    ref = command(args.reference)
+    expect("reference", invoke(ref + ["--version"], root, 120)[1], (0, b"Version 7.1.2\n", b""))
+    flags = ["--", "--singleThreaded"] if args.single else ["--allow-fork", "--"]
+    with configs:
+        for project, config in projects.items():
+            cwd = root / config.parent
+            cmd = [str(out / "counting"), "--allow-files", "/", *flags, *flags_for(config)]
+            dest = out / project
+            dest.mkdir(parents=True)
+            print(project, flush=True)
+            _, expected = invoke(ref + flags_for(config), cwd, 600)
+            check_reference(expected)
+            counts = dest / "counts"
+            for path in [counts, dest / "repeat"] if args.verify else [counts]:
+                (out / "current").write_bytes(empty)
+                _, actual = invoke(cmd, cwd, 600)
+                expect(project, actual, expected)
+                (out / "current").rename(path)
+            if args.verify and counts.read_bytes() != (dest / "repeat").read_bytes():
+                raise ValueError(f"{project}: single-checker block counts changed between runs")
+            table = subprocess.check_output([out / "reader", "--allow-files", "/", "--", wasm, counts], text=True)
+            report = summarize(table, names)
+            report.update(command=cmd, project=project, wasm_sha256=digest(wasm.read_bytes()),
+                          counts_sha256=digest(counts.read_bytes()), repeated=args.verify)
+            (dest / "summary.json").write_text(json.dumps(report, indent=1) + "\n")
+            for row in report["bodies"][:15]:
+                print(f'{row.get("instructions", 0):12} {row["name"]}')
+            for row in report["bodies"]:
+                if row["name"] in args.callers:
+                    print(f'Direct calls to {row["name"]} [{row["index"]}]')
+                    for caller in row.get("callers", [])[:10]:
+                        print(f'{caller["calls"]:12} {caller["name"]}')
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,354 @@
+"""python3 -B -m unittest discover -s docs/speed"""
+
+import gzip
+import json
+from pathlib import Path
+import random
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import analyze
+import bench
+import blocks
+import compare
+import hotspots
+
+
+class Comparison(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.project = self.root / "packages/contracts"
+        self.project.mkdir(parents=True)
+        (self.root / "tsconfig.base.json").write_text(
+            '{"extends":"./tsconfig.effect.json","compilerOptions":{"plugins":[{}],"strict":true,}}')
+        (self.project / "tsconfig.json").write_text(
+            '{"extends":["../../tsconfig.base.json", "../../tsconfig.effect.json"], // note\n'
+            '"compilerOptions":{"plugins":[{}]},"include":["src/*"],}')
+
+    def test_scoped_config(self):
+        with bench.temporary_configs(self.root, ["packages/contracts"]):
+            self.assertEqual(json.loads((self.root / bench.BASE).read_text()), {"compilerOptions": {"strict": True}})
+            copy = json.loads((self.project / bench.CONFIG).read_text())
+            self.assertEqual(copy["extends"], ["../../" + bench.BASE])
+            self.assertEqual(copy["include"], ["src/*"])
+            self.assertEqual(copy["compilerOptions"], {})
+        self.assertFalse((self.root / bench.BASE).exists())
+        self.assertFalse((self.project / bench.CONFIG).exists())
+
+    def test_never_delete_existing_config(self):
+        path = self.project / bench.CONFIG
+        path.write_text("unrelated")
+        with self.assertRaises(FileExistsError), bench.temporary_configs(self.root, ["packages/contracts"]):
+            pass
+        self.assertEqual(path.read_text(), "unrelated")
+        self.assertFalse((self.root / bench.BASE).exists())
+
+    def test_custom_config(self):
+        project = "packages/contracts/tsconfig.full.json"
+        config = self.root / project
+        config.write_text('{"files":["main.ts"]}')
+        main = self.project / "main.ts"
+        main.write_text("export const n = 1")
+        out = self.root / "trial.json"
+
+        def fake(argv, cwd, limit):
+            if "--version" in argv:
+                return {}, (0, b"Version 7.1.2\n", b"")
+            if cwd != self.project:
+                return {}, (2, b"bad.ts(1,1): error TS2322: mismatch\n", b"")
+            self.assertEqual(argv[1:3], ["-p", config.name])
+            if "--showConfig" in argv:
+                return {}, (0, b'{"compilerOptions":{"noEmit":true},"files":["main.ts"]}', b"")
+            if argv[-1] in ("--listFiles", "--listFilesOnly"):
+                return {}, (0, b"main.ts\n", b"")
+            return dict(wall_ns=10, tree_ns=11, user_us=1, system_us=1), (0, b"", b"")
+
+        args = ["compare", str(self.root), "--reference", sys.executable, "--tool", "test=" + sys.executable,
+                "--config", project, "--rounds", "2", "--warmups", "1", "--out", str(out)]
+        with patch.object(sys, "argv", args), patch.object(compare, "invoke", side_effect=fake), patch("builtins.print"):
+            compare.main()
+        report = json.loads(out.read_text())
+        self.assertTrue(report["complete"])
+        self.assertEqual(report["versions"]["test"]["stdout"], "Version 7.1.2\n")
+        self.assertEqual(report["projects"][project]["flags"][1], config.name)
+        self.assertEqual(len(report["projects"][project]["rows"]), 3)
+        self.assertEqual(report["projects"][project]["file_order_sha256"],
+                         dict.fromkeys(["test", "reference"], compare.digest(b"packages/contracts/main.ts")))
+        self.assertEqual(config.read_text(), '{"files":["main.ts"]}')
+        with patch.object(sys, "argv", args), patch.object(compare, "invoke", side_effect=fake), self.assertRaises(FileExistsError):
+            compare.main()
+        self.assertTrue(json.loads(out.read_text())["complete"])
+
+    def test_refuse_project_caches_and_instrumentation(self):
+        for flag in ["--check-cache DIR", "--check-image=path", "--parse-cache path", "--noCheck",
+                     "--checkerCostCache foo", "--write-image bar", "--prof",
+                     "--listFilesOnly", "--cpu-prof", "--generateTrace DIR", "--skipLibCheck", "--noResolve"]:
+            with self.assertRaises(ValueError):
+                compare.benchmark_command(sys.executable + " " + flag)
+        self.assertEqual(compare.benchmark_command(sys.executable + " --fast --checkers 4")[1:],
+                         ["--fast", "--checkers", "4"])
+
+    def test_same_error_count_does_not_pass(self):
+        expected = 2, b"file.ts(1,1): error TS2322: x", b""
+        for wrong in [(1, expected[1], b""), (2, expected[1].replace(b"x", b"y"), b""), (*expected[:2], b"warning")]:
+            with self.assertRaises(ValueError):
+                compare.expect("broken", wrong, expected)
+
+    def test_reference_requires_successful_check_or_source_error(self):
+        compare.check_reference((0, b"", b""))
+        compare.check_reference((2, b"scripts/a.ts(23,2): error TS2322: mismatch", b""))
+        for bad in [(2, b"", b""), (2, b"error TS5058: missing path", b""),
+                    (2, b"tsconfig.json(3,1): error TS6053: missing file", b""),
+                    (0, b"", b"warning")]:
+            with self.assertRaises(ValueError):
+                compare.check_reference(bad)
+
+    def test_check_files(self):
+        def files(output):
+            with patch.object(compare, "invoke", return_value=({}, (0, output.encode(), b""))):
+                return compare.files(["tsc"], self.project, 1, self.root)[0]
+        self.assertEqual(files("bundled:///libs/lib.dom.d.ts\nfile.ts\n"),
+                         files(f"{self.project}/file.ts\n/compiler/lib.dom.d.ts\n"))
+        self.assertNotEqual(files(f"{self.project}/lib.dom.d.ts\nfile.ts\n"),
+                            files("bundled:///libs/lib.dom.d.ts\nfile.ts\n"))
+        self.assertNotEqual(files("file.ts\nfile.ts\n"), files("file.ts\n"))
+        with self.assertRaises(ValueError):
+            files("")
+
+    def test_listing_while_checking(self):
+        diag = b"main.ts(1,1): error TS2322: mismatch\n"
+        listing = b"main.ts\n"
+        reference = (2, diag, b"")
+        for out in (diag + listing, listing + diag):
+            with patch.object(compare, "invoke", return_value=({}, (2, out, b""))) as run:
+                self.assertEqual(compare.files(["tsc"], self.project, 1, self.root, reference)[1], listing)
+                self.assertEqual(run.call_args.args[0][-1], "--listFiles")
+        for result in ((2, listing, b""), (2, diag, b""), (0, diag + listing, b"")):
+            with patch.object(compare, "invoke", return_value=({}, result)), self.assertRaises(ValueError):
+                compare.files(["tsc"], self.project, 1, self.root, reference)
+
+    def test_file_order(self):
+        def listing(output):
+            with patch.object(compare, "invoke", return_value=({}, (0, output, b""))):
+                return compare.files(["tsc"], self.project, 1, self.root)
+        original = listing(b"bundled:///libs/lib.dom.d.ts\nfile.ts\n")
+        installed = listing(b"/compiler/lib.dom.d.ts\nfile.ts\n")
+        reversed_order = listing(b"file.ts\n/compiler/lib.dom.d.ts\n")
+        self.assertEqual(original[2], installed[2])
+        self.assertEqual(original[0], reversed_order[0])
+        self.assertNotEqual(original[2], reversed_order[2])
+
+    def test_balanced_pairs(self):
+        names = ["goose", "rattle", "control"]
+        orders = list(compare.schedule(names, 12, random.Random(12)))
+        self.assertEqual(orders, list(compare.schedule(names, 12, random.Random(12))))
+        for a, b in zip(orders[::2], orders[1::2]):
+            self.assertEqual(sorted(a), sorted(names))
+            self.assertEqual(a, b[::-1])
+
+    def test_inherited_config(self):
+        def inspect(options, roots=("file.ts",)):
+            data = json.dumps(dict(compilerOptions=options, files=roots)).encode()
+            with patch.object(compare, "invoke", return_value=({}, (0, data, b""))):
+                return compare.configuration(["tsc"], self.project, 10)
+
+        clean = {"noEmit": True, "incremental": False, "plugins": []}
+        self.assertEqual(inspect(clean)["roots"], 1)
+        single = inspect({**clean, "singleThreaded": True})
+        self.assertEqual(single["semantic_sha256"], inspect(clean)["semantic_sha256"])
+        self.assertNotEqual(single["sha256"], inspect(clean)["sha256"])
+        self.assertNotEqual(inspect(clean)["semantic_sha256"], inspect({**clean, "strict": True})["semantic_sha256"])
+        for key in ("plugins", "composite", "incremental", "noCheck"):
+            with self.assertRaises(ValueError):
+                inspect({**clean, key: [{}] if key == "plugins" else True})
+        with self.assertRaises(ValueError):
+            inspect(clean, [])
+
+    def test_only_known_show_config_rejection_is_allowed(self):
+        error = (1, b"", b"ts-goose does not support --showConfig\n")
+        with patch.object(compare, "invoke", return_value=({}, error)):
+            self.assertIsNone(compare.configuration(["goose"], self.project, 10, candidate=True))
+            with self.assertRaises(ValueError):
+                compare.configuration(["tsc"], self.project, 10)
+        with patch.object(compare, "invoke", return_value=({}, (1, b"", b"failed\n"))):
+            with self.assertRaises(ValueError):
+                compare.configuration(["other"], self.project, 10, candidate=True)
+
+    def test_fingerprint_implicit_artifacts(self):
+        launcher = self.project / "ts-goose"
+        launcher.write_text("run")
+        (self.project / "tsc").write_text("binary")
+        package = self.root / "node-module"
+        package.mkdir()
+        worker = package / "worker.js"
+        worker.write_text("host")
+        before = compare.fingerprints([[str(launcher)]], [package])
+        self.assertEqual(len(before), 3)
+        worker.write_text("changed")
+        self.assertNotEqual(before, compare.fingerprints([[str(launcher)]], [package]))
+
+    def test_library_sources_and_embedded_bytes(self):
+        source = self.root / "lib.d.ts"
+        source.write_bytes(b"interface Array<T> {}")
+        other = self.project / source.name
+        other.write_bytes(source.read_bytes())
+        wasm = self.root / "bundled.wasm"
+        wasm.write_bytes(b"module" + source.read_bytes() + b"tail")
+        checked = compare.libraries([self.root, self.project, wasm])
+        self.assertEqual(checked["sha256"][source.name], compare.digest(source.read_bytes()))
+        for path in (other, wasm):
+            path.write_bytes(b"interface Array<T> { length: number }")
+            with self.assertRaises(ValueError):
+                compare.libraries([self.root, self.project if path == other else wasm])
+
+    def test_paired_statistics_exclude_warmups(self):
+        # The ratio of medians is 1.5. The median of paired ratios is 2.
+        runs = [(1, 200), (2, 4), (20, 30), (200, 400), (4, 8), (30, 45), (400, 800)]
+        rows = [dict(tool=name, warmup=i == 0, wall_ns=x*1000000, tree_ns=x*1000000, user_us=0, system_us=0)
+                for i, pair in enumerate(runs) for name, x in zip("ab", pair)]
+        result = compare.summarize(rows, ["a", "b"], 1)
+        self.assertEqual(result["b"]["ratio"], 2)
+        self.assertEqual(result["b"]["ms"], 37.5)
+        self.assertNotIn("interval95", result["b"])
+        self.assertEqual(compare.paired([1] * 24, 1)["interval95"], [1, 1])
+        self.assertAlmostEqual(compare.paired([.5, 2], 1)["ratio"], 1)
+
+    def test_timeout_and_child_reaping(self):
+        compare.subreaper()
+        with self.assertRaises(TimeoutError):
+            compare.invoke([sys.executable, "-c", "import time; time.sleep(10)"], self.root, .05)
+        # Descendant retains the output file and writes after the leader exits.
+        row, actual = compare.invoke([sys.executable, "-c",
+            "import os,time\nif os.fork(): os._exit(2)\ntime.sleep(.04)\nprint('worker')"], self.root, 5)
+        self.assertEqual(actual, (2, b"worker\n", b""))
+        self.assertEqual(row["orphans"], 1)
+        self.assertGreaterEqual(row["tree_ns"], row["wall_ns"])
+        self.assertEqual(sum(d[2] for d in row["cpu_ticks"]), row["steal_ticks"])
+
+    def test_guest_and_stolen_ticks_on_allowed_cpus(self):
+        from unittest.mock import mock_open
+        data = "cpu 100 0 0 0 0 0 0 0\ncpu0 10 1 5 4 2 3 2 8 1 0\ncpu1 4 1 0 5 0 0 0 7 0 0\n"
+        with patch("builtins.open", mock_open(read_data=data)), patch("os.sched_getaffinity", return_value={0}):
+            self.assertEqual(compare.cpu_ticks(), [(21, 6, 8)])
+
+    def test_analysis_uses_round_keys_and_rejects_gaps(self):
+        rows = [dict(tool=tool, round=i, warmup=False, wall_ns=10*i+t, tree_ns=20*i+t,
+                     user_us=10*i+t, system_us=3) for i in [0, 1] for tool, t in zip("ab", [1, 2])]
+        report = dict(complete=True, rounds=2, projects={"p": {"rows": rows[::-1]}})
+        self.assertEqual(list(analyze.pairs(report, "b", "a", "tree")), [("p", [(2, 1), (22, 21)])])
+        self.assertEqual(list(analyze.pairs(report, "b", "a", "cpu"))[0][1][0], (5000, 4000))
+        runs = [[(2, 1)]*12, [(1, 2)]*12]
+        self.assertEqual(analyze.overall(runs, 2), {"ratio": 1, "interval95": [1, 1]})
+        for bad in [rows[:-1], [*rows, rows[1]]]:
+            report["projects"]["p"]["rows"] = bad
+            with self.assertRaises(ValueError):
+                list(analyze.pairs(report, "b", "a", "wall"))
+        with self.assertRaises(ValueError):
+            list(analyze.pairs({"complete": False}, "b", "a", "wall"))
+
+    def test_noise_uses_whole_tree_and_cpu_set(self):
+        trial = dict(tool="a", round=0, warmup=False, wall_ns=990_000_000, tree_ns=1_000_000_000,
+                     orphans=2, major_faults=1, steal_ticks=30, cgroup_nr_throttled=3)
+        rows = [trial, {**trial, "warmup": True}, {**trial, "tool": "b"}]
+        report = dict(cpus=[1, 4], ticks_per_second=100, projects={"pkg": {"rows": rows}})
+        self.assertEqual(analyze.noise(report, "pkg", "a"),
+                         dict(steal=.15, throttled=1, major=1, orphans=2, drain_ms=10))
+
+    def test_raw_and_compressed_reports(self):
+        trial = self.root / "trial.json"
+        data = b'{"complete":false}'
+        for contents in [data, gzip.compress(data)]:
+            trial.write_bytes(contents)
+            self.assertEqual(analyze.read_report(trial), {"complete": False})
+
+    def test_recorded_exit_code(self):
+        rows = [dict(tool="test", warmup=False, round=i, start_ns=20*i, wall_ns=10, tree_ns=19, exit=0)
+                for i in range(2)]
+        project = dict(flags=["--listFilesOnly"], reference_exit=2, rows=rows)
+        report = dict(commands={"test": [], "reference": []}, projects={"p": project}, rounds=2, warmups=0)
+        analyze.check_order(report)
+        project["flags"] = []
+        with self.assertRaisesRegex(ValueError, "exit status"):
+            analyze.check_order(report)
+
+    def test_recorded_order_and_no_overlap(self):
+        rows = [dict(tool=name, warmup=False, round=i//2, start_ns=20*i, wall_ns=10, tree_ns=19)
+                for i, name in enumerate("abba")]
+        report = dict(commands={"a": [], "b": [], "reference": []}, projects={"p": {"rows": rows}},
+                      rounds=2, warmups=0, complete=True, seed=2)
+        analyze.check_order(report)
+        result = analyze.compare(report, "b", "a", balanced=True)
+        self.assertEqual(result["projects"]["p"], dict(ratio=1, candidate_ms=1e-5, baseline_ms=1e-5))
+        self.assertEqual(result["overall"], dict(ratio=1))
+        rows[1]["tree_ns"] = 21
+        with self.assertRaisesRegex(ValueError, "overlapping"):
+            analyze.check_order(report)
+        rows[1]["tree_ns"] = 20
+        rows[-1]["tool"], rows[-2]["tool"] = "b", "a"
+        with self.assertRaisesRegex(ValueError, "reverse"):
+            analyze.check_order(report)
+
+    def test_reverse_order_balance_and_sign_interval(self):
+        runs = [(1, 2), (2, 1)] * 6
+        self.assertEqual(analyze.balanced_median(runs), {"ratio": 1, "interval95": [1, 1]})
+        self.assertEqual(analyze.overall([runs], 13, balanced=True), {"ratio": 1, "interval95": [1, 1]})
+        self.assertNotIn("interval95", analyze.balanced_median(runs[:-2]))
+        many = [(i, 1) for i in range(1, 13) for _ in range(2)]
+        low, high = analyze.balanced_median(many)["interval95"]
+        self.assertAlmostEqual(low, 3)
+        self.assertAlmostEqual(high, 10)
+
+    def test_profile(self):
+        module = self.root / "test.wasm"
+        module.write_bytes(b"\0asm\1\0\0\0\0\x0d\x04name\x01\x06\x01\x02\x03foo")
+        self.assertEqual(hotspots.wasm_names(module), {2: "foo"})
+        (self.root / "tsc-plain.map").write_text("4000 3\n1000 2\n")
+        samples = self.root / "pc.tsv"
+        samples.write_text("5 10 5 1000 -1 -1\n5 80 20 100a -1 -1\n6 100 8 0 -1 -1\n"
+                           "6 300 15 5000 -1 -1\n5 350 13 1005 28 25\n")
+        counts, info = hotspots.native(samples, hotspots.addresses(self.root, {2: "foo"}))
+        self.assertEqual(counts, {"foo": 25, "(outside map)": 15, "(unsampled)": 8, "kernel: madvise COLLAPSE": 13})
+        self.assertEqual(info["process_cpu_ns"], {"5": 38, "6": 23})
+        self.assertEqual(info["timeline"]["5"], dict(first_ns=10, last_ns=350,
+                         top_cpu_ns={"foo": 25, "kernel: madvise COLLAPSE": 13}))
+        for data in ("5 10 5 1000 -1 -1\n5 9 2 100a -1 -1\n", "5 10 -1 1000 -1 -1\n"):
+            samples.write_text(data)
+            with self.assertRaisesRegex(ValueError, "clock"):
+                hotspots.native(samples, hotspots.addresses(self.root, {2: "foo"}))
+
+    def test_v8_recursion_and_launcher(self):
+        def frame(i, name, url, children):
+            return {"id": i, "callFrame": {"url": url, "functionName": name}, "children": children}
+        launcher = frame(1, "main", "file:///v8.mjs", [])
+        worker = [frame(1, "run", "file:///v8.mjs", [2]), frame(2, "wasm-function[3]", "wasm://m", [3]),
+                  frame(3, "$func3", "wasm://m", [4]), frame(4, "leaf", "wasm://m", [])]
+        for name, nodes, samples in [("launch", [launcher], [1]), ("worker", worker, [3, 4, 4])]:
+            (self.root / (name + ".cpuprofile")).write_text(json.dumps({"nodes": nodes, "samples": samples}))
+        (self.root / "trace.json").write_text("{}")
+        weights, inclusive, _ = hotspots.v8(self.root, {3: "rec"})
+        self.assertEqual(weights, {"leaf": 2, "rec": 1})
+        self.assertEqual(inclusive, {"leaf": 2, "rec": 3, "host: run": 3})
+
+    def test_work_counts(self):
+        data = "body 0 7 7 49 14\nbody 1 1 10 47 0\ncalls 0 7\ncalls 2 3\n"
+        data += "caller 0 1 3\ncaller 0 1 4\ncaller 2 1 1\ncaller 2 0 2\n"
+        report = blocks.summarize(data, {0: "touch", 1: "main", 2: "host"})
+        self.assertEqual(report["instructions"], 96)
+        first, second, last = report["bodies"]
+        self.assertEqual((first["name"], first["direct_calls"], first["memory"]), ("touch", 7, 14))
+        self.assertEqual((second["name"], second["visits"]), ("main", 10))
+        self.assertEqual(first["callers"], [dict(index=1, name="main", calls=7)])
+        self.assertEqual([x["calls"] for x in last["callers"]], [2, 1])
+        self.assertNotIn("entries", last)
+        with self.assertRaisesRegex(ValueError, "caller counts"):
+            blocks.summarize(data + "caller 0 1 1\n", {})
+        with self.assertRaises(ValueError):
+            blocks.summarize("", {})
+
+
+if __name__ == "__main__":
+    unittest.main()
