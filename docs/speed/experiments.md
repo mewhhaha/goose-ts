@@ -98,10 +98,32 @@ A tool must reproduce the real diagnostics including the exit status and
 both byte streams. It must also fail the deliberate semantic error in a
 separate test project. Bun 1.5.0 reported the right TS2322 with exit 1 and
 extra timing output. It does not enter the matched results. I checked the
-116 library declarations against the 7.1.2 originals. For the compressed
-tsc-rs Wasm builds I checked the source declarations used by the build.
-The same diagnostics and file list on these projects do not imply that
-two versions of TypeScript agree on all programs.
+116 library declarations against the 7.1.2 originals. The same diagnostics
+and file list on these projects do not imply that two versions of
+TypeScript agree on all programs.
+
+The tsc-rs **Wasm** builds use a different representation of those
+declarations. I rebuilt the
+[library pack](https://github.com/pingdotgg/ts-rust/blob/ab2e8c364a99f12d7638e897326073517b073402/crates/ts_goport/parts/goport_util/build.rs#L77-L181)
+from matching source files. The 89,091-byte sequence occurs exactly once
+in each module, at file offset 5,798,222 in the speed build and 2,178,142
+in the size build. I decoded the 116 entries and independently reproduced
+every byte by replacing 9,912 comments with whitespace. The byte lengths,
+UTF-16 lengths and line counts match. The comments include 464 containing
+`@deprecated`. Do not assume identical documentation or language-service
+behavior from the matching type-check results.
+
+The [library audit](evidence/tsc-rs-libraries.json.gz) has the per-file
+hashes before and after unpacking, the module hashes, the pack hash and
+the five small files used for the check. To repeat it, put the files from
+`audit_files` in a new `audit/check/` directory next to a checkout of
+`ts-rust` at the revision below. The expected layout has `audit/` and
+`ts-rust/` as siblings. Put each module at
+`audit/tsrust-wasm/{speed,small}/ts_rust.wasm`. In `audit/check/`, set
+`TSC` to the absolute path of the TypeScript 7.1.2 native compiler with
+its declarations beside it and run `bash verify-pack.sh`. Compare the
+resulting `pack.json.gz` with the audit, excluding `audit_files` and
+`toolchain`.
 
 The guest reports an Intel Xeon Platinum 8573C, Linux 6.18.64 on KVM, a 16 GiB
 memory limit and a four-CPU quota. Runs used logical CPUs 0, 1, 2 and 4
