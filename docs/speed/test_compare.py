@@ -356,6 +356,40 @@ class Comparison(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reverse"):
             analyze.check_order(report)
 
+    def test_identical_control_and_whole_field(self):
+        argv = {"new": ["v2"], "old": ["v1"], "other": ["other"], "repeat": ["v1"]}
+        rows = []
+        for i, order in enumerate(compare.planned_orders(argv, "p", 8, 1, 2), start=-1):
+            for name in order:
+                duration = 9 if name == "new" else 10
+                rows.append(dict(tool=name, warmup=i < 0, round=i, start_ns=20*len(rows),
+                                 wall_ns=duration, tree_ns=14))
+        report = dict(commands={**argv, "reference": ["tsc"]}, projects={"p": {"rows": rows}},
+                      rounds=2, seed=8, warmups=1, complete=True, order_scheme="seeded-reverse")
+        result = analyze.field(report, "new", "old", "repeat", balanced=True)
+        self.assertEqual(result["identical"]["ratio"], 1)
+        self.assertEqual(set(result["comparisons"]), {"old", "other"})
+        self.assertAlmostEqual(result["comparisons"]["other"]["ratio"], 0.9)
+        self.assertEqual(result["comparisons"]["old"]["assessment"], "too few blocks")
+        with self.assertRaisesRegex(ValueError, "differ in commands"):
+            analyze.field(report, "new", "old", "other")
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            analyze.field(report, "new", "old", "old")
+        report["versions"] = {"repeat": "unknown", "old": "1"}
+        with self.assertRaisesRegex(ValueError, "differ in versions"):
+            analyze.field(report, "new", "old", "repeat")
+
+    def test_identical_control_decision(self):
+        lead = dict(ratio=.95, interval95=[.92, .99])
+        loss = dict(ratio=1.05, interval95=[1.01, 1.08])
+        same = dict(ratio=1, interval95=[.98, 1.01])
+        self.assertEqual(analyze.assessment(lead, same), "less time")
+        self.assertEqual(analyze.assessment(loss, same), "more time")
+        self.assertEqual(analyze.assessment(same, same), "includes tie")
+        self.assertEqual(analyze.assessment(lead, loss), "control excludes tie")
+        shift = dict(ratio=1.06, interval95=[.98, 1.09])
+        self.assertEqual(analyze.assessment(lead, shift), "within control shift")
+
     def test_seed_audit_includes_warmups(self):
         names = ["goose", "other", "control"]
         rows = []

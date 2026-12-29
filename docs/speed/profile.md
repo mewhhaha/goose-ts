@@ -157,6 +157,20 @@ python3 -B docs/speed/analyze.py build/native.json now rattle --balanced
 python3 -B docs/speed/analyze.py build/native.json now rattle --balanced --json > build/pair.json
 ```
 
+If `aa` repeats the `rattle` command, check all measured competitors at once.
+
+```sh
+python3 -B docs/speed/analyze.py build/native.json now rattle --balanced --control aa
+```
+
+This verifies the two labels have identical argument lists and version
+replies. Each line compares the candidate to one command over the same
+projects. A directional result requires its interval to exclude one,
+the control interval to include one and the absolute log ratio to exceed
+the control's. Inspect flagged comparisons on a second CPU set. These are
+checks for noise. They do not adjust the confidence intervals or estimate
+the effect of changing hardware. Use the pair commands for project details.
+
 As an order check, `--balanced` first takes the geometric mean of the two
 ratios from each order and its reverse. It takes the median on the log scale
 across these blocks. The per-project interval uses binomial ranks for at least

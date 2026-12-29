@@ -205,6 +205,41 @@ def compare(report, candidate, baseline, metric="wall", balanced=False, show_noi
                 overall=overall(projects.values(), report["seed"], balanced))
 
 
+def assessment(result, control):
+    """Apply the predeclared rule to the aggregate. Compare distances from a tie symmetrically."""
+    if "interval95" not in result or "interval95" not in control:
+        return "too few blocks"
+    low, high = control["interval95"]
+    if not low <= 1 <= high:
+        return "control excludes tie"
+    low, high = result["interval95"]
+    if low <= 1 <= high:
+        return "includes tie"
+    if abs(math.log(control["ratio"])) >= abs(math.log(result["ratio"])):
+        return "within control shift"
+    return "less time" if high < 1 else "more time"
+
+
+def field(report, candidate, baseline, control, metric="wall", balanced=False):
+    names = [name for name in report["commands"] if name != "reference"]
+    labels = {candidate, baseline, control}
+    if len(labels) != 3 or not labels.issubset(names):
+        raise ValueError("need three distinct, measured labels for candidate, baseline and control")
+    for key in ("commands", "versions"):
+        if key in report and report[key][baseline] != report[key][control]:
+            raise ValueError(f"baseline and control differ in {key}")
+    check = compare(report, control, baseline, metric, balanced)
+    comparisons = {}
+    for name in names:
+        if name in (candidate, control):
+            continue
+        summary = compare(report, candidate, name, metric, balanced)["overall"]
+        comparisons[name] = dict(**summary, assessment=assessment(summary, check["overall"]))
+    return dict(candidate=candidate, baseline=baseline, control=control, metric=metric,
+                method=check["method"], rounds=report["rounds"], projects=list(report["projects"]),
+                identical=check["overall"], comparisons=comparisons)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path, help="compare.py report in JSON or gzipped JSON")
@@ -213,6 +248,7 @@ def main():
     parser.add_argument("--metric", choices=["wall", "tree", "cpu"], default="wall")
     parser.add_argument("--noise", action="store_true", help="also show host contention and worker cleanup")
     parser.add_argument("--balanced", action="store_true", help="combine each order and its reverse before taking medians")
+    parser.add_argument("--control", help="label duplicating the baseline. Compare the candidate with the whole field")
     parser.add_argument("--same-inputs", type=Path, action="append", default=[],
                         help="also audit another complete report and require the same reference workload")
     parser.add_argument("--json", action="store_true", help="write the comparison to stdout as JSON")
@@ -222,6 +258,19 @@ def main():
         other = read_report(path)
         check_order(other)
         check_inputs(report, other)
+    if args.control is not None:
+        if args.noise:
+            parser.error("use --noise on a pair without --control")
+        table = field(report, args.candidate, args.baseline, args.control, args.metric, args.balanced)
+        if args.json:
+            print(json.dumps(table, indent=1))
+            return
+        print(f"{args.metric} geometric mean, {table['method']} ratio and 95% interval")
+        for label, item in [(f"{args.control} / {args.baseline}", table["identical"]),
+                            *((f"{args.candidate} / {n}", r) for n, r in table["comparisons"].items())]:
+            bounds = " ".join(f"{n:.3f}" for n in item.get("interval95", []))
+            print(f"{label:30} {item['ratio']:.3f}  {bounds:13}  {item.get('assessment', 'identical command')}")
+        return
     comparison = compare(report, args.candidate, args.baseline, args.metric, args.balanced, args.noise)
     if args.json:
         print(json.dumps(comparison, indent=1))
