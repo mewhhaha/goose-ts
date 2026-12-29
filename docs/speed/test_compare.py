@@ -14,6 +14,7 @@ import bench
 import blocks
 import compare
 import hotspots
+import workdiff
 
 
 class Comparison(unittest.TestCase):
@@ -353,6 +354,18 @@ class Comparison(unittest.TestCase):
         weights, inclusive, _ = hotspots.v8(self.root, {3: "rec"})
         self.assertEqual(weights, {"leaf": 2, "rec": 1})
         self.assertEqual(inclusive, {"leaf": 2, "rec": 3, "host: run": 3})
+
+    def test_work_comparison_uses_names_and_matching_inputs(self):
+        meta = dict(project="p", command=["old", "--singleThreaded"], repeated=True,
+                    inputs_sha256="same", file_order_sha256="same")
+        before = dict(meta, **blocks.summarize("body 0 1 1 4 0\nbody 1 1 1 6 0", {0: "a", 1: "a"}))
+        after = dict(meta, **blocks.summarize("body 0 1 1 3 0\nbody 5 1 1 8 0", {0: "b", 5: "a"}))
+        after["command"] = ["new", "--singleThreaded"]
+        self.assertEqual(workdiff.changes(before, after, "instructions"),
+                         (10, 11, [(3, "b", 0, 3), (-2, "a", 10, 8)]))
+        for key in [*meta, "instructions"]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                workdiff.changes(before, {**after, key: False if key != "command" else ["new"]}, "instructions")
 
     def test_work_counts(self):
         data = "body 0 7 7 49 14\nbody 1 1 10 47 0\ncalls 0 7\ncalls 2 3\n"

@@ -8,7 +8,8 @@ import shutil
 import subprocess
 import tempfile
 
-from compare import check_reference, command, digest, expect, flags_for, invoke, project_options, select_projects, subreaper
+from compare import (check_reference, command, digest, expect, files, flags_for, inputs, invoke,
+                     project_options, select_projects, subreaper)
 from hotspots import wasm_names
 
 HERE = Path(__file__).resolve().parent
@@ -100,6 +101,8 @@ def main():
             print(project, flush=True)
             _, expected = invoke(ref + flags_for(config), cwd, 600)
             check_reference(expected)
+            listed, _, order = files(ref, cwd, 600, root, flags=flags_for(config))
+            before = inputs(root, config, listed, not args.config)
             counts = dest / "counts"
             for path in [counts, dest / "repeat"] if args.verify else [counts]:
                 (out / "current").write_bytes(empty)
@@ -108,9 +111,12 @@ def main():
                 (out / "current").rename(path)
             if args.verify and counts.read_bytes() != (dest / "repeat").read_bytes():
                 raise ValueError(f"{project}: single-checker block counts changed between runs")
+            if before != inputs(root, config, listed, not args.config):
+                raise ValueError(f"{project}: inputs changed during counting")
             table = subprocess.check_output([out / "reader", "--allow-files", "/", "--", wasm, counts], text=True)
             report = summarize(table, names)
             report.update(command=cmd, project=project, wasm_sha256=digest(wasm.read_bytes()),
+                          inputs_sha256=before, file_order_sha256=order,
                           counts_sha256=digest(counts.read_bytes()), repeated=args.verify)
             (dest / "summary.json").write_text(json.dumps(report, indent=1) + "\n")
             for row in report["bodies"][:15]:

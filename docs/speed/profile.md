@@ -253,6 +253,16 @@ optimized build that will be benchmarked on the same projects.
 counter to match. Multiple processes can schedule a different amount of
 work on different runs.
 
+Run this again with another build and output directory, then compare the
+verified counts. `workdiff.py` checks the project, reference inputs, file
+order and flags. It adds counts for duplicate function names. Changes in
+inlining or names can move work between rows. Check the total too.
+
+```sh
+python3 -B docs/speed/workdiff.py build/work/packages/contracts/summary.json \
+    build/work-after/packages/contracts/summary.json --metric instructions
+```
+
 - `entries` and `visits` count function entries and basic block visits.
   `instructions` weights the decoded Wasm spans, including control
   instructions, by the number of visits. `memory` counts scalar loads and

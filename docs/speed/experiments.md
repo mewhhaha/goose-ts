@@ -37,7 +37,8 @@ this estimate for fresh runs. Do not select an estimator by which tool wins.
 - Dense function tags give the Wasm switch a shorter path. On Server,
   dispatch to a node predicate still ran 15,166,993 times. The corresponding
   block visits fell from 176,872,211 to 112,701,089. Total counted Wasm
-  instructions fell 0.43%. These are repeated single-checker counts.
+  instructions fell 0.43%. I repeated the single-checker counts for the
+  changed build on all six projects and compared the raw files byte for byte.
 - One V8 worker owns its memory. It can update a word locally instead of
   invoking JavaScript for compare-and-swap. Native builds keep atomic operations.
 - The previous memory layout overflowed on Server with default checker settings.
@@ -111,6 +112,7 @@ task CPU time, gives a misleading estimate of performance.
 |---|---|
 | Original ts-goose | `00a312a5a87ca114bf873140441c447a159ef283` |
 | goose-to-wasm main | `1fe852d4086bb53baea5d23bbefdb7d498078a5a` |
+| goose-to-wasm with the extra word reserve | [PR 123](https://github.com/mewhhaha/goose-to-wasm/pull/123), `aeb8e3e2dd230f31ebe97abddba49ba94339a095` |
 | wtime main | `a922774326c8887908fd5cc28c7e7c88b0ef06fc` |
 | wtime for native profiling | [PR 141](https://github.com/mewhhaha/wtime/pull/141), `c03fc2ac40ce50ad01ee8ecfb55795c41303fe09` |
 | TypeScript sources | `715a8bf8d11b6ffac48be74167ea8caefa09e7a7`, tag v7.1.2 |
@@ -157,3 +159,61 @@ and checker functions. The last two columns are shares of sampled CPU time
 across all seven processes. Kernel samples include work since the preceding
 stop, and fork timing changes under tracing. These values guide experiments.
 They are unsuitable as estimates of the speedup from removing a function.
+
+The [native profile summaries](evidence/native-map.json.gz) include CPU
+nanoseconds by name, the individual worker timelines, the ten hottest names
+per PID and the hashes of all 24 traces. The [work counts](evidence/counted-work.json.gz)
+include totals, the 15 largest bodies by counted instructions and selected
+functions with their ten largest direct callers. These are separate runs of
+the counting compiler before library preparation. The two data sets have
+different units and different checker counts.
+
+## Which code to try next
+
+I measured these candidates in separate copies of the translator. Each
+starts from the dense callback build. Both runs of each candidate produced
+identical counters. These changes in work exclude the cost of the V8 or
+native optimizer, startup, page faults and contention.
+
+| Candidate | Project | Change in counted instructions |
+|---|---|---:|
+| Memoize function context sensitivity | Server | −2.68% |
+| Give the answer table room before checking | Contracts / Mobile / Server | −0.85% / −0.93% / −0.98% |
+| Fast path for short ASCII tokens in the scanner | Contracts / Mobile | −0.31% / −0.34% |
+
+On Server, inferring the context of a generator can require walking the
+entire body for yields. A 4,096-entry table per checker keyed by node cut
+`Node_ForEachChild` entries from 7,484,117 to 4,172,335. The table must
+forget an edited node when the checker forgets its other answers.
+
+The single-checker answer table starts at 1,024 places. On Server,
+2,934,335 of 5,272,386 direct calls to `answers_place` came from
+`answers_copy`. Starting at a power of two covering twice the weight of
+non-declaration files, capped at 8,388,608 places, left 2,338,044 calls
+in total. The weight here is the sum of each file's node count and its
+byte length divided by 100. In the prepared V8 build this saved 13 MiB of
+word storage on Contracts and 21 MiB on Mobile but used 43 MiB more on Server.
+Counted work alone cannot justify a larger allocation.
+
+The two effects overlap. Even without a change to the answer table code,
+the context memo experiment went from 2,934,335 to 835,836 calls from
+`answers_copy`. Some keys include positions in the heap. Different
+allocation patterns can change when a long probe triggers a resize.
+Do not attribute the entire 2.68% reduction to fewer syntax walks or
+add the two estimates.
+
+For example, to inspect the callers and check the arithmetic from the
+repository root, use the following.
+
+```sh
+python3 -B - <<'PY'
+import gzip, json
+with gzip.open("docs/speed/evidence/counted-work.json.gz") as f:
+    reports = json.load(f)
+for label in ("single", "dense", "custom-memo", "table"):
+    data = reports[label]["apps/server"]
+    print(label, data["instructions"])
+    row = next(b for b in data["top_and_selected"] if b["name"] == "answers_place")
+    print(row["direct_calls"], [(c["name"], c["calls"]) for c in row["top_callers"]])
+PY
+```

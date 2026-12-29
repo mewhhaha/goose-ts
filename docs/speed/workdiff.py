@@ -1,0 +1,52 @@
+"""Compare two verified blocks.py summaries by function name."""
+
+import argparse
+from collections import Counter
+from pathlib import Path
+
+from analyze import read_report
+
+
+def changes(before, after, metric):
+    for key in ("project", "inputs_sha256", "file_order_sha256"):
+        if not before.get(key) or before[key] != after.get(key):
+            raise ValueError(f"missing or different {key}")
+    if before["command"][1:] != after["command"][1:]:
+        raise ValueError("different flags")
+
+    def totals(data):
+        if not data.get("repeated") or "--singleThreaded" not in data["command"]:
+            raise ValueError("use blocks.py --single --verify for both counts")
+        # A name may label several generated bodies. Function indices change
+        # between builds, so even equal indices cannot match unnamed bodies.
+        counts = Counter()
+        for body in data["bodies"]:
+            name = body["name"]
+            counts["(unnamed)" if name.startswith("function[") else name] += body.get(metric, 0)
+        if metric == "instructions" and counts.total() != data["instructions"]:
+            raise ValueError("instruction total differs from its breakdown")
+        return counts
+
+    old, new = totals(before), totals(after)
+    rows = [(new[k] - old[k], k, old[k], new[k]) for k in sorted(old.keys() | new.keys()) if new[k] != old[k]]
+    return old.total(), new.total(), sorted(rows, key=lambda row: -abs(row[0]))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("before", type=Path)
+    parser.add_argument("after", type=Path)
+    parser.add_argument("--metric", default="instructions",
+                        choices=["instructions", "memory", "entries", "visits", "direct_calls"])
+    args = parser.parse_args()
+    before, after = read_report(args.before), read_report(args.after)
+    old, new, rows = changes(before, after, args.metric)
+    change = f" ({new / old - 1:+.2%})" if old else ""
+    print(f'{before["project"]} {args.metric}  {old:,} -> {new:,}{change}')
+    print("         before           after           delta  name")
+    for delta, name, a, b in rows[:20]:
+        print(f"{a:15,} {b:15,} {delta:+15,}  {name}")
+
+
+if __name__ == "__main__":
+    main()
