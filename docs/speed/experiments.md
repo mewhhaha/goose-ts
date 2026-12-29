@@ -343,3 +343,53 @@ for label in ("single", "dense", "custom-memo", "table", "custom-memo-table"):
     print(row["direct_calls"], [(c["name"], c["calls"]) for c in row["top_callers"]])
 PY
 ```
+
+### How full are the tables?
+
+I checked two other hypotheses in separate profiling builds. The
+[table traces](evidence/table-occupancy.json.gz) include the module and
+launcher hashes, exit status, output hashes and the histograms used
+below. These are exploratory single-checker V8 checks. Each matched the
+saved output of TypeScript. I used the original declarations and compiler
+options in the T3 checkout. No timing in a trace enters a speed comparison.
+
+A link store maps a syntax node, symbol or file to a record. In a plain
+module, I recorded the root address each time `LinkStore.Prepare` or
+`Renew` created one. At exit I walked all three levels in the word array.
+The leaf counts include each allocated table of 16 word positions. On
+every project fewer than two positions per table held a record on average.
+
+| Project | Roots | Middle tables | Leaves | Records | Directory MiB |
+|---|---:|---:|---:|---:|---:|
+| Contracts | 21 | 599 | 60,460 | 101,213 | 10.99 |
+| Shared | 23 | 1,146 | 126,503 | 205,522 | 19.55 |
+| Client Runtime | 22 | 1,839 | 241,411 | 396,981 | 31.85 |
+| Mobile | 27 | 3,927 | 474,833 | 754,451 | 63.04 |
+| Web | 25 | 6,039 | 887,173 | 1,400,691 | 104.45 |
+| Server | 27 | 7,498 | 1,312,838 | 2,160,204 | 142.08 |
+
+The last column counts 32,768 words per root, 2,048 per middle table
+and 16 per leaf, at four bytes per word. It excludes the records
+themselves. The observed and ordinary builds had identical final
+word cursors. The separate byte array differed by 55 bytes in each
+pair. These builds predate the change to omit the build directory
+from panic locations.
+
+To check the counts, I traversed the occupied keys in increasing order.
+The histogram `bits` counts the bit length of each key XOR the preceding
+key, starting with all bits set. Summing the bins above 4 counts changes
+of leaf. Above 15 it counts changes of middle table. Both totals match
+the direct traversal for every root. This also lets us estimate the
+memory cost of different level sizes on the same keys. Smaller leaves
+can require many more middle tables.
+
+For the answer table I recorded insertions, including those made during
+a resize. I replayed their initial positions in order and required the
+same histogram of probe counts in each table. With the smaller initial
+allocation on Contracts, a 262,144-place table copied 168,121 records
+into a new one with 1,048,576 places. Replaying all 231,130 insertions
+in a 524,288-place table took at most 29 probes, below the limit of 64.
+On Server, 4,194,304 places took up to 53 probes for 2,240,198 records.
+These replays hold the keys fixed. Changing the allocation size in a
+real build can also change the keys. The `proposed` histograms model
+that fixed set only, and `atLimit` counts failed placements.
