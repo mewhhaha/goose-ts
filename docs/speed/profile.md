@@ -16,13 +16,13 @@ python3 -B docs/speed/compare.py ../t3code --reference "$TSC" \
     --tool "rattle=$RATTLE --fast --checkers 4" \
     --tool "before=build/before/ts-goose" --tool "now=build/port/ts-goose" \
     --library "$(dirname "$TSC")" --library "$(dirname "$RATTLE")" \
-    --rounds 24 --warmups 2 --seed 41 --out build/native.json
+    --project-error --rounds 24 --warmups 2 --seed 41 --out build/native.json
 
 python3 -B docs/speed/compare.py ../t3code --reference "$TSC" \
     --tool "tsrs=$NODE $TSRS/bin/tsrs-wasm.js --fast" --artifact "$TSRS" \
     --tool "goose=$NODE tools/port/v8.mjs build/v8/tsc.wasm --singleThreaded" \
     --library "$(dirname "$TSC")" --library "$TSRS/tsrs.wasm" --library build/v8/tsc.wasm \
-    --rounds 24 --warmups 2 --seed 41 --out build/v8.json
+    --project-error --rounds 24 --warmups 2 --seed 41 --out build/v8.json
 ```
 
 - `$RATTLE` is the actual executable. Record which branch, commit and build it came
@@ -74,6 +74,14 @@ measurements cannot correct a compiler time.
 
 1. A small project with a semantic error must match TypeScript's exit code,
    stdout and stderr byte for byte. It catches tools silently doing less work.
+   The examples also use `--project-error` to test checking in each actual
+   project. The harness briefly creates a source file next to a local root
+   and a second config extending the first with the same roots plus that
+   file. TypeScript must add exactly one TS2322 and keep every original
+   diagnostic. Each tool must reproduce the result and list exactly one
+   additional file. The report keeps the diagnostic and hashes. Both files
+   use exclusive creation and are removed before warmups. Omit this option
+   when sources must be read-only or when another process watches the tree.
 2. All tools get copies of the configs in their original directories, without
    the Effect plugin. The harness uses `--noEmit --incremental false --composite
    false --pretty false`. It never uses a project cache. Exclusive creation

@@ -6,7 +6,7 @@ failed comparison is used, including earlier rounds of the same experiment.
 
 import argparse
 from collections import Counter
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 import ctypes
 import datetime
 import hashlib
@@ -297,7 +297,7 @@ def inputs(root, config, names, generated):
     return digest(json.dumps([(p, digest((root / p).read_bytes())) for p in paths]).encode())
 
 
-def configuration(cmd, cwd, limit, flags=FLAGS, *, candidate=False):
+def configuration(cmd, cwd, limit, flags=FLAGS, *, candidate=False, roots=None):
     # Mobile extends Expo's config in node_modules. Inspect inherited options
     # after applying the command line, including on projects without plugins
     # in either of the two files that we wrote.
@@ -312,12 +312,50 @@ def configuration(cmd, cwd, limit, flags=FLAGS, *, candidate=False):
         raise ValueError(f"unexpected compiler options in {cwd}: {options}")
     if not config.get("files"):
         raise ValueError(f"no root files in {cwd}")
+    if roots is not None:
+        roots.extend(config["files"])
     original = digest(json.dumps(config, sort_keys=True).encode())
     # Keep checker scheduling explicit, but allow it to differ between commands.
     scheduling = {k: options.pop(k) for k in ("singleThreaded", "checkers") if k in options}
     return dict(sha256=original, roots=len(config["files"]), scheduling=scheduling,
                 semantic_sha256=digest(json.dumps(config, sort_keys=True).encode()),
                 skip_lib_check=bool(options.get("skipLibCheck")))
+
+
+def project_error(commands, root, config, roots, names, original, limit):
+    """Verify a semantic error in this particular project, without editing its sources."""
+    cwd = root / config.parent
+    directory = next((p.parent for file in roots if (p := (cwd / file).resolve()).is_relative_to(cwd)
+                      and "node_modules" not in p.parts and p.suffix in (".ts", ".tsx", ".mts", ".cts")
+                      and not p.name.endswith((".d.ts", ".d.mts", ".d.cts"))), None)
+    if not directory:
+        raise ValueError(f"no local source directory in {config}")
+    source = directory / "ts-goose-bench-error.tmp.ts"
+    overlay = cwd / "tsconfig.bench-error.tmp.json"
+    text = 'const check: number = "bad";\nvoid check;\nexport {};\n'
+    settings = {"extends": "./" + config.name, "include": [],
+                "files": [*roots, str(source.relative_to(cwd))]}
+    with ExitStack() as cleanup:
+        for path, content in ((source, text), (overlay, json.dumps(settings))):
+            with path.open("x") as stream:
+                cleanup.callback(path.unlink, missing_ok=True)
+                stream.write(content)
+        flags = flags_for(overlay)
+        _, result = invoke(commands["reference"] + flags, cwd, limit)
+        check_reference(result)
+        lines = result[1].splitlines(keepends=True)
+        added = [line for line in lines if source.name.encode() + b"(1,7): error TS2322: " in line]
+        if len(added) != 1 or result[1].replace(added[0], b"") != original[1]:
+            raise ValueError(f"{config}: adding a type error did not produce exactly one extra TS2322")
+        expected = sorted([*names, str(source.relative_to(root))])
+        orders = {}
+        for name, cmd in commands.items():
+            found, _, orders[name] = files(cmd, cwd, limit, root, result, flags)
+            if found != expected:
+                raise ValueError(f"{name}: file set changed while testing a type error in {config}")
+        return dict(flags=flags, files=len(expected), file_order_sha256=orders, error=added[0].decode(),
+                    exit=result[0], stdout_sha256=digest(result[1]), source_sha256=digest(text.encode()),
+                    config_sha256=digest(overlay.read_bytes()))
 
 
 def schedule(names, rounds, rng):
@@ -359,7 +397,8 @@ def summarize(rows, names, seed):
 def measure(report, root, project, config, commands, args):
     cwd = root / config.parent
     flags = flags_for(config)
-    settings = configuration(commands["reference"], cwd, args.limit, flags)
+    roots = []
+    settings = configuration(commands["reference"], cwd, args.limit, flags, roots=roots)
     names, _, order = files(commands["reference"], cwd, args.limit, root, flags=flags)
     before = inputs(root, config, names, not args.config)
     _, reference = invoke(commands["reference"] + flags, cwd, args.limit)
@@ -391,6 +430,8 @@ def measure(report, root, project, config, commands, args):
                                               flags=timed, inputs_sha256=before, rows=[])
     if args.list_only:
         data["listing_sha256"] = {name: digest(reply[1]) for name, reply in expected.items()}
+    if args.project_error:
+        data["project_error"] = project_error(commands, root, config, roots, names, reference, args.limit)
     rng = random.Random(f"{args.seed}/{project}")
     orders = [rng.sample(list(tools), len(tools)) for _ in range(args.warmups)]
     orders.extend(schedule(tools, args.rounds, rng))
@@ -423,6 +464,8 @@ def main():
     parser.add_argument("--library", type=Path, action="append", default=[],
                         help="tsc lib directory first, then other directories or uncompressed binaries to verify")
     parser.add_argument("--list-only", action="store_true", help="time --listFilesOnly instead of a full check")
+    parser.add_argument("--project-error", action="store_true",
+                        help="also check a temporary type error in each real project before timing")
     parser.add_argument("--rounds", type=int, default=24, help="even number, at least 12 for intervals")
     parser.add_argument("--warmups", type=int, default=2)
     parser.add_argument("--limit", type=float, default=120)

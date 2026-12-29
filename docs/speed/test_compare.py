@@ -49,6 +49,43 @@ class Comparison(unittest.TestCase):
         self.assertEqual(path.read_text(), "unrelated")
         self.assertFalse((self.root / bench.BASE).exists())
 
+    def test_project_error_requires_original_diagnostics_and_one_more(self):
+        config = Path("packages/contracts/tsconfig.json")
+        (self.project / "src").mkdir()
+        main = self.project / "src/main.ts"
+        main.write_text("export const n: number = 'bad';")
+        original = 2, b"src/main.ts(1,14): error TS2322: original\n", b""
+        extra = b"src/ts-goose-bench-error.tmp.ts(1,7): error TS2322: extra\n"
+        source = main.with_name("ts-goose-bench-error.tmp.ts")
+        overlay = self.project / "tsconfig.bench-error.tmp.json"
+        roots = ["./src/main.ts"]
+        listing = f"{main}\n{source}\n".encode()
+
+        def verify(output, listing=listing):
+            def fake(argv, cwd, limit):
+                self.assertEqual(cwd, self.project)
+                self.assertTrue(source.is_file())
+                self.assertEqual(json.loads(overlay.read_text())["files"], roots + ["src/" + source.name])
+                return {}, (2, output + (listing if "--listFiles" in argv else b""), b"")
+            with patch.object(compare, "invoke", side_effect=fake):
+                return compare.project_error({"reference": ["tsc"], "test": ["goose"]}, self.root, config,
+                                             roots, [str(main.relative_to(self.root))], original, 5)
+
+        self.assertEqual(verify(extra + original[1])["files"], 2)
+        for output in (original[1], extra, extra + extra + original[1]):
+            with self.assertRaises(ValueError):
+                verify(output)
+        with self.assertRaises(ValueError):
+            verify(extra + original[1], f"{source}\n".encode())
+        self.assertFalse(source.exists())
+        self.assertFalse(overlay.exists())
+        overlay.write_text("existing")
+        with self.assertRaises(FileExistsError):
+            verify(extra + original[1])
+        self.assertFalse(source.exists())
+        self.assertEqual(overlay.read_text(), "existing")
+        self.assertEqual(main.read_text(), "export const n: number = 'bad';")
+
     def test_custom_config(self):
         project = "packages/contracts/tsconfig.full.json"
         config = self.root / project
