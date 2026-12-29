@@ -237,6 +237,43 @@ the checker declined reuse and the parser image matched a fresh check
 and TypeScript 7.1.2. The regression cases are in `tools/port/check_kept.py`.
 Count declined answers separately when measuring reuse.
 
+### Repeating checks with several processes
+
+A diagnostic discrepancy in the edit experiment was in the fresh check.
+In a copy of Contracts with the benchmark config as `tsconfig.json`, I
+removed `import * as Schema from "effect/Schema";` from `src/settings.ts`.
+A TS2345 at `src/rpc.test.ts(45,45)` included `158 more` in TypeScript
+7.1.2 and sometimes `159 more` in ts-goose. Both commands exited 2 with
+57,553 bytes of output. Neither the status nor the length distinguishes
+these results.
+
+One checker described a variable's object type to a second checker. The
+second made a new type for an object literal that it could also reach
+through a local variable. Both identities could then appear in a union.
+I forced the order of the rechecks in a separate build, allowing one
+of five declarations to be read from the other worker in each trial.
+Each added one member to the diagnostic. Allowing all five gave
+`163 more`. The checker now infers types containing such a literal
+locally, as it does for other types it cannot describe faithfully.
+All six forced reproductions then matched.
+
+The [unmodified scheduling replay](evidence/worker-replay.json.gz)
+alternated two builds in 24 rounds in forward and reverse order. The
+original (`base`) matched the TypeScript output in 19 rounds and the
+corrected build (`identity`) in 24. The 5 different responses all had
+the same one-byte difference. These observations measure agreement
+only. A race can reproduce at a different rate on another machine.
+The smaller test below failed on both the original and the build with
+the cache fixes. On the corrected build I ran it four times, each with
+16 forked checks and a check without forks.
+The same build passed the 12 translator tests and 256 kept-program tests.
+Its default native conformance run matched all 14,230 cases with the
+same report digest as the earlier runs.
+
+```sh
+python3 -B tools/port/check_workers.py build/port/tsc "$TSC"
+```
+
 ## Where time goes
 
 Hardware counters were unavailable on this machine. I sampled the native

@@ -25,12 +25,11 @@ import (
 // there, and it announces a type after its last record. The checker that owns a file works out all types in it itself.
 
 const (
-	shareSlots      = 1 << 14 // a power of two
-	shareSlotWords  = 2
-	sharePartWords  = 1 << 20
-	shareProcesses  = 16
-	shareMaxText    = 1 << 12
-	shareMaxMembers = 1 << 14
+	shareSlots     = 1 << 14 // a power of two
+	shareSlotWords = 2
+	sharePartWords = 1 << 20
+	shareProcesses = 16
+	shareMaxText   = 1 << 12
 )
 
 const (
@@ -57,7 +56,6 @@ const (
 	shareConditional
 	shareDeclared
 	shareSignature
-	shareLiteral
 )
 
 var (
@@ -619,7 +617,10 @@ func (c *Checker) describeObject(w *shareWriter, t *Type) {
 		return
 	}
 	if t.symbol.Flags()&ast.SymbolFlagsObjectLiteral != 0 && t.objectFlags&(ObjectFlagsMapped|ObjectFlagsInstantiated) == 0 {
-		c.describeLiteral(w, t)
+		// Rebuilding an object literal would give it a new type identity. A union can
+		// then include it twice if another member refers to the same initializer
+		// through a variable checked here. Infer the enclosing type here as well.
+		w.failed = true
 		return
 	}
 	if len(t.symbol.Declarations()) == 0 {
@@ -660,73 +661,6 @@ func (c *Checker) describeObject(w *shareWriter, t *Type) {
 		}
 	}
 	w.add(result) // 0 if the reader has to find the return type
-}
-
-func (c *Checker) describeLiteral(w *shareWriter, t *Type) {
-	data := t.AsStructuredType()
-	if t.objectFlags&ObjectFlagsMembersResolved == 0 || len(data.getSignatures()) != 0 || data.members.Len() > shareMaxMembers {
-		w.failed = true
-		return
-	}
-	w.add(shareLiteral)
-	c.addSymbol(w, t.symbol)
-	w.add(uint32(t.objectFlags &^ (ObjectFlagsCouldContainTypeVariablesComputed | ObjectFlagsCouldContainTypeVariables | ObjectFlagsMembersResolved | ObjectFlagsNoOuterTypeParameters)))
-	c.addAlias(w, t.alias)
-	infos := data.getIndexInfos()
-	w.add(uint32(len(infos)))
-	for _, info := range infos {
-		c.addType(w, info.keyType)
-		c.addType(w, info.valueType)
-		w.add(core.IfElse[uint32](info.isReadonly, 1, 0))
-		w.addNode(info.declaration)
-		w.add(uint32(len(info.components)))
-		for _, node := range info.components {
-			w.addNode(node)
-		}
-	}
-	w.add(uint32(data.members.Len()))
-	for name, p := range data.members.All() {
-		if w.failed {
-			return
-		}
-		if p.Name() != name {
-			w.failed = true
-			return
-		}
-		if p.Flags()&ast.SymbolFlagsTransient == 0 {
-			w.add(words.Of(p))
-			continue
-		}
-		links := c.linksOf(p)
-		if links.resolvedType == nil || links.getWriteType() != nil || links.getNameType() != nil {
-			w.failed = true
-			return
-		}
-		w.add(0)
-		w.add(uint32(p.Flags()))
-		w.add(uint32(p.CheckFlags() & (ast.CheckFlagsReadonly | ast.CheckFlagsLate)))
-		c.addType(w, links.resolvedType)
-		if links.target != nil && links.target.Flags()&ast.SymbolFlagsTransient == 0 {
-			w.add(words.Of(links.target))
-		} else {
-			w.add(0)
-		}
-		w.add(core.IfElse[uint32](p.Parent() != nil, 1, 0))
-		if p.Parent() != nil {
-			c.addSymbol(w, p.Parent())
-		}
-		w.addNode(p.ValueDeclaration())
-		w.add(uint32(len(p.Declarations())))
-		for _, node := range p.Declarations() {
-			w.addNode(node)
-		}
-		if d := p.Declarations(); len(d) != 0 && d[0].Symbol() != nil && d[0].Symbol().Name() == name {
-			w.add(0)
-		} else {
-			w.add(1)
-			w.addText(name)
-		}
-	}
 }
 
 // Reading
@@ -991,74 +925,6 @@ func (r *shareReader) build() *Type {
 		t := c.getOrCreateTypeFromSignature(signature)
 		t.AsObjectType().mapper = outer
 		return t
-	case shareLiteral:
-		return r.literal()
 	}
 	return nil
-}
-
-func (r *shareReader) literal() *Type {
-	c := r.c
-	symbol := r.symbol()
-	flags := ObjectFlags(r.next())
-	alias := r.alias()
-	infos := make([]*IndexInfo, r.next())
-	for i := range infos {
-		key := r.one()
-		value := r.one()
-		readonly := r.next() != 0
-		declaration := r.node()
-		components := make([]*ast.Node, r.next())
-		for j := range components {
-			components[j] = r.node()
-		}
-		infos[i] = c.newIndexInfo(key, value, readonly, declaration, components)
-	}
-	n := int(r.next())
-	members := ast.NewSymbolTableWithCapacity(n)
-	for range n {
-		if p := words.At[ast.Symbol](r.next()); p != nil {
-			members.Set(p.Name(), p)
-			continue
-		}
-		symbolFlags := ast.SymbolFlags(r.next())
-		checkFlags := ast.CheckFlags(r.next())
-		t := r.one()
-		if r.failed {
-			return nil
-		}
-		target := words.At[ast.Symbol](r.next())
-		var parent *ast.Symbol
-		if r.next() != 0 {
-			parent = r.symbol()
-		}
-		value := r.node()
-		declarations := make([]*ast.Node, r.next())
-		for i := range declarations {
-			declarations[i] = r.node()
-		}
-		var name string
-		if r.next() == 0 {
-			name = declarations[0].Symbol().Name()
-		} else {
-			name = r.text()
-		}
-		p := c.newSymbolEx(symbolFlags, name, checkFlags)
-		if len(declarations) != 0 {
-			p.SetDeclarations(declarations)
-		}
-		p.SetParent(parent)
-		p.SetValueDeclaration(value)
-		links := c.linksOf(p)
-		links.resolvedType = t
-		links.target = target
-		members.Set(name, p)
-	}
-	if len(infos) == 0 {
-		infos = nil
-	}
-	t := c.newAnonymousType(symbol, members, nil, nil, infos)
-	t.alias = alias
-	t.objectFlags |= flags
-	return t
 }
