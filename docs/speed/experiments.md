@@ -263,6 +263,7 @@ For example, the Client Runtime launch accounted for 3,904,579 of
 | wtime before the fix | `a922774326c8887908fd5cc28c7e7c88b0ef06fc` |
 | wtime with corrected function maps | [PR 141](https://github.com/mewhhaha/wtime/pull/141), merged as `22972083b421f5ad67f64ed8a11c2a43d499eca6` |
 | wtime after the x64 live range and atomic updates | `58a4d382990c6486fa8242afb79b741492a60a5a` |
+| wtime after the paired benchmark update | `b4aae3c8cf0c6efe0cddacdef39f890dc6937c37` |
 | TypeScript sources | `715a8bf8d11b6ffac48be74167ea8caefa09e7a7`, tag v7.1.2 |
 | TypeScript test inputs | `c3bd12d888b86f676718b16e64d7d2abcb423514` |
 | ts-rattle, main | `7816fdbcce30d89ebb68157f62fccedd50874434`, Rattle `3237c1496bb7566637d2bacf51c67d8c984d4e56` |
@@ -297,7 +298,7 @@ SHA-256 `085fcfccd0177c57c3498d08e32c0ad15ccdf13d49e34268b2d87263e628c4fb`.
 I rebuilt wtime and recomputed `aot.id` for both compilers. Replacing
 the old 32-byte identifier with the new one reproduced both the Wasm
 and ELF files of wtime-aot and its host byte for byte. The wrapper was
-unchanged. The release workflow pins the same two source revisions.
+unchanged. The release workflow pins the verified goosew revision.
 It uses the bootstrap script's default C compiler, so compare the module
 hashes separately from the hashes of the tools used to build them.
 
@@ -319,6 +320,19 @@ The intermediate `wtime-aot.elf` changed. The wrapper and the executable
 it selects, `wtime-aot.host.elf`, were identical. With the same modules
 and saved training data, both native checker executables and both
 function maps matched before library preparation.
+
+The wtime update to `b4aae3c8` touched three files in the benchmark
+suite and documentation. I rebuilt that revision with v0.18.59. All
+five artifacts matched the earlier v0.18.59 build byte for byte. The two
+checker executables and maps also matched when I replayed the counts.
+The release workflow pins this newer revision.
+
+I also rebuilt the original V8 module with `47113269`, using the
+original translation and a 2,728 MiB stack reserve. Its SHA-256 was
+`5bc01cf402f82514906e01d21cfdf3773ae506c00d5e56f2451a4898f380b96f`.
+The original module, the rebuild and the module that reproduced the
+overflow matched byte for byte. The baseline uses the launcher from
+`00a312a5` and the explicit single-checker option.
 
 The native Goose build uses the repository's `tools/port/build.sh`, including
 the x86-64-v3 target, huge pages, unchecked release mode and a profile

@@ -57,5 +57,15 @@
       "tsc.wasm": "8da9f447921bf60889421a8de5686c01057d9804c7d7b752d29825df5f3efd7a",
       "blocks": "d228cc9621cce890e6b40b81a330f6589d19187c6782af78887f99277655c99b"
     }
+  },
+  "wtime_rebuilds": {
+    "b4aae3c8cf0c6efe0cddacdef39f890dc6937c37": {
+      "changes": [
+        "docs/benchmarks.md",
+        "scripts/check_goose_workloads.py",
+        "tools/checks/tests/test_goose_workloads.py"
+      ],
+      "identical_to": "v0.18.59"
+    }
   }
 }
