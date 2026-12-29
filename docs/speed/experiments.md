@@ -1051,6 +1051,83 @@ Path resolution can call `readlink` on a file that is not a symlink.
 The counts give little reason to start by optimizing file reads.
 They tell us neither the bytes read nor the cost per call.
 
+### Can Linux use larger pages for the Wasm heap?
+
+In [12 diagnostic checks](evidence/page-probe.json.gz), I tried
+`MADV_HUGEPAGE` on whole pages of the Wasm memory visible to JavaScript.
+This needs a native Node-API helper on Linux. I loaded the same code in
+the control, including the call into the helper, and skipped the advice
+there. The main V8 comparison runs without this platform-specific helper.
+
+| Project | Compiler | Minor faults, control | Minor faults, advice | Huge pages with advice, MiB |
+|---|---|---:|---:|---:|
+| Contracts | Goose | 95,334 | 52,756 | 170 |
+| Contracts | tsrs | 60,155 | 58,333 | 22 |
+| Contracts | tsc-rs | 80,322 | 70,060 | 24 |
+| Mobile | Goose | 276,015 | 57,188 | 650 |
+| Mobile | tsrs | 126,590 | 106,802 | 116 |
+| Mobile | tsc-rs | 161,575 | 128,078 | 126 |
+
+These are individual observations. All 12 processes matched the expected
+output and recorded zero major faults. I read `AnonHugePages` for the whole
+process from `smaps_rollup` at worker exit. The controls all reported
+zero. The maximum RSS of Goose on Mobile rose from 849,132 to 871,620 KiB.
+The host allowed transparent huge pages on advice. A different kernel or
+memory pressure could change both results.
+
+The helper looks at the size whenever JavaScript requests the buffer and
+advises it on the first request and after growth. Goose exposed the whole
+4,027,056,128-byte memory in one request. This is a virtual reservation.
+On Mobile I observed 574 distinct buffer lengths for tsrs and 34 for
+tsc-rs. A page may be in use before JavaScript sees a new length.
+The tsc-rs launcher normally clears worker arguments. I passed the
+parent's arguments through in a separate copy for both halves of the
+pair. This was the only file change in that package. Its Wasm was
+identical. The archive includes the helper sources and build command.
+These observations under load establish a change in faults only.
+
+### Can a profile guide V8's branch decisions?
+
+I instrumented the exact prepared and optimized wasm32 module with
+wtime, using only the single-checker pass of the native training workload.
+Two independent passes gave identical [block counts](evidence/training/wasm32.wtcount.gz).
+This keeps the six timed projects out of the training data.
+
+I checked the [training inputs](evidence/training-inputs.json.gz)
+with TypeScript 7.1.2, both native Goose builds, Rust ts-rattle and Goose
+on V8. With the same one-checker flags they listed the same 217 files in
+order after normalizing the library location. Of these, 100 were standard
+libraries, 62 were explicit roots and 55 were additional TypeScript
+project files. I checked the contents of all of them. The training command
+sets `--types ""`, so missing Node types are among the expected diagnostics.
+TypeScript, both counting runs and Node all exited 2 with the same 17,607
+bytes on stdout and empty stderr.
+
+The [experiment](evidence/branch-hints.json.gz) added a standard
+`metadata.code.branch_hint` custom section before the code. Removing
+that one section recovered the original bytes. I used the counter on
+the instruction immediately after each conditional. It counts the true
+path for `if` and the false path for `br_if`. A branch target can have
+other predecessors, so the count at the target itself is unreliable.
+I checked both directions with a small module that took the true path
+three times in four for `if` and once in four for `br_if`. I decoded the
+result with wtime and checked every function, offset and direction.
+
+| Selection | Observed sites | Hinted sites | Visits to hinted sites | Section bytes |
+|---|---:|---:|---:|---:|
+| At least 100 visits and 95% in one direction | 22,035 | 9,869 | 161,822,435 | 41,451 |
+| At least 5,000 visits and 99% in one direction | 22,035 | 2,488 | 124,845,229 | 10,895 |
+
+Did V8 use the information? For this diagnostic I forced TurboFan and
+disabled inlining with `--no-liftoff --no-wasm-inlining`. On `--version`
+V8 compiled the same 84 bodies. For the two selections the generated
+code changed size in 34 and 14 functions respectively. All of these
+functions had hints. Repeating the original module or disabling branch
+hinting on the first variant restored every original function size.
+I checked the full training output again with both variants. The archive
+includes the reader, encoder and test case. The timing runs use normal
+V8 tiering and inlining unless explicitly labeled.
+
 ### Testing V8 startup and Binaryen options
 
 Launching a worker while the main thread loads the Wasm module might hide
