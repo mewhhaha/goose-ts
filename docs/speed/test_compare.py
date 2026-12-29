@@ -112,11 +112,12 @@ class Comparison(unittest.TestCase):
             return dict(wall_ns=10, tree_ns=11, user_us=1, system_us=1), (0, b"", b"")
 
         args = ["compare", str(self.root), "--reference", sys.executable, "--tool", "test=" + sys.executable,
-                "--config", project, "--rounds", "2", "--warmups", "1", "--out", str(out)]
+                "--config", project, "--rounds", "2", "--warmups", "1", "--require-order", "--out", str(out)]
         with patch.object(sys, "argv", args), patch.object(compare, "invoke", side_effect=fake), patch("builtins.print"):
             compare.main()
         report = json.loads(out.read_text())
         self.assertTrue(report["complete"])
+        self.assertTrue(report["require_order"])
         self.assertEqual(report["versions"]["test"]["stdout"], "Version 7.1.2\n")
         self.assertEqual(report["projects"][project]["flags"][1], config.name)
         self.assertEqual(len(report["projects"][project]["rows"]), 3)
@@ -199,6 +200,24 @@ class Comparison(unittest.TestCase):
         for a, b in zip(orders[::2], orders[1::2]):
             self.assertEqual(sorted(a), sorted(names))
             self.assertEqual(a, b[::-1])
+
+    def test_require_order_audits_both_programs(self):
+        commands = {"reference": ["tsc"], "tool": ["other"]}
+        original = {"reference": "o", "tool": "o"}
+        inserted = {"reference": "i", "tool": "i"}
+        data = {"file_order_sha256": original, "project_error": {"file_order_sha256": inserted}}
+        compare.check_file_order(commands, "p", data)
+        report = {"commands": commands, "projects": {"p": data}, "require_order": True, "rounds": 2, "warmups": 1}
+        inserted["tool"] = "x"
+        with self.assertRaisesRegex(ValueError, "with error.*different order"):
+            analyze.check_order(report)
+        inserted["tool"] = "i"
+        original["tool"] = "x"
+        with self.assertRaisesRegex(ValueError, "original.*different order"):
+            analyze.check_order(report)
+        del original["tool"]
+        with self.assertRaisesRegex(ValueError, "missing or extra"):
+            analyze.check_order(report)
 
     def test_inherited_config(self):
         def inspect(options, roots=("file.ts",)):

@@ -15,14 +15,17 @@ before rebuilding, including the `tsc` next to `ts-goose`. Run from the reposito
 python3 -B docs/speed/compare.py ../t3code --reference "$TSC" \
     --tool "rattle=$RATTLE --fast --checkers 4" \
     --tool "before=build/before/ts-goose" --tool "now=build/port/ts-goose" \
+    --tool "aa=$RATTLE --fast --checkers 4" \
     --library "$(dirname "$TSC")" --library "$(dirname "$RATTLE")" \
-    --project-error --rounds 24 --warmups 2 --seed 41 --out build/native.json
+    --library build/before/tsc.wasm --library build/port/tsc.wasm \
+    --project-error --require-order --rounds 24 --warmups 2 --seed 41 --out build/native.json
 
 python3 -B docs/speed/compare.py ../t3code --reference "$TSC" \
     --tool "tsrs=$NODE $TSRS/bin/tsrs-wasm.js --fast" --artifact "$TSRS" \
     --tool "goose=$NODE tools/port/v8.mjs build/v8/tsc.wasm --singleThreaded" \
+    --tool "aa=$NODE $TSRS/bin/tsrs-wasm.js --fast" \
     --library "$(dirname "$TSC")" --library "$TSRS/tsrs.wasm" --library build/v8/tsc.wasm \
-    --project-error --rounds 24 --warmups 2 --seed 41 --out build/v8.json
+    --project-error --require-order --rounds 24 --warmups 2 --seed 41 --out build/v8.json
 ```
 
 - `$RATTLE` is the actual executable. Record which branch, commit and build it came
@@ -46,6 +49,10 @@ python3 -B docs/speed/compare.py ../t3code --reference "$TSC" \
   other names for a subset. Add `--list-only` for a separate experiment timing
   file discovery and listing. The list includes work such as parsing and
   printing. Subtracting these medians cannot isolate checker time.
+- Add `--require-order` to require the same listing order as TypeScript
+  for every compiler, including the extra check with `--project-error`.
+  The analyzer repeats this audit. By default the runner compares sorted
+  listings including duplicate paths and records the order of each.
 - For a different codebase, give its root as the first argument and one
   or more `--config packages/core/tsconfig.json` paths relative to it.
   The harness leaves these configs untouched. Each compiler starts in the

@@ -8,7 +8,7 @@ from pathlib import Path
 import random
 import statistics
 
-from compare import digest, paired, planned_orders
+from compare import check_file_order, digest, paired, planned_orders
 
 
 def read_report(path):
@@ -30,6 +30,8 @@ def check_order(report):
         raise ValueError("unknown order scheme")
     previous_end = 0
     for project, data in report["projects"].items():
+        if report.get("require_order"):
+            check_file_order(report["commands"], project, data)
         rows = data["rows"]
         if len(rows) != len(tools) * (rounds + warmups):
             raise ValueError(f"{project}: unexpected number of observations")

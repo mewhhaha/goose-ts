@@ -392,6 +392,19 @@ def project_error(commands, root, config, roots, names, original, limit):
                     config_sha256=digest(overlay.read_bytes()))
 
 
+def check_file_order(commands, project, data):
+    """Same sorted list need not mean the same traversal order."""
+    for label, record in (("original", data), ("with error", data.get("project_error"))):
+        if record is None:
+            continue
+        orders = record.get("file_order_sha256", {})
+        if not orders.get("reference") or orders.keys() != commands.keys():
+            raise ValueError(f"{project} ({label}): missing or extra file order evidence")
+        for name, order in orders.items():
+            if order != orders["reference"]:
+                raise ValueError(f"{project} ({label}): {name} lists files in a different order")
+
+
 def schedule(names, rounds, rng):
     # A random order and its reverse put each tool equally often before every other tool.
     for _ in range(rounds // 2):
@@ -473,6 +486,8 @@ def measure(report, root, project, config, commands, args):
         data["listing_sha256"] = {name: digest(reply[1]) for name, reply in expected.items()}
     if args.project_error:
         data["project_error"] = project_error(commands, root, config, roots, names, reference, args.limit)
+    if args.require_order:
+        check_file_order(commands, project, data)
     orders = planned_orders(tools, project, args.seed, args.warmups, args.rounds)
     print(project, len(names), "files verified", flush=True)
     for i, order in enumerate(orders):
@@ -505,6 +520,8 @@ def main():
     parser.add_argument("--list-only", action="store_true", help="time --listFilesOnly instead of a full check")
     parser.add_argument("--project-error", action="store_true",
                         help="also check a temporary type error in each real project before timing")
+    parser.add_argument("--require-order", action="store_true",
+                        help="also require each compiler to list files in exactly the reference order")
     parser.add_argument("--rounds", type=int, default=24, help="even number, at least 12 for intervals")
     parser.add_argument("--warmups", type=int, default=2)
     parser.add_argument("--limit", type=float, default=120)
@@ -545,7 +562,7 @@ def main():
                   harness_sha256={f: digest(Path(__file__).with_name(f).read_bytes()) for f in ("compare.py", "bench.py")},
                   preflight="--listFilesOnly" if args.list_only else "--listFiles",
                   sha256=fingerprints(commands.values(), args.artifact), libraries=libraries(args.library),
-                  output_hashes="sha256", order_scheme="seeded-reverse",
+                  output_hashes="sha256", order_scheme="seeded-reverse", require_order=args.require_order,
                   rounds=args.rounds, warmups=args.warmups, seed=args.seed, projects={})
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("x") as stream:
