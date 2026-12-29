@@ -1,6 +1,6 @@
 """Adds, removes, renames and reorders files of small programs at random, and compares the image with a checker to a full check.
 
-python3 -B tools/port/check_files.py BUILD PROGRAMS... [--edits N] [--seed N] [--jobs N] [--seconds N] [--reference BUILD] [--keep DIRECTORY]
+python3 -B tools/port/check_files.py BUILD PROGRAMS... [--edits N] [--seed N] [--jobs N] [--seconds N] [--reference BUILD] [--keep DIRECTORY] [--report FILE]
 
 PROGRAMS are directories with a tsconfig.json. check_warm.py edits the text of files instead.
 """
@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 
@@ -27,6 +28,10 @@ EXTENSION = re.compile(r"(\.d)?\.tsx?$")
 
 def sources(directory):
     return sorted(path for path in directory.rglob("*") if path.suffix in (".ts", ".tsx") and path.is_file() and "node_modules" not in path.parts)
+
+
+def source_state(directory):
+    return {path.relative_to(directory): path.read_bytes() for path in sources(directory)}
 
 
 def read(path):
@@ -140,18 +145,22 @@ def check(program, options, choose, counts):
             counts["no image"] += 1
             return
         shutil.copytree(project, original, symlinks=True)
+        before = source_state(original)
         for _ in range(options.edits):
             edits = [edit(project, options.programs, choose) for _ in range(choose.choice([1, 1, 2, 3]))]
+            # A removal of the only source does nothing. Several edits can
+            # also cancel each other. Still compare the reply in either case.
+            prefix = "unchanged " if source_state(project) == before else ""
             command = [image, *GRANTS, "--check-cache", cache, "--check-image", str(image)[: -len(".warm")], *ARGUMENTS]
             answer = subprocess.run(command, cwd=project, capture_output=True, timeout=300)
             if answer.returncode in (123, 124):
-                counts["full fallback" if answer.returncode == 123 else "refused"] += 1
+                counts[prefix + ("full fallback" if answer.returncode == 123 else "refused")] += 1
             else:
                 full = subprocess.run([options.reference / "ts-goose", *ARGUMENTS], cwd=project, capture_output=True, timeout=300)
                 if full.returncode not in (0, 1, 2):
                     raise RuntimeError(f"{program}: full check exit {full.returncode}, stderr={full.stderr[:400]!r}")
                 if (answer.returncode - 100, answer.stdout, answer.stderr) == (full.returncode, full.stdout, full.stderr):
-                    counts["right"] += 1
+                    counts[prefix + "right"] += 1
                 else:
                     counts["wrong"] += 1
                     print(f"{program}: {', '.join(edits)}\nfound {answer.returncode} {answer.stdout!r} {answer.stderr!r}"
@@ -178,6 +187,7 @@ def main():
     parser.add_argument("--seconds", type=float, default=60)
     parser.add_argument("--reference", type=lambda text: Path(text).resolve(), help="another build for the full checks")
     parser.add_argument("--keep", type=Path, help="where to save wrong answers")
+    parser.add_argument("--report", type=Path, help="new JSONL file with the counts for each program")
     options = parser.parse_args()
     options.reference = options.reference or options.build
     options.programs = [path for path in options.programs if (path / "tsconfig.json").exists() and sources(path)]
@@ -194,14 +204,17 @@ def main():
         check(program, options, random.Random(f"{options.seed} {program.name}"), local)
         return local
 
-    with ThreadPoolExecutor(options.jobs) as pool:
-        for result in pool.map(run, choose.sample(options.programs, len(options.programs))):
+    programs = choose.sample(options.programs, len(options.programs))
+    with (options.report.open("x") if options.report else nullcontext()) as report, ThreadPoolExecutor(options.jobs) as pool:
+        for program, result in zip(programs, pool.map(run, programs), strict=True):
+            if report:
+                print(json.dumps(dict(program=str(program), seed=options.seed, counts=result)), file=report)
             if result is not None:
                 counts.update(result)
                 visited += 1
     print(f"visited {visited}/{len(options.programs)} eligible programs")
     print(dict(counts))
-    # A run without answers has shown nothing.
+    # Require at least one direct answer after an actual change.
     return 1 if counts["wrong"] or not counts["right"] else 0
 
 

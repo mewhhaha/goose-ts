@@ -309,4 +309,7 @@ pages in use take memory.
     on temporary copies. Set `--jobs` to check several programs at once. Each program has its own random sequence.
     Set `--seconds` high enough for a full pass and check the number visited. Use `--reference BUILD` for full checks
     with an earlier compiler and `--keep DIRECTORY` to save a mismatched pair.
+    `--report FILE` records the counts for every program in JSONL, with null counts if time ran out.
+    An edit can leave all source paths and bytes unchanged. The tool still compares those replies and reports them
+    separately. A pass requires at least one matching direct answer after a change.
     Run these tests after any change here. The conformance tests alone do not cover these rules.

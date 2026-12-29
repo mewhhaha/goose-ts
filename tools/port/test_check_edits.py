@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stdout
 import io
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -65,6 +66,22 @@ class Comparison(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "full check"):
             self.files((170, b"", b""), (70, b"", b""))
 
+    def test_unchanged_sources_do_not_count_as_edits(self):
+        with patch.object(check_files, "edit", return_value="drop missing import"):
+            self.assertEqual(self.files((100, b"", b""), (0, b"", b"")), 1)
+            # Reuse of unchanged files must also preserve the diagnostics.
+            self.assertEqual(self.files((100, b"wrong", b""), (0, b"", b"")), 1)
+            self.assertEqual([p.read_bytes() for p in self.keep.glob("*/warm.stdout")], [b"wrong"])
+
+    def test_edit_state_counts_renames_and_byte_changes(self):
+        state = check_files.source_state(self.program)
+        (self.program / "file.ts").rename(self.program / "moved.ts")
+        self.assertNotEqual(state, check_files.source_state(self.program))
+        (self.program / "moved.ts").rename(self.program / "file.ts")
+        self.assertEqual(state, check_files.source_state(self.program))
+        (self.program / "file.ts").write_bytes(b"1\r\n")
+        self.assertNotEqual(state, check_files.source_state(self.program))
+
     def test_copy_does_not_target_itself_or_a_previous_copy(self):
         source = self.program / "new55.ts"
         source.write_text("export const n = 1")
@@ -106,12 +123,16 @@ class Comparison(unittest.TestCase):
                 samples[program.name] = choose.random()
                 counts["right"] += 1
 
-            args = [*self.args[:3], str(extra), "--jobs", str(jobs)]
+            report = self.root / f"{jobs}.jsonl"
+            args = [*self.args[:3], str(extra), "--jobs", str(jobs), "--report", str(report)]
             with patch.object(sys, "argv", args), patch.object(check_files, "check", check), redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(check_files.main(), 0)
             self.assertIn("visited 2/2", out.getvalue())
             self.assertIn("'right': 2", out.getvalue())
-            return samples
+            results = [json.loads(row) for row in report.read_text().splitlines()]
+            self.assertCountEqual([row["program"] for row in results], [str(self.program), str(extra)])
+            self.assertTrue(all(row["counts"] == {"right": 1} and row["seed"] == 1 for row in results))
+            return samples, results
 
         self.assertEqual(replay(1), replay(2))
 
