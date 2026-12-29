@@ -80,6 +80,16 @@ def benchmark_command(text):
     return argv
 
 
+def check_environment(env):
+    # In particular, GOPORT_FAST can turn a reported default run into
+    # the same command as the explicit --fast entry in the experiment.
+    for key in ("TS_GOOSE_TRACE", "NODE_V8_COVERAGE", "NODE_COMPILE_CACHE", "NODE_OPTIONS",
+                "TSRS_WASM", "TSRS_FAST", "GOPORT_FAST", "GOPORT_SAVE_LIBRARY", "GOPORT_LOAD_PREP",
+                "GOPORT_TRACE", "GOPORT_CENSUS", "GOPORT_STORE_STATS", "TSGO_BIN", "TSGO_EFFECT_API"):
+        if env.get(key):
+            raise ValueError(f"unset {key} before benchmarking")
+
+
 def versions(commands, cwd, limit):
     """Keep the CLI's actual reply, which can differ from its package version."""
     replies = {}
@@ -502,10 +512,10 @@ def main():
     args = parser.parse_args()
     if args.rounds < 2 or args.rounds % 2 or args.warmups < 1 or not 0 < args.limit < math.inf:
         parser.error("need positive, even rounds, at least one warmup, and a positive finite timeout")
-    for key in ("TS_GOOSE_TRACE", "NODE_V8_COVERAGE", "NODE_COMPILE_CACHE", "NODE_OPTIONS",
-                "TSRS_WASM", "TSRS_FAST", "GOPORT_SAVE_LIBRARY"):
-        if os.environ.get(key):
-            parser.error(f"unset {key} before benchmarking")
+    try:
+        check_environment(os.environ)
+    except ValueError as exc:
+        parser.error(str(exc))
     commands = {"reference": benchmark_command(args.reference)}
     for item in args.tool:
         name, _, cmd = item.partition("=")
@@ -527,6 +537,10 @@ def main():
                   memory_max=read(CGROUP / "memory.max"), kernel=platform.release(), python=platform.python_version(),
                   gomaxprocs=os.environ.get("GOMAXPROCS"), clock=time.get_clock_info("perf_counter").implementation,
                   goport_launch=os.environ.get("GOPORT_LAUNCH"), rayon_num_threads=os.environ.get("RAYON_NUM_THREADS"),
+                  tuning={key: os.environ[key] for key in (
+                      "GOGC", "GOMEMLIMIT", "GOPORT_PARSE_THREADS", "GOPORT_BIND_THREADS",
+                      "GOPORT_STORE_THREADS", "GOPORT_STORE_WORKERS", "GOPORT_MAPPED_THREADS",
+                      "GOPORT_RESOLVE_AHEAD_THREADS", "GOPORT_EMIT_THREADS") if key in os.environ},
                   reference_version=version[1].decode().strip(), commands=commands,
                   harness_sha256={f: digest(Path(__file__).with_name(f).read_bytes()) for f in ("compare.py", "bench.py")},
                   preflight="--listFilesOnly" if args.list_only else "--listFiles",

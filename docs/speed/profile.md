@@ -39,7 +39,9 @@ python3 -B docs/speed/compare.py ../t3code --reference "$TSC" \
   For instance several ports identify themselves by their upstream TypeScript
   version. The harness rejects known project-cache and profiling flags. Check
   any wrapper scripts and environment variables for the same settings. Unset
-  `TSRS_FAST` and `NODE_OPTIONS`, and pass explicit flags in the command.
+  `GOPORT_FAST`, `TSRS_FAST` and `NODE_OPTIONS`, and pass explicit flags in
+  the command. The report also records launch mode and common thread and
+  Go garbage collection overrides when present.
 - All six projects run by default. Repeat `--project packages/contracts` with
   other names for a subset. Add `--list-only` for a separate experiment timing
   file discovery and listing. The list includes work such as parsing and

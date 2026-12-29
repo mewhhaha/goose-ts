@@ -135,6 +135,12 @@ class Comparison(unittest.TestCase):
         self.assertEqual(compare.benchmark_command(sys.executable + " --fast --checkers 4")[1:],
                          ["--fast", "--checkers", "4"])
 
+    def test_hidden_mode_and_profiling_switches(self):
+        for key in ("GOPORT_FAST", "TSRS_FAST", "GOPORT_LOAD_PREP", "GOPORT_TRACE", "NODE_OPTIONS", "TS_GOOSE_TRACE"):
+            with self.assertRaisesRegex(ValueError, key):
+                compare.check_environment({key: "1"})
+        compare.check_environment({"GOPORT_LAUNCH": "0", "GOMAXPROCS": "4"})
+
     def test_same_error_count_does_not_pass(self):
         expected = 2, b"file.ts(1,1): error TS2322: x", b""
         for wrong in [(1, expected[1], b""), (2, expected[1].replace(b"x", b"y"), b""), (*expected[:2], b"warning")]:
