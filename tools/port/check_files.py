@@ -15,10 +15,9 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 
-from check_kept import settled
-from check_warm import GRANTS
+from check_warm import GRANTS, wait_image
 
 ARGUMENTS = ["-p", "tsconfig.json", "--noEmit", "--pretty", "false"]
 IMPORT = re.compile(r"^(?:import|export)\b[^;\n]*?[\"'](\.[^\"']*)[\"'];?[ \t]*$", re.M)
@@ -103,6 +102,12 @@ def check(program, options, choose, counts):
         scratch = Path(scratch).resolve()
         project, original, cache = scratch / "project", scratch / "original", scratch / "cache"
         shutil.copytree(program, project, symlinks=True)
+        # Detach editable files from their sources, as in check_edits.
+        for path in [*sources(project), project / "tsconfig.json"]:
+            if path.is_symlink():
+                data = path.read_bytes()
+                path.unlink()
+                path.write_bytes(data)
         if choose.random() < 0.7:
             # Without a list of files, one belongs to the project once it is there.
             try:
@@ -111,33 +116,42 @@ def check(program, options, choose, counts):
                 (project / "tsconfig.json").write_text(json.dumps(config))
             except ValueError:
                 pass
-        subprocess.run([options.build / "ts-goose", "--check-cache", cache, *ARGUMENTS], cwd=project, capture_output=True)
-        time.sleep(0.1)
-        image = settled(cache)
-        if not image:
+        initial = subprocess.run([options.build / "ts-goose", "--check-cache", cache, *ARGUMENTS],
+                                 cwd=project, capture_output=True, timeout=300)
+        if initial.returncode not in (0, 1, 2):
+            raise RuntimeError(f"{program}: cache setup exit {initial.returncode}, stderr={initial.stderr[:400]!r}")
+        image, reason = wait_image(cache, 120)
+        if image is None:
+            if reason.startswith("timeout"):
+                raise TimeoutError(f"{program}: {reason}")
             counts["no image"] += 1
             return
         shutil.copytree(project, original, symlinks=True)
         for _ in range(options.edits):
             edits = [edit(project, options.programs, choose) for _ in range(choose.choice([1, 1, 2, 3]))]
             command = [image, *GRANTS, "--check-cache", cache, "--check-image", str(image)[: -len(".warm")], *ARGUMENTS]
-            answer = subprocess.run(command, cwd=project, capture_output=True, text=True)
+            answer = subprocess.run(command, cwd=project, capture_output=True, timeout=300)
             if answer.returncode in (123, 124):
-                counts["refused"] += 1
+                counts["full fallback" if answer.returncode == 123 else "refused"] += 1
             else:
-                full = subprocess.run([options.reference / "ts-goose", *ARGUMENTS], cwd=project, capture_output=True, text=True)
-                if (answer.returncode - 100, answer.stdout) == (full.returncode, full.stdout):
+                full = subprocess.run([options.reference / "ts-goose", *ARGUMENTS], cwd=project, capture_output=True, timeout=300)
+                if full.returncode not in (0, 1, 2):
+                    raise RuntimeError(f"{program}: full check exit {full.returncode}, stderr={full.stderr[:400]!r}")
+                if (answer.returncode - 100, answer.stdout, answer.stderr) == (full.returncode, full.stdout, full.stderr):
                     counts["right"] += 1
-                elif full.returncode not in (0, 1, 2) or "panic" in full.stderr:
-                    counts["crash of the full check"] += 1
                 else:
                     counts["wrong"] += 1
-                    print(f"{program}: {', '.join(edits)}\nfound {answer.returncode}\n{answer.stdout}{answer.stderr}expected {full.returncode}\n{full.stdout}")
+                    print(f"{program}: {', '.join(edits)}\nfound {answer.returncode} {answer.stdout!r} {answer.stderr!r}"
+                          f"\nexpected {full.returncode} {full.stdout!r} {full.stderr!r}", flush=True)
                     if options.keep:
-                        saved = options.keep / f"{program.name}-{options.seed}-{counts['wrong']}"
-                        shutil.rmtree(saved, ignore_errors=True)
+                        options.keep.mkdir(parents=True, exist_ok=True)
+                        saved = Path(mkdtemp(dir=options.keep, prefix=f"{program.name}-{options.seed}-"))
                         shutil.copytree(original, saved / "before", symlinks=True)
                         shutil.copytree(project, saved / "after", symlinks=True)
+                        for label, run in (("warm", answer), ("full", full)):
+                            (saved / f"{label}.stdout").write_bytes(run.stdout)
+                            (saved / f"{label}.stderr").write_bytes(run.stderr)
+                        print(f"saved {saved}", flush=True)
             restore(project, original)
 
 
@@ -156,10 +170,14 @@ def main():
     choose = random.Random(options.seed)
     counts = collections.Counter()
     end = time.monotonic() + options.seconds
+    visited = 0
     for program in choose.sample(options.programs, len(options.programs)):
         if time.monotonic() > end:
             break
-        check(program, options, choose, counts)
+        # A missing image in one program must not change later edits.
+        check(program, options, random.Random(f"{options.seed} {program.name}"), counts)
+        visited += 1
+    print(f"visited {visited}/{len(options.programs)} eligible programs")
     print(dict(counts))
     # A run without answers has shown nothing.
     return 1 if counts["wrong"] or not counts["right"] else 0
