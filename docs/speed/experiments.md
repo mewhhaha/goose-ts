@@ -419,6 +419,24 @@ requests, 423, 429 and 423 received direct answers, respectively. All
 1,275 matched the fresh exit code and both output streams. Another 7, 10
 and 9 requests needed the fallback. No-op edits do not count as requests.
 
+For the [corpus check](evidence/warm.json.gz) I used fresh checks from
+the original build, seed 402184 and 64 attempts per eligible program.
+I took the multi-file IDs in sorted order, in batches of 48, stopping
+at the first complete batch with at least 10,000 direct answers in
+total. Of 1,680 programs, 553 gave no warm image and another 383 had
+no eligible file to edit. In the remaining 744 programs there were
+10,073 direct answers, all identical to the fresh result, and 5,129
+refusals. There were no faults or timeouts. This tests reuse against
+the original compiler on edits. It does not independently check that
+the original compiler matches TypeScript on every edit.
+
+The archive records each batch's input digest, counts, case IDs and
+missing-image messages. I rechecked the restored files against the
+original corpus and the digests taken before the edits. For each
+digest, concatenate the absolute path, a zero byte and the lowercase
+hex SHA-256 of the file followed by a newline for each file, in Python
+`Path` order within each case. Then take the SHA-256 of that stream.
+
 ### Repeating checks with several processes
 
 A diagnostic discrepancy in the edit experiment was in the fresh check.
