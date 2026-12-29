@@ -66,7 +66,7 @@ Both successful checks exited 2 with exactly 1,741 bytes on stdout and
 empty stderr. This isolates the capacity fix from the new launcher,
 prepared image, callback dispatch and single-checker experiments.
 The same evidence file includes a separate comparison of prepared
-single-checker modules with two answer table sizes.
+single-checker modules with three initial answer table sizes.
 
 ## Inputs and comparison
 
@@ -131,10 +131,10 @@ task CPU time, gives a misleading estimate of performance.
 | Component | Input |
 |---|---|
 | Original ts-goose | `00a312a5a87ca114bf873140441c447a159ef283` |
-| goose-to-wasm main | `1fe852d4086bb53baea5d23bbefdb7d498078a5a` |
-| goose-to-wasm with the extra word reserve | [PR 123](https://github.com/mewhhaha/goose-to-wasm/pull/123), `aeb8e3e2dd230f31ebe97abddba49ba94339a095` |
-| wtime main | `a922774326c8887908fd5cc28c7e7c88b0ef06fc` |
-| wtime for native profiling | [PR 141](https://github.com/mewhhaha/wtime/pull/141), `c03fc2ac40ce50ad01ee8ecfb55795c41303fe09` |
+| goose-to-wasm before the fix | `1fe852d4086bb53baea5d23bbefdb7d498078a5a` |
+| goose-to-wasm with the extra word reserve | [PR 123](https://github.com/mewhhaha/goose-to-wasm/pull/123), merged as `d3e026e15f2d7a3c5148bbbe1359da486430d04b` |
+| wtime before the fix | `a922774326c8887908fd5cc28c7e7c88b0ef06fc` |
+| wtime with corrected function maps | [PR 141](https://github.com/mewhhaha/wtime/pull/141), merged as `22972083b421f5ad67f64ed8a11c2a43d499eca6` |
 | TypeScript sources | `715a8bf8d11b6ffac48be74167ea8caefa09e7a7`, tag v7.1.2 |
 | TypeScript test inputs | `c3bd12d888b86f676718b16e64d7d2abcb423514` |
 | ts-rattle, main | `7816fdbcce30d89ebb68157f62fccedd50874434`, Rattle `3237c1496bb7566637d2bacf51c67d8c984d4e56` |
@@ -143,6 +143,10 @@ task CPU time, gives a misleading estimate of performance.
 | tsrs | 7.1.0 native and `@tsrs/wasm` |
 | Node | 26.15.1 with V8 14.6.202.34-node.59 |
 | Other tools | Go 1.27.5, GCC 14.2.0, Python 3.12.14, Binaryen 134 |
+
+The two PR builds (`aeb8e3e2` and `c03fc2ac`) have the same Git trees as
+their respective merges. The original pilot timings used the earlier
+toolchain. The corrected native profiles use the new function maps.
 
 The native Goose build uses the repository's `tools/port/build.sh`, including
 the x86-64-v3 target, huge pages, unchecked release mode and a profile
@@ -212,6 +216,8 @@ native optimizer, startup, page faults and contention.
 | Memoize function context sensitivity | Server | −2.68% |
 | Give the answer table room before checking | Contracts / Mobile / Server | −0.85% / −0.93% / −0.98% |
 | Fast path for short ASCII tokens in the scanner | Contracts / Mobile | −0.31% / −0.34% |
+| Walk the link tables only once when adding a record | Contracts / Mobile / Server | −0.05% / −0.10% / −0.09% |
+| Context memo, larger table, single walk and fewer repeated type tests | Contracts / Mobile / Server | −1.23% / −1.48% / −3.54% |
 
 On Server, inferring the context of a generator can require walking the
 entire body for yields. A 4,096-entry table per checker keyed by node cut
@@ -226,6 +232,23 @@ in total. The weight here is the sum of each file's node count and its
 byte length divided by 100. In the prepared V8 build this saved 13 MiB of
 word storage on Contracts and 21 MiB on Mobile but used 43 MiB more on Server.
 Counted work alone cannot justify a larger allocation.
+
+I also tried starting with room for the weight itself, rounded up to a
+power of two and capped at 4,194,304. That reduced memory on Mobile but
+increased it sharply on Server. The table grows fourfold when a key runs
+out of places to try. The old table remains in the word region.
+
+| Word region at exit, MiB | Original size | Weight | Twice the weight |
+|---|---:|---:|---:|
+| Contracts | 170.4 | 169.4 | 157.4 |
+| Mobile | 617.2 | 564.2 | 596.2 |
+| Server | 1,495.5 | 1,730.2 | 1,538.2 |
+
+These are cursors from prepared V8 checks, with the three variants named
+`denseMemory`, `smallTable` and `tableMemory` in the capacity evidence.
+They include retained and unused space in the word array and exclude
+memory outside it. See [process memory](profile.md#shared-memory-across-workers) for a separate measure
+of resident pages.
 
 The two effects overlap. Even without a change to the answer table code,
 the context memo experiment went from 2,934,335 to 835,836 calls from
