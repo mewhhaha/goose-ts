@@ -567,9 +567,9 @@ The two reports were byte-identical to the earlier reference report.
 The [exact prepared V8 modules](evidence/conformance-exact-targets.json.gz)
 also matched all 14,230 cases on the first attempt. I used 42 groups
 of up to 288 source paths and two workers, each reusing V8 compilation
-for at most 144 checks. The wasm32 module used one checker and the
-memory64 module used the default settings. Both reproduced the ordered
-report digest above. The evidence includes the full hashes of each
+for at most 144 checks. The wasm32 module used one checker. I ran
+memory64 once with the default settings and again with one checker.
+All three runs reproduced the ordered report digest above. The evidence includes the full hashes of each
 module, launcher, runner and Node executable, and each group's digest.
 
 After both wtime fixes merged I repeated the two native modes with
@@ -578,6 +578,14 @@ the [newly trained executable](evidence/conformance-merged-native.json.gz)
 Both matched 14,230 of 14,230 on the first attempt, with identical
 ordered reports. I used the same groups of 576 source paths and two
 workers per run.
+
+A separate rebuild through `tools/conform.py build` with the saved
+profile gave the same Wasm and native code. I checked the executable
+segment of the new snapshot and reran all 14,230 cases in a single
+invocation with two workers. All matched without timeouts or crashes.
+The translator passed 12 of 12 checks. On the prepared executable used
+for timing, all 256 kept-program checks passed, as did 32 two-worker
+repetitions of the object type identity regression.
 
 For the worker stress test I set both `minForkWeight` and
 `minAsideWeight` to zero in a separate build. Under load,
