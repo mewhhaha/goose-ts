@@ -12,7 +12,6 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"
 	"github.com/microsoft/TypeScript/tsc/internal/parser"
-	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs"
 )
 
@@ -199,19 +198,7 @@ func (b *board) parse(fs vfs.FS, lane int) {
 // the files so far need that many. Each checker saves the time that the system takes to clear the memory. It reports
 // whether there is more to prepare.
 func (b *board) warm(number int, files int) bool {
-	workers := laneCount - checker.CommonLane
-	if number >= files*parserCount/warmFiles || b.get(boardChecking) != 0 {
-		return false
-	}
-	lane, page := 0, number
-	if number >= warmFirst {
-		// The first process also makes the common checker.
-		lane, page = (number-warmFirst)%workers, (number-warmFirst)/workers
-		if lane == 0 {
-			page += warmFirst
-		}
-	}
-	return host.WarmLane(checker.CommonLane+lane, page)
+	return false
 }
 
 // receive takes one file that a parser has finished. It reports whether there was one.

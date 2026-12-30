@@ -29,6 +29,7 @@ extern fn wt_lanes_settle(count: i64) -> i32 = "wt_lanes_settle";
 extern fn wt_lanes_renew(first: i64) -> i32 = "wt_lanes_renew";
 extern fn wt_lanes_warm(words: const u32[:], lane: i64, page: i64) -> i32 = "wt_lanes_warm";
 extern fn wt_lanes_fill(words: const u32[:], size: i64) -> i32 = "wt_lanes_fill";
+extern fn wt_lanes_grow(words: const u32[:], new_len: i64) -> i32 = "wt_lanes_grow";
 extern fn wt_word_cas(word: u32[:], old: i64, next: i64) -> i64 = "wt_word_cas";
 extern fn wt_memory_share(words: const u32[:], size: i64) -> i32 = "wt_memory_share";
 
@@ -84,17 +85,17 @@ inline fn box_in<T>(arena: T[>..]&, slot: u32&, zero: T) -> u32 {
 // Slices. Element 0 of every array is the zero value.
 
 inline fn elem_at(s: Slice, i: i64) -> u32 {
-    if (i as! u64) >= s.n { out_of_range(); }
+    if CHECKED && (i as! u64) >= s.n { out_of_range(); }
     return s.p + (i as! u32);
 }
 
 inline fn elem_at(s: Str, i: i64) -> u32 {
-    if (i as! u64) >= s.n { out_of_range(); }
+    if CHECKED && (i as! u64) >= s.n { out_of_range(); }
     return s.p + (i as! u32);
 }
 
 inline fn in_range(i: i64, n: i64) -> i64 {
-    if (i as! u64) >= (n as! u64) { out_of_range(); }
+    if CHECKED && (i as! u64) >= (n as! u64) { out_of_range(); }
     return i;
 }
 
@@ -129,7 +130,7 @@ fn add_copies<T>(arena: T[>..]&, n: i64, value: T) {
 
 // The position of an element of an array that is stored as separate elements, where 0 means all zero.
 inline fn array_at(p: u32, i: i64, n: i64) -> u32 {
-    if (i as! u64) >= (n as! u64) { out_of_range(); }
+    if CHECKED && (i as! u64) >= (n as! u64) { out_of_range(); }
     return if p == 0 { 0 } else { p + (i as! u32) };
 }
 
@@ -185,19 +186,19 @@ fn slice_of_3<T>(arena: T[>..]&, a: T, b: T, c: T) -> Slice {
 inline fn slice_at(p: u32, n: i64) -> Slice { return Slice { p: p, n: n as! u32, c: n as! u32 }; }
 
 fn slice_from(s: Slice, lo: i64) -> Slice {
-    if (lo as! u64) > s.n { out_of_range(); }
+    if CHECKED && (lo as! u64) > s.n { out_of_range(); }
     let k = lo as! u32;
     return Slice { p: s.p + k, n: s.n - k, c: s.c - k };
 }
 
 fn slice_part(s: Slice, lo: i64, hi: i64) -> Slice {
-    if (hi as! u64) > room_of(s) || (lo as! u64) > (hi as! u64) { out_of_range(); }
+    if CHECKED && ((hi as! u64) > room_of(s) || (lo as! u64) > (hi as! u64)) { out_of_range(); }
     let k = lo as! u32;
     return Slice { p: s.p + k, n: (hi as! u32) - k, c: s.c - k };
 }
 
 fn slice_limit(s: Slice, lo: i64, hi: i64, limit: i64) -> Slice {
-    if (limit as! u64) > room_of(s) || (hi as! u64) > (limit as! u64) || (lo as! u64) > (hi as! u64) { out_of_range(); }
+    if CHECKED && ((limit as! u64) > room_of(s) || (hi as! u64) > (limit as! u64) || (lo as! u64) > (hi as! u64)) { out_of_range(); }
     let k = lo as! u32;
     return Slice { p: s.p + k, n: (hi as! u32) - k, c: (limit as! u32) - k };
 }
@@ -289,12 +290,12 @@ fn join_text(a: Str, b: Str) -> Str {
 fn copy_bytes(p: u32, n: u32) { HEAP.append(HEAP[p..p + n]); }
 
 fn text_from(s: Str, lo: i64) -> Str {
-    if (lo as! u64) > s.n { out_of_range(); }
+    if CHECKED && (lo as! u64) > s.n { out_of_range(); }
     return Str { p: s.p + (lo as! u32), n: s.n - (lo as! u32) };
 }
 
 fn text_part(s: Str, lo: i64, hi: i64) -> Str {
-    if (hi as! u64) > s.n || (lo as! u64) > (hi as! u64) { out_of_range(); }
+    if CHECKED && ((hi as! u64) > s.n || (lo as! u64) > (hi as! u64)) { out_of_range(); }
     return Str { p: s.p + (lo as! u32), n: (hi as! u32) - (lo as! u32) };
 }
 
@@ -458,6 +459,53 @@ fn text_comment_end(s: Str) -> i64 {
     return -1;
 }
 
+// The index after the last line break, or 0 if there is none.
+fn text_last_line_start(s: Str) -> i64 {
+    let p: i64 = s.p;
+    var i: i64 = s.n;
+    while i >= 8 {
+        let w = word_at(p + i - 8);
+        let marks = (w | zero_bytes(w ^ 0x0a0a0a0a0a0a0a0a) | zero_bytes(w ^ 0x0d0d0d0d0d0d0d0d)) & HIGH_BITS;
+        if marks == 0 { i -= 8; continue; }
+        var j: i64 = i;
+        while j > i - 8 {
+            let b = HEAP[p + j - 1];
+            if b == '\n' || b == '\r' { return j; }
+            if (b == 0xa8 || b == 0xa9) && j > 2 && HEAP[p + j - 2] == 0x80 && HEAP[p + j - 3] == 0xe2 { return j; }
+            j -= 1;
+        }
+        i -= 8;
+    }
+    while i > 0 {
+        let b = HEAP[p + i - 1];
+        if b == '\n' || b == '\r' { return i; }
+        if (b == 0xa8 || b == 0xa9) && i > 2 && HEAP[p + i - 2] == 0x80 && HEAP[p + i - 3] == 0xe2 { return i; }
+        i -= 1;
+    }
+    return 0;
+}
+
+// How many bytes come before the first that is quote, backslash, or a line break.
+fn text_string_end(s: Str, quote: u8) -> i64 {
+    let p: i64 = s.p;
+    let size: i64 = s.n;
+    let q8 = (quote as u64) * EACH_BYTE;
+    var i: i64 = 0;
+    while i + 8 <= size {
+        let w = word_at(p + i);
+        let marks = (zero_bytes(w ^ q8) | zero_bytes(w ^ 0x5c5c5c5c5c5c5c5c) |
+            zero_bytes(w ^ 0x0a0a0a0a0a0a0a0a) | zero_bytes(w ^ 0x0d0d0d0d0d0d0d0d)) & HIGH_BITS;
+        if marks != 0 { return i + (trailing_zeros(marks) >> 3); }
+        i += 8;
+    }
+    while i < size {
+        let x = HEAP[p + i];
+        if x == quote || x == '\\' || x == '\n' || x == '\r' { break; }
+        i += 1;
+    }
+    return i;
+}
+
 // The same for a line break, a backquote, an opening brace and an at sign.
 fn text_until_jsdoc_mark(s: Str) -> i64 {
     let p: i64 = s.p;
@@ -475,6 +523,16 @@ fn text_until_jsdoc_mark(s: Str) -> i64 {
         if x >= 0x80 || x == '\n' || x == '\r' || x == '`' || x == '{' || x == '@' { break; }
         i += 1;
     }
+    return i;
+}
+
+// How many leading space bytes (' ') start s.
+fn text_skip_spaces(s: Str) -> i64 {
+    let p: i64 = s.p;
+    let size: i64 = s.n;
+    var i: i64 = 0;
+    while i + 8 <= size && word_at(p + i) == 0x2020202020202020 { i += 8; }
+    while i < size && HEAP[p + i] == ' ' { i += 1; }
     return i;
 }
 
@@ -969,6 +1027,7 @@ fn host_EnterLane(lane: i64) -> bool {
     spare_end = 0;
     spare_blocks = 0;
     lane_start = MEM.len;
+    common_lane_start = MEM.len;
     my_lane = lane;
     return true;
 }
@@ -976,6 +1035,23 @@ fn host_BeginCommon() {
     in_common = true;
     slice_lock = new_words(2);
 }
+fn host_EndCommon() {
+    in_common = false;
+    let watermark = if spare_end != 0 { end_word } else { free_word };
+    if watermark > lane_start { lane_start = watermark; }
+}
+fn host_PauseCommon() -> i64 {
+    let saved = lane_start;
+    let watermark = if spare_end != 0 { end_word } else { free_word };
+    if watermark > lane_start { lane_start = watermark; }
+    in_common = false;
+    return saved;
+}
+fn host_ResumeCommon(saved: i64) {
+    lane_start = saved;
+    in_common = true;
+}
+fn host_IsCommon() -> bool { return in_common; }
 fn host_FillLane(at: u32, count: i64) { wt_lanes_fill(MEM[at..at + count], 4); }
 fn host_WarmLane(lane: i64, page: i64) -> bool { return wt_lanes_warm(MEM[1..2], lane, page) == 1; }
 fn host_SaveLane(lane: i64) -> bool { return wt_lanes_save(lane) == 1; }

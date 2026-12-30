@@ -24,7 +24,7 @@ func variableBitOf(t *Type) uint32 {
 // identityBitOf returns a bit for a type that a target led to. Whoever looks for one that is no type parameter looks for
 // all bits.
 func identityBitOf(t *Type) uint32 {
-	return 1 << ((uint32(t.id) * 2654435761 >> 16) * 29 >> 16)
+	return uint32(1) << ((uint32(t.id) * 2654435761 >> 16) * 29 >> 16)
 }
 
 // variablesOf returns the bits for a type, or 0 if they are not known yet.
@@ -90,9 +90,11 @@ func (c *Checker) findVariables(t *Type) uint32 {
 		if links.getOuterTypeParameters() == nil {
 			return 0
 		}
-		return c.variablesOfMapped(links.getOuterTypeParameters(), t.AsObjectType().mapper, t.alias)
+		mapper := t.AsObjectType().mapper
+		kept := t.alias == nil && mapper != nil && t.objectFlags&ObjectFlagsInstantiated != 0 && t.objectFlags&ObjectFlagsSingleSignatureType == 0
+		return c.variablesOfMapped(links.getOuterTypeParameters(), mapper, t.alias, kept)
 	case t.flags&TypeFlagsConditional != 0:
-		return c.variablesOfMapped(t.AsConditionalType().root.outerTypeParameters, t.AsConditionalType().mapper, t.alias)
+		return c.variablesOfMapped(t.AsConditionalType().root.outerTypeParameters, t.AsConditionalType().mapper, t.alias, false)
 	case t.flags&TypeFlagsUnionOrIntersection != 0:
 		types := t.Types()
 		if t.flags&TypeFlagsUnion != 0 {
@@ -100,7 +102,11 @@ func (c *Checker) findVariables(t *Type) uint32 {
 				types = origin.Types()
 			}
 		}
-		return c.variablesOfAll(c.variablesOfAll(variablesSeen, types), t.alias.TypeArguments())
+		base := variablesSeen
+		if t.alias == nil {
+			base = none
+		}
+		return c.variablesOfAll(c.variablesOfAll(base, types), t.alias.TypeArguments())
 	case t.flags&TypeFlagsTemplateLiteral != 0:
 		return c.variablesOfAll(variablesSeen, t.Types())
 	case t.flags&TypeFlagsIndexedAccess != 0:
@@ -125,15 +131,18 @@ func (c *Checker) variablesOfAll(result uint32, types []*Type) uint32 {
 }
 
 // variablesOfMapped is for a type that is made anew from the types that its mapper has for some type parameters.
-func (c *Checker) variablesOfMapped(typeParameters []*Type, mapper *TypeMapper, alias *TypeAlias) uint32 {
+func (c *Checker) variablesOfMapped(typeParameters []*Type, mapper *TypeMapper, alias *TypeAlias, kept bool) uint32 {
 	if mapper != nil && !mapper.isPlain() {
 		return variablesSeen | variableBits
 	}
 	result := variablesSeen
+	if kept {
+		result |= variablesKept
+	}
 	for _, t := range typeParameters {
 		if declared := getNonDistributedTypeParameter(t); declared != t {
 			// Conditional types ask a mapper for the distributed type parameter, others for the declared one.
-			result |= variableBitOf(t)
+			result = (result | variableBitOf(t)) &^ variablesKept
 			t = declared
 		}
 		if mapper != nil {

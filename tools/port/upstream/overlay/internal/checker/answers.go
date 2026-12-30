@@ -19,6 +19,7 @@ type answers struct {
 	base uint32 // the number of the first place, see words.Of
 	mask uint32
 	next *answers
+	lock uint32
 }
 
 type answer struct {
@@ -46,7 +47,8 @@ const (
 	answersTemplate
 	answersIndexed
 	answersLayout
-	answersProperties // two kinds
+	answersFruitless  // two kinds (with/without InferencePriorityNoConstraints)
+	answersProperties = answersFruitless + 2 // two kinds
 	answersCached     = answersProperties + 2
 )
 
@@ -55,6 +57,18 @@ func newAnswers(size int) *answers {
 	// A cache line has four places, so the first one is at the start of a line.
 	places := make([]answer, size+4)
 	return &answers{base: (words.Of(&places[0]) + 15) &^ 15, mask: uint32(size - 1)}
+}
+
+func newAnswersForProgram(fileCount int) *answers {
+	if !InCommon {
+		if fileCount > 1024 {
+			return newAnswers(1 << 16)
+		}
+		if fileCount > 128 {
+			return newAnswers(1 << 14)
+		}
+	}
+	return newAnswers(1 << 10)
 }
 
 // forked prepares the memory of a table that count processes use from now on. Each does a part. The parts overlap by the
@@ -84,16 +98,42 @@ func (l *answers) at(q question, step uint32) *answer {
 
 // find returns the answer to a question, or 0.
 func (l *answers) find(q question) uint32 {
+	if l == nil {
+		return 0
+	}
+	a := words.At[answer](l.base + (uint32(q.low>>32)&l.mask)*answerWords)
+	tag := a.tag
+	if tag == q.tag && a.low == q.low {
+		return a.value
+	}
+	if tag == 0 {
+		return 0
+	}
+	return l.findSlow(q)
+}
+
+func (l *answers) findSlow(q question) uint32 {
+	first := uint32(q.low >> 32)
+	slot0 := first & 3
+	startK := uint32(1)
 	for l != nil {
-		for step := uint32(0); step < answerSteps; step++ {
-			a := l.at(q, step)
-			tag := a.tag
-			if tag == q.tag && a.low == q.low {
-				return a.value
+		base := l.base
+		mask := l.mask
+		line := first & mask &^ 3
+		for range answerSteps / 4 {
+			lineBase := base + line*answerWords
+			for k := startK; k < 4; k++ {
+				a := words.At[answer](lineBase + ((slot0+k)&3)*answerWords)
+				tag := a.tag
+				if tag == q.tag && a.low == q.low {
+					return a.value
+				}
+				if tag == 0 {
+					return 0
+				}
 			}
-			if tag == 0 {
-				return 0
-			}
+			startK = 0
+			line = (line + 4) & mask
 		}
 		l = l.next
 	}
@@ -103,23 +143,32 @@ func (l *answers) find(q question) uint32 {
 // place returns the place of a question, and whether it is a new one that the caller has to fill in. It returns nil if
 // there is none left.
 func (l *answers) place(q question) (*answer, bool) {
-	for step := uint32(0); step < answerSteps; step++ {
-		a := l.at(q, step)
-		tag := a.tag
-		if tag == 0 {
-			tag = words.Take(&a.tag, q.tag)
+	first := uint32(q.low >> 32)
+	slot0 := first & 3
+	base := l.base
+	mask := l.mask
+	line := first & mask &^ 3
+	for range answerSteps / 4 {
+		lineBase := base + line*answerWords
+		for k := uint32(0); k < 4; k++ {
+			a := words.At[answer](lineBase + ((slot0+k)&3)*answerWords)
+			tag := a.tag
 			if tag == 0 {
-				return a, true
+				tag = words.Take(&a.tag, q.tag)
+				if tag == 0 {
+					return a, true
+				}
+			}
+			if tag == q.tag {
+				for a.value == 0 {
+					words.Take(&a.value, 0)
+				}
+				if a.low == q.low {
+					return a, false
+				}
 			}
 		}
-		if tag == q.tag {
-			for a.value == 0 {
-				words.Take(&a.value, 0)
-			}
-			if a.low == q.low {
-				return a, false
-			}
-		}
+		line = (line + 4) & mask
 	}
 	return nil, false
 }
@@ -162,11 +211,20 @@ func (l *answers) set(q question, value uint32) {
 func (l *answers) larger() *answers {
 	if InCommon {
 		if l.next == nil {
-			words.Publish(&l.next, newAnswers((int(l.mask)+1)*2))
+			if words.Claim(&l.lock) {
+				if l.next == nil {
+					l.next = newAnswers((int(l.mask) + 1) * 2)
+				}
+				words.Finish(&l.lock)
+			} else {
+				words.Await(&l.lock)
+			}
 		}
 		return l.next
 	}
-	*l = *l.copy((int(l.mask) + 1) * 4)
+	oldBase, oldMask := l.base, l.mask
+	*l = *l.copy((int(l.mask) + 1) * 2)
+	words.Give(oldBase, (oldMask+1)*answerWords)
 	return l
 }
 
@@ -182,18 +240,44 @@ func (l *answers) copy(size int) *answers {
 }
 
 func (l *answers) copyTo(to *answers) bool {
+	base := to.base
+	mask := to.mask
 	for ; l != nil; l = l.next {
 		for i := range l.mask + 1 {
 			from := words.At[answer](l.base + i*answerWords)
-			if from.tag == 0 {
+			tag := from.tag
+			if tag == 0 {
 				continue
 			}
-			a, _ := to.place(question{low: from.low, tag: from.tag})
-			if a == nil {
+			low := from.low
+			first := uint32(low >> 32)
+			slot0 := first & 3
+			line := first & mask &^ 3
+			placed := false
+			for range answerSteps / 4 {
+				lineBase := base + line*answerWords
+				for k := uint32(0); k < 4; k++ {
+					a := words.At[answer](lineBase + ((slot0+k)&3)*answerWords)
+					if a.tag == 0 {
+						a.low = low
+						a.tag = tag
+						a.value = from.value
+						placed = true
+						break
+					}
+					if a.tag == tag && a.low == low {
+						placed = true
+						break
+					}
+				}
+				if placed {
+					break
+				}
+				line = (line + 4) & mask
+			}
+			if !placed {
 				return false
 			}
-			a.low = from.low
-			a.value = from.value
 		}
 	}
 	return true
@@ -243,4 +327,24 @@ func (c *Checker) getPropertiesType(key PropertiesTypesKey) *Type {
 
 func (c *Checker) setPropertiesType(key PropertiesTypesKey, t *Type) {
 	c.answers.set(propertiesKey(key), words.Of(t))
+}
+
+func fruitlessKey(sourceId uint32, targetId uint32, noConstraints bool) question {
+	kind := answersFruitless
+	if noConstraints {
+		kind++
+	}
+	return pairKey(kind, sourceId, targetId)
+}
+
+func (c *Checker) getFruitless(sourceId uint32, targetId uint32, noConstraints bool) (uint32, bool) {
+	v := c.answers.find(fruitlessKey(sourceId, targetId, noConstraints))
+	if v == 0 {
+		return 0, false
+	}
+	return v & variableBits, true
+}
+
+func (c *Checker) setFruitless(sourceId uint32, targetId uint32, noConstraints bool, reached uint32) {
+	c.answers.set(fruitlessKey(sourceId, targetId, noConstraints), reached|(1<<31))
 }

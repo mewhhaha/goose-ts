@@ -2,12 +2,11 @@ Changes for a checker that several processes use at the same time: see overlay/i
 them after patches.py.
 --- a/checker/checker.go
 +++ b/checker/checker.go
-@@ -725,6 +727,17 @@
- 	fruitless                                   map[CacheHashKey]uint32 // see invokeOnce
+@@ -725,5 +727,16 @@
  	initialTypes                                []*Type      // by id, until StartSharing
  	sharing                                     *typeSharing // nil without other processes
-+	callLinks                                   core.LinkStore[*ast.Node, SignatureLinks] // of calls, which other processes must not see: common.go
-+	expressionLinks                             core.LinkStore[*ast.Node, ExpressionLinks] // likewise of expressions
++	callLinks                                   nodeLinkStore[SignatureLinks] // of calls, which other processes must not see: common.go
++	expressionLinks                             nodeInlineLinkStore[ExpressionLinks] // likewise of expressions
 +	partialTypes                                map[*Type]*StructuredType // what this process has begun, also below: common.go
 +	earlyTypes                                  map[*Type]*StructuredType // with members from before all base types were known
 +	partialMembers                              map[*MembersAndExportsLinks]*MembersAndExportsLinks

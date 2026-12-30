@@ -17,6 +17,7 @@ type memos struct {
 	names               []nameMemo
 	members             []memberMemo
 	modules             []moduleMemo
+	functions           []functionMemo
 	recursive, expanded bool
 	nested              bool                 // whether the last isDeeplyNestedType met enough types, in any order
 	decided             []*ast.Node          // see TakeDecided
@@ -110,6 +111,9 @@ func (r *Relater) nests(t *Type, stack []*Type, known *[]knownRecursionId, depth
 	if *depth >= len(stack) {
 		*depth = 0
 	}
+	if len(stack) < 3 {
+		return false
+	}
 	r.c.memos.nested = false
 	result := r.c.isDeeplyNestedType(t, stack, 3, known)
 	if r.c.memos.nested && *depth == 0 {
@@ -146,7 +150,14 @@ func nestsWith(r *Relater, t *Type, push bool, stack *[]*Type, known *[]knownRec
 	depth = 0
 	r.nests(t, *stack, known, &depth)
 	*stack = (*stack)[:length]
+	if len(*known) > length {
+		*known = (*known)[:length]
+	}
 	return depth != 0
+}
+
+func recursionBit(id RecursionId) uint64 {
+	return uint64(1) << ((id.value * 2654435761) >> 26)
 }
 
 type relatedMemo struct {
@@ -194,6 +205,11 @@ type moduleMemo struct {
 	symbol              *ast.Symbol
 }
 
+type functionMemo struct {
+	node      *ast.Node
+	sensitive bool
+}
+
 const (
 	memoBits       = 12
 	moduleMemoBits = 8
@@ -201,13 +217,14 @@ const (
 
 func newMemos() memos {
 	return memos{
-		related: make([]relatedMemo, 1<<memoBits),
-		apart:   make([]apartMemo, 1<<memoBits),
-		unions:  make([]unionMemo, 1<<memoBits),
-		flows:   newFlowMemos(),
-		names:   make([]nameMemo, 1<<memoBits),
-		members: make([]memberMemo, 1<<memoBits),
-		modules: make([]moduleMemo, 1<<moduleMemoBits),
+		related:   make([]relatedMemo, 1<<memoBits),
+		apart:     make([]apartMemo, 1<<memoBits),
+		unions:    make([]unionMemo, 1<<memoBits),
+		flows:     newFlowMemos(),
+		names:     make([]nameMemo, 1<<memoBits),
+		members:   make([]memberMemo, 1<<memoBits),
+		modules:   make([]moduleMemo, 1<<moduleMemoBits),
+		functions: make([]functionMemo, 1<<memoBits),
 	}
 }
 
@@ -225,6 +242,9 @@ func (m *memos) forget(node *ast.Node) {
 	if memo := &m.members[hash>>(32-memoBits)]; memo.node == node {
 		*memo = memberMemo{}
 	}
+	if memo := &m.functions[hash>>(32-memoBits)]; memo.node == node {
+		*memo = functionMemo{}
+	}
 	if memo := &m.modules[hash>>(32-moduleMemoBits)]; memo.specifier == node {
 		*memo = moduleMemo{}
 	}
@@ -232,13 +252,17 @@ func (m *memos) forget(node *ast.Node) {
 
 // compareStructured is the part of isTypeRelatedTo for types that are not both simple.
 func (c *Checker) compareStructured(source *Type, target *Type, relation *Relation) bool {
-	if c.memos.tracing {
-		c.trace(source, target)
-	}
 	memo := &c.memos.related[(words.Of(source)*0x9e3779b1^words.Of(target)*0x85ebca6b^words.Of(relation))*0x9e3779b1>>(32-memoBits)]
-	if memo.source == source && memo.target == target && memo.relation == relation {
+	if !c.memos.tracing && memo.source == source && memo.target == target && memo.relation == relation {
 		c.reliabilityFlags |= memo.result & (RelationComparisonResultReportsUnmeasurable | RelationComparisonResultReportsUnreliable)
 		return memo.result&RelationComparisonResultSucceeded != 0
+	}
+	if c.memos.tracing {
+		c.trace(source, target)
+		if memo.source == source && memo.target == target && memo.relation == relation {
+			c.reliabilityFlags |= memo.result & (RelationComparisonResultReportsUnmeasurable | RelationComparisonResultReportsUnreliable)
+			return memo.result&RelationComparisonResultSucceeded != 0
+		}
 	}
 	flags, reports, circularities := c.reliabilityFlags, c.reports, c.circularities
 	c.reliabilityFlags = 0
@@ -271,11 +295,22 @@ func (c *Checker) typesDefinitelyUnrelated(source *Type, target *Type) bool {
 
 // getUnionTypeOnce is getUnionTypeWorker without an origin.
 func (c *Checker) getUnionTypeOnce(types []*Type, unionReduction UnionReduction, alias *TypeAlias) *Type {
-	b := newKey()
-	b.writeTypes(types)
-	b.writeUint32(uint32(unionReduction))
-	b.writeAlias(alias)
-	key := b.hash()
+	var key CacheHashKey
+	if alias == nil && len(types) >= 2 && len(types) <= 3 {
+		if len(types) == 2 {
+			key = typeListKey2(types[0], types[1])
+		} else {
+			key = typeListKey3(types[0], types[1], types[2])
+		}
+		key.Lo ^= uint64(unionReduction) * 0x94d049bb133111eb
+		key.Hi ^= uint64(unionReduction)*0x7f4a7c15 ^ 0x66666666
+	} else {
+		b := newKey()
+		b.writeTypes(types)
+		b.writeUint32(uint32(unionReduction))
+		b.writeAlias(alias)
+		key = b.hash()
+	}
 	memo := &c.memos.unions[key.Lo&(1<<memoBits-1)]
 	if memo.key == key && memo.t != nil {
 		return memo.t
@@ -307,15 +342,29 @@ func (c *Checker) getFlowTypeOnce(reference *ast.Node, declaredType *Type, initi
 // depends on where the caller needs it.
 func (c *Checker) checkIdentifier(node *ast.Node, checkMode CheckMode) *Type {
 	memo := &c.memos.names[words.Of(node)*0x9e3779b1>>(32-memoBits)]
-	if memo.node == node && c.linksOf(memo.symbol).resolvedType == memo.resolvedType && len(c.contextualBindingPatterns) == 0 {
-		return memo.t
+	if memo.node == node && len(c.contextualBindingPatterns) == 0 {
+		if sym := memo.symbol; sym.Links != 0 {
+			if links := words.At[ValueSymbolLinks](sym.Links); links.owner == c {
+				if links.resolvedType == memo.resolvedType {
+					return memo.t
+				}
+			} else if kl := c.knownLinksOf(sym); (kl == nil && memo.resolvedType == nil) || (kl != nil && kl.resolvedType == memo.resolvedType) {
+				return memo.t
+			}
+		} else if kl := c.knownLinksOf(sym); (kl == nil && memo.resolvedType == nil) || (kl != nil && kl.resolvedType == memo.resolvedType) {
+			return memo.t
+		}
 	}
 	reports, circularities, loops, contextual := c.reports, c.circularities, len(c.flowLoopCache), c.contextualReferences
 	t := c.checkIdentifierWorker(node, checkMode)
 	if len(c.flowLoopStack) == 0 && loops == len(c.flowLoopCache) && reports == c.reports && circularities == c.circularities &&
 		contextual == c.contextualReferences && len(c.contextualBindingPatterns) == 0 {
-		if symbol := c.symbolNodeLinks.Get(node).resolvedSymbol; symbol != nil {
-			*memo = nameMemo{node: node, symbol: symbol, resolvedType: c.linksOf(symbol).resolvedType, t: t}
+		if sl := c.symbolNodeLinks.TryGet(node); sl != nil && sl.resolvedSymbol != nil {
+			var rt *Type
+			if kl := c.knownLinksOf(sl.resolvedSymbol); kl != nil {
+				rt = kl.resolvedType
+			}
+			*memo = nameMemo{node: node, symbol: sl.resolvedSymbol, resolvedType: rt, t: t}
 		}
 	}
 	return t
@@ -324,15 +373,29 @@ func (c *Checker) checkIdentifier(node *ast.Node, checkMode CheckMode) *Type {
 // checkPropertyAccessExpressionOrQualifiedName does the same for a property once the type on its left is known.
 func (c *Checker) checkPropertyAccessExpressionOrQualifiedName(node *ast.Node, left *ast.Node, leftType *Type, right *ast.Node, checkMode CheckMode, writeOnly bool) *Type {
 	memo := &c.memos.members[words.Of(node)*0x9e3779b1>>(32-memoBits)]
-	if memo.node == node && memo.leftType == leftType && memo.writeOnly == writeOnly && c.linksOf(memo.symbol).resolvedType == memo.resolvedType && len(c.contextualBindingPatterns) == 0 {
-		return memo.t
+	if memo.node == node && memo.leftType == leftType && memo.writeOnly == writeOnly && len(c.contextualBindingPatterns) == 0 {
+		if sym := memo.symbol; sym.Links != 0 {
+			if links := words.At[ValueSymbolLinks](sym.Links); links.owner == c {
+				if links.resolvedType == memo.resolvedType {
+					return memo.t
+				}
+			} else if kl := c.knownLinksOf(sym); (kl == nil && memo.resolvedType == nil) || (kl != nil && kl.resolvedType == memo.resolvedType) {
+				return memo.t
+			}
+		} else if kl := c.knownLinksOf(sym); (kl == nil && memo.resolvedType == nil) || (kl != nil && kl.resolvedType == memo.resolvedType) {
+			return memo.t
+		}
 	}
 	reports, circularities, loops, contextual := c.reports, c.circularities, len(c.flowLoopCache), c.contextualReferences
 	t := c.checkMemberWorker(node, left, leftType, right, checkMode, writeOnly)
 	if len(c.flowLoopStack) == 0 && loops == len(c.flowLoopCache) && reports == c.reports && circularities == c.circularities &&
 		contextual == c.contextualReferences && len(c.contextualBindingPatterns) == 0 && t != c.errorType {
-		if symbol := c.symbolNodeLinks.Get(node).resolvedSymbol; symbol != nil {
-			*memo = memberMemo{node: node, leftType: leftType, symbol: symbol, resolvedType: c.linksOf(symbol).resolvedType, t: t, writeOnly: writeOnly}
+		if sl := c.symbolNodeLinks.TryGet(node); sl != nil && sl.resolvedSymbol != nil {
+			var rt *Type
+			if kl := c.knownLinksOf(sl.resolvedSymbol); kl != nil {
+				rt = kl.resolvedType
+			}
+			*memo = memberMemo{node: node, leftType: leftType, symbol: sl.resolvedSymbol, resolvedType: rt, t: t, writeOnly: writeOnly}
 		}
 	}
 	return t
@@ -369,4 +432,16 @@ func (c *Checker) resolveModuleOnce(location *ast.Node, specifier *ast.Node, not
 		*memo = moduleMemo{location: location, specifier: specifier, symbol: symbol}
 	}
 	return symbol
+}
+
+// Whether a function is context sensitive depends on the bound syntax.
+// A generator in particular can require a walk of its entire body.
+func (c *Checker) isContextSensitiveFunctionLikeDeclaration(node *ast.Node) bool {
+	memo := &c.memos.functions[words.Of(node)*0x9e3779b1>>(32-memoBits)]
+	if memo.node == node {
+		return memo.sensitive
+	}
+	sensitive := c.computeContextSensitivity(node)
+	*memo = functionMemo{node, sensitive}
+	return sensitive
 }

@@ -75,18 +75,18 @@ func (c *Checker) forgetDeferred(node *ast.Node) {
 
 func (c *Checker) forgetBelow(node *ast.Node) bool {
 	at := words.Of(node)
-	forget(&c.nodeLinks, at)
+	forgetInline(&c.nodeLinks.InlineLinkStore, at)
 	forget(&c.signatureLinks.LinkStore, at)
-	forget(&c.symbolNodeLinks.LinkStore, at)
-	forget(&c.typeNodeLinks.LinkStore, at)
+	forgetInline(&c.symbolNodeLinks.InlineLinkStore, at)
+	forgetInline(&c.typeNodeLinks.InlineLinkStore, at)
 	forget(&c.enumMemberLinks, at)
-	forget(&c.assertionLinks, at)
-	forget(&c.arrayLiteralLinks, at)
-	forget(&c.switchStatementLinks, at)
-	forget(&c.jsxElementLinks, at)
+	c.assertionLinks.Forget(node)
+	c.arrayLiteralLinks.Forget(node)
+	c.switchStatementLinks.Forget(node)
+	c.jsxElementLinks.Forget(node)
 	forget(&c.computedNameLinks, at)
-	forget(&c.callLinks, at)
-	forget(&c.expressionLinks, at)
+	forget(&c.callLinks.LinkStore, at)
+	forgetInline(&c.expressionLinks.InlineLinkStore, at)
 	c.memos.forget(node)
 	if ast.IsFunctionLike(node) {
 		delete(c.contextFreeTypes, node)
@@ -124,6 +124,13 @@ func forget[K comparable, V any](store *core.LinkStore[K, V], at uint32) {
 	}
 }
 
+func forgetInline[K comparable, V any](store *core.InlineLinkStore[K, V], at uint32) {
+	if links := store.TryGetAt(at); links != nil {
+		var none V
+		*links = none
+	}
+}
+
 // ForgetSymbol drops what the checker found out about a symbol, and about the one that it is merged into.
 func (c *Checker) ForgetSymbol(symbol *ast.Symbol) {
 	if merged := c.getMergedSymbol(symbol); merged != symbol {
@@ -139,13 +146,13 @@ func (c *Checker) forgetSymbol(symbol *ast.Symbol) {
 	if links := c.knownOthersOf(symbol); links != nil {
 		*links = otherSymbolLinks{owner: c}
 	}
-	at := words.Of(symbol)
-	forget(&c.deferredSymbolLinks, at)
-	forget(&c.moduleSymbolLinks, at)
-	forget(&c.lateBoundLinks, at)
-	forget(&c.exportTypeLinks, at)
-	forget(&c.spreadLinks, at)
-	forget(&c.markedAssignmentSymbolLinks, at)
+	at := words.Of(symbol) >> 1
+	forget(&c.deferredSymbolLinks.LinkStore, at)
+	forget(&c.moduleSymbolLinks.LinkStore, at)
+	c.lateBoundLinks.Forget(symbol)
+	forget(&c.exportTypeLinks.LinkStore, at)
+	forget(&c.spreadLinks.LinkStore, at)
+	forgetInline(&c.markedAssignmentSymbolLinks.InlineLinkStore, at)
 	// A member with a computed name is only added to the members of a class while its own symbol is not known.
 	for _, declaration := range symbol.Declarations() {
 		c.forgetComputed(getMembersOfDeclaration(declaration))
@@ -180,7 +187,7 @@ func (c *Checker) forgetSymbol(symbol *ast.Symbol) {
 func (c *Checker) forgetComputed(members []*ast.Node) {
 	for _, member := range members {
 		if name := ast.GetNameOfDeclaration(member); name != nil && (ast.IsComputedPropertyName(name) || !ast.IsPropertyName(name)) {
-			forget(&c.symbolNodeLinks.LinkStore, words.Of(member))
+			forgetInline(&c.symbolNodeLinks.InlineLinkStore, words.Of(member))
 		}
 	}
 }
@@ -188,8 +195,8 @@ func (c *Checker) forgetComputed(members []*ast.Node) {
 // ForgetExports drops which names a module exports.
 func (c *Checker) ForgetExports(module *ast.Symbol) {
 	if module != nil {
-		forget(&c.moduleSymbolLinks, words.Of(module))
-		forget(&c.moduleSymbolLinks, words.Of(c.getMergedSymbol(module)))
+		forget(&c.moduleSymbolLinks.LinkStore, words.Of(module)>>1)
+		forget(&c.moduleSymbolLinks.LinkStore, words.Of(c.getMergedSymbol(module))>>1)
 	}
 }
 
@@ -234,7 +241,7 @@ func (c *Checker) StartAgain() {
 	c.classExpressionNameTables = nil
 	c.externalModuleContainers = nil
 	c.modulesByImporter = nil
-	c.symbolContainerLinks = core.LinkStore[*ast.Symbol, ContainingSymbolLinks]{}
+	c.symbolContainerLinks = symbolLinkStore[ContainingSymbolLinks]{}
 }
 
 // ForgetLoops drops the types that references were found to have in loops. For a variable without a type of its own, what

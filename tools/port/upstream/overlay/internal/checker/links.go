@@ -21,15 +21,39 @@ func (s *nodeLinkStore[V]) Has(node *ast.Node) bool  { return s.TryGetAt(words.O
 
 type symbolLinkStore[V any] struct{ core.LinkStore[*ast.Symbol, V] }
 
-func (s *symbolLinkStore[V]) Get(symbol *ast.Symbol) *V    { return s.GetAt(words.Of(symbol)) }
-func (s *symbolLinkStore[V]) TryGet(symbol *ast.Symbol) *V { return s.TryGetAt(words.Of(symbol)) }
-func (s *symbolLinkStore[V]) Has(symbol *ast.Symbol) bool  { return s.TryGetAt(words.Of(symbol)) != nil }
+// ast.Symbol is 8 words (32 B), so words.Of(symbol)>>1 stays collision-free while halving radix-tree density.
+func (s *symbolLinkStore[V]) Get(symbol *ast.Symbol) *V    { return s.GetAt(words.Of(symbol) >> 1) }
+func (s *symbolLinkStore[V]) TryGet(symbol *ast.Symbol) *V { return s.TryGetAt(words.Of(symbol) >> 1) }
+func (s *symbolLinkStore[V]) Has(symbol *ast.Symbol) bool  { return s.TryGetAt(words.Of(symbol) >> 1) != nil }
+
+type nodeInlineLinkStore[V any] struct{ core.InlineLinkStore[*ast.Node, V] }
+
+func (s *nodeInlineLinkStore[V]) Get(node *ast.Node) *V    { return s.GetAt(words.Of(node)) }
+func (s *nodeInlineLinkStore[V]) TryGet(node *ast.Node) *V { return s.TryGetAt(words.Of(node)) }
+func (s *nodeInlineLinkStore[V]) Has(node *ast.Node) bool  { return s.TryGetAt(words.Of(node)) != nil }
+
+type symbolInlineLinkStore[V any] struct{ core.InlineLinkStore[*ast.Symbol, V] }
+
+func (s *symbolInlineLinkStore[V]) Get(symbol *ast.Symbol) *V {
+	return s.GetAt(words.Of(symbol) >> 1)
+}
+func (s *symbolInlineLinkStore[V]) TryGet(symbol *ast.Symbol) *V {
+	return s.TryGetAt(words.Of(symbol) >> 1)
+}
+func (s *symbolInlineLinkStore[V]) Has(symbol *ast.Symbol) bool {
+	return s.TryGetAt(words.Of(symbol)>>1) != nil
+}
 
 // A symbol that a checker makes is in one piece with its links, so that other processes never see it without them.
 type (
 	wholeSymbol struct {
 		symbol ast.SymbolWithData
 		links  ValueSymbolLinks
+	}
+	wholeMappedSymbol struct {
+		symbol ast.SymbolWithData
+		links  ValueSymbolLinks
+		extra  valueSymbolExtra
 	}
 	partialSymbol struct { // with the data of another symbol
 		symbol ast.Symbol
@@ -43,6 +67,18 @@ func (c *Checker) newWholeSymbol() *ast.Symbol {
 	symbol := made.symbol.Initialize()
 	symbol.Links = words.Of(&made.links)
 	return symbol
+}
+
+func (c *Checker) newWholeMappedSymbol(flags ast.SymbolFlags, name string) (*ast.Symbol, *ValueSymbolLinks, *valueSymbolExtra) {
+	c.SymbolCount++
+	made := &wholeMappedSymbol{}
+	made.links.owner = c
+	made.links.extra = &made.extra
+	symbol := made.symbol.Initialize()
+	symbol.SetFlags(flags | ast.SymbolFlagsTransient)
+	symbol.SetName(name)
+	symbol.Links = words.Of(&made.links)
+	return symbol, &made.links, &made.extra
 }
 
 func (c *Checker) newPartialSymbol() *ast.Symbol {
@@ -59,9 +95,18 @@ func (c *Checker) linksOf(symbol *ast.Symbol) *ValueSymbolLinks {
 		if links := words.At[ValueSymbolLinks](symbol.Links); links.owner == c {
 			return links
 		}
-	} else if symbol.Flags()&ast.SymbolFlagsTransient != 0 {
+	}
+	return c.linksOfSlow(symbol)
+}
+
+func (c *Checker) linksOfSlow(symbol *ast.Symbol) *ValueSymbolLinks {
+	if symbol.Links == 0 && symbol.Flags()&ast.SymbolFlagsTransient != 0 {
 		links := c.valueSymbolLinks.New()
 		links.owner = c
+		if !InCommon {
+			symbol.Links = words.Of(links)
+			return links
+		}
 		if found := host.CompareAndSwap(words.Of(&symbol.Links), 0, words.Of(links)); found != 0 {
 			return words.At[ValueSymbolLinks](found)
 		}
@@ -104,13 +149,26 @@ type otherSymbolLinks struct {
 
 func (c *Checker) othersOf(symbol *ast.Symbol) *otherSymbolLinks {
 	if symbol != nil {
-		if symbol.Others == 0 {
+		if symbol.Others != 0 {
+			if links := words.At[otherSymbolLinks](symbol.Others); links.owner == c {
+				return links
+			}
+		} else {
+			if symbol.Flags()&ast.SymbolFlagsTransient != 0 {
+				links := c.otherSymbolLinks.New()
+				links.owner = c
+				if !InCommon {
+					symbol.Others = words.Of(links)
+					return links
+				}
+				if found := host.CompareAndSwap(words.Of(&symbol.Others), 0, words.Of(links)); found != 0 {
+					return words.At[otherSymbolLinks](found)
+				}
+				return links
+			}
 			links := c.otherSymbolLinks.Get(symbol)
 			links.owner = c
 			symbol.Others = words.Of(links)
-			return links
-		}
-		if links := words.At[otherSymbolLinks](symbol.Others); links.owner == c {
 			return links
 		}
 	}

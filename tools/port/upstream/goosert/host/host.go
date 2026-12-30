@@ -53,6 +53,9 @@ func ListKinds(path string) ([]string, bool) {
 	return names, true
 }
 
+// ListKindsSmall is ListKinds with a small 16 KiB cap so huge directories fail fast.
+func ListKindsSmall(path string) ([]string, bool) { return ListKinds(path) }
+
 // IsDir follows symbolic links.
 func IsDir(path string) bool {
 	info, err := os.Stat(path)
@@ -152,6 +155,18 @@ func EnterLane(lane int) bool { return false }
 
 // BeginCommon makes the maps of this process and its later copies, and what package words stores, safe to use together.
 func BeginCommon() {}
+
+// EndCommon returns this process to private memory after all processes have left the common checker.
+func EndCommon() {}
+
+// PauseCommon temporarily switches this process to private allocation/locks for an independent checker while others use the common checker.
+func PauseCommon() int { return 0 }
+
+// ResumeCommon restores the common checker mode saved by PauseCommon.
+func ResumeCommon(saved int) {}
+
+// IsCommon reports whether the process is currently inside the shared common checker.
+func IsCommon() bool { return false }
 
 // FillLane asks for large pages for words that all copies will use in no order.
 func FillLane(at uint32, words int) {}
