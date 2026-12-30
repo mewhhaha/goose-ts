@@ -53,6 +53,15 @@ func IdentifierEnd(text string) int {
 	return i
 }
 
+// SkipSpaces returns how many leading space bytes start text.
+func SkipSpaces(text string) int {
+	i := 0
+	for i < len(text) && text[i] == ' ' {
+		i++
+	}
+	return i
+}
+
 // SlashBeforeSlashOrDot returns the index of the first slash that has a slash or a dot after it, or -1.
 func SlashBeforeSlashOrDot(text string) int {
 	for i := 0; i+1 < len(text); i++ {
@@ -81,6 +90,15 @@ func IsPlainRelativePath(path string) bool {
 func PlainJSONString(text string) int {
 	i := 0
 	for i < len(text) && text[i] >= ' ' && text[i] < 0x80 && text[i] != '"' && text[i] != '\\' {
+		i++
+	}
+	return i
+}
+
+// StringEnd returns how many bytes come before the first that is quote, backslash, or a line break.
+func StringEnd(text string, quote byte) int {
+	i := 0
+	for i < len(text) && text[i] != quote && text[i] != '\\' && text[i] != '\n' && text[i] != '\r' {
 		i++
 	}
 	return i

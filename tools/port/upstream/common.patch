@@ -2,12 +2,11 @@ Changes for a checker that several processes use at the same time: see overlay/i
 them after patches.py.
 --- a/checker/checker.go
 +++ b/checker/checker.go
-@@ -725,6 +727,17 @@
- 	fruitless                                   map[CacheHashKey]uint32 // see invokeOnce
+@@ -725,5 +727,16 @@
  	initialTypes                                []*Type      // by id, until StartSharing
  	sharing                                     *typeSharing // nil without other processes
-+	callLinks                                   core.LinkStore[*ast.Node, SignatureLinks] // of calls, which other processes must not see: common.go
-+	expressionLinks                             core.LinkStore[*ast.Node, ExpressionLinks] // likewise of expressions
++	callLinks                                   nodeLinkStore[SignatureLinks] // of calls, which other processes must not see: common.go
++	expressionLinks                             nodeInlineLinkStore[ExpressionLinks] // likewise of expressions
 +	partialTypes                                map[*Type]*StructuredType // what this process has begun, also below: common.go
 +	earlyTypes                                  map[*Type]*StructuredType // with members from before all base types were known
 +	partialMembers                              map[*MembersAndExportsLinks]*MembersAndExportsLinks
@@ -790,14 +789,19 @@ them after patches.py.
  		}
  		return d.freshType
  	}
-@@ -26377,7 +26526,7 @@
- 	t := c.stringLiteralTypes[value]
- 	if t == nil {
- 		t = c.newLiteralType(TypeFlagsStringLiteral, value, nil)
+@@ -26376,8 +26525,7 @@
+ func (c *Checker) getStringLiteralType(value string) *Type {
+-	t := c.stringLiteralTypes[value]
+-	if t == nil {
+-		t = c.newLiteralType(TypeFlagsStringLiteral, value, nil)
 -		c.stringLiteralTypes[value] = t
-+		t = words.Intern(c.stringLiteralTypes, value, t)
- 	}
- 	return t
+-	}
+-	return t
++	memo := &c.memos.stringLiterals[stringLiteralSlot(value)]
++	if memo.t != nil && memo.value == value {
++		return memo.t
++	}
++	return c.getStringLiteralTypeSlow(value, memo)
  }
 @@ -26394,7 +26543,7 @@
  	t := c.numberLiteralTypes[value]

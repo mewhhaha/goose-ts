@@ -28,6 +28,171 @@ func FS() vfs.FS {
 
 type osFS struct {
 	caseSensitivity tspath.CaseSensitivity
+	dirKnown        map[string]map[string]byte
+	dirMissing      map[string]bool
+	dirSkip         map[string]bool
+	dirProbes       map[string]uint8
+	fileFallback    map[string]bool
+	dirFallback     map[string]bool
+	realpathCache   map[string]string
+	lastDir         string
+	lastEntries     map[string]byte
+	lastMissing     string
+}
+
+func (fs *osFS) canCacheDirs() bool {
+	return fs.caseSensitivity == tspath.CaseSensitive && checkcache.Active() == nil && !host.IsCommon()
+}
+
+func (fs *osFS) HasOwnDirCache() bool {
+	return fs.canCacheDirs()
+}
+
+func (fs *osFS) ClearCache() {
+	clear(fs.dirKnown)
+	clear(fs.dirMissing)
+	clear(fs.dirSkip)
+	clear(fs.dirProbes)
+	clear(fs.fileFallback)
+	clear(fs.dirFallback)
+	clear(fs.realpathCache)
+	fs.lastDir = ""
+	fs.lastEntries = nil
+	fs.lastMissing = ""
+}
+
+func resolveEntryKind(entries map[string]byte, dir string, base string) byte {
+	full := dir + "/" + base
+	if dir == "/" {
+		full = "/" + base
+	}
+	var resolved byte = 'X'
+	switch host.PathKind(full) {
+	case 'f':
+		resolved = 'F'
+	case 'd':
+		resolved = 'D'
+	}
+	entries[base] = resolved
+	return resolved
+}
+
+func matchEntryKind(k byte, wantDir bool) uint8 {
+	if wantDir {
+		if k == 'd' || k == 'D' {
+			return 2
+		}
+		return 1
+	}
+	if k == 'f' || k == 'F' {
+		return 2
+	}
+	return 1
+}
+
+// probeDir returns 0 (unknown/fallback to stat), 1 (definitely false), or 2 (definitely true).
+func (fs *osFS) probeDir(dir string, base string, wantDir bool) uint8 {
+	if fs.lastMissing != "" && dir == fs.lastMissing {
+		return 1
+	}
+	if fs.lastEntries != nil && dir == fs.lastDir {
+		k, found := fs.lastEntries[base]
+		if !found {
+			return 1
+		}
+		if k == '?' {
+			k = resolveEntryKind(fs.lastEntries, dir, base)
+		}
+		return matchEntryKind(k, wantDir)
+	}
+	if fs.dirMissing != nil && fs.dirMissing[dir] {
+		fs.lastMissing = dir
+		return 1
+	}
+	if fs.dirKnown != nil {
+		if entries, ok := fs.dirKnown[dir]; ok {
+			fs.lastDir = dir
+			fs.lastEntries = entries
+			k, found := entries[base]
+			if !found {
+				return 1
+			}
+			if k == '?' {
+				k = resolveEntryKind(entries, dir, base)
+			}
+			return matchEntryKind(k, wantDir)
+		}
+	}
+	if fs.dirSkip != nil && fs.dirSkip[dir] {
+		return 0
+	}
+	if fs.dirProbes == nil {
+		fs.dirProbes = make(map[string]uint8, 256)
+	}
+	n := fs.dirProbes[dir] + 1
+	fs.dirProbes[dir] = n
+	if n < 2 {
+		return 0
+	}
+	kinds, status := host.ListKindsProbe(dir)
+	if status <= 0 {
+		if status == 0 {
+			if fs.dirMissing == nil {
+				fs.dirMissing = make(map[string]bool, 128)
+			}
+			fs.dirMissing[dir] = true
+			fs.lastMissing = dir
+			return 1
+		}
+		if fs.dirSkip == nil {
+			fs.dirSkip = make(map[string]bool, 64)
+		}
+		fs.dirSkip[dir] = true
+		return 0
+	}
+	if fs.dirKnown == nil {
+		fs.dirKnown = make(map[string]map[string]byte, 256)
+	}
+	entries := make(map[string]byte, len(kinds))
+	for _, line := range kinds {
+		entries[line[1:]] = line[0]
+	}
+	fs.dirKnown[dir] = entries
+	fs.lastDir = dir
+	fs.lastEntries = entries
+	k, found := entries[base]
+	if !found {
+		return 1
+	}
+	if k == '?' {
+		k = resolveEntryKind(entries, dir, base)
+	}
+	return matchEntryKind(k, wantDir)
+}
+
+func (fs *osFS) invalidateDir(dir string) {
+	if fs.dirKnown != nil {
+		delete(fs.dirKnown, dir)
+	}
+	if fs.dirMissing != nil {
+		delete(fs.dirMissing, dir)
+	}
+	if fs.fileFallback != nil {
+		clear(fs.fileFallback)
+	}
+	if fs.dirFallback != nil {
+		clear(fs.dirFallback)
+	}
+	if fs.realpathCache != nil {
+		clear(fs.realpathCache)
+	}
+	if fs.lastDir == dir {
+		fs.lastDir = ""
+		fs.lastEntries = nil
+	}
+	if fs.lastMissing == dir {
+		fs.lastMissing = ""
+	}
 }
 
 func (fs *osFS) CaseSensitivity() tspath.CaseSensitivity { return fs.caseSensitivity }
@@ -78,12 +243,95 @@ func decodeUtf16(s string, low, high int) string {
 	return string(utf16.Decode(units))
 }
 
+func splitDirBase(s string) (string, string, bool) {
+	if len(s) <= 1 {
+		return "", "", false
+	}
+	if s[len(s)-1] == '/' {
+		s = s[:len(s)-1]
+	}
+	i := strings.LastIndexByte(s, '/')
+	if i < 0 || i+1 >= len(s) {
+		return "", "", false
+	}
+	if i == 0 {
+		return "/", s[1:], true
+	}
+	return s[:i], s[i+1:], true
+}
+
 func (fs *osFS) DirectoryExists(path tspath.RootedDirectoryPath) bool {
-	return !nativepath.IsNetworkPath(path.AsString()) && checkcache.IsDir(path.AsString())
+	s := path.AsString()
+	if nativepath.IsNetworkPath(s) {
+		return false
+	}
+	if fs.canCacheDirs() {
+		if fs.dirMissing != nil && fs.dirMissing[s] {
+			return false
+		}
+		if fs.dirKnown != nil {
+			if _, ok := fs.dirKnown[s]; ok {
+				return true
+			}
+		}
+		if parent, base, ok := splitDirBase(s); ok {
+			if r := fs.probeDir(parent, base, true); r != 0 {
+				if r == 1 {
+					if fs.dirMissing == nil {
+						fs.dirMissing = make(map[string]bool, 128)
+					}
+					fs.dirMissing[s] = true
+				}
+				return r == 2
+			}
+		}
+		if fs.dirFallback != nil {
+			if v, ok := fs.dirFallback[s]; ok {
+				return v
+			}
+		}
+		ok := host.IsDir(s)
+		if !ok {
+			if fs.dirMissing == nil {
+				fs.dirMissing = make(map[string]bool, 128)
+			}
+			fs.dirMissing[s] = true
+			fs.lastMissing = s
+		} else {
+			if fs.dirFallback == nil {
+				fs.dirFallback = make(map[string]bool, 64)
+			}
+			fs.dirFallback[s] = true
+		}
+		return ok
+	}
+	return checkcache.IsDir(s)
 }
 
 func (fs *osFS) FileExists(path tspath.RootedFilePath) bool {
-	return !nativepath.IsNetworkPath(path.AsString()) && checkcache.FileExists(path.AsString())
+	s := path.AsString()
+	if nativepath.IsNetworkPath(s) {
+		return false
+	}
+	if fs.canCacheDirs() {
+		if dir, base, ok := splitDirBase(s); ok {
+			if r := fs.probeDir(dir, base, false); r != 0 {
+				return r == 2
+			}
+		}
+		if fs.fileFallback != nil {
+			if v, ok := fs.fileFallback[s]; ok {
+				return v
+			}
+		}
+		ok := host.FileExists(s)
+		if fs.fileFallback == nil {
+			fs.fileFallback = make(map[string]bool, 128)
+		}
+		fs.fileFallback[s] = ok
+		return ok
+	}
+	return checkcache.FileExists(s)
 }
 
 func (fs *osFS) GetAccessibleEntries(path tspath.RootedDirectoryPath) (entries vfs.Entries) {
@@ -92,8 +340,25 @@ func (fs *osFS) GetAccessibleEntries(path tspath.RootedDirectoryPath) (entries v
 	}
 	// The cache needs a question for each name.
 	if checkcache.Active() == nil {
-		if kinds, ok := host.ListKinds(path.AsString()); ok {
-			return entriesOfKinds(path, kinds)
+		dir := path.AsString()
+		if kinds, ok := host.ListKinds(dir); ok {
+			var dirMap map[string]byte
+			if fs.canCacheDirs() && len(kinds) <= 4096 {
+				if fs.dirKnown == nil {
+					fs.dirKnown = make(map[string]map[string]byte, 256)
+				}
+				if existing, exists := fs.dirKnown[dir]; !exists {
+					m := make(map[string]byte, len(kinds))
+					for _, line := range kinds {
+						m[line[1:]] = line[0]
+					}
+					fs.dirKnown[dir] = m
+					dirMap = m
+				} else {
+					dirMap = existing
+				}
+			}
+			return entriesOfKinds(path, kinds, dirMap)
 		}
 	}
 	names, _ := checkcache.ListDir(path.AsString())
@@ -111,15 +376,21 @@ func (fs *osFS) GetAccessibleEntries(path tspath.RootedDirectoryPath) (entries v
 }
 
 // entriesOfKinds sorts what host.ListKinds returned.
-func entriesOfKinds(path tspath.RootedDirectoryPath, kinds []string) (entries vfs.Entries) {
+func entriesOfKinds(path tspath.RootedDirectoryPath, kinds []string, dirMap map[string]byte) (entries vfs.Entries) {
 	for _, line := range kinds {
 		kind, name := line[0], line[1:]
 		if kind == '?' {
 			child := path.ResolveFile(name).AsString()
-			if host.FileExists(child) {
-				kind = 'f'
-			} else if host.IsDir(child) {
-				kind = 'd'
+			kind = host.PathKind(child)
+			if dirMap != nil {
+				switch kind {
+				case 'f':
+					dirMap[name] = 'F'
+				case 'd':
+					dirMap[name] = 'D'
+				default:
+					dirMap[name] = 'X'
+				}
 			}
 		}
 		if kind == 'f' {
@@ -134,10 +405,78 @@ func entriesOfKinds(path tspath.RootedDirectoryPath, kinds []string) (entries vf
 }
 
 func (fs *osFS) Realpath(path tspath.RootedPath) tspath.RootedPath {
-	if nativepath.IsNetworkPath(path.AsString()) {
+	s := path.AsString()
+	if nativepath.IsNetworkPath(s) {
 		return path
 	}
-	resolved, ok := checkcache.Realpath(path.AsString())
+	if fs.canCacheDirs() {
+		if fs.realpathCache != nil {
+			if r, ok := fs.realpathCache[s]; ok {
+				return tspath.RootedPathFromAbsolute(r)
+			}
+		}
+		dir, base, hasDir := splitDirBase(s)
+		var baseKind byte
+		if hasDir {
+			var entries map[string]byte
+			if fs.lastEntries != nil && dir == fs.lastDir {
+				entries = fs.lastEntries
+			} else if fs.dirKnown != nil {
+				entries = fs.dirKnown[dir]
+			}
+			if entries != nil {
+				baseKind = entries[base]
+				if baseKind == 'f' || baseKind == 'd' {
+					var rdir string
+					var ok bool
+					if fs.realpathCache != nil {
+						rdir, ok = fs.realpathCache[dir]
+					}
+					if !ok {
+						rdir = fs.Realpath(tspath.RootedPathFromAbsolute(dir)).AsString()
+					}
+					joined := rdir + "/" + base
+					if rdir == "/" {
+						joined = "/" + base
+					}
+					if fs.realpathCache == nil {
+						fs.realpathCache = make(map[string]string, 256)
+					}
+					fs.realpathCache[s] = joined
+					return tspath.RootedPathFromAbsolute(joined)
+				}
+			}
+		}
+		resolved, ok := host.Realpath(s)
+		if !ok || nativepath.IsNetworkPath(resolved) {
+			return path
+		}
+		if fs.realpathCache == nil {
+			fs.realpathCache = make(map[string]string, 256)
+		}
+		fs.realpathCache[s] = resolved
+		if hasDir {
+			if resolved == s {
+				// Canonical path guarantees all ancestor directories are canonical too.
+				p := dir
+				for len(p) > 1 {
+					if _, exists := fs.realpathCache[p]; exists {
+						break
+					}
+					fs.realpathCache[p] = p
+					var okp bool
+					p, _, okp = splitDirBase(p)
+					if !okp {
+						break
+					}
+				}
+			} else if (baseKind == 'f' || baseKind == 'd') && len(resolved) > len(base)+1 && resolved[len(resolved)-len(base)-1] == '/' && resolved[len(resolved)-len(base):] == base {
+				fs.realpathCache[dir] = resolved[:len(resolved)-len(base)-1]
+			}
+		}
+		return tspath.RootedPathFromAbsolute(resolved)
+	}
+	resolved, ok := checkcache.Realpath(s)
 	if !ok || nativepath.IsNetworkPath(resolved) {
 		return path
 	}
@@ -149,6 +488,7 @@ func (fs *osFS) WriteFile(path tspath.RootedFilePath, content string) error {
 	if nativepath.IsNetworkPath(name) {
 		return errNetworkPath
 	}
+	fs.invalidateDir(path.Directory().AsString())
 	if checkcache.WriteFile(name, content) {
 		return nil
 	}
@@ -156,6 +496,7 @@ func (fs *osFS) WriteFile(path tspath.RootedFilePath, content string) error {
 	if !host.MakeDir(directory) {
 		return errors.New("mkdir " + directory + ": permission denied")
 	}
+	fs.invalidateDir(directory)
 	if checkcache.WriteFile(name, content) {
 		return nil
 	}
