@@ -9,6 +9,11 @@
 # memory checks of the generated code and does not optimize it, and then one process parses all files. TARGET_CPU names
 # another level of x86-64 than v3, which most processors since 2013 have. Without a name, wtime-aot would use everything
 # that the processor of the build has.
+# PROFILE=1 adds Wasm function names and tsc-plain.map for docs/speed/hotspots.py.
+# KEEP_BLOCKS=1 keeps the native training profile in OUTPUT_DIR/blocks.
+# BLOCK_COUNTS=PATH reuses one such profile for the exact same Wasm module.
+# V8=1 builds only the module for tools/port/v8.mjs.
+# V8=1 ALLOC_PROFILE=1 makes a separate module that samples word allocations.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 source=$(cd "$1" && pwd)
@@ -18,6 +23,48 @@ export GOWORK=off GOFLAGS=-mod=mod
 indexes=--unsafe-no-index-checks
 memory=--unsafe-no-memory-checks
 optimize=--optimize
+names=
+map=
+reserve=${STACK_RESERVE:-16G}
+words=
+port_flags=
+if [ "${KEEP_BLOCKS:-0}" = 1 ] || [ -n "${BLOCK_COUNTS:-}" ]; then
+  if [ "${V8:-0}" = 1 ] || [ "${CHECKED:-0}" = 1 ]; then
+    echo "build.sh: training profiles require an optimized native build" >&2
+    exit 1
+  fi
+  if [ "${KEEP_BLOCKS:-0}" = 1 ] && [ -n "${BLOCK_COUNTS:-}" ]; then
+    echo "build.sh: use either KEEP_BLOCKS or BLOCK_COUNTS" >&2
+    exit 1
+  fi
+fi
+if [ "${V8:-0}" = 1 ]; then
+  port_flags=-no-fork
+  # With eight regions, eight small strides (including the stack) and
+  # one large one for MEM fit in 14 GiB. V8 allows 16 GiB.
+  if "${GOOSEW:-goosew}" --help | grep -q -- --wasm-word-reserve; then
+    reserve=${STACK_RESERVE:-512M}
+    words="--wasm-word-reserve ${WORD_RESERVE:-10G}"
+  else
+    if [ -n "${WORD_RESERVE:-}" ]; then
+      echo "build.sh: WORD_RESERVE needs a goosew with --wasm-word-reserve" >&2
+      exit 1
+    fi
+    reserve=${STACK_RESERVE:-2728M}
+  fi
+fi
+if [ "${PROFILE:-0}" = 1 ]; then
+  names=--wasm-names
+  map=--function-map
+fi
+if [ "${ALLOC_PROFILE:-0}" = 1 ]; then
+  if [ "${V8:-0}" != 1 ]; then
+    echo "build.sh: ALLOC_PROFILE requires V8=1" >&2
+    exit 1
+  fi
+  names=--wasm-names
+  port_flags="$port_flags -profile-words"
+fi
 if [ "${CHECKED:-0}" = 1 ]; then
   indexes=
   memory=
@@ -25,18 +72,25 @@ if [ "${CHECKED:-0}" = 1 ]; then
 fi
 python3 -B "$here/upstream/derive.py" --source "$source" --output "$out/tree"
 (cd "$here" && go build -o "$out/port" .)
-"$out/port" -C "$out/tree" -o "$out/goose" ./cmd/goosetsc
+"$out/port" $port_flags -C "$out/tree" -o "$out/goose" ./cmd/goosetsc
 if [ -z "$indexes" ]; then
   # The indexes of files that other processes parsed are beyond the lengths that this one has.
   sed -i 's/wt_lanes_open(count) == 1/false/' "$out/goose/runtime.goose"
 fi
 "${GOOSEW:-goosew}" "$out/goose/main.goose" --target wasm-direct -O2 --wasm-memory64 --wasm-sparse-stacks \
-  --wasm-stack-reserve "${STACK_RESERVE:-16G}" --wasm-word-views --wasm-bundled-host $indexes --cache-dir "$out/cache" --jobs auto -o "$out/tsc.wasm"
+  --wasm-stack-reserve "$reserve" --wasm-word-views $words --wasm-bundled-host $indexes $names --cache-dir "$out/cache" --jobs auto -o "$out/tsc.wasm"
+# The program contains TypeScript.
+cp "$source/LICENSE" "$out/LICENSE-TYPESCRIPT"
+if [ -f "$source/../NOTICE.txt" ]; then cp "$source/../NOTICE.txt" "$out/NOTICE-TYPESCRIPT"; fi
+if [ "${V8:-0}" = 1 ]; then exit 0; fi
 compile() {
   "${WTIME_AOT:-wtime-aot}" "$out/tsc.wasm" --backend x64 --target-cpu "${TARGET_CPU:-x86-64-v3}" --whole-program $optimize \
     --native-stack-mib 4096 --huge-pages $memory "$@"
 }
-if [ -n "$optimize" ]; then
+if [ -n "${BLOCK_COUNTS:-}" ]; then
+  # wtime-aot checks the module hash and instruction count before use.
+  compile -o "$out/tsc-plain" $map --block-counts "$BLOCK_COUNTS"
+elif [ -n "$optimize" ]; then
   # A run over TypeScript's own sources shows which code is worth optimizing. Errors in them do not matter, crashes do.
   compile -o "$out/tsc-counting" --count-blocks "$out/blocks"
   for single in true false; do
@@ -48,15 +102,13 @@ if [ -n "$optimize" ]; then
       cat "$out/training.txt" >&2; echo "build.sh: the training run failed with $code" >&2; exit 1
     fi
   done
-  compile -o "$out/tsc-plain" --block-counts "$out/blocks"
-  rm "$out/tsc-counting" "$out/blocks" "$out/training.txt"
+  compile -o "$out/tsc-plain" $map --block-counts "$out/blocks"
+  rm "$out/tsc-counting" "$out/training.txt"
+  if [ "${KEEP_BLOCKS:-0}" != 1 ]; then rm "$out/blocks"; fi
 else
-  compile -o "$out/tsc-plain"
+  compile -o "$out/tsc-plain" $map
 fi
 "$out/tsc-plain" --allow-files / --allow-fork -- --write-image "$out/tsc"
 build=$(cksum "$out/tsc" | tr ' ' - | cut -d- -f1,2)
 sed "s/@BUILD@/$build/" "$here/launcher.sh" > "$out/ts-goose"
 chmod +x "$out/ts-goose"
-# The program contains TypeScript.
-cp "$source/LICENSE" "$out/LICENSE-TYPESCRIPT"
-if [ -f "$source/../NOTICE.txt" ]; then cp "$source/../NOTICE.txt" "$out/NOTICE-TYPESCRIPT"; fi

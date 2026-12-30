@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="420" height="216" viewBox="0 0 420 216" role="img">
-<title>Full check of packages/contracts: tsc-rs 0.14 s, ts-rattle 0.15 s, ts-goose 0.17 s, tsrs 0.29 s, bun check 0.31 s, tsc 1.25 s</title>
+<title>Native medians for packages/contracts: ts-rattle 0.27 s, ts-goose 0.29 s, ts-rattle (Rust) 0.30 s, tsc-rs 0.30 s, tsrs 0.48 s, tsc 2.83 s</title>
 <style>
 .card { fill: #ffffff; stroke: #dddddd }
 text { font: 13px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #191919 }
@@ -7,6 +7,7 @@ text { font: 13px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill:
 .note { fill: #666666; font-size: 12px }
 .strong { font-weight: 600 }
 .base { stroke: #bbbbbb }
+.range { stroke: #18212d; stroke-width: 1.5 }
 .goose { fill: #257de0 }
 .other { fill: #b4b4b4 }
 @media (prefers-color-scheme: dark) {
@@ -14,30 +15,37 @@ text { font: 13px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill:
 text { fill: #efefef }
 .note { fill: #9c9c9c }
 .base { stroke: #555555 }
+.range { stroke: #f0f3f8 }
 .goose { fill: #338ced }
 .other { fill: #6b6b6b }
 }
 </style>
 <rect class="card" x="0.5" y="0.5" width="419" height="215" rx="8"/>
 <text x="16" y="27" class="title">packages/contracts</text>
-<text x="16" y="46" class="note">Seconds for a full check, less is better</text>
-<text x="96" y="75" text-anchor="end">tsc-rs</text>
-<path class="other" d="M104 62h23.7a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-23.7z"/>
-<text x="137.7" y="75">0.14 s</text>
-<text x="96" y="99" text-anchor="end">ts-rattle</text>
-<path class="other" d="M104 86h24.9a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-24.9z"/>
-<text x="138.9" y="99">0.15 s</text>
-<text x="96" y="123" text-anchor="end" class="strong">ts-goose</text>
-<path class="goose" d="M104 110h28.6a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-28.6z"/>
-<text x="142.6" y="123" class="strong">0.17 s</text>
-<text x="96" y="147" text-anchor="end">tsrs</text>
-<path class="other" d="M104 134h52.7a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-52.7z"/>
-<text x="166.7" y="147">0.29 s</text>
-<text x="96" y="171" text-anchor="end">bun check</text>
-<path class="other" d="M104 158h55.7a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-55.7z"/>
-<text x="169.7" y="171">0.31 s</text>
-<text x="96" y="195" text-anchor="end">tsc</text>
-<path class="other" d="M104 182h240.0a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-240.0z"/>
-<text x="354.0" y="195">1.25 s</text>
-<path class="base" d="M103.5 58V204"/>
+<text x="16" y="46" class="note">Median seconds and middle 50% · lower is better</text>
+<text x="112" y="75" text-anchor="end">ts-rattle</text>
+<path class="other" d="M120 62h17.2a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-17.2z"/>
+<path class="range" d="M139.5 66v10m0 -5H143.8m0 -5v10"/>
+<text x="149.8" y="75">0.27 s</text>
+<text x="112" y="99" text-anchor="end" class="strong">ts-goose</text>
+<path class="goose" d="M120 86h18.3a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-18.3z"/>
+<path class="range" d="M141.9 90v10m0 -5H143.0m0 -5v10"/>
+<text x="149.0" y="99" class="strong">0.29 s</text>
+<text x="112" y="123" text-anchor="end">ts-rattle (Rust)</text>
+<path class="other" d="M120 110h19.3a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-19.3z"/>
+<path class="range" d="M142.1 114v10m0 -5H144.4m0 -5v10"/>
+<text x="150.4" y="123">0.30 s</text>
+<text x="112" y="147" text-anchor="end">tsc-rs</text>
+<path class="other" d="M120 134h19.3a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-19.3z"/>
+<path class="range" d="M139.6 138v10m0 -5H149.8m0 -5v10"/>
+<text x="155.8" y="147">0.30 s</text>
+<text x="112" y="171" text-anchor="end">tsrs</text>
+<path class="other" d="M120 158h33.1a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-33.1z"/>
+<path class="range" d="M152.4 162v10m0 -5H158.5m0 -5v10"/>
+<text x="164.5" y="171">0.48 s</text>
+<text x="112" y="195" text-anchor="end">tsc</text>
+<path class="other" d="M120 182h215.5a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-215.5z"/>
+<path class="range" d="M330.8 186v10m0 -5H348.0m0 -5v10"/>
+<text x="354.0" y="195">2.83 s</text>
+<path class="base" d="M119.5 58V204"/>
 </svg>

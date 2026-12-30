@@ -68,7 +68,8 @@ def main():
     parser.add_argument("--parser", metavar="TREE", type=Path)
     parser.add_argument("--work", type=Path)
     options = parser.parse_args()
-    work = options.work or Path(tempfile.mkdtemp(prefix="port-"))
+    # go build runs in HERE, while the translator runs in the caller's directory.
+    work = options.work.resolve() if options.work else Path(tempfile.mkdtemp(prefix="port-"))
     work.mkdir(parents=True, exist_ok=True)
     port = work / "port"
     subprocess.run(["go", "build", "-o", port, "."], cwd=HERE, check=True)

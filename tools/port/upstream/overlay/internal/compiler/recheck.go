@@ -274,6 +274,11 @@ func (r *recheck) compare(f *changedFile) bool {
 	if r.program.SkipTypeChecking(f.before, false) || r.checker.IsMerged(f.before.AsNode()) || r.names.augmented[f.index] {
 		return false
 	}
+	// In a declaration file the first export declaration turns off implicit exports.
+	// Even unchanged statements can then bind to different local and exported symbols.
+	if (f.before.AsNode().Flags^f.after.AsNode().Flags)&ast.NodeFlagsExportContext != 0 {
+		return false
+	}
 	exports, others := f.before.Symbol.Exports(), f.after.Symbol.Exports()
 	f.reexports = exports.Len() != others.Len()
 	for name := range exports.All() {

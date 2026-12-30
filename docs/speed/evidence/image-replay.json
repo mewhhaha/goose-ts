@@ -1,0 +1,183 @@
+{
+  "inputs": [
+    {
+      "file": "/workspace/goose-ts/build/latest-identity/tsc-plain",
+      "sha256": "fc3cd765ff90bd7c79e3dc046aae9589f64ccc9385b814ce7449e2858ac3169f",
+      "bytes": 10658589
+    },
+    {
+      "file": "/workspace/goose-ts/build/replayed/tsc-plain",
+      "sha256": "fc3cd765ff90bd7c79e3dc046aae9589f64ccc9385b814ce7449e2858ac3169f",
+      "bytes": 10658589
+    },
+    {
+      "file": "/workspace/goose-ts/build/x-custom-identity/32source/tsc.wasm",
+      "sha256": "1d8abd11ed51a5538d60af5a6640c93a9678393f5375f11dc53787631a45ec01",
+      "bytes": 9451587
+    },
+    {
+      "file": "/workspace/goose-ts/tools/port/v8.mjs",
+      "sha256": "7b76521b33d069335af65b3f7c000f245009c757567c6e491ec291c0e6e436c2",
+      "bytes": 12525
+    },
+    {
+      "file": "/workspace/goose-ts/tools/port/library.mjs",
+      "sha256": "afc04d487b2cf54e5f82a89d9d137236b6f8def93bdc01fd8daecd6655b8eb14",
+      "bytes": 6783
+    },
+    {
+      "file": "/workspace/scratch/v8/node_modules/.bin/node",
+      "sha256": "6ed25b3b5f44fc7cc4802bd4e71535b0a55a0b693f4d60c7f134b0ee06042a33",
+      "bytes": 153670584
+    }
+  ],
+  "images": {
+    "original": {
+      "sha256": "55963c9af43aa7bf2ae666aa295323885742bf8bfb05445567b4cbf9df92da97",
+      "bytes": 32882688,
+      "clock": null,
+      "identities": [
+        [
+          15492004,
+          "1798542063973858157"
+        ],
+        [
+          15492027,
+          "1798542063973858157"
+        ]
+      ],
+      "image": "/workspace/goose-ts/build/latest-identity/tsc",
+      "targetOffset": 15491958,
+      "targetCount": 1,
+      "pathAndTimeMaskedSha256": "1bed7909102d2f9b2851f0bcb200defeac9d585d79c3a84e51f2e72765b65ad2"
+    },
+    "profileReplay": {
+      "sha256": "b2ed3edb436a7c5bda5422be8aeded83062f3c57495ce4a8e02733ef6905f372",
+      "bytes": 32882688,
+      "clock": null,
+      "identities": [
+        [
+          15491993,
+          "1798543936937933113"
+        ],
+        [
+          15492016,
+          "1798543936937933113"
+        ]
+      ],
+      "image": "/workspace/goose-ts/build/port/tsc",
+      "targetOffset": 15491958,
+      "targetCount": 1,
+      "pathAndTimeMaskedSha256": "e983ad370d10693b8ab8f51575b0219e3e119ee8becfc41a5a7014712d111129"
+    },
+    "native0": {
+      "sha256": "f14e9917631a5594e3d29e4ec62047cbe574f5dc90b1e1190eeb1fabba9bc1db",
+      "bytes": 32882688,
+      "clock": [
+        1798550466138315540,
+        1798550474439545002
+      ],
+      "identities": [
+        [
+          15491993,
+          "1798550466155381939"
+        ],
+        [
+          15492016,
+          "1798550466155381939"
+        ]
+      ],
+      "image": "/workspace/goose-ts/build/slot/tsc",
+      "targetOffset": 15491958,
+      "targetCount": 1,
+      "pathAndTimeMaskedSha256": "e983ad370d10693b8ab8f51575b0219e3e119ee8becfc41a5a7014712d111129"
+    },
+    "native1": {
+      "sha256": "dbc11621a82d9a12cb70e94c37013e571281007abb20a945a8dca0c674cb47b8",
+      "bytes": 32882688,
+      "clock": [
+        1798550489633778086,
+        1798550496851351276
+      ],
+      "identities": [
+        [
+          15491993,
+          "1798550489675301049"
+        ],
+        [
+          15492016,
+          "1798550489675301049"
+        ]
+      ],
+      "image": "/workspace/goose-ts/build/slot/tsc",
+      "targetOffset": 15491958,
+      "targetCount": 1,
+      "pathAndTimeMaskedSha256": "e983ad370d10693b8ab8f51575b0219e3e119ee8becfc41a5a7014712d111129"
+    },
+    "v80": {
+      "sha256": "cb517febe18b2d706b8eab91c3c698de01688d56d43edb16802d39caa2b2bb0a",
+      "bytes": 32037810,
+      "clock": [
+        1798550510246779456,
+        1798551000242672276
+      ],
+      "identities": [
+        [
+          14306228,
+          "1798550514434000000"
+        ],
+        [
+          14306251,
+          "1798550514434000000"
+        ]
+      ],
+      "image": null,
+      "pathAndTimeMaskedSha256": "f9749172b8d41efde590eda9ee784e250ece2cc590dccb7bf654bfae4c2fe47a"
+    },
+    "v81": {
+      "sha256": "29e8ff7cc582b9c77a67ebf42ba0fc437a90d5d036044d73f6fedf58e4a15f6d",
+      "bytes": 32037810,
+      "clock": [
+        1798551027943125786,
+        1798551535427759505
+      ],
+      "identities": [
+        [
+          14306228,
+          "1798551030346000000"
+        ],
+        [
+          14306251,
+          "1798551030346000000"
+        ]
+      ],
+      "image": null,
+      "pathAndTimeMaskedSha256": "f9749172b8d41efde590eda9ee784e250ece2cc590dccb7bf654bfae4c2fe47a"
+    }
+  },
+  "sameFolder": {
+    "otherBytes": 0
+  },
+  "equalLengthFolder": {
+    "otherBytes": 0
+  },
+  "v8": {
+    "otherBytes": 0
+  },
+  "native_profile": {
+    "wasm_sha256": "307abb8ca4077b270bd5b5c5e464f8509e96f4228587aa10565c6d1414f18839",
+    "map_sha256": "8ddfb359e3f70f87127fbb8404f1f6787846bd0bf4c38d54b4b7957e0d6d4f11",
+    "binary_sha256": "b6cfcc0e98995c57cae24b60e4fd21337a262c99e6d97c9aa443194326e1a9b0",
+    "plain_sha256": "cf32c209fa1632799915e6f0a45fc86468e65220ee4c6e2fc40c41af3a09d592",
+    "code": {
+      "entry": 10568839,
+      "segments": [
+        {
+          "start": 4198400,
+          "end": 10601411,
+          "sha256": "993abfa8c342888ec98c70aec1a45529afc708aab1e7e372dfe99aa11df4ab01"
+        }
+      ]
+    }
+  }
+}

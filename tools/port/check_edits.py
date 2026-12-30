@@ -105,9 +105,9 @@ def main():
     def run(directory, *more, compiler=compiler):
         try:
             result = subprocess.run([compiler, *more, *args.arguments.split()], cwd=directory, capture_output=True, timeout=300)
-        except subprocess.TimeoutExpired:
-            return "timeout"
-        return result.returncode, result.stdout.decode(errors="replace"), result.stderr.decode(errors="replace")
+        except subprocess.TimeoutExpired as e:
+            return None, e.stdout or b"", e.stderr or b"timeout"
+        return result.returncode, result.stdout, result.stderr
 
     def allowed(path):
         return not args.only or args.only in str(path)
@@ -129,8 +129,9 @@ def main():
         history, images = [], 0
         saved = {path: path.read_bytes() for path in sources(directory)} if args.in_place else {}
         try:
-            if run(directory, "--check-cache", cache) != run(directory):
-                return "first run", program, history, images
+            kept, full = run(directory, "--check-cache", cache), run(directory)
+            if full[0] not in (0, 1, 2) or kept != full:
+                return "first run", program, history, images, kept, full
             # The image is written after the check ended. Not every program gets one.
             deadline = time.monotonic() + args.wait
             while not any(cache.glob("*.image")) and time.monotonic() < deadline:
@@ -139,7 +140,8 @@ def main():
                 files = [path for path in sources(directory) if allowed(path)]
                 if not files:
                     break
-                images += any(cache.glob("*.image"))
+                images += any(path.is_file() and os.access(path, os.X_OK) and path.stat().st_size
+                              for path in cache.glob("*.image"))
                 before = {path: path.read_bytes() for path in sources(directory)}
                 if len(history) % 2:
                     # Now and then a person waits until there is an image with a checker, too.
@@ -149,9 +151,9 @@ def main():
                 history.append(edit(chance, files, allowed))
                 kept, full = run(directory, "--check-cache", cache), run(directory)
                 other = run(directory, compiler=str(args.against.resolve() / "ts-goose")) if args.against else full
-                if kept != full or full != other:
+                if full[0] not in (0, 1, 2) or kept != full or full != other:
                     return "different", program, history, images, kept, full, other
-                if "error TS1" in full[1]:
+                if b"error TS1" in full[1]:
                     # After a syntax error, nothing else is checked. Later edits start from the program before it.
                     for path in sources(directory):
                         if path not in before:
@@ -176,8 +178,9 @@ def main():
             counts[status] = counts.get(status, 0) + 1
             images += used
             if status != "same":
-                print(json.dumps({"status": status, "program": str(program), "edits": history, "outputs": outputs}), flush=True)
-    print(counts, "edits that started from a kept program:", images)
+                print(json.dumps({"status": status, "program": str(program), "edits": history, "outputs": outputs},
+                                 default=lambda b: b.decode(errors="backslashreplace")), flush=True)
+    print(counts, "edits with an image present:", images)
     return 0 if set(counts) <= {"same"} else 1
 
 

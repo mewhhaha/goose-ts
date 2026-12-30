@@ -1,0 +1,153 @@
+{
+  "version": "Version 7.2.0-dev.20261208.1",
+  "standard_libraries": {
+    "count": 116,
+    "manifest": "d6a630e375fc782bcfd7be192b232649201ee8475292e1ac0ef7f4ec3999a7ad"
+  },
+  "compiler": {
+    "revision": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+    "stage0": "nightly-2026-08-15 x86_64-unknown-linux-musl",
+    "stage1": {
+      "sha256": "afa2ab2610a69e38f57c0628b600283de3cd6e138a14242dfe8e93715982b764",
+      "bytes": 110821376
+    },
+    "mir_items": 65292,
+    "mir_batches": 1956,
+    "pieces": 418,
+    "stage4_equals_stage5": true,
+    "matched_files": 837,
+    "stage_manifest_sha256": "4338dfbe9cd7b7305d03c58b801871491c04e5f34136443635e62d752914079e",
+    "installed": {
+      "sha256": "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0",
+      "bytes": 111869920
+    }
+  },
+  "main": {
+    "revision": "7816fdbcce30d89ebb68157f62fccedd50874434",
+    "files": {
+      "tools/build.sh": {
+        "sha256": "4d46d62ebdfff6a7cec50e698930da925b925d752114e637390a270bb2913ea6",
+        "bytes": 17812
+      },
+      "tools/profile/profile.txt": {
+        "sha256": "815fc02d520cf75f5db88b541ecefb684f51ab0c9c0ace9bf9210c2616f8560c",
+        "bytes": 2294539
+      },
+      "tools/prestart.py": {
+        "sha256": "ce6c012c1f771e7b87bbfa58262bed5f4ae8d8265d268e27d91c70f2cb05510a",
+        "bytes": 22659
+      },
+      "tools/release.sh": {
+        "sha256": "5dd6ef6d4a1f1e1b0e4d7d42acef708874bc641650d503ed6f1139f7459aeafd",
+        "bytes": 685
+      }
+    },
+    "build": "THREADS=4 tools/release.sh",
+    "libc": "musl 1.2.5",
+    "layout": [
+      "layout: 7364 functions in 3948480 bytes, and 6820160 bytes of them apart; 0 have changed since the profile; 14993 tests of the stack are gone",
+      "layout: 13348 parts of functions are where they should be"
+    ],
+    "before_prestart": {
+      "sha256": "6d0b7eaf154a5cfaf24718e5654783fb71a0f79c4f0090046d7be6c76dfd9805",
+      "bytes": 54122848
+    },
+    "host_failures": 2,
+    "prestart": {
+      "command": "python3 -B tools/prestart.py .work/build/tsgo.o3 tools/prestart",
+      "environment": "QEMU TCG 10.0.0, Alpine 3.22, Linux 6.12.123-0-virt, Python 3.12.16",
+      "by_guest_cpus": {
+        "2": {
+          "sha256": "901a5730e3171d5b0404d7fa9d2e754cd05128ed04cd3f499ad2d5153a0555e0",
+          "bytes": 56898144
+        },
+        "4": {
+          "sha256": "2840eb1b875b9d187f8251417218be7c667c0d518bb7e8681a56b511f193b76d",
+          "bytes": 56898144
+        },
+        "4-repeat": {
+          "sha256": "f8b5af23c02a920369a2b17fd1bf824cc06680b81e342425678ea748c75a83f8",
+          "bytes": 56898144
+        }
+      },
+      "equivalence": {
+        "code": {
+          "entry": 4198491,
+          "segments": [
+            {
+              "start": 4198400,
+              "end": 4235955,
+              "sha256": "bead0dbfcdbb54c48177813bb172d576c126467366f6062aeb7c517a472cec33"
+            },
+            {
+              "start": 6074368,
+              "end": 32473088,
+              "sha256": "b050000efa2c011b8858093fd73c03aa82a1f72d95aa8699e218c978badb897d"
+            }
+          ]
+        },
+        "tables": [
+          42541056,
+          44167168
+        ],
+        "slots": [
+          44167168,
+          44478464
+        ],
+        "samples": {
+          "2": {
+            "sha256": "901a5730e3171d5b0404d7fa9d2e754cd05128ed04cd3f499ad2d5153a0555e0",
+            "table_differences": 106804,
+            "slot_differences": 1762,
+            "other_differences": 0
+          },
+          "4": {
+            "sha256": "2840eb1b875b9d187f8251417218be7c667c0d518bb7e8681a56b511f193b76d",
+            "table_differences": 0,
+            "slot_differences": 0,
+            "other_differences": 0
+          },
+          "4-repeat": {
+            "sha256": "f8b5af23c02a920369a2b17fd1bf824cc06680b81e342425678ea748c75a83f8",
+            "table_differences": 104343,
+            "slot_differences": 1755,
+            "other_differences": 0
+          }
+        }
+      }
+    },
+    "executable": {
+      "sha256": "2840eb1b875b9d187f8251417218be7c667c0d518bb7e8681a56b511f193b76d",
+      "bytes": 56898144
+    }
+  },
+  "rusty_rattle": {
+    "revision": "8b3c3541572c84c2cc52c5ad210a009c75c7e3d9",
+    "toolchain": "rustc 1.95.0",
+    "target": "x86_64-unknown-linux-musl",
+    "target_cpu": "x86-64-v3",
+    "cargo_profile": "goport",
+    "profile": {
+      "sha256": "1fc9541e8d807d4232eade2724a9e95f33c5f52388487e7234e91dec4a132e62",
+      "bytes": 10113448
+    },
+    "training": {
+      "single": {
+        "sha256": "3fbabeb77e5c52ec0f479874be3c93d5a09339e9fdde6604dbf5d479f9b984ed",
+        "bytes": 17607
+      },
+      "default": {
+        "sha256": "3fbabeb77e5c52ec0f479874be3c93d5a09339e9fdde6604dbf5d479f9b984ed",
+        "bytes": 17607
+      },
+      "fast": {
+        "sha256": "3fbabeb77e5c52ec0f479874be3c93d5a09339e9fdde6604dbf5d479f9b984ed",
+        "bytes": 17607
+      }
+    },
+    "executable": {
+      "sha256": "7987d80f3b8238a5e958346c6b38a8ba20c4fa3205d704fab19d3be8a9a04c22",
+      "bytes": 34315800
+    }
+  }
+}

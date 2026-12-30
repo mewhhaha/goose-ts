@@ -17,11 +17,73 @@ The program is compiled twice. The first one counts how often each block of code
 sources in `packages/typescript/src`, next to `tsc`. The second one uses the counts (`--block-counts` of `wtime-aot`) to
 decide which calls to inline and which code to keep together. This takes 15% to 20% off the instructions of a full check.
 
+For comparisons of native compilers, `KEEP_BLOCKS=1` leaves the counts in the output directory as `blocks`.
+To repeat with the same counts, set `BLOCK_COUNTS` to that file instead. This skips training. It requires the
+same Wasm module. See [replaying a profile](../../docs/speed/profile.md#replaying-a-training-profile).
+
 `-check` makes the program stop when it reads through a nil pointer. Without it such a read returns a zero value. An
 unsupported construct is listed with its position, and the command fails.
 
 `python3 check.py` runs the test programs in Go and in Goose and compares what they print. `--parser TREE FILE...`
 compares the syntax trees that the TypeScript parser builds.
+
+## Running in V8
+
+From the repository root, with Node.js 24 or newer and `goosew` on PATH, build a Wasm module for a single
+worker. The optional second command saves the prepared standard library in another ordinary Wasm module.
+Use a fresh output name each time.
+
+```sh
+V8=1 sh tools/port/build.sh ../TypeScript-7.1.2/tsc build/v8
+node tools/port/v8.mjs --prepare build/v8/tsc.wasm build/v8/library.wasm
+node tools/port/v8.mjs build/v8/library.wasm -p tsconfig.json --noEmit
+```
+
+Use `tsc.wasm` directly to include library setup on each run. Preparation checks library combinations in
+independent instances of the same module. It saves live memory and changes the entry point to `wt_resume`.
+It reads no project. Both variants keep the normal checker count. With `--singleThreaded` the compiler
+uses just one checker, which can affect which diagnostics it reports. Test and measure that mode separately.
+
+V8 has no fork or shared lanes here. The translator's `-no-fork` mode allows local word updates in place of
+calls to the host. A compiler supporting `--wasm-word-reserve` gives the main word array 10 GiB of address
+space and each other region 512 MiB by default. Older compilers use an equal 2728 MiB per array and the
+launcher moves the last regions to fit in V8. Large projects can exhaust this smaller word array.
+
+To try Binaryen (tested with `wasm-opt` 134) on either module, run
+`node tools/port/optimize.mjs build/v8/library.wasm build/v8/o3.wasm`.
+`WASM_OPT` may name the executable. Set `PROFILE=1` for both build and optimization to retain function
+names. This keeps memory64. For smaller programs, a separate build can
+fit all addresses in 32 bits. It needs `goosew` with `--wasm-word-reserve`.
+
+```sh
+V8=1 STACK_RESERVE=256M WORD_RESERVE=2G sh tools/port/build.sh ../TypeScript-7.1.2/tsc build/v8-small
+node tools/port/v8.mjs --prepare build/v8-small/tsc.wasm build/v8-small/library.wasm
+node tools/port/optimize.mjs --wasm32 build/v8-small/library.wasm build/v8-small/o3.wasm
+node tools/port/v8.mjs build/v8-small/o3.wasm --singleThreaded -p tsconfig.json --noEmit
+```
+
+The optimizer refuses to lower a module reserving more than 4 GiB. Even in this layout the compiler
+has just under 2 GiB for its word array. T3 Server exceeds this in ordinary checker mode. Use the
+memory64 build for larger programs. The optimizer never changes the number of checkers.
+
+Run `node --test tools/port/library.test.mjs` to check the image writer. See
+[measuring full checks](../../docs/speed/profile.md) for profiling builds and how to verify the output.
+
+After preparing the conformance store, check the exact file you plan to use.
+For example, to check a prepared wasm32 build with one checker, run
+
+```sh
+python3 -B tools/conform.py run --v8 build/v8-small/o3.wasm --single \
+    --v8-batch 144 --jobs 2 --report build/v8-small/cases.jsonl
+```
+
+`--v8-batch N` compiles the module once per group of up to N cases. Each
+case gets new imports, a fresh Wasm instance and its own working directory.
+The runner records the exit code and byte boundaries of both output streams
+before moving to the next directory. A worker fault or timeout stops the
+group. Use `--case` to reproduce a failure and repeat the whole group.
+Omit `--v8-batch` to start Node for every case. Use `--node PATH` to
+choose the runtime. Neither check measures startup performance.
 
 ## Memory
 
@@ -30,8 +92,10 @@ for each type. A pointer is the `u32` position of a value's first word. Position
 Nothing is freed.
 
 `main.goose` also declares an array `T_in_MEM` for each type. These hold nothing: with `goosew --wasm-word-views`,
-`T_in_MEM[p]` is the `T` that starts at word `p` of `MEM`. An access is one instruction, because `MEM` starts at a fixed
-address below 2 GiB. `heap.go` has the sizes and `heap.goose` the allocator.
+`T_in_MEM[p]` is the `T` that starts at word `p` of `MEM`. Its byte address is the fixed base of `MEM` plus `4 * p`.
+The base depends on the build. With the native 16 GiB stride, `HEAP` starts at 128 MiB and `MEM` at 32 GiB.
+The V8 builds above put `MEM` at 1 GiB and 512 MiB respectively. These are offsets in the Wasm address space.
+Only the pages touched need physical memory. `heap.go` has the sizes and `heap.goose` the allocator.
 
 | Go | Goose |
 | --- | --- |
@@ -161,7 +225,9 @@ pages in use take memory.
 - **Types from other processes.** A checker that has inferred the type of a module's variable describes it in memory
   that all processes share (`wt_memory_share`), and the other checkers build the type from that instead of checking the
   initializer again. The checker that owns the file always does its own work, so it reports the same errors. A type that
-  the format cannot describe is inferred again. See `overlay/internal/checker/share.go`.
+  the format cannot describe is inferred again. This includes types containing an inferred object literal. Making a
+  second copy of the literal can turn one member of a union into two. See `overlay/internal/checker/share.go` and
+  test the diagnostic with `python3 -B tools/port/check_workers.py build/port/tsc` from the repository root.
 - **Repeated checks.** `tsc ... -- --check-cache DIR ARGUMENTS`, with `--check-cache` first, repeats the output of an
   earlier run if every file, failed lookup, directory listing and symbolic link that it looked at is the same. Runs that
   write files are never repeated. `check_cache.py BINARY` tests this.
@@ -255,5 +321,11 @@ pages in use take memory.
       a whole. `check_kept.py` has reductions of `nestedGenericArrayAssignabilityAfterErrors.ts` and
       `relationMaybeCheckOrder.ts`. Orders that involve several files and cycles across modules can still cause differences.
   - `check_kept.py BUILD` has edits that once went wrong. `check_edits.py BUILD PROGRAMS...` edits programs at random and
-    compares with full checks. `check_files.py BUILD PROGRAMS...` adds, removes, renames and reorders files. Run them
-    after any change here: these rules are not upstream's, so the conformance tests alone do not cover them.
+    compares with full checks. `check_files.py BUILD PROGRAMS...` adds, removes, renames and reorders files. It works
+    on temporary copies. Set `--jobs` to check several programs at once. Each program has its own random sequence.
+    Set `--seconds` high enough for a full pass and check the number visited. Use `--reference BUILD` for full checks
+    with an earlier compiler and `--keep DIRECTORY` to save a mismatched pair.
+    `--report FILE` records the counts for every program in JSONL, with null counts if time ran out.
+    An edit can leave all source paths and bytes unchanged. The tool still compares those replies and reports them
+    separately. A pass requires at least one matching direct answer after a change.
+    Run these tests after any change here. The conformance tests alone do not cover these rules.

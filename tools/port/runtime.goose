@@ -895,7 +895,8 @@ fn host_Snapshot(path: Str) -> bool { flush_stdout(); return wt_snapshot(bytes_i
 fn host_SnapshotLight(path: Str) -> bool { flush_stdout(); return wt_snapshot_light(bytes_in(path)) == 1; }
 
 // Flush first: a child would write the parent's pending output again.
-fn host_Fork() -> i64 { flush_stdout(); return wt_fork(); }
+fn host_Fork() -> i64 { flush_stdout(); return if NO_FORK { -1 } else { wt_fork() }; }
+fn host_ForkForLibrary() -> i64 { flush_stdout(); return wt_fork(); }
 
 fn host_Send(handle: i64, data: Str) -> bool {
     var size: u8[8] = [0; 8];
@@ -942,7 +943,15 @@ fn host_LoadText(at: u32, size: i64) -> Str {
     return text_since(p);
 }
 
-fn host_CompareAndSwap(at: u32, old: u32, next: u32) -> u32 { return wt_word_cas(MEM[at..at+1], old as i64, next as i64) as! u32; }
+fn host_CompareAndSwap(at: u32, old: u32, next: u32) -> u32 {
+    // On V8 a single worker owns MEM. Avoid a call to JavaScript for each new link.
+    if NO_FORK {
+        let held = MEM[at];
+        if held == old { MEM[at] = next; }
+        return held;
+    }
+    return wt_word_cas(MEM[at..at+1], old as i64, next as i64) as! u32;
+}
 
 fn host_Wait(handle: i64) -> i64 { return wt_fork_wait(handle); }
 
@@ -951,7 +960,7 @@ fn host_Processors() -> i64 { return wt_processors(); }
 fn host_Detach() -> bool { return wt_fork_detach() == 1; }
 
 fn host_Poll(wait: bool) -> i64 { return wt_fork_poll(if wait { -1 } else { 0 }); }
-fn host_OpenLanes(count: i64) -> bool { return wt_lanes_open(count) == 1; }
+fn host_OpenLanes(count: i64) -> bool { return !NO_FORK && wt_lanes_open(count) == 1; }
 fn host_EnterLane(lane: i64) -> bool {
     if wt_lanes_enter(lane) != 1 { return false; }
     // MEM now ends somewhere else.

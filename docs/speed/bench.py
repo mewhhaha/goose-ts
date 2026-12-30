@@ -1,24 +1,22 @@
-"""Times full checks of the T3 Code projects for the README and writes results.json.
+"""Measure the README charts on an idle Linux host.
 
-python3 -B docs/speed/bench.py T3_CODE --chart checks --rounds 7 --tool "ts-goose=build/port/ts-goose" --tool "tsc=.../tsc" \\
-    --tool "tsc-rs=.../tsc" --tool "tsc-rs=.../tsc --fast --checkers 4"
+For the published charts use `bench.py record` with the commands in reproduce.md.
+This runs compare.py on the six T3 projects with ordered file and project error
+checks. Use charts.py --reports to audit the two reports and regenerate the
+medians, SVGs and README together.
 
-T3_CODE is a checkout with its packages installed. A tool that is named twice is timed with both commands, and the faster
-one of each project counts. The tools take turns, and the times are medians. --chart wasm fills the other half of
-results.json: ts-goose as released, build/v8/tsc-plain and `node tools/port/v8.mjs build/v8/tsc.wasm` of the build that
-v8.mjs describes, bin/tsrs-wasm.js of @tsrs/wasm, and bin/tsc-wasm.js of npm/wasm in ts-rust, built twice with its
-scripts/wasm/build.sh: as it is, and for speed with WASM_PROFILE=release WASM_OPT=-O3. --version NAME=TEXT adds what the README says about a tool. Use an idle machine and native executables,
-because launchers in Node add up to 0.1 s. Afterwards run charts.py.
+The older --chart mode only compares error counts. It writes results.json
+directly and accepts several candidate commands under a single tool name,
+keeping the fastest median for each project. For example, with absolute paths
 
-Some rewrites also check the rules of Effect when a configuration has its plugin, which TypeScript does not do. So this
-uses copies of the configurations without plugins, and compares each result with the one of the first tool. "failed" in
-the results means that a tool gave another result or number of errors, or none within the time limit.
+python3 -B docs/speed/bench.py T3_CODE --chart checks --rounds 7 --tool "ts-goose=.../ts-goose" --tool "tsc=.../tsc"
 
-composite is off, because a check then writes a .tsbuildinfo file, and the next run would start from it. The README also has
-times of apps/web with it on. To renew them, leave out both options and delete that file before each run.
+Both paths disable the Effect plugin and composite builds so every launch
+checks the project with no saved project state.
 """
 
 import argparse
+from contextlib import contextmanager, ExitStack
 import datetime
 import json
 import os
@@ -26,6 +24,7 @@ import re
 import shlex
 import statistics
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -47,25 +46,30 @@ def read_config(path):
     return config
 
 
-def write_configs(root):
+def configurations(root, projects):
     base = read_config(root / "tsconfig.base.json")
     # In newer versions the plugin has a file of its own.
     if base.get("extends") == "./tsconfig.effect.json":
         del base["extends"]
-    (root / BASE).write_text(json.dumps(base))
-    for project in PROJECTS:
+    yield root / BASE, base
+    for project in projects:
         config = read_config(root / project / "tsconfig.json")
         extends = config.get("extends", [])
         extends = [extends] if isinstance(extends, str) else extends
         config["extends"] = [name.replace("tsconfig.base.json", BASE) if name.startswith("../../") else name
                              for name in extends if name != "../../tsconfig.effect.json"]
-        (root / project / CONFIG).write_text(json.dumps(config))
+        yield root / project / CONFIG, config
 
 
-def remove_configs(root):
-    (root / BASE).unlink(missing_ok=True)
-    for project in PROJECTS:
-        (root / project / CONFIG).unlink(missing_ok=True)
+@contextmanager
+def temporary_configs(root, projects):
+    """Keep the original resolution directories. Never overwrite another run's files."""
+    with ExitStack() as stack:
+        for path, config in configurations(root, projects):
+            with path.open("x") as stream:
+                stack.callback(path.unlink, missing_ok=True)
+                json.dump(config, stream)
+        yield
 
 
 def processor():
@@ -93,8 +97,7 @@ def main():
     section["processor"] = f"{processor()}, {os.cpu_count()} threads"
     section["versions"] = dict(item.split("=", 1) for item in args.version)
     section["t3code"] = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=True).stdout.strip()
-    write_configs(root)
-    try:
+    with temporary_configs(root, args.project or PROJECTS):
         for project in args.project or PROJECTS:
             shared = ["-p", CONFIG, "--noEmit", "--incremental", "false", "--composite", "false"]
             times = [[] for _ in tools]
@@ -136,11 +139,14 @@ def main():
                 if median < row.get(name, {}).get("seconds", float("inf")):
                     row[name] = {"seconds": round(median, 4), "options": options}
             section["projects"][project] = row
-    finally:
-        remove_configs(root)
     section["projects"] = {name: section["projects"][name] for name in PROJECTS if name in section["projects"]}
     RESULTS.write_text(json.dumps(results, indent=1) + "\n")
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["record"]:
+        import compare
+        sys.argv[1:2] = ["--require-order", "--project-error"]
+        compare.main()
+    else:
+        main()
