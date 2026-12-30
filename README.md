@@ -21,53 +21,52 @@ Add `--check-cache DIR` in front, and later runs check only what an edit can aff
 
 ## Speed
 
-Full checks of the projects in [T3 Code](https://github.com/pingdotgg/t3code), from start to exit.
+Full checks of [T3 Code](https://github.com/pingdotgg/t3code), from process start to exit. Bars show the median of six
+runs after one warmup. Lines span the middle 50% of times. Each shuffled round is followed by its reverse.
+Close results can change order on this VM.
+
+Every command matched TypeScript 7.1.2's file order, diagnostics and exit status, including the `TS2322` on Server.
+The Effect plugin, emit, incremental and composite builds were off.
+
+### Native
+
+ts-goose uses `wtime-aot` and a prepared standard library. Both builds of ts-rattle, tsc-rs and tsrs use
+`--fast --checkers 4`. The [Rust branch](https://github.com/pingdotgg/ts-rattle/tree/rusty-rattle) was trained on some of these projects.
 
 <!-- speed:checks -->
 <p>
-<img width="49%" src="docs/speed/contracts.svg" alt="Full check of packages/contracts: tsc-rs 0.14 s, ts-rattle 0.15 s, ts-goose 0.17 s, tsrs 0.29 s, bun check 0.31 s, tsc 1.25 s">
-<img width="49%" src="docs/speed/shared.svg" alt="Full check of packages/shared: tsc-rs 0.19 s, ts-rattle 0.20 s, ts-goose 0.22 s, tsrs 0.30 s, bun check 0.38 s, tsc 1.35 s">
-<img width="49%" src="docs/speed/client-runtime.svg" alt="Full check of packages/client-runtime: ts-goose 0.36 s, tsc-rs 0.39 s, ts-rattle 0.42 s, tsrs 0.67 s, bun check 1.09 s, tsc 3.06 s">
-<img width="49%" src="docs/speed/mobile.svg" alt="Full check of apps/mobile: ts-goose 0.64 s, tsc-rs 0.66 s, ts-rattle 0.69 s, tsrs 1.30 s, bun check 1.41 s, tsc 4.82 s">
-<img width="49%" src="docs/speed/web.svg" alt="Full check of apps/web: tsc-rs 1.04 s, ts-goose 1.06 s, ts-rattle 1.08 s, tsrs 1.73 s, bun check 2.01 s, tsc 6.51 s">
-<img width="49%" src="docs/speed/server.svg" alt="Full check of apps/server: tsc-rs 1.81 s, ts-rattle 1.87 s, ts-goose 1.96 s, tsrs 2.65 s, bun check 3.59 s, tsc 13.9 s">
+<img width="49%" src="docs/speed/contracts.svg" alt="Native medians for packages/contracts: ts-rattle 0.27 s, ts-goose 0.29 s, ts-rattle (Rust) 0.30 s, tsc-rs 0.30 s, tsrs 0.48 s, tsc 2.83 s">
+<img width="49%" src="docs/speed/shared.svg" alt="Native medians for packages/shared: ts-rattle 0.36 s, ts-rattle (Rust) 0.37 s, ts-goose 0.38 s, tsc-rs 0.43 s, tsrs 0.55 s, tsc 2.92 s">
+<img width="49%" src="docs/speed/client-runtime.svg" alt="Native medians for packages/client-runtime: tsc-rs 0.67 s, ts-rattle 0.71 s, ts-rattle (Rust) 0.71 s, ts-goose 0.77 s, tsrs 1.55 s, tsc 7.10 s">
+<img width="49%" src="docs/speed/mobile.svg" alt="Native medians for apps/mobile: ts-goose 1.30 s, ts-rattle 1.44 s, tsc-rs 1.53 s, ts-rattle (Rust) 1.58 s, tsrs 2.60 s, tsc 12.8 s">
+<img width="49%" src="docs/speed/web.svg" alt="Native medians for apps/web: tsc-rs 2.37 s, ts-goose 2.42 s, ts-rattle 2.44 s, ts-rattle (Rust) 2.46 s, tsrs 3.78 s, tsc 18.3 s">
+<img width="49%" src="docs/speed/server.svg" alt="Native medians for apps/server: ts-goose 5.11 s, ts-rattle 5.12 s, ts-rattle (Rust) 5.48 s, tsc-rs 5.94 s, tsrs 7.56 s, tsc 41.6 s">
 </p>
 
-<sub>tsc 7.1.2, ts-goose 7.1-29, tsc-rs 0.9.1, ts-rattle 8b3c354, tsrs 7.1.0, bun check 1.5.0. [T3 Code cd41c4a](https://github.com/pingdotgg/t3code/tree/cd41c4ada0c70cc2eec95ecd7266f3dab010c58c). Intel(R) Xeon(R) Processor @ 2.10GHz, 4 threads. 2026-12-28.</sub>
+<sub>ts-goose ed6277c, ts-rattle 7816fdb, ts-rattle (Rust) 8b3c354, tsc-rs 0.9.1, tsrs 7.1.0, tsc 7.1.2. [T3 Code cd41c4a](https://github.com/pingdotgg/t3code/tree/cd41c4ada0c70cc2eec95ecd7266f3dab010c58c). INTEL(R) XEON(R) PLATINUM 8573C, 4 vCPUs. 2026-12-30.</sub>
 <!-- /speed:checks -->
 
-All tools do the same work: the Effect plugin is off, because some rewrites also check its rules and `tsc` does not. `composite`,
-which T3 Code sets in `apps/web`, is off too. With it on, a full check there takes 1.1 s with ts-goose, 1.2 s with tsc-rs, 1.3 s
-with ts-rattle and 7.7 s with `tsc`. For tools with a `--fast` mode, the chart has the faster of their two modes. ts-rattle has no
-release, so this is [its Rust version](https://github.com/pingdotgg/ts-rattle/tree/rusty-rattle), built here and optimized with runs
-on some of these projects.
-[tsz](https://github.com/tsz-org/tsz) 0.1.75 is not in the charts, because it did not finish the smallest project in two minutes.
+### WebAssembly on V8
 
-## Speed as WebAssembly
-
-The same checks by compilers that run as WebAssembly. V8 (in Node.js) can run all of them. `wtime-aot` compiles ts-goose ahead
-of time, which is how it is released.
+Each run starts Node.js and compiles the module. ts-goose uses a [prepared wasm32 build](tools/port/README.md#running-in-v8).
+It and both builds of [tsc-rs](https://github.com/pingdotgg/ts-rust/tree/main/npm/wasm) use `--singleThreaded`.
+[tsrs](https://github.com/oxc-project/tsrs/tree/main/npm/tsrs-wasm) uses `--fast`. ts-rattle has no V8 target.
 
 <!-- speed:wasm -->
 <p>
-<img width="49%" src="docs/speed/wasm-contracts.svg" alt="WebAssembly on packages/contracts: ts-goose, release 0.16 s, ts-goose, wtime-aot 0.78 s, tsrs, V8 1.40 s, tsc-rs, V8 1.73 s, ts-goose, V8 2.51 s">
-<img width="49%" src="docs/speed/wasm-shared.svg" alt="WebAssembly on packages/shared: ts-goose, release 0.22 s, ts-goose, wtime-aot 0.88 s, tsrs, V8 1.82 s, tsc-rs, V8 1.90 s, ts-goose, V8 2.82 s">
-<img width="49%" src="docs/speed/wasm-client-runtime.svg" alt="WebAssembly on packages/client-runtime: ts-goose, release 0.41 s, ts-goose, wtime-aot 2.36 s, tsrs, V8 3.25 s, tsc-rs, V8 4.02 s, ts-goose, V8 5.97 s">
-<img width="49%" src="docs/speed/wasm-mobile.svg" alt="WebAssembly on apps/mobile: ts-goose, release 0.62 s, ts-goose, wtime-aot 3.97 s, tsrs, V8 4.90 s, tsc-rs, V8 6.05 s, ts-goose, V8 9.41 s">
-<img width="49%" src="docs/speed/wasm-web.svg" alt="WebAssembly on apps/web: ts-goose, release 0.99 s, ts-goose, wtime-aot 5.59 s, tsrs, V8 7.85 s, tsc-rs, V8 8.33 s, ts-goose, V8 13.2 s">
+<img width="49%" src="docs/speed/wasm-contracts.svg" alt="V8 medians for packages/contracts: tsrs 2.37 s, tsc-rs (size) 2.41 s, ts-goose 2.49 s, tsc-rs (speed) 2.58 s">
+<img width="49%" src="docs/speed/wasm-shared.svg" alt="V8 medians for packages/shared: tsrs 3.01 s, tsc-rs (speed) 3.14 s, tsc-rs (size) 3.15 s, ts-goose 3.23 s">
+<img width="49%" src="docs/speed/wasm-client-runtime.svg" alt="V8 medians for packages/client-runtime: tsc-rs (speed) 4.50 s, tsc-rs (size) 4.87 s, ts-goose 5.01 s, tsrs 5.25 s">
+<img width="49%" src="docs/speed/wasm-mobile.svg" alt="V8 medians for apps/mobile: tsc-rs (speed) 7.46 s, tsc-rs (size) 8.48 s, tsrs 8.54 s, ts-goose 9.23 s">
+<img width="49%" src="docs/speed/wasm-web.svg" alt="V8 medians for apps/web: tsc-rs (speed) 11.1 s, tsc-rs (size) 13.1 s, ts-goose 13.9 s, tsrs 14.2 s">
+<img width="49%" src="docs/speed/wasm-server.svg" alt="V8 medians for apps/server: tsc-rs (speed) 15.9 s, tsc-rs (size) 18.9 s, tsrs 20.2 s, ts-goose 22.0 s">
 </p>
 
-<sub>ts-goose 7.1-29, tsrs 7.1.0, tsc-rs 0.9.1, V8 14.6.202.34 (Node.js 26.15.1). [T3 Code cd41c4a](https://github.com/pingdotgg/t3code/tree/cd41c4ada0c70cc2eec95ecd7266f3dab010c58c). Intel(R) Xeon(R) Processor @ 2.10GHz, 4 threads. 2026-12-28.</sub>
+<sub>ts-goose ed6277c, tsc-rs ab2e8c3, tsrs 7.1.0, V8 14.6.202.34-node.59 (Node.js 26.15.1). [T3 Code cd41c4a](https://github.com/pingdotgg/t3code/tree/cd41c4ada0c70cc2eec95ecd7266f3dab010c58c). INTEL(R) XEON(R) PLATINUM 8573C, 4 vCPUs. 2026-12-30.</sub>
 <!-- /speed:wasm -->
 
-All use one process, except for the release: it has four here, and starts with the standard library already checked. V8 compiles the
-module during each run, and that time counts. [tsrs](https://github.com/oxc-project/tsrs/tree/main/npm/tsrs-wasm) is the faster of its two
-modes, and [tsc-rs](https://github.com/pingdotgg/ts-rust/tree/main/npm/wasm) the faster of a small and a fast build. `apps/server` is
-missing, because ts-goose needs more memory for it than V8 gives a module. TypeScript's own
-[WebAssembly package](https://www.npmjs.com/package/@typescript/typescript-wasip1-wasm) is missing too: it takes 12 seconds for
-`packages/contracts`. ts-rattle and `bun check` have no WebAssembly version to run.
-
-[How to measure this again](docs/speed/bench.py)
+[Measurements and controls](docs/speed/experiments.md) · [Reproduce the charts](docs/speed/reproduce.md#readme-charts) ·
+[Profiling tools](docs/speed/profile.md)
 
 ## Prior art
 

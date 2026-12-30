@@ -1,10 +1,15 @@
 # Repeating the native and V8 comparisons
 
 For a quick two-tool test, start with the [measurement guide](profile.md).
-The commands below reproduce the full groups, their order, labels,
-project checks and seeds. Use Bash on an idle Linux x86-64 machine.
+To regenerate the README from the checked-in measurements, run
+`python3 -B docs/speed/charts.py --reports`. This checks the raw rows
+against the seeded schedule, diagnostics and input records, then writes
+the medians, quartiles, SVGs and image descriptions.
+
+To collect fresh measurements, use Bash on an idle Linux x86-64 machine.
 Run one group at a time from the repository root. Start in a fresh
-checkout. All output paths should be new.
+checkout. Stop after [README charts](#readme-charts) for the published
+configuration. The extended runs below are optional.
 
 ## Prepare the programs
 
@@ -17,10 +22,10 @@ Use the same Node 26 binary throughout, including preparation.
 1. Build the [native compiler with the saved training profile](experiments.md#training-with-the-merged-wtime-fixes)
    in `build/merged`. A fresh training run gives a useful independent
    replication but can change the profile and code.
-2. Follow [running in V8](../../tools/port/README.md#running-in-v8).
-   Prepare and optimize both modules, giving `build/v8/o3.wasm` and
-   `build/v8-small/o3.wasm`. The latter needs `--wasm32`.
-3. Build the original translator from an archive. Substitute the current
+2. Follow [running in V8](../../tools/port/README.md#running-in-v8) to
+   prepare and optimize `build/v8-small/o3.wasm` with `--wasm32`. Only
+   the extended run also needs `build/v8/o3.wasm` with memory64.
+3. **Extended run only.** Build the original translator from an archive. Substitute the current
    build script so it can replay the old module's own profile. The original
    V8 launcher needs the original memory layout. It uses a single checker
    below because the default overflowed on Server.
@@ -86,7 +91,7 @@ of ts-rattle. Leave the Wasm packages intact, including worker scripts.
 | `TSRS` | Directory of `@tsrs/wasm` |
 | `SPEED`, `SIZE` | ts-rust Wasm package directories for the speed and size builds |
 
-## Run the six projects
+## README charts
 
 Choose an allowed four-CPU group for this host. Record any change
 from the following affinity. Use the same group for both tracks. For
@@ -97,7 +102,8 @@ separate and fix the cause before repeating a group with a fresh output name.
 ```bash
 set -eu
 export GOMAXPROCS=4
-common=(--reference "$TSC" --library "$(dirname "$TSC")" --project-error --require-order --limit 360 --warmups 2 --rounds 24)
+base=(--reference "$TSC" --library "$(dirname "$TSC")" --limit 360)
+chart=(taskset -c 0,1,2,4 python3 -Bu docs/speed/bench.py record ../t3code "${base[@]}" --warmups 1 --rounds 6)
 native=(
   --tool "rattle=$RATTLE --fast --checkers 4" --library "$(dirname "$RATTLE")"
   --tool "goose=build/merged/ts-goose" --library build/merged/tsc.wasm
@@ -105,8 +111,7 @@ native=(
   --tool "tsc-rs=$TSC_RS --fast --checkers 4" --library "$(dirname "$TSC_RS")"
   --tool "tsrs=$TSRS_NATIVE --fast --checkers 4" --library "$(dirname "$TSRS_NATIVE")"
   --tool "aa=$RATTLE --fast --checkers 4"
-  --tool "before=build/before/ts-goose" --library build/before/tsc.wasm
-  --tool "default=$RATTLE" --tool "tsc=$TSC"
+  --tool "tsc=$TSC"
 )
 v8=(
   --tool "tsrs=$NODE $TSRS/bin/tsrs-wasm.js --fast"
@@ -116,6 +121,45 @@ v8=(
   --tool "aa=$NODE $TSRS/bin/tsrs-wasm.js --fast"
   --artifact "$SPEED" --artifact "$SIZE" --artifact "$TSRS"
   --library "$TSRS/tsrs.wasm" --library ../ts-rust/crates/ts_goport/libs --library build/v8-small/o3.wasm
+)
+"${chart[@]}" "${native[@]}" --seed 581039 --out build/readme-native.json
+"${chart[@]}" "${v8[@]}" --seed 273161 --out build/readme-v8.json
+python3 -B docs/speed/analyze.py build/readme-native.json goose rattle --balanced --control aa --same-inputs build/readme-v8.json
+python3 -B docs/speed/analyze.py build/readme-v8.json goose tsrs --balanced --control aa --same-inputs build/readme-native.json
+```
+
+`record` requires the reference file order and an extra type error
+in every project. Keep the labels and their order fixed. The seed
+determines the order of the commands within each pair of rounds. The
+second copy of a command (`aa`) measures noise and gets no bar.
+Six rounds give only three pairs, too few for the 95% intervals.
+
+To replace the published charts after both runs pass, update
+`versions` in `docs/speed/results.json` for the packages and source
+commits you measured. Several programs report the same TypeScript
+version. Package versions cannot be inferred from that text.
+
+```bash
+for target in native v8
+do
+    gzip -n -c "build/readme-$target.json" > "docs/speed/evidence/readme-$target.json.gz"
+done
+python3 -B docs/speed/charts.py --reports
+```
+
+## Extended comparison
+
+This longer design adds the original builds and other runtime
+settings. Use the same shell and build the additional programs above.
+Do not combine these measurements with the chart runs.
+
+```bash
+common=("${base[@]}" --project-error --require-order --warmups 2 --rounds 24)
+native+=(
+  --tool "before=build/before/ts-goose" --library build/before/tsc.wasm
+  --tool "default=$RATTLE"
+)
+v8+=(
   --tool "before=$NODE build/before-src/tools/port/v8.mjs build/before/v8.wasm --singleThreaded" --library build/before/v8.wasm
   --tool "wide=$NODE tools/port/v8.mjs build/v8/o3.wasm --singleThreaded" --library build/v8/o3.wasm
   --tool "wide-default=$NODE tools/port/v8.mjs build/v8/o3.wasm"

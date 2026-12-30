@@ -1,9 +1,9 @@
 # Measuring full checks
 
 `compare.py` times a fresh CLI process for each check of T3 Code. Use Linux, Python 3.10+
-and an idle machine. `bench.py` still builds the README charts. Keep the two sets of
-results separate. See [measurements and build inputs](experiments.md)
-or [repeat the two full comparisons](reproduce.md).
+and an idle machine. [The README charts](reproduce.md#readme-charts) use
+`bench.py record` to run this same harness. Keep exploratory timings
+separate. See [measurements and build inputs](experiments.md).
 
 ## Comparing commands
 

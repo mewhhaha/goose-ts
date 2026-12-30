@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="420" height="216" viewBox="0 0 420 216" role="img">
-<title>Full check of apps/web: tsc-rs 1.04 s, ts-goose 1.06 s, ts-rattle 1.08 s, tsrs 1.73 s, bun check 2.01 s, tsc 6.51 s</title>
+<title>Native medians for apps/web: tsc-rs 2.37 s, ts-goose 2.42 s, ts-rattle 2.44 s, ts-rattle (Rust) 2.46 s, tsrs 3.78 s, tsc 18.3 s</title>
 <style>
 .card { fill: #ffffff; stroke: #dddddd }
 text { font: 13px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #191919 }
@@ -7,6 +7,7 @@ text { font: 13px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill:
 .note { fill: #666666; font-size: 12px }
 .strong { font-weight: 600 }
 .base { stroke: #bbbbbb }
+.range { stroke: #18212d; stroke-width: 1.5 }
 .goose { fill: #257de0 }
 .other { fill: #b4b4b4 }
 @media (prefers-color-scheme: dark) {
@@ -14,30 +15,37 @@ text { font: 13px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill:
 text { fill: #efefef }
 .note { fill: #9c9c9c }
 .base { stroke: #555555 }
+.range { stroke: #f0f3f8 }
 .goose { fill: #338ced }
 .other { fill: #6b6b6b }
 }
 </style>
 <rect class="card" x="0.5" y="0.5" width="419" height="215" rx="8"/>
 <text x="16" y="27" class="title">apps/web</text>
-<text x="16" y="46" class="note">Seconds for a full check, less is better</text>
-<text x="96" y="75" text-anchor="end">tsc-rs</text>
-<path class="other" d="M104 62h34.8a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-34.8z"/>
-<text x="148.8" y="75">1.04 s</text>
-<text x="96" y="99" text-anchor="end" class="strong">ts-goose</text>
-<path class="goose" d="M104 86h35.8a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-35.8z"/>
-<text x="149.8" y="99" class="strong">1.06 s</text>
-<text x="96" y="123" text-anchor="end">ts-rattle</text>
-<path class="other" d="M104 110h36.6a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-36.6z"/>
-<text x="150.6" y="123">1.08 s</text>
-<text x="96" y="147" text-anchor="end">tsrs</text>
-<path class="other" d="M104 134h61.0a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-61.0z"/>
-<text x="175.0" y="147">1.73 s</text>
-<text x="96" y="171" text-anchor="end">bun check</text>
-<path class="other" d="M104 158h71.5a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-71.5z"/>
-<text x="185.5" y="171">2.01 s</text>
-<text x="96" y="195" text-anchor="end">tsc</text>
-<path class="other" d="M104 182h240.0a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-240.0z"/>
-<text x="354.0" y="195">6.51 s</text>
-<path class="base" d="M103.5 58V204"/>
+<text x="16" y="46" class="note">Median seconds and middle 50% · lower is better</text>
+<text x="112" y="75" text-anchor="end">tsc-rs</text>
+<path class="other" d="M120 62h24.7a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-24.7z"/>
+<path class="range" d="M144.8 66v10m0 -5H150.5m0 -5v10"/>
+<text x="156.5" y="75">2.37 s</text>
+<text x="112" y="99" text-anchor="end" class="strong">ts-goose</text>
+<path class="goose" d="M120 86h25.3a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-25.3z"/>
+<path class="range" d="M145.0 90v10m0 -5H149.6m0 -5v10"/>
+<text x="155.6" y="99" class="strong">2.42 s</text>
+<text x="112" y="123" text-anchor="end">ts-rattle</text>
+<path class="other" d="M120 110h25.5a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-25.5z"/>
+<path class="range" d="M148.4 114v10m0 -5H151.1m0 -5v10"/>
+<text x="157.1" y="123">2.44 s</text>
+<text x="112" y="147" text-anchor="end">ts-rattle (Rust)</text>
+<path class="other" d="M120 134h25.7a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-25.7z"/>
+<path class="range" d="M147.4 138v10m0 -5H152.0m0 -5v10"/>
+<text x="158.0" y="147">2.46 s</text>
+<text x="112" y="171" text-anchor="end">tsrs</text>
+<path class="other" d="M120 158h41.8a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-41.8z"/>
+<path class="range" d="M161.3 162v10m0 -5H168.6m0 -5v10"/>
+<text x="174.6" y="171">3.78 s</text>
+<text x="112" y="195" text-anchor="end">tsc</text>
+<path class="other" d="M120 182h217.1a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-217.1z"/>
+<path class="range" d="M335.7 186v10m0 -5H348.0m0 -5v10"/>
+<text x="354.0" y="195">18.3 s</text>
+<path class="base" d="M119.5 58V204"/>
 </svg>

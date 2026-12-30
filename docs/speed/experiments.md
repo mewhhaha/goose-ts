@@ -1,10 +1,87 @@
 # Profiling full TypeScript checks
 
+## README measurements
+
+The [graphs](../../README.md#speed) show elapsed time for one full
+check, including startup. Each bar uses the median of six launches
+after a warmup. Lines run from the 25th to the 75th percentile, with
+linear interpolation between observed times. They describe the spread
+of individual launches.
+
+The [chart commands](reproduce.md#readme-charts) fix one configuration
+per series before timing. Each pair of rounds uses the same shuffled
+order in opposite directions. The ratios below give each project equal
+weight using the [paired estimator](#inputs-and-comparison). A value
+below 1 means less time for the numerator. The median of paired ratios
+can differ from the ratio of the two bars. Three pairs per project are
+too few to establish an overall lead.
+
+### Native
+
+The [native report](evidence/readme-native.json.gz) has 294 launches
+including warmups. The ts-goose sources match `ed6277c`. I used
+goose-to-wasm `ad1e5a32` and wtime `47afe324`. The two Rattle builds
+use different implementations, both with `--fast --checkers 4`.
+
+| Native comparison | Wall time | Through worker exit | CPU time |
+|---|---:|---:|---:|
+| ts-goose / ts-rattle main | 1.008 | 1.010 | 0.975 |
+| Same ts-rattle main command twice | 0.985 | 0.985 | 0.984 |
+| ts-goose / Rust ts-rattle | 0.966 | 0.970 | 0.945 |
+| ts-goose / tsc-rs | 0.962 | 0.967 | 0.952 |
+| ts-goose / tsrs | 0.613 | 0.615 | 0.634 |
+| ts-goose / TypeScript 7.1.2 | 0.116 | 0.117 | 0.113 |
+
+The wall time difference from ts-rattle main was smaller than the
+difference between two runs of that same command. On Client Runtime
+both ts-goose and the repeated ts-rattle command gave a ratio of 1.118
+against the first ts-rattle label. On Web their ratios were 0.907 and
+0.925. The VM reported 32–51% CPU steal for the primary commands
+across projects. Including the time to reap workers barely moved the
+overall result. This run cannot distinguish a small lead either way.
+
+### V8
+
+The [V8 report](evidence/readme-v8.json.gz) has 210 launches including
+warmups. Node 26.15.1 started fresh for every launch. I fixed the
+prepared wasm32 build with one checker for all six projects, including
+Server. Both tsc-rs builds used one checker and tsrs used `--fast`.
+ts-rattle has no V8 target.
+
+| V8 comparison | Wall time | Through worker exit | CPU time |
+|---|---:|---:|---:|
+| ts-goose / tsrs | 1.039 | 1.039 | 0.905 |
+| Same tsrs command twice | 1.025 | 1.025 | 1.005 |
+| ts-goose / tsc-rs speed | 1.170 | 1.170 | 0.904 |
+| ts-goose / tsc-rs size | 1.067 | 1.067 | 1.076 |
+
+The largest gap was on Server. The wall time medians were 21.97 s
+for ts-goose and 15.94 s for the speed build of tsc-rs. The paired
+ratios against that build rose from 0.945 on Contracts to 1.237 on
+Mobile, 1.304 on Web and 1.405 on Server. CPU time counts work across
+all threads, including compilation. The three packages used less CPU
+time in ts-goose, but on Server the CPU ratio was 1.228. A useful next
+target is work that grows with the project, particularly
+[checker allocations](#allocation-traffic) on the three apps.
+
+The two reports passed `--same-inputs` and every launch matched the
+reference output. The timed ts-goose binaries match the
+[native](evidence/conformance-merged-native.json.gz) and
+[V8](evidence/conformance-exact-targets.json.gz) conformance records.
+For an interactive view of the individual rounds and controls, run
+
+```sh
+d=docs/speed/evidence
+python3 -B docs/speed/view.py --same-inputs \
+    --run Native "$d/readme-native.json.gz" goose rattle aa \
+    --run V8 "$d/readme-v8.json.gz" goose tsrs aa --out comparison.html
+```
+
 ## Pilot results
 
 These are exploratory runs. Lower ratios mean less elapsed time.
-The native comparator here is the **Rust branch** used in the existing
-charts. The current Rattle implementation is a separate build.
+The native comparator here is the **Rust branch** used in the previous
+README. The current Rattle implementation is a separate build.
 
 | Comparison | Projects | Rounds | Paired time ratio | 95% resampling interval |
 |---|---:|---:|---:|---:|
@@ -164,14 +241,23 @@ The guest reports an Intel Xeon Platinum 8573C, Linux 6.18.64 on KVM, a 16 GiB
 memory limit and a four-CPU quota. Runs used logical CPUs 0, 1, 2 and 4
 and `GOMAXPROCS=4`. Other build jobs were stopped for the timed comparisons.
 Each block contains a random order of commands and the reverse order.
-For the final comparisons I specified two warmups followed by 24 measured
-rounds, CLI wall time as the primary metric and `analyze.py --balanced` as
-the primary estimate. Each project's estimate is the median on the log scale
+I used CLI wall time as the primary metric and `analyze.py --balanced` for
+paired comparisons. Each project's estimate is the median on the log scale
 after averaging the two log ratios in each block. Overall results give the
-six projects equal weight using the geometric mean. The 95% intervals
-describe repeatability on these projects and this machine. The per-project
-intervals use binomial ranks. For the mean the plan is to resample 12 blocks
-independently within each project 10,000 times.
+six projects equal weight using the geometric mean. The README shows
+individual command medians and quartiles after one warmup, with six
+measured rounds per project. These descriptive charts used a shorter
+run than the following design for testing a lead.
+
+### Criteria for claiming a lead
+
+The [extended comparison](reproduce.md#extended-comparison) calls for
+two warmups followed by 24 measured rounds. I stopped after the chart
+comparison, without running the extended field or Zod. The separate
+24-round checker experiments below compare variants of ts-goose.
+Where available, 95% intervals describe repeatability on these projects
+and this machine. Per-project intervals use binomial ranks. For the mean,
+resample blocks independently within each project 10,000 times.
 
 The planned seeds are 581039 for native and 273161 for V8. Check the
 reports against each other with `--same-inputs`. Select one Goose command
@@ -1170,13 +1256,27 @@ with the same processes before and after the peak still showed the
 same direction on those three projects. Three runs do not determine
 how often a build will hit a peak.
 
-For a separate repeat I chose the list and combined variants on native
-(seed 812449, all six projects) and the lists on V8 (seed 528163, the
-same three projects). Use two warmups and 24 rounds with the unchanged
-command twice. Keep the two sets of results separate. Require the upper
-95% bound below one with the control checks above before attributing
-a speed gain to a variant. Check the effect of preparing the Rattle
-tables separately over 12 rounds on all six projects with seed 8927.
+I repeated the list and combined variants on [native](evidence/confirm-merged.json.gz)
+(seed 812449, all six projects) and the lists on [V8](evidence/confirm-chain.json.gz)
+(seed 528163, the same three projects). Each repeat used two warmups,
+24 measured rounds and a second copy of the unchanged command.
+
+| Repeat / unchanged command | Wall ratio | 95% resampling interval |
+|---|---:|---:|
+| Native, identical command | 1.029 | 0.981–1.087 |
+| Native, lists | 1.009 | 0.963–1.047 |
+| Native, combined | 0.983 | 0.945–1.039 |
+| V8, identical command | 1.010 | 0.974–1.054 |
+| V8, lists | 0.969 | 0.941–1.033 |
+
+All five intervals include a tie. I kept the simpler build for both
+targets. The [Rattle startup-table trial](evidence/rattle-images.json.gz)
+used 12 rounds and seed 8927 across all six projects. Relative to the
+first four-CPU image, preparing another on four CPUs gave 0.981
+(0.923–1.049), preparing on two CPUs gave 0.974 (0.934–1.002) and
+skipping startup tables gave 0.995 (0.935–1.043). Repeating the first
+image itself gave 0.955 (0.909–1.002). I kept the image selected
+before timing.
 
 ### Allocation traffic
 

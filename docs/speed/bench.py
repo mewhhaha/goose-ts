@@ -1,24 +1,18 @@
-"""Times full checks of the T3 Code projects for the README and writes results.json.
+"""Measure the README charts on an idle Linux host.
 
-For profiling and paired speed comparisons use compare.py and profile.md.
-This chart generator compares error counts and groups modes under one name.
+For the published charts use `bench.py record` with the commands in reproduce.md.
+This runs compare.py on the six T3 projects with ordered file and project error
+checks. Use charts.py --reports to audit the two reports and regenerate the
+medians, SVGs and README together.
 
-python3 -B docs/speed/bench.py T3_CODE --chart checks --rounds 7 --tool "ts-goose=build/port/ts-goose" --tool "tsc=.../tsc" \\
-    --tool "tsc-rs=.../tsc" --tool "tsc-rs=.../tsc --fast --checkers 4"
+The older --chart mode only compares error counts. It writes results.json
+directly and accepts several candidate commands under a single tool name,
+keeping the fastest median for each project. For example, with absolute paths
 
-T3_CODE is a checkout with its packages installed. A tool that is named twice is timed with both commands, and the faster
-one of each project counts. The tools take turns, and the times are medians. --chart wasm fills the other half of
-results.json: ts-goose as released, build/v8/tsc-plain and `node tools/port/v8.mjs build/v8/tsc.wasm` of the build that
-v8.mjs describes, bin/tsrs-wasm.js of @tsrs/wasm, and bin/tsc-wasm.js of npm/wasm in ts-rust, built twice with its
-scripts/wasm/build.sh: as it is, and for speed with WASM_PROFILE=release WASM_OPT=-O3. --version NAME=TEXT adds what the README says about a tool. Use an idle machine and native executables,
-because launchers in Node add up to 0.1 s. Afterwards run charts.py.
+python3 -B docs/speed/bench.py T3_CODE --chart checks --rounds 7 --tool "ts-goose=.../ts-goose" --tool "tsc=.../tsc"
 
-Some rewrites also check the rules of Effect when a configuration has its plugin, which TypeScript does not do. So this
-uses copies of the configurations without plugins, and compares each result with the one of the first tool. "failed" in
-the results means that a tool gave another result or number of errors, or none within the time limit.
-
-composite is off, because a check then writes a .tsbuildinfo file, and the next run would start from it. The README also has
-times of apps/web with it on. To renew them, leave out both options and delete that file before each run.
+Both paths disable the Effect plugin and composite builds so every launch
+checks the project with no saved project state.
 """
 
 import argparse
@@ -30,6 +24,7 @@ import re
 import shlex
 import statistics
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -149,4 +144,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["record"]:
+        import compare
+        sys.argv[1:2] = ["--require-order", "--project-error"]
+        compare.main()
+    else:
+        main()
