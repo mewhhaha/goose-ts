@@ -588,8 +588,14 @@ also matched all 14,230 cases on the first attempt. I used 42 groups
 of up to 288 source paths and two workers, each reusing V8 compilation
 for at most 144 checks. The wasm32 module used one checker. I ran
 memory64 once with the default settings and again with one checker.
-All three runs reproduced the ordered report digest above. The evidence includes the full hashes of each
-module, launcher, runner and Node executable, and each group's digest.
+
+I then repeated all 14,230 checks with a **new Node process per check**
+using the same prepared wasm32 module, `--singleThreaded` and the regular
+`v8.mjs` launcher. All matched on the first pass, without timeouts.
+Every group had the same digest as its batched counterpart. All four
+V8 runs reproduced the ordered report digest above. The evidence includes
+hashes of the modules, launchers, runners and Node executable as well
+as each group's digest.
 
 After both wtime fixes merged I repeated the two native modes with
 the [newly trained executable](evidence/conformance-merged-native.json.gz)
