@@ -359,6 +359,37 @@ provides no V8 build. V8 comparisons use the competing Wasm CLIs from
 tsrs and tsc-rs. The tsc-rs builds use `scripts/wasm/build.sh` with its defaults
 and with `WASM_PROFILE=release WASM_OPT=-O3`. Its Wasm CLI rejects `--fast`.
 
+### Building current ts-rattle
+
+The [build record](evidence/rattle-builds.json) identifies the two different
+executables that both report `Version 7.2.0-dev.20261208.1`. I built the
+Rattle implementation from the main commit in the table above. I used
+its pinned compiler source and built that compiler from AnTT on
+x86-64 Linux. To finish stage 1 I grouped up to four adjacent batches
+within a crate. I checked coverage of all 65,292 items in 1,956 batches,
+kept the proof and both allowlist checks, and assembled all 418 pieces.
+The last two optimized stages matched byte for byte across 837 files each.
+
+I ran `THREADS=4 tools/release.sh` with that compiler, musl 1.2.5, the
+checked-in profile and the normal layout optimizer. The release script
+passes `--no-fallback`. The layout check reported 7,364 functions,
+none changed since the profile, and verified 13,348 parts of functions.
+
+The last build step [prepares startup tables](https://github.com/pingdotgg/ts-rattle/blob/7816fdbcce30d89ebb68157f62fccedd50874434/tools/prestart.py).
+It compares the state of two processes at the start of `main`. On this
+host the stack addresses differed across launches, and the verifier
+rejected both attempts. I copied that exact input, the libraries and
+the unmodified script and sample project into a fresh Linux guest for
+this step. The script's memory and output checks passed. I repeated
+this in two more guests, then ran the packaging commands at the end of
+the release script. All performance tests ran directly on the host.
+
+The first guest had two CPUs and the next two had four. Across the
+three outputs, the entry point, executable segments and every byte
+outside the two writable table segments matched. The preparation changed
+the table contents even at the same CPU count. I fixed the first
+four-CPU output (`2840eb1b…`) for the comparison before timing.
+
 ### Training with the merged wtime fixes
 
 I ran the two training commands from `tools/port/build.sh` for the
@@ -1104,6 +1135,48 @@ The lists saved 86.85 MiB on Mobile but adding the other changes gave
 back 42.52 MiB. Server used the least space with the combined changes.
 Following a list adds dependent reads. These measurements tell us
 which changes save word storage and leave their effect on time open.
+
+### Timing the list and member experiments
+
+I used the [three patches](#separating-training-variation-from-compiler-changes)
+and a second copy of the unchanged command as a control. Every command
+had to match the reference file order, original diagnostics and the
+additional type error in each project. I kept one warmup outside the
+timings. The [native run](evidence/screen-merged.json.gz) used six
+projects, 12 rounds and seed 140094. The [V8 run](evidence/select-v8x.json.gz)
+used Contracts, Mobile and Server, six rounds and seed 450109. Both
+use the paired orders and equal project weights described above.
+
+| Experiment / unchanged command | Native wall ratio | 95% resampling interval | V8 wall ratio |
+|---|---:|---:|---:|
+| Unchanged, second label | 1.004 | 0.969–1.068 | 0.972 |
+| Lists | 1.037 | 0.975–1.099 | 0.940 |
+| Combined | 0.970 | 0.914–1.009 | 0.992 |
+| Member records | 1.014 | 0.958–1.077 | 0.980 |
+
+V8 had just three blocks per project, too few for an interval. On
+native, the combined experiment took less time on five projects, but
+a tie remains plausible. The identical-command ratio on Shared was
+1.180. On Server under V8, the list ratio was 0.923 and the identical
+command gave 0.942. These measurements suggest what to repeat.
+
+The [separate memory runs](evidence/memory-candidates.json.gz) cover
+five native builds, three launches per project. There were 5,128 complete
+process sweeps and 56 incomplete ones. Comparing the medians of the
+largest complete PSS samples, the combined build used 819 MiB on Mobile
+against 724 MiB for the unchanged build. On Web this was 1,090 against
+1,229 MiB and on Server 1,672 against 1,732 MiB. Measuring only sweeps
+with the same processes before and after the peak still showed the
+same direction on those three projects. Three runs do not determine
+how often a build will hit a peak.
+
+For a separate repeat I chose the list and combined variants on native
+(seed 812449, all six projects) and the lists on V8 (seed 528163, the
+same three projects). Use two warmups and 24 rounds with the unchanged
+command twice. Keep the two sets of results separate. Require the upper
+95% bound below one with the control checks above before attributing
+a speed gain to a variant. Check the effect of preparing the Rattle
+tables separately over 12 rounds on all six projects with seed 8927.
 
 ### Allocation traffic
 
