@@ -130,12 +130,16 @@ fn map_grow<K, V>(entries: Entry<K, V>[>..]&, m: u32, least: u32) {
         }
         head.index = index;
         head.mask = mask;
-        if old.mask != 0 { give_words(old.index, old.mask + 3); }
+        if old.mask != 0 {
+            if old.lock == 2 { give_own_words(old.index, old.mask + 3); } else { give_words(old.index, old.mask + 3); }
+        }
     }
     head.p = p;
     head.used = used;
     head.room = room;
-    if p != old.p && old.packed & 1 == 0 { give_words(old.p, old.room * WORDS); }
+    if p != old.p && old.packed & 1 == 0 {
+        if old.lock == 2 { give_own_words(old.p, old.room * WORDS); } else { give_words(old.p, old.room * WORDS); }
+    }
 }
 
 // Makes room for as many entries, a power of two, in a map that no other process uses yet.
@@ -147,9 +151,12 @@ fn map_reserve<K, V>(entries: Entry<K, V>[>..]&, m: u32, room: u32) {
 fn map_add<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K, v: V) -> u32 {
     if m == 0 { abort("assignment to entry in nil map"); }
     let head .= MapHead_in_MEM[m];
+    let shared = in_common && head.lock != 2;
     var h: u32 = if head.mask != 0 { map_hash(k) } else { 1 };
-    if in_common && h != 1 { map_find_hash(entries, head.index, h, k); } // so that the memory is near while others wait
-    lock_map(m);
+    if shared {
+        if h != 1 { map_find_hash(entries, head.index, h, k); } // so that the memory is near while others wait
+        lock_word(m + 1);
+    }
     let mask = head.mask;
     if mask != 0 && h == 1 { h = map_hash(k); }
     let at = if mask != 0 { map_find_hash(entries, head.index, h, k) } else { map_find(entries, m, k) };
@@ -173,6 +180,13 @@ fn map_put<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K, v: V) {
 
 // Returns the value that the map has then.
 fn map_intern<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K, v: V) -> V {
+    if in_common && m != 0 {
+        let head .= MapHead_in_MEM[m];
+        if head.lock != 2 && head.index != 0 {
+            let at = map_find_hash(entries, head.index, map_hash(k), k);
+            if at != 0 { return entries[at].v; }
+        }
+    }
     let at = map_add(entries, m, k, v);
     let kept = if at != 0 { entries[at].v } else { v };
     unlock_map(m);

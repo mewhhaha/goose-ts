@@ -73,7 +73,26 @@ func Hash128(b []byte) Uint128 {
 	return finish(h1, h2, k1, k2, len(b))
 }
 
-func HashString128(s string) Uint128 { return Hash128([]byte(s)) }
+func HashString128(s string) Uint128 {
+	var h1, h2, k1, k2 uint64
+	i := 0
+	for ; i+16 <= len(s); i += 16 {
+		k1 = uint64(s[i]) | uint64(s[i+1])<<8 | uint64(s[i+2])<<16 | uint64(s[i+3])<<24 |
+			uint64(s[i+4])<<32 | uint64(s[i+5])<<40 | uint64(s[i+6])<<48 | uint64(s[i+7])<<56
+		k2 = uint64(s[i+8]) | uint64(s[i+9])<<8 | uint64(s[i+10])<<16 | uint64(s[i+11])<<24 |
+			uint64(s[i+12])<<32 | uint64(s[i+13])<<40 | uint64(s[i+14])<<48 | uint64(s[i+15])<<56
+		h1, h2 = block(h1, h2, k1, k2)
+	}
+	k1, k2 = 0, 0
+	for j := i; j < len(s); j++ {
+		if n := j - i; n < 8 {
+			k1 |= uint64(s[j]) << (8 * n)
+		} else {
+			k2 |= uint64(s[j]) << (8 * (n - 8))
+		}
+	}
+	return finish(h1, h2, k1, k2, len(s))
+}
 
 // Add mixes a word into two independent sums, each of which changes with every change to v.
 func Add(h1, h2, v uint64) (uint64, uint64) {

@@ -12,7 +12,6 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"
 	"github.com/microsoft/TypeScript/tsc/internal/parser"
-	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs"
 )
 
@@ -53,7 +52,7 @@ const (
 	minParserFiles = 48
 	// The pages of 2 MB that warm prepares: one for this many files, first some for the common checker.
 	warmFiles = 12
-	warmFirst = 20
+	warmFirst = 32
 )
 
 // activeParsers belongs to the program that is being loaded.
@@ -142,7 +141,7 @@ func (p *parsers) start() {
 	for i := range parserCount {
 		handle := host.Fork()
 		if handle == 0 {
-			p.board.parse(p.fs, i)
+			p.board.parse(p.fs, i, !p.options.ListFilesOnly.IsTrue())
 		}
 		if handle < 0 {
 			break
@@ -152,7 +151,7 @@ func (p *parsers) start() {
 }
 
 // parse is the whole work of a parser.
-func (b *board) parse(fs vfs.FS, lane int) {
+func (b *board) parse(fs vfs.FS, lane int, warm bool) {
 	if !host.EnterLane(lane) {
 		host.Exit(1)
 	}
@@ -164,7 +163,7 @@ func (b *board) parse(fs vfs.FS, lane int) {
 			if b.looked() {
 				continue
 			}
-			if b.warm(page, files) {
+			if warm && b.warm(page, files) {
 				page += parserCount
 				continue
 			}

@@ -1,6 +1,8 @@
 package checker
 
-import "github.com/microsoft/TypeScript/tsc/internal/goosert/words"
+import (
+	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"
+)
 
 // Relation is a way to compare two types. The results of all relations are in Checker.answers.
 type Relation struct {
