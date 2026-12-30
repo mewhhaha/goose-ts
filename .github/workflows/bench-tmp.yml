@@ -7,7 +7,7 @@ permissions:
 
 env:
   GOOSEW_BASE: ad1e5a32f08e7df7f0f6bd29e8633ab9f014f90a
-  GOOSEW_EXP: b7933328
+  GOOSEW_EXP: b793332826ef9319f98f04339ab083100680778d
   WTIME_VERSION: v0.18.59
   WTIME_SHA256: c3d6761af1bf893e35b3472561c90de052fa955bb7d544d31615cef5c7e2bdec
   WTIME_COMMIT: 47afe32494665893ec676c0fc2d19ba48904875c
@@ -105,7 +105,8 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-        path: ts-goose
+        with:
+          path: ts-goose
       - uses: actions/checkout@v4
         with:
           repository: mewhhaha/goose-to-wasm
@@ -152,7 +153,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-        path: ts-goose
+        with:
+          path: ts-goose
       - uses: actions/checkout@v4
         with:
           repository: microsoft/TypeScript
