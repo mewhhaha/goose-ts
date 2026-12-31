@@ -1847,7 +1847,7 @@ func (c *Checker) getNamesakeOfApparentType(t *Type, prop *ast.Symbol) *ast.Symb
 	if t.flags&TypeFlagsObject != 0 {
 		if t.objectFlags&ObjectFlagsMembersResolved == 0 ||
 			t.symbol != nil && t.symbol.Flags()&ast.SymbolFlagsValueModule != 0 {
-			return c.getPropertyOfApparentTypeHashed(t, prop.Name(), prop.Hash(), false, false)
+			return c.getPropertyOfApparentTypeHashed(t, prop.Name(), prop.Hash(), 0)
 		}
 		resolved := t.AsStructuredType()
 		if symbol := resolved.getNamesake(prop); symbol != nil && c.symbolIsValue(symbol) {
@@ -1866,7 +1866,7 @@ func (c *Checker) getNamesakeOfApparentType(t *Type, prop *ast.Symbol) *ast.Symb
 		if symbol != nil && symbol.CheckFlags()&ast.CheckFlagsReadPartial == 0 {
 			return symbol
 		}
-		return c.getPropertyOfApparentTypeHashed(t, prop.Name(), prop.Hash(), false, false)
+		return c.getPropertyOfApparentTypeHashed(t, prop.Name(), prop.Hash(), 0)
 	}
 	return nil
 }
@@ -10847,7 +10847,11 @@ func getRelationKeyParts(source *Type, target *Type, intersectionState Intersect
 	idHi := uint64(s.id) ^ uint64(t.id)*0x85ebca6b ^ uint64(intersectionState)*0xc2b2ae35
 	entry := r.c.getRelatedPartsDirect(r.relation, idHi, idLo)
 	if entry == answerMiss {
-		return r.recursiveTypeRelatedToProbeSlow(source, target, reportErrors, intersectionState, recursionFlags, idHi, idLo)
+		flags := uint32(intersectionState) | uint32(recursionFlags)<<8
+		if reportErrors {
+			flags |= 1 << 16
+		}
+		return r.recursiveTypeRelatedToProbeSlow(source, target, flags, idHi, idLo)
 	}
 	if entry != 0 {
 		res := RelationComparisonResult(entry)
@@ -10864,16 +10868,21 @@ func getRelationKeyParts(source *Type, target *Type, intersectionState Intersect
 			return r.recursiveTypeRelatedToHitSlow(source, target, reportErrors, recursionFlags, res)
 		}
 	}
-	return r.recursiveTypeRelatedToSlow(source, target, reportErrors, intersectionState, recursionFlags, idHi, idLo, false)""")
+	flags := uint32(intersectionState) | uint32(recursionFlags)<<8
+	if reportErrors {
+		flags |= 1 << 16
+	}
+	return r.recursiveTypeRelatedToSlow(source, target, flags, idHi, idLo)""")
     rel.text += """
-func (r *Relater) recursiveTypeRelatedToProbeSlow(source *Type, target *Type, reportErrors bool, intersectionState IntersectionState, recursionFlags RecursionFlags, idHi, idLo uint64) Ternary {
+func (r *Relater) recursiveTypeRelatedToProbeSlow(source *Type, target *Type, packed uint32, idHi, idLo uint64) Ternary {
+	reportErrors := packed&(1<<16) != 0
 	if entry := r.c.getRelatedParts(r.relation, idHi, idLo); entry != RelationComparisonResultNone {
 		if !(reportErrors && entry&RelationComparisonResultFailed != 0 && entry&RelationComparisonResultOverflow == 0) {
 			r.c.reliabilityFlags |= entry & (RelationComparisonResultReportsUnmeasurable | RelationComparisonResultReportsUnreliable)
-			return r.recursiveTypeRelatedToHitSlow(source, target, reportErrors, recursionFlags, entry)
+			return r.recursiveTypeRelatedToHitSlow(source, target, reportErrors, RecursionFlags(packed>>8&0xff), entry)
 		}
 	}
-	return r.recursiveTypeRelatedToSlow(source, target, reportErrors, intersectionState, recursionFlags, idHi, idLo, false)
+	return r.recursiveTypeRelatedToSlow(source, target, packed, idHi, idLo)
 }
 func (r *Relater) recursiveTypeRelatedToSpecialSlow(source *Type, target *Type, reportErrors bool, intersectionState IntersectionState, recursionFlags RecursionFlags) Ternary {
 	if r.c.memos.tracing {
@@ -10886,7 +10895,14 @@ func (r *Relater) recursiveTypeRelatedToSpecialSlow(source *Type, target *Type, 
 			return r.recursiveTypeRelatedToHitSlow(source, target, reportErrors, recursionFlags, entry)
 		}
 	}
-	return r.recursiveTypeRelatedToSlow(source, target, reportErrors, intersectionState, recursionFlags, idHi, idLo, constrained)
+	packed := uint32(intersectionState) | uint32(recursionFlags)<<8
+	if reportErrors {
+		packed |= 1 << 16
+	}
+	if constrained {
+		packed |= 1 << 17
+	}
+	return r.recursiveTypeRelatedToSlow(source, target, packed, idHi, idLo)
 }
 
 func (r *Relater) recursiveTypeRelatedToHitSlow(source *Type, target *Type, reportErrors bool, recursionFlags RecursionFlags, entry RelationComparisonResult) Ternary {
@@ -10902,7 +10918,11 @@ func (r *Relater) recursiveTypeRelatedToHitSlow(source *Type, target *Type, repo
 	return TernaryFalse
 }
 
-func (r *Relater) recursiveTypeRelatedToSlow(source *Type, target *Type, reportErrors bool, intersectionState IntersectionState, recursionFlags RecursionFlags, idHi, idLo uint64, constrained bool) Ternary {
+func (r *Relater) recursiveTypeRelatedToSlow(source *Type, target *Type, packed uint32, idHi, idLo uint64) Ternary {
+	reportErrors := packed&(1<<16) != 0
+	intersectionState := IntersectionState(packed & 0xff)
+	recursionFlags := RecursionFlags(packed >> 8 & 0xff)
+	constrained := packed&(1<<17) != 0
 	if r.relationCount <= 0 {
 		r.overflow = true
 		return TernaryFalse
@@ -11501,10 +11521,19 @@ type optionalTypeEntry struct {
 		}
 		resolved := c.resolveStructuredTypeMembers(t)
 		nameHash := ast.HashKey(name)""", """func (c *Checker) getPropertyOfApparentType(t *Type, name string, skipObjectFunctionPropertyAugment bool, includeTypeOnlyMembers bool) *ast.Symbol {
-	return c.getPropertyOfApparentTypeHashed(t, name, ast.HashKey(name), skipObjectFunctionPropertyAugment, includeTypeOnlyMembers)
+	var flags uint32
+	if skipObjectFunctionPropertyAugment {
+		flags |= 1
+	}
+	if includeTypeOnlyMembers {
+		flags |= 2
+	}
+	return c.getPropertyOfApparentTypeHashed(t, name, ast.HashKey(name), flags)
 }
 
-func (c *Checker) getPropertyOfApparentTypeHashed(t *Type, name string, nameHash uint32, skipObjectFunctionPropertyAugment bool, includeTypeOnlyMembers bool) *ast.Symbol {
+func (c *Checker) getPropertyOfApparentTypeHashed(t *Type, name string, nameHash uint32, flags uint32) *ast.Symbol {
+	skipObjectFunctionPropertyAugment := flags&1 != 0
+	includeTypeOnlyMembers := flags&2 != 0
 	switch {
 	case t.flags&TypeFlagsObject != 0:
 		if t.objectFlags&ObjectFlagsMembersResolved == 0 && len(c.resolvingObjectTypeStack) != 0 {
@@ -11902,7 +11931,11 @@ func (c *Checker) createUnionOrIntersectionPropertyHashed(containingType *Type, 
 			if c.isErrorType(t) || t.flags&TypeFlagsNever != 0 {
 				continue
 			}
-			prop = c.getPropertyOfApparentTypeHashed(c.getReducedApparentType(t), name, nameHash, skipObjectFunctionPropertyAugment, false)
+			var flags uint32
+			if skipObjectFunctionPropertyAugment {
+				flags = 1
+			}
+			prop = c.getPropertyOfApparentTypeHashed(c.getReducedApparentType(t), name, nameHash, flags)
 		}
 		if prop == nil {
 			if !isUnion {
@@ -12000,7 +12033,11 @@ func (c *Checker) createUnionOrIntersectionPropertyCombine(containingType *Type,
 				if c.isErrorType(t) || t.flags&TypeFlagsNever != 0 {
 					continue
 				}
-				prop = c.getPropertyOfApparentTypeHashed(c.getReducedApparentType(t), name, nameHash, skipObjectFunctionPropertyAugment, false)
+				var flags uint32
+				if skipObjectFunctionPropertyAugment {
+					flags = 1
+				}
+				prop = c.getPropertyOfApparentTypeHashed(c.getReducedApparentType(t), name, nameHash, flags)
 			}
 		}
 		if prop != nil {
@@ -15350,27 +15387,31 @@ func (c *Checker) inferFromTypesBody(n *InferenceState, source *Type, target *Ty
 
 func (t *StructuredType) getPropertyAtSlow(index int) *ast.Symbol {
 	lazy := t.getLazyState()""")
-    files["checker/checker.go"].sub("""func (c *Checker) getPropertyOfApparentTypeHashed(t *Type, name string, nameHash uint32, skipObjectFunctionPropertyAugment bool, includeTypeOnlyMembers bool) *ast.Symbol {
-	switch {""", """func (c *Checker) getPropertyOfApparentTypeHashed(t *Type, name string, nameHash uint32, skipObjectFunctionPropertyAugment bool, includeTypeOnlyMembers bool) *ast.Symbol {
+    files["checker/checker.go"].sub("""func (c *Checker) getPropertyOfApparentTypeHashed(t *Type, name string, nameHash uint32, flags uint32) *ast.Symbol {
+	skipObjectFunctionPropertyAugment := flags&1 != 0
+	includeTypeOnlyMembers := flags&2 != 0
+	switch {""", """func (c *Checker) getPropertyOfApparentTypeHashed(t *Type, name string, nameHash uint32, flags uint32) *ast.Symbol {
 	if t.flags&TypeFlagsObject != 0 && t.objectFlags&ObjectFlagsMembersResolved != 0 {
 		resolved := t.AsStructuredType()
 		if symbol := resolved.getMemberHashed(name, nameHash); symbol != nil {
-			if (includeTypeOnlyMembers || t.symbol == nil || t.symbol.Flags()&ast.SymbolFlagsValueModule == 0) && symbol.Flags()&ast.SymbolFlagsValue != 0 {
+			if (flags&2 != 0 || t.symbol == nil || t.symbol.Flags()&ast.SymbolFlagsValueModule == 0) && symbol.Flags()&ast.SymbolFlagsValue != 0 {
 				return symbol
 			}
-			return c.getPropertyOfApparentTypeHashedSlow(t, name, nameHash, skipObjectFunctionPropertyAugment, includeTypeOnlyMembers)
+			return c.getPropertyOfApparentTypeHashedSlow(t, name, nameHash, flags)
 		}
-		if skipObjectFunctionPropertyAugment {
+		if flags&1 != 0 {
 			return nil
 		}
 		if t != c.anyFunctionType && len(resolved.CallSignatures()) == 0 && len(resolved.ConstructSignatures()) == 0 && c.globalObjectFilter != 0 && !c.globalObjectFilter.MayHaveHash(nameHash) {
 			return nil
 		}
 	}
-	return c.getPropertyOfApparentTypeHashedSlow(t, name, nameHash, skipObjectFunctionPropertyAugment, includeTypeOnlyMembers)
+	return c.getPropertyOfApparentTypeHashedSlow(t, name, nameHash, flags)
 }
 
-func (c *Checker) getPropertyOfApparentTypeHashedSlow(t *Type, name string, nameHash uint32, skipObjectFunctionPropertyAugment bool, includeTypeOnlyMembers bool) *ast.Symbol {
+func (c *Checker) getPropertyOfApparentTypeHashedSlow(t *Type, name string, nameHash uint32, flags uint32) *ast.Symbol {
+	skipObjectFunctionPropertyAugment := flags&1 != 0
+	includeTypeOnlyMembers := flags&2 != 0
 	switch {""")
 
     # Wave 47B: Split Parser.createIdentifierWithDiagnostic fast path from 45-line error tail.
@@ -16572,7 +16613,7 @@ func (c *Checker) getUnionOrIntersectionPropertyMiss(t *Type, name string, hash 
 		if symbol != nil && symbol.CheckFlags()&ast.CheckFlagsReadPartial == 0 {
 			return symbol
 		}
-		return c.getPropertyOfApparentTypeHashed(t, prop.Name(), prop.Hash(), false, false)
+		return c.getPropertyOfApparentTypeHashed(t, prop.Name(), prop.Hash(), 0)
 	}""", """	if t.flags&TypeFlagsUnionOrIntersection != 0 {
 		data := t.AsUnionOrIntersectionType()
 		hash := prop.Hash()
@@ -16592,7 +16633,7 @@ func (c *Checker) getUnionOrIntersectionPropertyMiss(t *Type, name string, hash 
 		if symbol != nil && symbol.CheckFlags()&ast.CheckFlagsReadPartial == 0 {
 			return symbol
 		}
-		return c.getPropertyOfApparentTypeHashed(t, prop.Name(), hash, false, false)
+		return c.getPropertyOfApparentTypeHashed(t, prop.Name(), hash, 0)
 	}""")
 
     # Wave 55C: Mark process-private maps in checker with words.Own to avoid shared spinlocks & double probes in in_common.
