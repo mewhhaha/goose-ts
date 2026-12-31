@@ -151,6 +151,7 @@ type begun struct {
 	contextualInfos               []ContextualInfo
 	inferenceContextInfos         []InferenceContextInfo
 	awaitedTypeStack              []*Type
+	simplifyingIndexed            []simplifyingIndexedEntry
 	reverseMappedSourceStack      []*Type
 	reverseMappedSourceIds        []knownRecursionId
 	reverseMappedTargetStack      []*Type
@@ -258,6 +259,7 @@ func (c *Checker) exchange(b *begun) {
 	swap(&c.contextualInfos, &b.contextualInfos)
 	swap(&c.inferenceContextInfos, &b.inferenceContextInfos)
 	swap(&c.awaitedTypeStack, &b.awaitedTypeStack)
+	swap(&c.simplifyingIndexed, &b.simplifyingIndexed)
 	swap(&c.reverseMappedSourceStack, &b.reverseMappedSourceStack)
 	swap(&c.reverseMappedSourceIds, &b.reverseMappedSourceIds)
 	swap(&c.reverseMappedTargetStack, &b.reverseMappedTargetStack)

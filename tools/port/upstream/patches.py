@@ -10791,12 +10791,7 @@ func getRelationKeyParts(source *Type, target *Type, intersectionState Intersect
 		idLo ^= uint64(intersectionState) * 0xff51afd7ed558ccd
 	}
 	idHi := uint64(s.id) ^ uint64(t.id)*0x85ebca6b ^ uint64(intersectionState)*0xc2b2ae35
-	entry := r.c.getRelatedPartsDirect(r.relation, idHi, idLo)
-	if entry == answerMiss {
-		return r.recursiveTypeRelatedToProbeSlow(source, target, reportErrors, intersectionState, recursionFlags, idHi, idLo)
-	}
-	if entry != 0 {
-		res := RelationComparisonResult(entry)
+	if res := r.c.getRelatedParts(r.relation, idHi, idLo); res != RelationComparisonResultNone {
 		if !(reportErrors && res&RelationComparisonResultFailed != 0 && res&RelationComparisonResultOverflow == 0) {
 			r.c.reliabilityFlags |= res & (RelationComparisonResultReportsUnmeasurable | RelationComparisonResultReportsUnreliable)
 			if !(reportErrors && res&RelationComparisonResultOverflow != 0) {
@@ -10812,15 +10807,6 @@ func getRelationKeyParts(source *Type, target *Type, intersectionState Intersect
 	}
 	return r.recursiveTypeRelatedToSlow(source, target, reportErrors, intersectionState, recursionFlags, idHi, idLo, false)""")
     rel.text += """
-func (r *Relater) recursiveTypeRelatedToProbeSlow(source *Type, target *Type, reportErrors bool, intersectionState IntersectionState, recursionFlags RecursionFlags, idHi, idLo uint64) Ternary {
-	if entry := r.c.getRelatedParts(r.relation, idHi, idLo); entry != RelationComparisonResultNone {
-		if !(reportErrors && entry&RelationComparisonResultFailed != 0 && entry&RelationComparisonResultOverflow == 0) {
-			r.c.reliabilityFlags |= entry & (RelationComparisonResultReportsUnmeasurable | RelationComparisonResultReportsUnreliable)
-			return r.recursiveTypeRelatedToHitSlow(source, target, reportErrors, recursionFlags, entry)
-		}
-	}
-	return r.recursiveTypeRelatedToSlow(source, target, reportErrors, intersectionState, recursionFlags, idHi, idLo, false)
-}
 func (r *Relater) recursiveTypeRelatedToSpecialSlow(source *Type, target *Type, reportErrors bool, intersectionState IntersectionState, recursionFlags RecursionFlags) Ternary {
 	if r.c.memos.tracing {
 		r.c.trace(source, target)
@@ -16107,4 +16093,176 @@ func (c *Checker) findResolutionCycleCheckSlow(found int) bool {
 		}
 	}
 	return true
+}""")
+
+    # Wave 52:
+    # 1) Avoid c.answers DRAM misses for primitive/never in getPromisedTypeOfPromiseEx.
+    files["checker/checker.go"].sub("""	if t.objectFlags&ObjectFlagsReference != 0 && c.isReferenceToType(t, c.getGlobalPromiseType()) {
+		return c.getTypeArguments(t)[0]
+	}
+	key := CachedTypeKey{kind: CachedTypeKindPromisedTypeOfPromise, typeId: t.id}""", """	if t.objectFlags&ObjectFlagsReference != 0 && c.isReferenceToType(t, c.getGlobalPromiseType()) {
+		return c.getTypeArguments(t)[0]
+	}
+	if t.flags&(TypeFlagsPrimitive|TypeFlagsNever) != 0 {
+		return nil
+	}
+	key := CachedTypeKey{kind: CachedTypeKindPromisedTypeOfPromise, typeId: t.id}""")
+    # 2) Store hottest CachedTypeKind fields directly on Type, IndexedAccessType, and ConditionalType via words.Publish.
+    files["checker/types.go"].sub("""	done        uint32 // 2 if the members are resolved: see publishMembers
+}""", """	done                     uint32 // 2 if the members are resolved: see publishMembers
+	permissiveInstantiation  *Type
+	restrictiveInstantiation *Type
+}""")
+    files["checker/types.go"].sub("""	accessFlags        AccessFlags // Only includes AccessFlags.Persistent
+	resolvedConstraint *Type
+}""", """	accessFlags        AccessFlags // Only includes AccessFlags.Persistent
+	resolvedConstraint *Type
+	simplifiedReading  *Type
+	simplifiedWriting  *Type
+}""")
+    files["checker/types.go"].sub("""	mapper                           *TypeMapper
+	combinedMapper                   *TypeMapper
+}""", """	mapper                           *TypeMapper
+	combinedMapper                   *TypeMapper
+	simplifiedReading                *Type
+	simplifiedWriting                *Type
+}""")
+    files["checker/checker.go"].sub("	awaitedTypeStack                            []*Type\n",
+                                    "	awaitedTypeStack                            []*Type\n\tsimplifyingIndexed                          []simplifyingIndexedEntry\n")
+    files["checker/checker.go"].text += """
+type simplifyingIndexedEntry struct {
+	t       *Type
+	writing bool
+}
+"""
+    files["checker/checker.go"].sub(
+        "		if d.root.isDistributive && c.getCachedType(CachedTypeKey{kind: CachedTypeKindRestrictiveInstantiation, typeId: t.id}) != t {",
+        "		if d.root.isDistributive && t.restrictiveInstantiation != t {",
+    )
+    files["checker/checker.go"].sub("""func (c *Checker) getPermissiveInstantiation(t *Type) *Type {
+	if t.flags&(TypeFlagsPrimitive|TypeFlagsAnyOrUnknown|TypeFlagsNever) != 0 {
+		return t
+	}
+	if t.flags&TypeFlagsConditional == 0 && !c.couldContainTypeVariablesWorker(t) && (t.alias == nil || len(t.alias.typeArguments) == 0) {
+		return t
+	}
+	key := CachedTypeKey{kind: CachedTypeKindPermissiveInstantiation, typeId: t.id}
+	if cached := c.getCachedType(key); cached != nil {
+		return cached
+	}
+	result := c.instantiateType(t, c.permissiveMapper)
+	c.setCachedType(key, result)
+	return result
+}""", """func (c *Checker) getPermissiveInstantiation(t *Type) *Type {
+	if cached := t.permissiveInstantiation; cached != nil {
+		return cached
+	}
+	if t.flags&(TypeFlagsPrimitive|TypeFlagsAnyOrUnknown|TypeFlagsNever) != 0 {
+		return t
+	}
+	if t.flags&TypeFlagsConditional == 0 && !c.couldContainTypeVariablesWorker(t) && (t.alias == nil || len(t.alias.typeArguments) == 0) {
+		return t
+	}
+	result := c.instantiateType(t, c.permissiveMapper)
+	return words.Publish(&t.permissiveInstantiation, result)
+}""")
+    files["checker/checker.go"].sub("""func (c *Checker) getRestrictiveInstantiation(t *Type) *Type {
+	if t.flags&(TypeFlagsPrimitive|TypeFlagsAnyOrUnknown|TypeFlagsNever) != 0 {
+		return t
+	}
+	if t.flags&TypeFlagsConditional == 0 && !c.couldContainTypeVariablesWorker(t) && (t.alias == nil || len(t.alias.typeArguments) == 0) {
+		return t
+	}
+	key := CachedTypeKey{kind: CachedTypeKindRestrictiveInstantiation, typeId: t.id}
+	if cached := c.getCachedType(key); cached != nil {
+		return cached
+	}
+	result := c.instantiateType(t, c.restrictiveMapper)
+	c.setCachedType(key, result)
+	// We set the following so we don't attempt to set the restrictive instance of a restrictive instance
+	// which is redundant - we'll produce new type identities, but all type params have already been mapped.
+	// This also gives us a way to detect restrictive instances upon comparisons and _disable_ the "distributeive constraint"
+	// assignability check for them, which is distinctly unsafe, as once you have a restrctive instance, all the type parameters
+	// are constrained to `unknown` and produce tons of false positives/negatives!
+	c.setCachedType(CachedTypeKey{kind: CachedTypeKindRestrictiveInstantiation, typeId: result.id}, result)
+	return result
+}""", """func (c *Checker) getRestrictiveInstantiation(t *Type) *Type {
+	if cached := t.restrictiveInstantiation; cached != nil {
+		return cached
+	}
+	if t.flags&(TypeFlagsPrimitive|TypeFlagsAnyOrUnknown|TypeFlagsNever) != 0 {
+		return t
+	}
+	if t.flags&TypeFlagsConditional == 0 && !c.couldContainTypeVariablesWorker(t) && (t.alias == nil || len(t.alias.typeArguments) == 0) {
+		return t
+	}
+	result := c.instantiateType(t, c.restrictiveMapper)
+	result = words.Publish(&t.restrictiveInstantiation, result)
+	if result.restrictiveInstantiation == nil {
+		words.Publish(&result.restrictiveInstantiation, result)
+	}
+	return result
+}""")
+    files["checker/checker.go"].sub("""func (c *Checker) getSimplifiedIndexedAccessType(t *Type, writing bool) *Type {
+	key := CachedTypeKey{kind: core.IfElse(writing, CachedTypeKindIndexedAccessForWriting, CachedTypeKindIndexedAccessForReading), typeId: t.id}
+	if cached := c.getCachedType(key); cached != nil {
+		return core.IfElse(cached == c.circularConstraintType, t, cached)
+	}
+	c.setCachedType(key, t)
+	result := c.getSimplifiedIndexedAccessTypeWorker(t, writing)
+	if result != t {
+		// If the simplification is a union type that includes t, remove t from the type.
+		result = c.removeType(result, t)
+		c.setCachedType(key, result)
+	}
+	return result
+}""", """func (c *Checker) getSimplifiedIndexedAccessType(t *Type, writing bool) *Type {
+	ia := t.AsIndexedAccessType()
+	if writing {
+		if cached := ia.simplifiedWriting; cached != nil {
+			return cached
+		}
+	} else {
+		if cached := ia.simplifiedReading; cached != nil {
+			return cached
+		}
+	}
+	for i := len(c.simplifyingIndexed) - 1; i >= 0; i-- {
+		if c.simplifyingIndexed[i].t == t && c.simplifyingIndexed[i].writing == writing {
+			return t
+		}
+	}
+	c.simplifyingIndexed = append(c.simplifyingIndexed, simplifyingIndexedEntry{t: t, writing: writing})
+	result := c.getSimplifiedIndexedAccessTypeWorker(t, writing)
+	c.simplifyingIndexed = c.simplifyingIndexed[:len(c.simplifyingIndexed)-1]
+	if result != t {
+		result = c.removeType(result, t)
+	}
+	if writing {
+		return words.Publish(&ia.simplifiedWriting, result)
+	}
+	return words.Publish(&ia.simplifiedReading, result)
+}""")
+    files["checker/checker.go"].sub("""func (c *Checker) getSimplifiedConditionalType(t *Type, writing bool) *Type {
+	key := CachedTypeKey{kind: core.IfElse(writing, CachedTypeKindSimplifiedConditionalTypeForWriting, CachedTypeKindSimplifiedConditionalTypeForReading), typeId: t.id}
+	if cached := c.getCachedType(key); cached != nil {
+		return cached
+	}
+	result := c.getSimplifiedConditionalTypeWorker(t, writing)
+	c.setCachedType(key, result)
+	return result
+}""", """func (c *Checker) getSimplifiedConditionalType(t *Type, writing bool) *Type {
+	ct := t.AsConditionalType()
+	if writing {
+		if cached := ct.simplifiedWriting; cached != nil {
+			return cached
+		}
+		result := c.getSimplifiedConditionalTypeWorker(t, true)
+		return words.Publish(&ct.simplifiedWriting, result)
+	}
+	if cached := ct.simplifiedReading; cached != nil {
+		return cached
+	}
+	result := c.getSimplifiedConditionalTypeWorker(t, false)
+	return words.Publish(&ct.simplifiedReading, result)
 }""")

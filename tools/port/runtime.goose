@@ -31,7 +31,7 @@ extern fn wt_lanes_renew(first: i64) -> i32 = "wt_lanes_renew";
 extern fn wt_lanes_warm(words: const u32[:], lane: i64, page: i64) -> i32 = "wt_lanes_warm";
 extern fn wt_lanes_fill(words: const u32[:], size: i64) -> i32 = "wt_lanes_fill";
 extern fn wt_lanes_grow(words: const u32[:], new_len: i64) -> i32 = "wt_lanes_grow";
-extern fn wt_word_cas(word: u32[:], old: i64, next: i64) -> i64 = "wt_word_cas";
+extern fn wt_word_cas(word: u32&, count: i64, old: i64, next: i64) -> i64 = "wt_word_cas";
 extern fn wt_memory_share(words: const u32[:], size: i64) -> i32 = "wt_memory_share";
 
 struct Unit { }
@@ -613,31 +613,18 @@ inline fn text_identifier_end(s: Str) -> i64 {
     return i;
 }
 
-inline fn text_identifier_end_at(s: Str, pos: i64, end: i64) -> i64 {
-    let p: i64 = (s.p as i64) + pos;
-    let size: i64 = end - pos;
-    var i: i64 = 0;
-    if size >= 8 {
-        let w = word_at(p);
+fn text_identifier_end_slow(p: i64, size: i64, start: i64) -> i64 {
+    var i = start;
+    while i + 8 <= size {
+        let w = word_at(p + i);
         let low = w & ~HIGH_BITS;
         let small = low | 0x2020202020202020;
         let letters = (small + 0x1f * EACH_BYTE) & ~(small + 0x05 * EACH_BYTE);
         let digits = (low + 0x50 * EACH_BYTE) & ~(low + 0x46 * EACH_BYTE);
         let others = ((low ^ 0x5f * EACH_BYTE) + 0x7f * EACH_BYTE) & ((low ^ 0x24 * EACH_BYTE) + 0x7f * EACH_BYTE);
         let marks = (w | others & ~(letters | digits)) & HIGH_BITS;
-        if marks != 0 { return trailing_zeros(marks) >> 3; }
-        i = 8;
-        while i + 8 <= size {
-            let w2 = word_at(p + i);
-            let low2 = w2 & ~HIGH_BITS;
-            let small2 = low2 | 0x2020202020202020;
-            let letters2 = (small2 + 0x1f * EACH_BYTE) & ~(small2 + 0x05 * EACH_BYTE);
-            let digits2 = (low2 + 0x50 * EACH_BYTE) & ~(low2 + 0x46 * EACH_BYTE);
-            let others2 = ((low2 ^ 0x5f * EACH_BYTE) + 0x7f * EACH_BYTE) & ((low2 ^ 0x24 * EACH_BYTE) + 0x7f * EACH_BYTE);
-            let marks2 = (w2 | others2 & ~(letters2 | digits2)) & HIGH_BITS;
-            if marks2 != 0 { return i + (trailing_zeros(marks2) >> 3); }
-            i += 8;
-        }
+        if marks != 0 { return i + (trailing_zeros(marks) >> 3); }
+        i += 8;
     }
     while i < size {
         let x = HEAP[p + i];
@@ -646,6 +633,24 @@ inline fn text_identifier_end_at(s: Str, pos: i64, end: i64) -> i64 {
         i += 1;
     }
     return i;
+}
+
+inline fn text_identifier_end_at(s: Str, pos: i64, end: i64) -> i64 {
+    let p: i64 = (s.p as i64) + pos;
+    let size: i64 = end - pos;
+    if size >= 8 {
+        let w = word_at(p);
+        let small = (w & ~HIGH_BITS) | 0x2020202020202020;
+        let marks = (w | ~((small + 0x1f * EACH_BYTE) & ~(small + 0x05 * EACH_BYTE))) & HIGH_BITS;
+        if marks != 0 {
+            let k = trailing_zeros(marks) >> 3;
+            let c = ((w >> ((k << 3) as! u64)) & 0xff) as! u8;
+            if !(c >= '0' && c <= '9' || c == '_' || c == '$') { return k; }
+            return text_identifier_end_slow(p, size, k + 1);
+        }
+        return text_identifier_end_slow(p, size, 8);
+    }
+    return text_identifier_end_slow(p, size, 0);
 }
 
 // The text with small letters if it is ASCII, and whether it is.
@@ -1209,7 +1214,7 @@ inline fn host_CompareAndSwap(at: u32, old: u32, next: u32) -> u32 {
         if held == old { MEM[at] = next; }
         return held;
     }
-    return wt_word_cas(MEM[at..at+1], old as i64, next as i64) as! u32;
+    return wt_word_cas(MEM[at], 1, old as i64, next as i64) as! u32;
 }
 
 fn host_Wait(handle: i64) -> i64 { return wt_fork_wait(handle); }
