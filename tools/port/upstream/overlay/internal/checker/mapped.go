@@ -117,10 +117,61 @@ func (l *LazyState) isOptional(symbol *ast.Symbol) bool {
 	return symbol.Flags()&ast.SymbolFlagsOptional != 0
 }
 
+// optionalMode reports how a mapped LazyState changes optionality:
+// 0 = inherits optionality from layout symbols, 1 = all optional, 2 = all required.
+func (l *LazyState) optionalMode() uint8 {
+	for l != nil && l.origin != nil {
+		if l.origin.modifiers&MappedTypeModifiersIncludeOptional != 0 {
+			return 1
+		}
+		if l.origin.modifiers&MappedTypeModifiersExcludeOptional != 0 {
+			return 2
+		}
+		l = l.origin.from
+	}
+	return 0
+}
+
+func (l *MemberLayout) getLayoutProps() []*ast.Symbol {
+	if l.layoutProperties == nil {
+		words.PublishSlice(&l.layoutProperties, slices.AppendSeq(make([]*ast.Symbol, 0, l.members.Len()), l.members.Values()))
+	}
+	return l.layoutProperties
+}
+
+func (l *MemberLayout) getRequiredProps() []*ast.Symbol {
+	if l.requiredDone != 2 {
+		if words.Claim(&l.requiredDone) {
+			var reqs []*ast.Symbol
+			for s := range l.members.Values() {
+				if !isStaticPrivateIdentifierProperty(s) && s.Flags()&ast.SymbolFlagsOptional == 0 && s.CheckFlags()&ast.CheckFlagsPartial == 0 {
+					reqs = append(reqs, s)
+				}
+			}
+			l.requiredProps = reqs
+			words.Finish(&l.requiredDone)
+		} else {
+			words.Await(&l.requiredDone)
+		}
+	}
+	return l.requiredProps
+}
+
 // makeProperty makes the property for a symbol of the layout.
-func (o *mappedOrigin) makeProperty(symbol *ast.Symbol) *ast.Symbol {
+func (o *mappedOrigin) makeProperty(index int, symbol *ast.Symbol) *ast.Symbol {
 	c := o.mapped.checker
-	modifiersProp := c.getNamesakeOfObjectType(o.modifiersType, symbol)
+	var modifiersProp *ast.Symbol
+	if o.from != nil {
+		if o.from.layout == o.mapped.AsStructuredType().lazy.layout {
+			modifiersProp = o.modifiersType.AsStructuredType().getPropertyAt(index)
+		} else {
+			modifiersProp = c.getNamesakeOfObjectType(o.modifiersType, symbol)
+		}
+	} else if st := o.modifiersType.AsStructuredType(); st.members != nil && st.members == o.mapped.AsStructuredType().lazy.layout.members {
+		modifiersProp = st.members.SymbolAt(index)
+	} else {
+		modifiersProp = c.getNamesakeOfObjectType(o.modifiersType, symbol)
+	}
 	keyType := c.getLiteralTypeFromProperty(modifiersProp, TypeFlagsStringOrNumberLiteralOrUnique, false /*includeNonPublic*/)
 	return c.newMappedProperty(o.mapped, o.modifiers, symbol.Name(), keyType, keyType, modifiersProp, true /*linkDeclarations*/)
 }
@@ -141,15 +192,13 @@ func (c *Checker) newMappedProperty(t *Type, modifiers MappedTypeModifiers, name
 			checkFlags |= ast.CheckFlagsStripOptional
 		}
 	}
-	prop := c.newSymbol(flags, name)
+	prop, _, extra := c.newWholeMappedSymbol(flags, name)
 	prop.SetCheckFlags(checkFlags)
-	valueLinks := c.linksOf(prop)
-	valueLinks.setContainingType(c, t)
-	valueLinks.setNameType(c, nameType)
-	mappedLinks := c.mappedLinksOf(prop)
-	mappedLinks.keyType = keyType
+	extra.containingType = t
+	extra.nameType = nameType
+	extra.mapped.keyType = keyType
 	if modifiersProp != nil {
-		mappedLinks.syntheticOrigin = modifiersProp
+		extra.mapped.syntheticOrigin = modifiersProp
 		if linkDeclarations {
 			prop.SetDeclarations(modifiersProp.Declarations())
 		}

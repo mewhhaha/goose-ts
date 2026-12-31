@@ -174,11 +174,15 @@ func (p *Program) importEdges() []int32 {
 		return edges
 	}
 	if n := p.notes; n != nil && n.usable {
-		edges := n.edges
-		for _, other := range n.others {
-			edges = add(edges, int(n.places[other.from]-1), other.module)
+		if len(n.others) != 0 {
+			edges := n.edges
+			for _, other := range n.others {
+				edges = add(edges, int(n.places[other.from]-1), other.module)
+			}
+			n.edges = edges
+			n.others = nil
 		}
-		return edges
+		return n.edges
 	}
 	var edges []int32
 	for i, file := range p.files {

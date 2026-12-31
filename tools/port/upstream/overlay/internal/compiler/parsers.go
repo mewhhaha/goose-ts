@@ -12,7 +12,6 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"
 	"github.com/microsoft/TypeScript/tsc/internal/parser"
-	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs"
 )
 
@@ -21,18 +20,19 @@ import (
 // process can use them in place: see host.OpenLanes. What the first process needs before a parser has begun with it, it
 // parses itself.
 type parsers struct {
-	fs       vfs.FS
-	requests map[ast.SourceFileParseOptions]*parseRequest
-	queue    []*parseRequest // not on the board yet
-	arrived  []*parseRequest // done, but maybe not loaded
-	parsers  []int           // handles, 0 for one that ended
-	board    *board
-	places   []*parseRequest // that are on the board, by place
-	put      uint32          // how many files this process put there
-	finished uint32          // and how many it got back from parsers
-	started  bool
-	disabled bool
-	options  *core.CompilerOptions
+	fs        vfs.FS
+	requests  map[ast.SourceFileParseOptions]*parseRequest
+	queue     []*parseRequest // not on the board yet
+	arrived   []*parseRequest // done, but maybe not loaded
+	parsers   []int           // handles, 0 for one that ended
+	board     *board
+	places    []*parseRequest // that are on the board, by place
+	put       uint32          // how many files this process put there
+	finished  uint32          // and how many it got back from parsers
+	started   bool
+	disabled  bool
+	rootFiles int
+	options   *core.CompilerOptions
 }
 
 type parseRequest struct {
@@ -50,10 +50,11 @@ type parseRequest struct {
 const (
 	parserCount = checker.CommonLane
 	// Fewer files are not worth more processes.
-	minParserFiles = 48
-	// The pages of 2 MB that warm prepares: one for this many files, first some for the common checker.
-	warmFiles = 12
-	warmFirst = 20
+	minParserFiles = 16
+	// The pages of 2 MB that warm prepares: one for this many files, capped so parsers do not over-allocate unused pages.
+	warmFiles = 48
+	warmFirst = 16
+	warmMax   = 96
 )
 
 // activeParsers belongs to the program that is being loaded.
@@ -63,7 +64,7 @@ var activeParsers *parsers
 var lastBoard *board
 
 func startParsers(fs vfs.FS, options *core.CompilerOptions, singleThreaded bool, rootFiles int) {
-	p := &parsers{fs: fs, options: options, requests: make(map[ast.SourceFileParseOptions]*parseRequest, rootFiles*2), disabled: singleThreaded}
+	p := &parsers{fs: fs, options: options, requests: make(map[ast.SourceFileParseOptions]*parseRequest, rootFiles*2), disabled: singleThreaded, rootFiles: rootFiles}
 	if !singleThreaded && rootFiles >= minParserFiles && len(keptFiles) == 0 {
 		p.start()
 	}
@@ -142,7 +143,7 @@ func (p *parsers) start() {
 	for i := range parserCount {
 		handle := host.Fork()
 		if handle == 0 {
-			p.board.parse(p.fs, i)
+			p.board.parse(p.fs, i, !p.options.ListFilesOnly.IsTrue())
 		}
 		if handle < 0 {
 			break
@@ -152,9 +153,12 @@ func (p *parsers) start() {
 }
 
 // parse is the whole work of a parser.
-func (b *board) parse(fs vfs.FS, lane int) {
+func (b *board) parse(fs vfs.FS, lane int, warm bool) {
 	if !host.EnterLane(lane) {
 		host.Exit(1)
+	}
+	if lane == 0 {
+		host.CompareAndSwap(b.base+boardLaneMiddle, 0, host.LaneStart())
 	}
 	checkcache.Forked()
 	files, page := 0, lane // the next one to prepare
@@ -164,7 +168,7 @@ func (b *board) parse(fs vfs.FS, lane int) {
 			if b.looked() {
 				continue
 			}
-			if b.warm(page, files) {
+			if warm && b.warm(page, files) {
 				page += parserCount
 				continue
 			}
@@ -200,7 +204,7 @@ func (b *board) parse(fs vfs.FS, lane int) {
 // whether there is more to prepare.
 func (b *board) warm(number int, files int) bool {
 	workers := laneCount - checker.CommonLane
-	if number >= files*parserCount/warmFiles || b.get(boardChecking) != 0 {
+	if number >= warmMax || number >= files*parserCount/warmFiles || b.get(boardChecking) != 0 {
 		return false
 	}
 	lane, page := 0, number
@@ -237,11 +241,13 @@ func (p *parsers) receive() bool {
 // sleep waits until a parser has finished a file or ended. It reports whether there are parsers.
 func (p *parsers) sleep() bool {
 	ready := func() bool { return p.board.get(boardRing+p.finished%boardPlaces) != 0 }
-	for range boardLooks {
+	for i := range boardLooks {
 		if ready() {
 			return true
 		}
-		p.board.swap(boardSleeping, 0, 0) // leaves the other processes a moment
+		if i&63 == 63 {
+			p.board.swap(boardSleeping, 0, 0) // leaves the other processes a moment
+		}
 	}
 	p.board.swap(boardSleeping, 0, 1)
 	if ready() {
@@ -349,6 +355,11 @@ func (p *parsers) take(opts ast.SourceFileParseOptions) (*ast.SourceFile, bool) 
 	for p.receive() {
 	}
 	p.send()
+	for !r.done && len(p.arrived) > 0 && p.loadArrived() {
+		p.send()
+		for p.receive() {
+		}
+	}
 	if !r.done && r.ahead && !p.takeBack(r) {
 		for !r.done && (p.receive() || p.loadArrived() || p.parseQueued() || p.sleep()) {
 			p.send()
@@ -382,6 +393,9 @@ func (p *parsers) finish() {
 			}
 		}
 		p.board.swap(boardClosed, 0, 1)
+		if m := p.board.get(boardLaneMiddle); m != 0 {
+			checker.SharedWordStart = m
+		}
 		lastBoard = p.board
 		for _, handle := range p.parsers {
 			if handle > 0 {

@@ -19,6 +19,7 @@ type earlyFiles struct {
 	loaded                []*parseTask    // one for each entry
 	folded                map[uint64]bool // hashes of the paths without their casing
 	packages              map[module.PackageId]*parseTaskData
+	packagesMap           map[string]bool
 	unusual               bool
 }
 
@@ -29,6 +30,7 @@ func (e *earlyFiles) start(files int) {
 	e.sourceFileMetaDatas = make(map[tspath.PathKey]ast.SourceFileMetaData, files)
 	e.folded = make(map[uint64]bool, files)
 	e.packages = make(map[module.PackageId]*parseTaskData)
+	e.packagesMap = make(map[string]bool, 64)
 }
 
 // met is called once for each path.
@@ -66,6 +68,17 @@ func (e *earlyFiles) entered(t *parseTask) {
 	e.typeResolutionsInFile[t.path] = t.typeResolutionsInFile
 	e.sourceFileMetaDatas[t.path] = t.metadata
 	e.loaded = append(e.loaded, t)
+	if e.packagesMap != nil {
+		for _, mod := range t.resolutionsInFile {
+			if mod.PackageId.Name != "" {
+				if mod.Extension == tspath.ExtensionDts {
+					e.packagesMap[mod.PackageId.Name] = true
+				} else if _, ok := e.packagesMap[mod.PackageId.Name]; !ok {
+					e.packagesMap[mod.PackageId.Name] = false
+				}
+			}
+		}
+	}
 }
 
 // walked is called after the walk with the number of files it found. Others that were loaded do not belong to the program.
@@ -74,6 +87,7 @@ func (e *earlyFiles) walked(count int, byPath pathData) {
 	if len(e.filesByPath) == count {
 		return
 	}
+	e.packagesMap = nil
 	for _, t := range e.loaded {
 		data, _ := byPath.Load(t.path)
 		if data != nil && data.inProgram {
