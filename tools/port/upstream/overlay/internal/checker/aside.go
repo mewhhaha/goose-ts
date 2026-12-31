@@ -162,6 +162,7 @@ type begun struct {
 	instantiationStack            [101]*Type
 	activeMappers                 [100]*TypeMapper
 	activeTypeMappersCaches       [100]clearableMap[*Type]
+	activeTypeIdCaches            [100]idClearableMap
 	activeMapperCount             int
 	activeMapperMask              uint64
 	instantiationCount            uint32
@@ -270,6 +271,7 @@ func (c *Checker) exchange(b *begun) {
 	swap(&c.instantiationStack, &b.instantiationStack)
 	swap(&c.activeMappers, &b.activeMappers)
 	swap(&c.activeTypeMappersCaches, &b.activeTypeMappersCaches)
+	swap(&c.activeTypeIdCaches, &b.activeTypeIdCaches)
 	swap(&c.activeMapperCount, &b.activeMapperCount)
 	swap(&c.activeMapperMask, &b.activeMapperMask)
 	swap(&c.instantiationCount, &b.instantiationCount)

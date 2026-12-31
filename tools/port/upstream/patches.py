@@ -2827,35 +2827,46 @@ var cannotFindNameOfNode = &diagnostics.Message{}
 	if memo.node == start {
 		return memo.container
 	}
-	var block *ast.Node
+	var anchor *ast.Node
 	for cur := start; cur != nil; cur = cur.Parent {
 		switch cur.Kind {
 		case ast.KindModuleBlock, ast.KindSourceFile, ast.KindPropertyDeclaration:
 			*memo = containerMemo{node: start, container: cur}
-			if block != nil {
-				c.memos.containers[words.Of(block)*0x9e3779b1>>(32-containerMemoBits)] = containerMemo{node: block, container: cur}
+			if anchor != nil {
+				c.memos.containers[words.Of(anchor)*0x9e3779b1>>(32-containerMemoBits)] = containerMemo{node: anchor, container: cur}
 			}
 			return cur
-		case ast.KindBlock:
+		case ast.KindBlock, ast.KindJsxElement, ast.KindJsxSelfClosingElement, ast.KindCallExpression,
+			ast.KindVariableDeclaration, ast.KindExpressionStatement, ast.KindReturnStatement, ast.KindObjectLiteralExpression:
 			if cur != start {
 				if cm := &c.memos.containers[words.Of(cur)*0x9e3779b1>>(32-containerMemoBits)]; cm.node == cur {
 					*memo = containerMemo{node: start, container: cm.container}
+					if anchor != nil {
+						c.memos.containers[words.Of(anchor)*0x9e3779b1>>(32-containerMemoBits)] = containerMemo{node: anchor, container: cm.container}
+					}
 					return cm.container
 				}
-				if block == nil {
-					block = cur
+				if anchor == nil {
+					anchor = cur
 				}
 			}
 			continue
-		case ast.KindCallExpression, ast.KindPropertyAccessExpression, ast.KindPropertyAssignment, ast.KindObjectLiteralExpression,
-			ast.KindVariableDeclaration, ast.KindVariableDeclarationList, ast.KindVariableStatement, ast.KindExpressionStatement, ast.KindReturnStatement,
-			ast.KindIfStatement, ast.KindBinaryExpression, ast.KindParenthesizedExpression:
+		case ast.KindPropertyAccessExpression, ast.KindPropertyAssignment, ast.KindVariableDeclarationList,
+			ast.KindVariableStatement, ast.KindIfStatement, ast.KindBinaryExpression, ast.KindParenthesizedExpression,
+			ast.KindJsxOpeningElement, ast.KindJsxAttribute, ast.KindJsxAttributes, ast.KindJsxExpression, ast.KindJsxFragment,
+			ast.KindArrayLiteralExpression, ast.KindElementAccessExpression, ast.KindConditionalExpression,
+			ast.KindAsExpression, ast.KindTypeAssertionExpression, ast.KindNonNullExpression,
+			ast.KindTemplateExpression, ast.KindTemplateSpan, ast.KindSpreadElement, ast.KindSpreadAssignment,
+			ast.KindShorthandPropertyAssignment, ast.KindPrefixUnaryExpression, ast.KindPostfixUnaryExpression,
+			ast.KindAwaitExpression, ast.KindNewExpression, ast.KindTaggedTemplateExpression, ast.KindTypeOfExpression,
+			ast.KindSwitchStatement, ast.KindCaseClause, ast.KindDefaultClause, ast.KindForStatement,
+			ast.KindForOfStatement, ast.KindForInStatement, ast.KindWhileStatement, ast.KindTryStatement, ast.KindCatchClause:
 			continue
 		}
 		if ast.IsFunctionLike(cur) && ast.GetImmediatelyInvokedFunctionExpression(cur) == nil {
 			*memo = containerMemo{node: start, container: cur}
-			if block != nil {
-				c.memos.containers[words.Of(block)*0x9e3779b1>>(32-containerMemoBits)] = containerMemo{node: block, container: cur}
+			if anchor != nil {
+				c.memos.containers[words.Of(anchor)*0x9e3779b1>>(32-containerMemoBits)] = containerMemo{node: anchor, container: cur}
 			}
 			return cur
 		}
@@ -2908,6 +2919,7 @@ var cannotFindNameOfNode = &diagnostics.Message{}
     f["checker/checker.go"].regex(r"^	activeMappers +\[\]\*TypeMapper\n	activeTypeMappersCaches +\[\]clearableMap\[\*Type\]\n",
                                   "	activeMappers                               [100]*TypeMapper\n"
                                   "	activeTypeMappersCaches                     [100]clearableMap[*Type]\n"
+                                  "	activeTypeIdCaches                          [100]idClearableMap\n"
                                   "	activeMapperCount                           int\n"
                                   "	activeMapperMask                            uint64\n")
     f["checker/checker.go"].body("Checker.pushActiveMapper", """	c.activeMappers[c.activeMapperCount] = mapper
@@ -2920,6 +2932,9 @@ var cannotFindNameOfNode = &diagnostics.Message{}
 	}
 	if c.activeTypeMappersCaches[n].count != 0 {
 		c.activeTypeMappersCaches[n].clear()
+	}
+	if c.activeTypeIdCaches[n].count != 0 {
+		c.activeTypeIdCaches[n].clear()
 	}""")
     f["checker/checker.go"].body("Checker.findActiveMapper", """	n := c.activeMapperCount
 	if n == 0 {
@@ -2940,6 +2955,9 @@ var cannotFindNameOfNode = &diagnostics.Message{}
     f["checker/checker.go"].body("Checker.clearActiveMapperCaches", """	for i := range c.activeMapperCount {
 		if c.activeTypeMappersCaches[i].count != 0 {
 			c.activeTypeMappersCaches[i].clear()
+		}
+		if c.activeTypeIdCaches[i].count != 0 {
+			c.activeTypeIdCaches[i].clear()
 		}
 	}""")
     # Comments are a large part of declaration files, so look through them eight bytes at a time.
@@ -8405,19 +8423,42 @@ func (c *Checker) instantiateTypeNow(t *Type, m *TypeMapper, alias *TypeAlias) *
 			return t
 		}
 	}""")
-    split.sub("""		key = getActiveMapperCacheKey(t, alias)
+    split.sub("""	if index == -1 {
+		// A newly pushed mapper has an empty cache, and the result is not cached below.
+		c.pushActiveMapper(m)
+	} else {
+		key = getActiveMapperCacheKey(t, alias)
 		if cachedType, ok := c.activeTypeMappersCaches[index].get(key); ok {
 			return cachedType
-		}""", """		if alias == nil {
-			key = CacheHashKey{Lo: uint64(t.id)}
-		} else {
-			key = getActiveMapperCacheKey(t, alias)
 		}
+	}""", """	if index == -1 {
+		// A newly pushed mapper has an empty cache, and the result is not cached below.
+		c.pushActiveMapper(m)
+	} else if alias == nil {
+		if c.activeTypeIdCaches[index].count != 0 {
+			if cachedType, ok := c.activeTypeIdCaches[index].get(t.id); ok {
+				return cachedType
+			}
+		}
+	} else {
+		key = getActiveMapperCacheKey(t, alias)
 		if c.activeTypeMappersCaches[index].count != 0 {
 			if cachedType, ok := c.activeTypeMappersCaches[index].get(key); ok {
 				return cachedType
 			}
-		}""")
+		}
+	}""")
+    split.sub("""	if index == -1 {
+		c.popActiveMapper()
+	} else {
+		c.activeTypeMappersCaches[index].set(key, result)
+	}""", """	if index == -1 {
+		c.popActiveMapper()
+	} else if alias == nil {
+		c.activeTypeIdCaches[index].set(t.id, result)
+	} else {
+		c.activeTypeMappersCaches[index].set(key, result)
+	}""")
 
 
 def share_work(files):
@@ -15477,11 +15518,39 @@ func (f *NodeFactory) onCreateSlow(n *Node) *Node {
 	return n
 }""")
 
-    # 2. Fast-reject private identifier checks using the binder's InternalSymbolNamePrefix (0xFE) invariant.
+    # 2. Fast-reject private identifier checks using an inline CheckFlags bit set whenever symbol.name starts with 0xFE.
+    files["ast/checkflags.go"].sub(
+        "	CheckFlagsNoModifiers            CheckFlags = 1 << 27 // Binder confirmed no declarations have modifiers, private names, or call expressions\n",
+        "	CheckFlagsNoModifiers            CheckFlags = 1 << 27 // Binder confirmed no declarations have modifiers, private names, or call expressions\n"
+        "	CheckFlagsHasInternalPrefix      CheckFlags = 1 << 28 // Symbol name starts with InternalSymbolNamePrefix (0xFE)\n",
+    )
+    files["ast/symbol.go"].sub(
+        "func (s *Symbol) SetCheckFlags(value CheckFlags)  { s.checkFlags = value }",
+        "func (s *Symbol) SetCheckFlags(value CheckFlags)  { s.checkFlags = value | (s.checkFlags & CheckFlagsHasInternalPrefix) }",
+    )
+    files["ast/symbol.go"].sub(
+        "func (s *Symbol) SetName(value string)            { s.name, s.hash = value, 0 }",
+        """func (s *Symbol) SetName(value string) {
+	s.name, s.hash = value, 0
+	if len(value) != 0 && value[0] == 0xFE {
+		s.checkFlags |= CheckFlagsHasInternalPrefix
+	} else {
+		s.checkFlags &^= CheckFlagsHasInternalPrefix
+	}
+}""",
+    )
+    files["ast/symbol.go"].sub(
+        "\ts.name, s.hash = other.name, other.hash\n",
+        "\ts.name, s.hash = other.name, other.hash\n\ts.checkFlags = (s.checkFlags &^ CheckFlagsHasInternalPrefix) | (other.checkFlags & CheckFlagsHasInternalPrefix)\n",
+    )
+    files["ast/symbol.go"].sub(
+        "\tproxy.name = key\n",
+        "\tproxy.name = key\n\tif len(key) != 0 && key[0] == 0xFE {\n\t\tproxy.checkFlags |= CheckFlagsHasInternalPrefix\n\t}\n",
+    )
     files["checker/utilities.go"].sub("""func isStaticPrivateIdentifierProperty(s *ast.Symbol) bool {
 	return s.ValueDeclaration() != nil && ast.IsPrivateIdentifierClassElementDeclaration(s.ValueDeclaration()) && ast.IsStatic(s.ValueDeclaration())
 }""", """func isStaticPrivateIdentifierProperty(s *ast.Symbol) bool {
-	if name := s.Name(); len(name) == 0 || name[0] != 0xFE {
+	if s.CheckFlags()&ast.CheckFlagsHasInternalPrefix == 0 {
 		return false
 	}
 	vd := s.ValueDeclaration()
@@ -15493,13 +15562,12 @@ func (f *NodeFactory) onCreateSlow(n *Node) *Node {
 	}
 	return symbol.Name()
 }""", """func SymbolName(symbol *Symbol) string {
-	name := symbol.Name()
-	if len(name) != 0 && name[0] == 0xFE {
+	if symbol.checkFlags&CheckFlagsHasInternalPrefix != 0 {
 		if vd := symbol.ValueDeclaration(); vd != nil && IsPrivateIdentifierClassElementDeclaration(vd) {
 			return vd.Name().Text()
 		}
 	}
-	return name
+	return symbol.name
 }""")
 
     # 3. Split cold error varargs out of Checker.instantiateTypeNow (removes shadow-stack prologue on every call).
@@ -16290,3 +16358,266 @@ type simplifyingIndexedEntry struct {
 	result := c.getSimplifiedConditionalTypeWorker(t, false)
 	return words.Publish(&ct.simplifiedReading, result)
 }""")
+
+    # Wave 55A: compact 16-byte power-of-2 idClearableMap for alias==nil active mapper caches.
+    files["checker/clearablemap.go"].text += """
+type idClearableMap struct {
+	entries    []idClearableMapEntry
+	generation uint32
+	count      int
+	shift      uint8
+}
+
+type idClearableMapEntry struct {
+	keyGen uint64 // uint64(generation)<<32 | uint64(id)
+	value  *Type
+	extra  uint32
+}
+
+func (m *idClearableMap) get(id TypeId) (*Type, bool) {
+	entries := m.entries
+	gen := m.generation
+	want := uint64(gen)<<32 | uint64(id)
+	mask := len(entries) - 1
+	for i := int((uint64(id) * 0x9e3779b97f4a7c15) >> m.shift); ; i = (i + 1) & mask {
+		e := &entries[i]
+		kg := e.keyGen
+		if kg == want {
+			return e.value, true
+		}
+		if uint32(kg>>32) != gen {
+			return nil, false
+		}
+	}
+}
+
+func (m *idClearableMap) set(id TypeId, value *Type) {
+	if (m.count+1)*4 > len(m.entries)*3 {
+		m.growAndSet(id, value)
+		return
+	}
+	entries := m.entries
+	gen := m.generation
+	want := uint64(gen)<<32 | uint64(id)
+	mask := len(entries) - 1
+	for i := int((uint64(id) * 0x9e3779b97f4a7c15) >> m.shift); ; i = (i + 1) & mask {
+		e := &entries[i]
+		kg := e.keyGen
+		if uint32(kg>>32) != gen {
+			e.keyGen = want
+			e.value = value
+			m.count++
+			return
+		}
+		if kg == want {
+			e.value = value
+			return
+		}
+	}
+}
+
+func (m *idClearableMap) growAndSet(id TypeId, value *Type) {
+	old := m.entries
+	oldGen := m.generation
+	size := max(len(old)*2, 8)
+	m.entries = make([]idClearableMapEntry, size)
+	m.shift = uint8(64 - bits.TrailingZeros(uint(size)))
+	m.generation = 1
+	m.count = 0
+	mask := size - 1
+	for i := range old {
+		kg := old[i].keyGen
+		if uint32(kg>>32) == oldGen {
+			oid := TypeId(kg)
+			owant := uint64(1)<<32 | uint64(oid)
+			for j := int((uint64(oid) * 0x9e3779b97f4a7c15) >> m.shift); ; j = (j + 1) & mask {
+				if uint32(m.entries[j].keyGen>>32) != 1 {
+					m.entries[j].keyGen = owant
+					m.entries[j].value = old[i].value
+					m.count++
+					break
+				}
+			}
+		}
+	}
+	want := uint64(1)<<32 | uint64(id)
+	for j := int((uint64(id) * 0x9e3779b97f4a7c15) >> m.shift); ; j = (j + 1) & mask {
+		e := &m.entries[j]
+		kg := e.keyGen
+		if uint32(kg>>32) != 1 {
+			e.keyGen = want
+			e.value = value
+			m.count++
+			return
+		}
+		if kg == want {
+			e.value = value
+			return
+		}
+	}
+}
+
+func (m *idClearableMap) clear() {
+	if m.count == 0 {
+		return
+	}
+	m.count = 0
+	m.generation++
+	if m.generation == 0 {
+		clear(m.entries)
+		m.generation = 1
+	}
+}
+"""
+
+    # Wave 55B: Move UnionOrIntersectionType property caches to lock-free c.answers gated by inline 32-bit bloom filters.
+    files["checker/types.go"].sub(
+        "\tpropertyCache                               map[string]*ast.Symbol // Augmented entries, except complete ones already in the non-augmented cache.\n"
+        "\tpropertyCacheWithoutFunctionPropertyAugment map[string]*ast.Symbol\n",
+        "\tpropCacheAugBloom                           uint32 // 32-bit bloom filter for augmented entries in c.answers\n"
+        "\tpropCacheRawBloom                           uint32 // 32-bit bloom filter for non-augmented entries in c.answers\n",
+    )
+    files["checker/checker.go"].sub("""func (c *Checker) getUnionOrIntersectionProperty(t *Type, name string, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
+	return c.getUnionOrIntersectionPropertyHashed(t, name, ast.HashKey(name), skipObjectFunctionPropertyAugment)
+}
+
+func (c *Checker) getUnionOrIntersectionPropertyHashed(t *Type, name string, hash uint32, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
+	data := t.AsUnionOrIntersectionType()
+	if skipObjectFunctionPropertyAugment {
+		if prop := data.propertyCacheWithoutFunctionPropertyAugment[name]; prop != nil {
+			return prop
+		}
+	} else {
+		if prop := data.propertyCache[name]; prop != nil {
+			return prop
+		}
+		// Complete non-augmented properties are also valid for augmented
+		// lookup. Share the entry instead of retaining it in both tables.
+		if prop := data.propertyCacheWithoutFunctionPropertyAugment[name]; prop != nil && prop.CheckFlags()&ast.CheckFlagsPartial == 0 {
+			return prop
+		}
+	}
+	prop := c.createUnionOrIntersectionPropertyHashed(t, name, hash, skipObjectFunctionPropertyAugment)
+	if prop != nil {
+		cache := &data.propertyCache
+		if skipObjectFunctionPropertyAugment {
+			cache = &data.propertyCacheWithoutFunctionPropertyAugment
+		}
+		if *cache == nil {
+			words.PublishMap(cache, make(map[string]*ast.Symbol))
+		}
+		prop = words.Intern(*cache, name, prop)
+	}
+	return prop
+}""", """func (c *Checker) getUnionOrIntersectionProperty(t *Type, name string, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
+	h64 := hashUnionPropName(name)
+	return c.getUnionOrIntersectionPropertyHashed64(t, name, h64, skipObjectFunctionPropertyAugment)
+}
+
+func (c *Checker) getUnionOrIntersectionPropertyHashed(t *Type, name string, hash uint32, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
+	h64 := hashUnionPropName(name)
+	return c.getUnionOrIntersectionPropertyHashed64(t, name, h64, skipObjectFunctionPropertyAugment)
+}
+
+func (c *Checker) getUnionOrIntersectionPropertyHashed64(t *Type, name string, h64 uint64, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
+	data := t.AsUnionOrIntersectionType()
+	bit := uint32(1) << (uint32(h64>>27) & 31)
+	if skipObjectFunctionPropertyAugment {
+		if data.propCacheRawBloom&bit != 0 {
+			if prop := c.getUnionProp(t, name, h64, true); prop != nil {
+				return prop
+			}
+		}
+	} else {
+		if data.propCacheAugBloom&bit != 0 {
+			if prop := c.getUnionProp(t, name, h64, false); prop != nil {
+				return prop
+			}
+		}
+		// Complete non-augmented properties are also valid for augmented lookup.
+		if data.propCacheRawBloom&bit != 0 {
+			if prop := c.getUnionProp(t, name, h64, true); prop != nil && prop.CheckFlags()&ast.CheckFlagsPartial == 0 {
+				return prop
+			}
+		}
+	}
+	prop := c.createUnionOrIntersectionPropertyHashed(t, name, uint32(h64), skipObjectFunctionPropertyAugment)
+	if prop != nil {
+		prop = c.internUnionProp(t, name, h64, skipObjectFunctionPropertyAugment, prop)
+		if skipObjectFunctionPropertyAugment {
+			if data.propCacheRawBloom&bit == 0 {
+				words.Or(&data.propCacheRawBloom, bit)
+			}
+		} else {
+			if data.propCacheAugBloom&bit == 0 {
+				words.Or(&data.propCacheAugBloom, bit)
+			}
+		}
+	}
+	return prop
+}""")
+    files["checker/checker.go"].sub("""	if t.flags&TypeFlagsUnionOrIntersection != 0 {
+		data := t.AsUnionOrIntersectionType()
+		var symbol *ast.Symbol
+		if t.flags&TypeFlagsUnion != 0 {
+			symbol = data.propertyCache[prop.Name()]
+		} else {
+			symbol = data.propertyCacheWithoutFunctionPropertyAugment[prop.Name()]
+		}
+		if symbol != nil && symbol.CheckFlags()&ast.CheckFlagsReadPartial == 0 {
+			return symbol
+		}
+		return c.getPropertyOfApparentTypeHashed(t, prop.Name(), prop.Hash(), false, false)
+	}""", """	if t.flags&TypeFlagsUnionOrIntersection != 0 {
+		data := t.AsUnionOrIntersectionType()
+		name := prop.Name()
+		h64 := hashUnionPropName(name)
+		bit := uint32(1) << (uint32(h64>>27) & 31)
+		var symbol *ast.Symbol
+		if t.flags&TypeFlagsUnion != 0 {
+			if data.propCacheAugBloom&bit != 0 {
+				symbol = c.getUnionProp(t, name, h64, false)
+			}
+		} else {
+			if data.propCacheRawBloom&bit != 0 {
+				symbol = c.getUnionProp(t, name, h64, true)
+			}
+		}
+		if symbol != nil && symbol.CheckFlags()&ast.CheckFlagsReadPartial == 0 {
+			return symbol
+		}
+		return c.getPropertyOfApparentTypeHashed(t, name, uint32(h64), false, false)
+	}""")
+
+    # Wave 55C: Mark process-private maps in checker with words.Own to avoid shared spinlocks & double probes in in_common.
+    files["checker/utilities.go"].sub(
+        "\t\tp.indices = make(map[string]int32)\n",
+        "\t\tp.indices = make(map[string]int32)\n\t\twords.Own(p.indices)\n",
+    )
+    files["checker/grammarchecks.go"].sub(
+        '\t"github.com/microsoft/TypeScript/tsc/internal/core"\n',
+        '\t"github.com/microsoft/TypeScript/tsc/internal/core"\n\t"github.com/microsoft/TypeScript/tsc/internal/goosert/words"\n',
+    )
+    files["checker/grammarchecks.go"].sub(
+        "\t\t\t\t\tseen = make(map[string]DeclarationMeaning, len(properties))\n",
+        "\t\t\t\t\tseen = make(map[string]DeclarationMeaning, len(properties))\n\t\t\t\t\twords.Own(seen)\n",
+    )
+    for old_make in (
+        "\t\t\t\tc.partialMembers = make(map[*MembersAndExportsLinks]*MembersAndExportsLinks)\n",
+        "\t\t\t\tc.partialDefaults = make(map[*Type]*Type)\n",
+        "\t\t\t\t\tstaticNames = make(map[string]int)\n",
+        "\t\t\t\t\tinstanceNames = make(map[string]int)\n",
+        "\t\t\t\t\t\tprivateNames = make(map[string]int)\n",
+        "\tseen := make(map[string]InheritanceInfo)\n",
+        "\t\tseen := make(map[*ast.Symbol]struct{})\n",
+        "\t\t\t\ttypeOnlyExportStarMap = make(map[string]*ast.Node)\n",
+        "\t\tw.childContexts = make(map[string]*WideningContext)\n",
+        "\tcounters := make(map[string]int)\n",
+    ):
+        indent = old_make[:len(old_make) - len(old_make.lstrip("\t"))]
+        var_name = old_make.strip().split()[0]
+        files["checker/checker.go"].sub(old_make, old_make + f"{indent}words.Own({var_name})\n")
+    files["checker/relater.go"].sub(
+        "\t\t\t\t\tc.partialVariances = make(map[*VarianceLinks]bool)\n",
+        "\t\t\t\t\tc.partialVariances = make(map[*VarianceLinks]bool)\n\t\t\t\t\twords.Own(c.partialVariances)\n",
+    )

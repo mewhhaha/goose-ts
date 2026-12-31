@@ -103,6 +103,7 @@ func (r *Relater) orderDecided(source, target *Type) {
 	if m.tracing {
 		if m.deciding == nil {
 			m.deciding = make(map[RecursionId]bool)
+			words.Own(m.deciding)
 		}
 		noteNested(m.deciding, r.sourceStack, source)
 		noteNested(m.deciding, r.targetStack, target)
@@ -279,7 +280,7 @@ const (
 	functionMemoBits       = 12
 	contextualPropMemoBits = 8
 	moduleMemoBits         = 8
-	containerMemoBits      = 9
+	containerMemoBits      = 11
 	outerParamsMemoBits    = 9
 	constRefMemoBits       = 10
 	stringLiteralMemoBits  = 9

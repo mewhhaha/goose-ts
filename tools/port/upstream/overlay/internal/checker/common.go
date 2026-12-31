@@ -252,6 +252,7 @@ func (c *Checker) EnterCommon(rank int, count int) {
 	c.activeMapperCount = 0
 	c.activeMapperMask = 0
 	clear(c.activeTypeMappersCaches[:])
+	clear(c.activeTypeIdCaches[:])
 	c.deferredDiagnosticCallbacks = nil
 	c.flowTypeCache = nil
 	c.symbolTableAliasCache = nil

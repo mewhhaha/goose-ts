@@ -1,6 +1,9 @@
 package checker
 
 import (
+	"hash/maphash"
+
+	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"
 )
@@ -53,8 +56,33 @@ const (
 	answersUnionPair  = answersProperties + 2 // three kinds (UnionReductionNone, Literal, Subtype)
 	answersJsxIntrinsicSig = answersUnionPair + 3
 	answersGenericTarget   = answersJsxIntrinsicSig + 1 // two kinds (assignableRelation, subtypeRelation)
-	answersCached          = answersGenericTarget + 2
+	answersUnionProp       = answersGenericTarget + 2   // two kinds (augmented, non-augmented)
+	answersCached          = answersUnionProp + 2
 )
+
+var unionPropHashSeed = maphash.MakeSeed()
+
+func hashUnionPropName(name string) uint64 {
+	return maphash.String(unionPropHashSeed, name)
+}
+
+func unionPropKey(typeId TypeId, name string, hash64 uint64, skipAugment bool) question {
+	kind := uint32(0)
+	if skipAugment {
+		kind = 1
+	}
+	low := hash64 ^ uint64(typeId)*0x9e3779b97f4a7c15 ^ uint64(kind)*0xbf58476d1ce4e5b9
+	tag := ((uint32(typeId) ^ uint32(len(name))<<20 ^ uint32(hash64>>32)*0x85ebca6b ^ (kind << 29)) & 0x3FFFFFFF) | (1 << 30)
+	return question{low: low, tag: tag}
+}
+
+func (c *Checker) getUnionProp(t *Type, name string, hash64 uint64, skipAugment bool) *ast.Symbol {
+	return words.At[ast.Symbol](c.answers.find(unionPropKey(t.id, name, hash64, skipAugment)))
+}
+
+func (c *Checker) internUnionProp(t *Type, name string, hash64 uint64, skipAugment bool, prop *ast.Symbol) *ast.Symbol {
+	return words.At[ast.Symbol](c.answers.intern(unionPropKey(t.id, name, hash64, skipAugment), words.Of(prop)))
+}
 
 // newAnswers returns a table with a number of places that is a power of two.
 func newAnswers(size int) *answers {
