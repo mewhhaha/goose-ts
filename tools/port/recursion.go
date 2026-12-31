@@ -113,7 +113,9 @@ func (t *translator) inlined(cyclic map[string]bool) map[string]bool {
 		if !cyclic[name] && !strings.HasPrefix(name, "init_") &&
 			!strings.HasSuffix(name, "Slow") && !strings.HasSuffix(name, "Miss") &&
 			!strings.HasSuffix(name, "Fallback") && !strings.HasSuffix(name, "WithAlias") &&
-			(size <= 45 || n <= 1 && size <= 150 || size*n <= 400) {
+			(size <= 45 || (size <= 150 && n <= 1 || size*n <= 400) &&
+				!strings.Contains(name, "Error") && !strings.Contains(name, "checkGrammar") &&
+				!strings.Contains(name, "Diagnostic") && !strings.HasPrefix(name, "Checker_report")) {
 			chosen[name] = true
 		}
 	}

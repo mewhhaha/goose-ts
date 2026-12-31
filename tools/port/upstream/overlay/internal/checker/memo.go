@@ -314,10 +314,10 @@ func stringLiteralSlot(value string) uint32 {
 }
 
 func (c *Checker) getStringLiteralTypeSlow(value string, memo *stringLiteralMemo) *Type {
-	t := c.stringLiteralTypes[value]
+	t := c.findStringLiteralType(value)
 	if t == nil {
 		t = c.newLiteralType(TypeFlagsStringLiteral, value, nil)
-		t = words.Intern(c.stringLiteralTypes, value, t)
+		t = c.internStringLiteralType(value, t)
 	}
 	memo.value = value
 	memo.t = t

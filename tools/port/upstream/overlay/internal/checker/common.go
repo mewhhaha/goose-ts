@@ -44,6 +44,15 @@ func (c *Checker) PrepareCommon(weight int) {
 	c.markerTypes.Add(c.anyType)
 	c.markerTypes.Delete(c.anyType)
 	c.mergedSymbols.Prepare()
+	if base := host.ShareWords(256); base != 0 {
+		shared := words.At[mergedFilterTable](base)
+		*shared = c.mergedFilterBuf
+		c.mergedFilterPtr = shared
+	} else {
+		for i := range c.mergedFilterBuf.bits {
+			c.mergedFilterBuf.bits[i] = ^uint32(0)
+		}
+	}
 	linkSize := 1 << 14
 	for linkSize < weight/4 && linkSize < 1<<19 {
 		linkSize *= 2
@@ -66,9 +75,6 @@ func (c *Checker) PrepareCommon(weight int) {
 	c.symbolContainerLinks.Prepare()
 	if c.fileIndexMap == nil {
 		c.fileIndexMap = make(map[*ast.SourceFile]int)
-	}
-	if c.stringLiteralTypes == nil {
-		c.stringLiteralTypes = make(map[string]*Type)
 	}
 	if c.numberLiteralTypes == nil {
 		c.numberLiteralTypes = make(map[jsnum.Number]*Type)
@@ -147,10 +153,6 @@ func (c *Checker) PrepareCommon(weight int) {
 	if c.enumRelation == nil {
 		c.enumRelation = make(map[EnumRelationKey]RelationComparisonResult)
 	}
-	// All processes add to these all the time, and wait while one of them grows. Smaller programs need less.
-	less := 0
-	for ; less < 3 && weight<<less < fullRoomWeight; less++ {
-	}
 	// Size answers for fixed lib baseline + linear program weight so load stays ~30-50% (avoids findSlow & overflow chains).
 	want := 220_000 + weight*4/3
 	places := 1 << 19
@@ -158,7 +160,6 @@ func (c *Checker) PrepareCommon(weight int) {
 		places *= 2
 	}
 	c.answers = c.answers.copy(places)
-	words.Reserve(c.stringLiteralTypes, 1<<16>>less)
 	c.prepareWork(weight)
 }
 

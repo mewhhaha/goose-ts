@@ -405,14 +405,13 @@ func (s *commonSchedule) next(workers int) int {
 	pops := *popsPtr + 1
 	*popsPtr = pops
 	if pops&1 == 0 {
-		headPtr := words.At[uint32](s.base + schedLeafHead)
-		tail := *words.At[uint32](s.base + schedLeafTail)
-		h := *headPtr
-		for h < tail {
-			f := int(*s.leafPtr(int(h)))
-			h++
+		tailPtr := words.At[uint32](s.base + schedLeafTail)
+		t := *tailPtr
+		for t > 0 {
+			t--
+			f := int(*s.leafPtr(int(t)))
 			if *s.statePtr(f) == 0 {
-				*headPtr = h
+				*tailPtr = t
 				*s.statePtr(f) = 1
 				if w := s.weights[f]; left >= w {
 					*leftPtr = uint32(left - w)
@@ -423,7 +422,7 @@ func (s *commonSchedule) next(workers int) int {
 				return f
 			}
 		}
-		*headPtr = h
+		*tailPtr = 0
 	}
 	lenPtr := words.At[uint32](s.base + schedReadyLen)
 	for *lenPtr > 0 {

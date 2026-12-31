@@ -76,6 +76,26 @@ func unionPropKey(typeId TypeId, name string, hash64 uint64, skipAugment bool) q
 	return question{low: low, tag: tag}
 }
 
+func stringLiteralKey(value string) question {
+	h := maphash.String(unionPropHashSeed, value)
+	n := len(value)
+	extra := uint32(n) * 0x9e3779b1
+	if n > 0 {
+		extra ^= uint32(value[0]) | uint32(value[n-1])<<8 | uint32(value[n>>1])<<16
+	}
+	low := h ^ 0x517cc1b727220a95
+	tag := ((uint32(h>>32)*0x85ebca6b ^ extra) & 0x1FFFFFFF) | (1 << 29)
+	return question{low: low, tag: tag}
+}
+
+func (c *Checker) findStringLiteralType(value string) *Type {
+	return words.At[Type](c.answers.find(stringLiteralKey(value)))
+}
+
+func (c *Checker) internStringLiteralType(value string, t *Type) *Type {
+	return words.At[Type](c.answers.intern(stringLiteralKey(value), words.Of(t)))
+}
+
 func (c *Checker) getUnionProp(t *Type, name string, hash64 uint64, skipAugment bool) *ast.Symbol {
 	return words.At[ast.Symbol](c.answers.find(unionPropKey(t.id, name, hash64, skipAugment)))
 }
@@ -103,13 +123,13 @@ func newAnswersForProgram(fileCount int) *answers {
 	return newAnswers(1 << 10)
 }
 
-// forked prepares the memory of a table that count processes use from now on. Each does a part. The parts overlap by the
-// size of a large page, because they do not start with one.
+// forked prepares the memory of a table that count processes use from now on. Each does a strictly disjoint set of
+// large pages by extending each worker's chunk by largePage-1 words (covering any straddling boundary page once).
 func (l *answers) forked(rank int, count int) {
 	const largePage = 1 << 19 // words
 	size := (int(l.mask) + 1) * answerWords
 	part := size / count
-	host.FillLane(l.base+uint32(part*rank), min(part+largePage, size-part*rank))
+	host.FillLane(l.base+uint32(part*rank), min(part+largePage-1, size-part*rank))
 }
 
 func answerKey(kind uint32, key CacheHashKey) question {

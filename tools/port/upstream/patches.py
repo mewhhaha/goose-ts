@@ -2497,6 +2497,9 @@ func (f NameFilter) MayHaveHash(hash uint32) bool {
 // HashKey returns the hash of a name for GetHashed.
 func HashKey(key string) uint32 { return hashKey(key) }
 
+// HashKey64 returns the full 64-bit hash of a name (low 32 bits match HashKey).
+func HashKey64(key string) uint64 { return maphash.String(symbolTableSeed, key) }
+
 // Hash returns the cached hash of the symbol's name.
 func (s *Symbol) Hash() uint32 {
 	if s.hash == 0 {
@@ -3047,10 +3050,31 @@ func (c *Checker) getControlFlowContainerSlow(start *ast.Node, memo *containerMe
 				s.token = fast
 				return fast
 			}
-			return s.scanIdent(pos)
+			if pos+9 <= end {
+				w := textscan.WordAt(text, pos+1)
+				if k := textscan.IdentFastK(w); k < 8 {
+					p := pos + 1 + k
+					s.tokenStart = pos
+					s.pos = p
+					if k > 0 && b-'a' <= 'z'-'a' {
+						x := uint32(k+1) | uint32(b)<<8 | uint32(byte(w))<<16 | uint32(byte(w>>(uint((k-1)*8)&63)))<<24
+						entry := &keywordTable[uint8((x*keywordHashMultiplier)>>24)]
+						if entry.key == x && (k <= 2 || uint32(b)|uint32(w)<<8 == uint32(entry.w0) && (k == 3 || uint32(w>>(uint((k-4)*8)&63)) == entry.w1)) {
+							s.tokenValue = entry.text
+							kind := entry.kind
+							s.token = kind
+							return kind
+						}
+					}
+					s.tokenValue = text[pos:p]
+					s.token = ast.KindIdentifier
+					return ast.KindIdentifier
+				}
+			}
+			return s.scanIdentLongSlow(pos)
 		}
 		if b == '"' || b == '\\'' {
-			return s.scanFastString(pos)
+			return s.scanFastStringSlow(pos)
 		}
 		if b == '/' {
 			return s.scanSlow(pos)
@@ -3060,37 +3084,7 @@ func (c *Checker) getControlFlowContainerSlow(start *ast.Node, memo *containerMe
 	return s.scanSlow(pos)
 }
 
-func (s *Scanner) scanIdent(pos int) ast.Kind {
-	text := s.text
-	end := s.end
-	if pos+9 <= end {
-		w := textscan.WordAt(text, pos+1)
-		if k := textscan.IdentFastK(w); k < 8 {
-			p := pos + 1 + k
-			s.tokenStart = pos
-			s.pos = p
-			if k > 0 {
-				b := text[pos]
-				if b-'a' <= 'z'-'a' {
-					x := uint32(k+1) | uint32(b)<<8 | uint32(byte(w))<<16 | uint32(byte(w>>(uint((k-1)*8)&63)))<<24
-					entry := &keywordTable[uint8((x*keywordHashMultiplier)>>24)]
-					if entry.key == x && (k <= 2 || uint32(b)|uint32(w)<<8 == uint32(entry.w0) && (k == 3 || uint32(w>>(uint((k-4)*8)&63)) == entry.w1)) {
-						s.tokenValue = entry.text
-						kind := entry.kind
-						s.token = kind
-						return kind
-					}
-				}
-			}
-			s.tokenValue = text[pos:p]
-			s.token = ast.KindIdentifier
-			return ast.KindIdentifier
-		}
-	}
-	return s.scanIdentLong(pos)
-}
-
-func (s *Scanner) scanIdentLong(pos int) ast.Kind {
+func (s *Scanner) scanIdentLongSlow(pos int) ast.Kind {
 	text := s.text
 	end := s.end
 	p := textscan.IdentifierEndAt(text, pos+1, end)
@@ -3117,7 +3111,7 @@ func (s *Scanner) scanIdentLong(pos int) ast.Kind {
 	return ast.KindIdentifier
 }
 
-func (s *Scanner) scanFastString(pos int) ast.Kind {
+func (s *Scanner) scanFastStringSlow(pos int) ast.Kind {
 	text := s.text
 	end := s.end
 	b := text[pos]
@@ -8389,6 +8383,9 @@ func (c *Checker) isConstVariable(t *Type, depth int) bool {
 	if t == nil || m == nil || (t.flags&TypeFlagsStructuredOrInstantiable == 0 && t.alias == nil) || t.flags&TypeFlagsObject != 0 && t.objectFlags&ObjectFlagsNoOuterTypeParameters != 0 {
 		return t
 	}
+	if alias == nil && t.variables == variablesSeen|variablesKept {
+		return t
+	}
 	if t.objectFlags&(ObjectFlagsCouldContainTypeVariablesComputed|ObjectFlagsCouldContainTypeVariables) == ObjectFlagsCouldContainTypeVariablesComputed && (t.alias == nil || len(t.alias.typeArguments) == 0) {
 		return t
 	}
@@ -8480,10 +8477,12 @@ func (c *Checker) instantiateTypeNow(t *Type, m *TypeMapper, alias *TypeAlias) *
 		if of&ObjectFlagsCouldContainTypeVariablesComputed != 0 {
 			if of&ObjectFlagsCouldContainTypeVariables == 0 {
 				if !c.someCouldContainTypeVariables(t.alias.typeArguments) {
+					t.variables = variablesSeen | variablesKept
 					return t
 				}
 			}
 		} else if !(c.couldContainTypeVariablesWorker(t) || (t.alias != nil && len(t.alias.typeArguments) > 0 && c.someCouldContainTypeVariables(t.alias.typeArguments))) {
+			t.variables = variablesSeen | variablesKept
 			return t
 		}
 	}""")
@@ -11628,6 +11627,19 @@ type optionalTypeEntry struct {
 		}
 		resolved := c.resolveStructuredTypeMembers(t)
 		nameHash := ast.HashKey(name)""", """func (c *Checker) getPropertyOfApparentType(t *Type, name string, skipObjectFunctionPropertyAugment bool, includeTypeOnlyMembers bool) *ast.Symbol {
+	if t.flags&(TypeFlagsUnion|TypeFlagsIntersection) != 0 {
+		h64 := ast.HashKey64(name)
+		if t.flags&TypeFlagsIntersection != 0 {
+			if prop := c.getPropertyOfUnionOrIntersectionTypeHashed64(t, name, h64, true); prop != nil {
+				return prop
+			}
+			if !skipObjectFunctionPropertyAugment {
+				return c.getPropertyOfUnionOrIntersectionTypeHashed64(t, name, h64, false)
+			}
+			return nil
+		}
+		return c.getPropertyOfUnionOrIntersectionTypeHashed64(t, name, h64, skipObjectFunctionPropertyAugment)
+	}
 	var flags uint32
 	if skipObjectFunctionPropertyAugment {
 		flags |= 1
@@ -11672,7 +11684,15 @@ func (c *Checker) getPropertyOfApparentTypeHashed(t *Type, name string, nameHash
 		return c.getPropertyOfUnionOrIntersectionTypeHashed(t, name, nameHash, skipObjectFunctionPropertyAugment)""")
     ch.sub("""func (c *Checker) getPropertyOfUnionOrIntersectionType(t *Type, name string, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
 	prop := c.getUnionOrIntersectionProperty(t, name, skipObjectFunctionPropertyAugment)""", """func (c *Checker) getPropertyOfUnionOrIntersectionType(t *Type, name string, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
-	return c.getPropertyOfUnionOrIntersectionTypeHashed(t, name, ast.HashKey(name), skipObjectFunctionPropertyAugment)
+	return c.getPropertyOfUnionOrIntersectionTypeHashed64(t, name, ast.HashKey64(name), skipObjectFunctionPropertyAugment)
+}
+
+func (c *Checker) getPropertyOfUnionOrIntersectionTypeHashed64(t *Type, name string, h64 uint64, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
+	prop := c.getUnionOrIntersectionPropertyHashed64(t, name, h64, skipObjectFunctionPropertyAugment)
+	if prop != nil && prop.CheckFlags()&ast.CheckFlagsReadPartial != 0 {
+		return nil
+	}
+	return prop
 }
 
 func (c *Checker) getPropertyOfUnionOrIntersectionTypeHashed(t *Type, name string, hash uint32, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
@@ -16664,7 +16684,7 @@ func (c *Checker) getUnionOrIntersectionPropertyHashed(t *Type, name string, has
 	}
 	return prop
 }""", """func (c *Checker) getUnionOrIntersectionProperty(t *Type, name string, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
-	return c.getUnionOrIntersectionPropertyHashed(t, name, ast.HashKey(name), skipObjectFunctionPropertyAugment)
+	return c.getUnionOrIntersectionPropertyHashed64(t, name, ast.HashKey64(name), skipObjectFunctionPropertyAugment)
 }
 
 func (c *Checker) getUnionOrIntersectionPropertyHashed(t *Type, name string, hash uint32, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
@@ -16693,6 +16713,31 @@ func (c *Checker) getUnionOrIntersectionPropertyHashed(t *Type, name string, has
 	return c.getUnionOrIntersectionPropertyMiss(t, name, hash, bit, skipObjectFunctionPropertyAugment)
 }
 
+func (c *Checker) getUnionOrIntersectionPropertyHashed64(t *Type, name string, h64 uint64, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
+	data := t.AsUnionOrIntersectionType()
+	hash := uint32(h64)
+	bit := uint32(1) << (hash >> 27)
+	if skipObjectFunctionPropertyAugment {
+		if data.propCacheRawBloom&bit != 0 {
+			if prop := c.getUnionProp(t, name, h64, true); prop != nil {
+				return prop
+			}
+		}
+	} else if (data.propCacheAugBloom|data.propCacheRawBloom)&bit != 0 {
+		if data.propCacheAugBloom&bit != 0 {
+			if prop := c.getUnionProp(t, name, h64, false); prop != nil {
+				return prop
+			}
+		}
+		if data.propCacheRawBloom&bit != 0 {
+			if prop := c.getUnionProp(t, name, h64, true); prop != nil && prop.CheckFlags()&ast.CheckFlagsPartial == 0 {
+				return prop
+			}
+		}
+	}
+	return c.getUnionOrIntersectionPropertyMiss64(t, name, h64, bit, skipObjectFunctionPropertyAugment)
+}
+
 func (c *Checker) getUnionOrIntersectionPropertyMiss(t *Type, name string, hash uint32, bit uint32, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
 	prop := c.createUnionOrIntersectionPropertyHashed(t, name, hash, skipObjectFunctionPropertyAugment)
 	if prop != nil {
@@ -16710,7 +16755,33 @@ func (c *Checker) getUnionOrIntersectionPropertyMiss(t *Type, name string, hash 
 		}
 	}
 	return prop
+}
+
+func (c *Checker) getUnionOrIntersectionPropertyMiss64(t *Type, name string, h64 uint64, bit uint32, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
+	prop := c.createUnionOrIntersectionPropertyHashed(t, name, uint32(h64), skipObjectFunctionPropertyAugment)
+	if prop != nil {
+		prop = c.internUnionProp(t, name, h64, skipObjectFunctionPropertyAugment, prop)
+		data := t.AsUnionOrIntersectionType()
+		if skipObjectFunctionPropertyAugment {
+			if data.propCacheRawBloom&bit == 0 {
+				words.Or(&data.propCacheRawBloom, bit)
+			}
+		} else {
+			if data.propCacheAugBloom&bit == 0 {
+				words.Or(&data.propCacheAugBloom, bit)
+			}
+		}
+	}
+	return prop
 }""")
+    files["checker/checker.go"].sub(
+        "\t\tcase t.flags&TypeFlagsStringLiteral != 0:\n\t\t\treturn c.stringLiteralTypes[getStringLiteralValue(t)]\n",
+        "\t\tcase t.flags&TypeFlagsStringLiteral != 0:\n\t\t\treturn c.findStringLiteralType(getStringLiteralValue(t))\n",
+    )
+    files["checker/checker.go"].sub(
+        "\tc.stringLiteralTypes = make(map[string]*Type)\n",
+        "",
+    )
     files["checker/checker.go"].sub("""	if t.flags&TypeFlagsUnionOrIntersection != 0 {
 		data := t.AsUnionOrIntersectionType()
 		var symbol *ast.Symbol
@@ -17142,5 +17213,325 @@ func (b *Binder) declareSymbolExistingSlow(symbolTable ast.SymbolTable, parent *
 		}
 	}
 	p.finishNodeNoAdopt(node, pos)""")
+
+    # Wave 70A: 1024-byte (8192-bit) L1D bloom filter for c.mergedSymbols.
+    ch70 = files["checker/checker.go"]
+    ch70.sub(
+        "\tmergedSymbols                               symbolInlineLinkStore[*ast.Symbol]\n",
+        "\tmergedSymbols                               symbolInlineLinkStore[*ast.Symbol]\n\tmergedFilterPtr                             *mergedFilterTable\n\tmergedFilterBuf                             mergedFilterTable\n",
+    )
+    ch70.sub(
+        "\tc := &Checker{initialTypes: []*Type{nil}}\n",
+        "\tc := &Checker{initialTypes: []*Type{nil}}\n\tc.mergedFilterPtr = &c.mergedFilterBuf\n",
+    )
+    ch70.sub("""func (c *Checker) getMergedSymbol(symbol *ast.Symbol) *ast.Symbol {
+	if symbol != nil {
+		if merged := c.mergedSymbols.TryGet(symbol); merged != nil && *merged != nil {
+			return *merged
+		}
+	}
+	return symbol
+}""", """type mergedFilterTable struct {
+	bits [256]uint32
+}
+
+func (c *Checker) getMergedSymbol(symbol *ast.Symbol) *ast.Symbol {
+	if symbol != nil {
+		h := (words.Of(symbol) * 2654435761) >> 19
+		if c.mergedFilterPtr.bits[h>>5]&(uint32(1)<<(h&31)) != 0 {
+			if merged := c.mergedSymbols.TryGet(symbol); merged != nil && *merged != nil {
+				return *merged
+			}
+		}
+	}
+	return symbol
+}""")
+    ch70.sub("""func (c *Checker) recordMergedSymbol(target *ast.Symbol, source *ast.Symbol) {
+	*c.mergedSymbols.Get(source) = target
+}""", """func (c *Checker) recordMergedSymbol(target *ast.Symbol, source *ast.Symbol) {
+	h := (words.Of(source) * 2654435761) >> 19
+	bit := uint32(1) << (h & 31)
+	if InCommon {
+		words.Or(&c.mergedFilterPtr.bits[h>>5], bit)
+	} else {
+		c.mergedFilterPtr.bits[h>>5] |= bit
+	}
+	*c.mergedSymbols.Get(source) = target
+}""")
+
+    # Wave 70B: Checker.getTypeOfParameter fast path (avoid Initializer/HasQuestionToken/addOptionalityEx on required params).
+    ch70.sub("""func (c *Checker) getTypeOfParameter(symbol *ast.Symbol) *Type {
+	declaration := symbol.ValueDeclaration()
+	return c.addOptionalityEx(c.getTypeOfSymbol(symbol), false, declaration != nil && (declaration.Initializer() != nil || isOptionalDeclaration(declaration)))
+}""", """func (c *Checker) getTypeOfParameter(symbol *ast.Symbol) *Type {
+	declaration := symbol.ValueDeclaration()
+	t := c.getTypeOfSymbol(symbol)
+	if !c.strictNullChecks || declaration == nil {
+		return t
+	}
+	if declaration.Kind == ast.KindParameter {
+		p := declaration.AsParameterDeclaration()
+		if p.Initializer == nil && p.QuestionToken == nil {
+			return t
+		}
+		return c.getOptionalType(t, false)
+	}
+	if declaration.Initializer() != nil || ast.HasQuestionToken(declaration) {
+		return c.getOptionalType(t, false)
+	}
+	return t
+}""")
+
+    # Wave 70C: Exact FlowNode.Reach (uint64) + FlowNode.Start (*FlowNode) for O(1) isReachableFlowNode
+    # and O(1) straight-line / cross-closure jumps in getTypeAtFlowNode.
+    aflow = files["ast/flow.go"]
+    aflow.sub("""type FlowNode struct {
+	Flags       FlowFlags
+	Node        *Node     // Associated AST node
+	Antecedent  *FlowNode // Antecedent for all but FlowLabel
+	Antecedents *FlowList // Linked list of antecedents for FlowLabel
+	Skip        *FlowSkip // For the declaration of a variable with a name
+}""", """const (
+	FlowReachMaybeUnreachable uint64 = 1 << 61
+	FlowReachArrayMutation    uint64 = 1 << 62
+	FlowReachComplex          uint64 = 1 << 63
+)
+
+type FlowNode struct {
+	Flags       FlowFlags
+	Node        *Node     // Associated AST node
+	Antecedent  *FlowNode // Antecedent for all but FlowLabel
+	Antecedents *FlowList // Linked list of antecedents for FlowLabel
+	Skip        *FlowSkip // For the declaration of a variable with a name
+	Start       *FlowNode // Enclosing FlowFlagsStart for straight-line fast jump
+	Reach       uint64    // Summary: bits 0..60 assigned root-ident bloom, bit 61 maybeUnreachable, bit 62 arrayMutation, bit 63 complex
+}
+
+func FlowIdentReachBit(name string) uint64 {
+	h := HashKey(name)
+	b := h >> 26
+	if b >= 61 {
+		b -= 61
+	}
+	return uint64(1) << b
+}
+
+func FlowAssignReachBit(node *Node) uint64 {
+	if node == nil {
+		return FlowReachComplex
+	}
+	if node.Kind == KindVariableDeclaration {
+		if node.Parent != nil && node.Parent.Parent != nil && node.Parent.Parent.Kind == KindForInStatement {
+			return FlowReachComplex
+		}
+		if name := node.AsVariableDeclaration().Name(); name != nil && name.Kind == KindIdentifier {
+			return FlowIdentReachBit(name.AsIdentifier().Text)
+		}
+		return FlowReachComplex
+	}
+	if node.Kind == KindBindingElement {
+		if name := node.AsBindingElement().Name(); name != nil && name.Kind == KindIdentifier {
+			return FlowIdentReachBit(name.AsIdentifier().Text)
+		}
+		return FlowReachComplex
+	}
+	cur := node
+	for {
+		switch cur.Kind {
+		case KindIdentifier:
+			return FlowIdentReachBit(cur.AsIdentifier().Text)
+		case KindParenthesizedExpression, KindNonNullExpression:
+			cur = cur.Expression()
+		case KindPropertyAccessExpression:
+			cur = cur.Expression()
+		case KindBinaryExpression:
+			be := cur.AsBinaryExpression()
+			if IsAssignmentExpression(cur, false) {
+				cur = be.Left
+			} else if be.OperatorToken.Kind == KindCommaToken {
+				cur = be.Right
+			} else {
+				return FlowReachComplex
+			}
+		default:
+			return FlowReachComplex
+		}
+		if cur == nil {
+			return FlowReachComplex
+		}
+	}
+}""")
+    bflow = files["binder/binder.go"]
+    bflow.sub("""func (b *Binder) newFlowNode(flags ast.FlowFlags) *ast.FlowNode {
+	result := b.flowNodeArena.New()
+	result.Flags = flags
+	return result
+}
+
+func (b *Binder) newFlowNodeEx(flags ast.FlowFlags, node *ast.Node, antecedent *ast.FlowNode) *ast.FlowNode {
+	result := b.newFlowNode(flags)
+	result.Node = node
+	result.Antecedent = antecedent
+	return result
+}""", """func (b *Binder) newFlowNode(flags ast.FlowFlags) *ast.FlowNode {
+	result := b.flowNodeArena.New()
+	result.Flags = flags
+	if flags == ast.FlowFlagsStart {
+		result.Start = result
+	} else {
+		result.Reach = ast.FlowReachComplex | ast.FlowReachMaybeUnreachable
+	}
+	return result
+}
+
+func (b *Binder) newFlowNodeEx(flags ast.FlowFlags, node *ast.Node, antecedent *ast.FlowNode) *ast.FlowNode {
+	result := b.flowNodeArena.New()
+	result.Flags = flags
+	result.Node = node
+	result.Antecedent = antecedent
+	switch {
+	case flags&ast.FlowFlagsAssignment != 0:
+		result.Start = antecedent.Start
+		result.Reach = antecedent.Reach | ast.FlowAssignReachBit(node)
+	case flags&ast.FlowFlagsArrayMutation != 0:
+		result.Start = antecedent.Start
+		result.Reach = antecedent.Reach | ast.FlowReachArrayMutation
+	case flags&ast.FlowFlagsCondition != 0:
+		result.Start = antecedent.Start
+		result.Reach = antecedent.Reach | ast.FlowReachComplex
+	case flags&ast.FlowFlagsSwitchClause != 0:
+		reach := antecedent.Reach | ast.FlowReachComplex
+		if data := node.AsFlowSwitchClauseData(); data.ClauseStart == data.ClauseEnd {
+			reach |= ast.FlowReachMaybeUnreachable
+		}
+		result.Reach = reach
+	default:
+		result.Reach = antecedent.Reach | ast.FlowReachComplex | ast.FlowReachMaybeUnreachable
+	}
+	return result
+}""")
+    bflow.sub("""func (b *Binder) finishFlowLabel(label *ast.FlowLabel) *ast.FlowNode {
+	if label.Antecedents == nil {
+		return b.unreachableFlow
+	}
+	if label.Antecedents.Next == nil {
+		return label.Antecedents.Flow
+	}
+	return label
+}""", """func (b *Binder) finishFlowLabel(label *ast.FlowLabel) *ast.FlowNode {
+	if label.Antecedents == nil {
+		return b.unreachableFlow
+	}
+	if label.Antecedents.Next == nil {
+		return label.Antecedents.Flow
+	}
+	reach := ast.FlowReachComplex
+	for list := label.Antecedents; list != nil; list = list.Next {
+		reach |= list.Flow.Reach & ast.FlowReachMaybeUnreachable
+	}
+	label.Reach = reach
+	return label
+}""")
+    ch70.sub(
+        "\ttrueCondition := &ast.FlowNode{Flags: ast.FlowFlagsTrueCondition, Node: expr, Antecedent: antecedent}\n",
+        "\ttrueCondition := &ast.FlowNode{Flags: ast.FlowFlagsTrueCondition, Node: expr, Antecedent: antecedent, Reach: antecedent.Reach | ast.FlowReachComplex}\n",
+    )
+    ch70.sub(
+        "\tfalseCondition := &ast.FlowNode{Flags: ast.FlowFlagsFalseCondition, Node: expr, Antecedent: antecedent}\n",
+        "\tfalseCondition := &ast.FlowNode{Flags: ast.FlowFlagsFalseCondition, Node: expr, Antecedent: antecedent, Reach: antecedent.Reach | ast.FlowReachComplex}\n",
+    )
+    cflow = files["checker/flow.go"]
+    cflow.sub(
+        "\tdepth           int\n",
+        "\tdepth           int\n\trefBlockMask    uint64\n",
+    )
+    cflow.sub(
+        "\tf.sharedFlowStart = len(c.sharedFlows)\n",
+        "\tf.sharedFlowStart = len(c.sharedFlows)\n\tf.refBlockMask = flowRefBlockMask(reference)\n",
+    )
+    cflow.sub("""			sharedFlow = flow
+		}
+		var resT *Type""", """			sharedFlow = flow
+		}
+		if f.refBlockMask != 0 && flow.Reach&f.refBlockMask == 0 && flow.Start != nil && flow != flow.Start {
+			flow = flow.Start
+			flags = flow.Flags
+		}
+		var resT *Type""")
+    cflow.sub("""func (c *Checker) isReachableFlowNode(flow *ast.FlowNode) bool {
+	f := c.getFlowState()""", """func flowRefBlockMask(ref *ast.Node) uint64 {
+	cur := ref
+	for cur != nil {
+		switch cur.Kind {
+		case ast.KindIdentifier:
+			if ast.IsThisInTypeQuery(cur) {
+				return 0
+			}
+			return ast.FlowReachComplex | ast.FlowReachArrayMutation | ast.FlowReachMaybeUnreachable | ast.FlowIdentReachBit(cur.AsIdentifier().Text)
+		case ast.KindPropertyAccessExpression, ast.KindParenthesizedExpression, ast.KindNonNullExpression, ast.KindSatisfiesExpression:
+			cur = cur.Expression()
+		default:
+			return 0
+		}
+	}
+	return 0
+}
+
+func (c *Checker) isReachableFlowNode(flow *ast.FlowNode) bool {
+	if flow.Reach&ast.FlowReachMaybeUnreachable == 0 {
+		return true
+	}
+	f := c.getFlowState()""")
+    cflow.sub("""func (c *Checker) isReachableFlowNodeWorker(f *FlowState, flow *ast.FlowNode, noCacheCheck bool) bool {
+	for {
+		if flow == c.lastFlowNode {
+			return c.lastFlowNodeReachable
+		}""", """func (c *Checker) isReachableFlowNodeWorker(f *FlowState, flow *ast.FlowNode, noCacheCheck bool) bool {
+	for {
+		if len(f.reduceLabels) == 0 && flow.Reach&ast.FlowReachMaybeUnreachable == 0 {
+			return true
+		}
+		if flow == c.lastFlowNode {
+			return c.lastFlowNodeReachable
+		}""")
+
+    # Wave 70D: Parser.isListElement fast-exit for PCTypeMembers and PCClassMembers before p.lookAhead.
+    p70 = files["parser/parser.go"]
+    p70.sub("""	case PCTypeMembers:
+		return p.lookAhead((*Parser).scanTypeMemberStart)
+	case PCClassMembers:
+		// We allow semicolons as class elements (as specified by ES6) as long as we're
+		// not in error recovery.  If we're in error recovery, we don't want an errant
+		// semicolon to be treated as a class member (since they're almost always used
+		// for statements.
+		return p.lookAhead((*Parser).scanClassMemberStart) || p.token == ast.KindSemicolonToken && !inErrorRecovery""", """	case PCTypeMembers:
+		switch p.token {
+		case ast.KindCloseBraceToken, ast.KindEndOfFile:
+			return false
+		case ast.KindOpenParenToken, ast.KindLessThanToken, ast.KindGetKeyword, ast.KindSetKeyword, ast.KindOpenBracketToken:
+			return true
+		case ast.KindIdentifier:
+			switch p.scanner.PeekNonSpaceByte() {
+			case ':', '(', ',', ';', '}':
+				return true
+			}
+		}
+		return p.lookAhead((*Parser).scanTypeMemberStart)
+	case PCClassMembers:
+		switch p.token {
+		case ast.KindCloseBraceToken, ast.KindEndOfFile:
+			return false
+		case ast.KindSemicolonToken:
+			return !inErrorRecovery
+		case ast.KindAtToken, ast.KindAsteriskToken, ast.KindOpenBracketToken,
+			ast.KindIdentifier, ast.KindPrivateIdentifier, ast.KindStringLiteral,
+			ast.KindNumericLiteral, ast.KindBigIntLiteral, ast.KindNoSubstitutionTemplateLiteral,
+			ast.KindGetKeyword, ast.KindSetKeyword:
+			return true
+		}
+		if ast.IsClassMemberModifier(p.token) {
+			return true
+		}
+		return p.lookAhead((*Parser).scanClassMemberStart)""")
 
 

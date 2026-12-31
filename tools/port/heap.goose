@@ -280,7 +280,7 @@ fn publish(at: u32, value: u32) -> u32 {
 }
 
 fn publish_slice(at: u32, value: Slice) -> Slice {
-    if MEM[at] == 0 {
+    if value.p != 0 && MEM[at] == 0 {
         let locked = in_common || (slice_lock != 0 && (at as i64) < common_lane_start);
         let lock_at = slice_lock + (((at >> 4) & 63) << 4);
         if locked { lock_word(lock_at); }
