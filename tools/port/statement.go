@@ -861,6 +861,9 @@ func (f *function) rangeStatement(s *ast.RangeStmt, label string) {
 	typ := types.Unalias(f.typ(s.X))
 	integer := types.Typ[types.Int]
 	if sig, ok := typ.Underlying().(*types.Signature); ok {
+		if f.rangeSymbolMap(s, label) {
+			return
+		}
 		f.rangeFunction(s, sig, label)
 		return
 	}
@@ -959,6 +962,109 @@ func (f *function) rangeStatement(s *ast.RangeStmt, label string) {
 	}
 	f.depth--
 	f.line("}")
+}
+
+// rangeSymbolMap lowers range over (*ast.SymbolMap).All/Keys/Values directly to an index loop,
+// avoiding closure allocation and indirect yield calls.
+func (f *function) rangeSymbolMap(s *ast.RangeStmt, label string) bool {
+	call, ok := ast.Unparen(s.X).(*ast.CallExpr)
+	if !ok || len(call.Args) != 0 {
+		return false
+	}
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	selection := f.info.Selections[sel]
+	if selection == nil || selection.Kind() != types.MethodVal {
+		return false
+	}
+	fn, ok := selection.Obj().(*types.Func)
+	if !ok || fn.Pkg() == nil || !strings.HasSuffix(fn.Pkg().Path(), "/internal/ast") {
+		return false
+	}
+	mode := fn.Name()
+	if mode != "All" && mode != "Keys" && mode != "Values" {
+		return false
+	}
+	ptr, ok := types.Unalias(selection.Recv()).(*types.Pointer)
+	if !ok {
+		return false
+	}
+	named, ok := types.Unalias(ptr.Elem()).(*types.Named)
+	if !ok || named.Obj().Name() != "SymbolMap" {
+		return false
+	}
+	var keyAtFn, symAtFn *types.Func
+	for i := range named.NumMethods() {
+		m := named.Method(i)
+		switch m.Name() {
+		case "KeyAt":
+			keyAtFn = m
+		case "SymbolAt":
+			symAtFn = m
+		}
+	}
+	if keyAtFn == nil || symAtFn == nil {
+		return false
+	}
+	// Resolve SymbolMap.entries field type.
+	st, ok := named.Underlying().(*types.Struct)
+	if !ok {
+		return false
+	}
+	var entriesField *types.Var
+	for i := range st.NumFields() {
+		if st.Field(i).Name() == "entries" {
+			entriesField = st.Field(i)
+			break
+		}
+	}
+	if entriesField == nil {
+		return false
+	}
+	f.line("{")
+	f.depth++
+	mVar := f.temp("sm")
+	f.line("let %s = %s;", mVar, f.expr(sel.X))
+	f.line("if %s != 0 {", mVar)
+	f.depth++
+	eVar := f.temp("se")
+	i := f.temp("i")
+	f.line("let %s = %s[%s].entries;", eVar, f.t.arena(named), mVar)
+	fr := &frame{label: label, loop: true, goose: true}
+	done := f.enter(fr)
+	f.line("for %s in 0..len_of(%s) {", i, eVar)
+	f.depth++
+	keyAt := func() string { return f.callee(f.t.want(keyAtFn, nil, nil)) + "(" + mVar + ", " + i + ")" }
+	symAt := func() string { return f.callee(f.t.want(symAtFn, nil, nil)) + "(" + mVar + ", " + i + ")" }
+	symType := symAtFn.Signature().Results().At(0).Type()
+	switch mode {
+	case "All":
+		if !blank(s.Key) {
+			f.bind(s, s.Key, types.Typ[types.String], keyAt())
+		}
+		if !blank(s.Value) {
+			f.bind(s, s.Value, symType, symAt())
+		}
+	case "Keys":
+		if !blank(s.Key) {
+			f.bind(s, s.Key, types.Typ[types.String], keyAt())
+		}
+	case "Values":
+		if !blank(s.Key) {
+			f.bind(s, s.Key, symType, symAt())
+		}
+	}
+	f.block(s.Body.List)
+	f.depth--
+	f.line("}")
+	done()
+	f.depth--
+	f.line("}")
+	f.depth--
+	f.line("}")
+	return true
 }
 
 // rangeFunction turns the loop body into a function that returns false to stop.
@@ -1103,6 +1209,9 @@ func fallsThrough(c *ast.CaseClause) bool {
 }
 
 func (f *function) switchStatement(s *ast.SwitchStmt, label string) {
+	if f.tryOffsetSwitch(s, label) {
+		return
+	}
 	f.line("{")
 	f.depth++
 	if s.Init != nil {
@@ -1360,28 +1469,71 @@ func (f *function) deferStatement(s *ast.DeferStmt) {
 	flag := "defer" + strconv.Itoa(len(f.defers)+1)
 	d := &deferred{flag: flag}
 	none := types.NewSignatureType(nil, nil, nil, nil, nil, false)
-	if sig := signatureOf(f.typ(s.Call.Fun)); sig != nil && sig.Params().Len() == 0 && sig.Results().Len() == 0 {
-		if fn := f.static(s.Call.Fun); fn == nil || intrinsics[fn.FullName()] == nil {
-			f.line("%s_call = %s;", flag, f.expr(s.Call.Fun))
-			d.call = f.callee(f.t.caller(none)) + "(" + flag + "_call)"
-			f.line("%s = true;", flag)
-			f.defers = append(f.defers, d)
-			return
-		}
-	}
-	// Evaluate the arguments now and call later through a generated function.
-	g := f.nested(none)
-	var args []string
 	fun := s.Call.Fun
-	sel, method := ast.Unparen(fun).(*ast.SelectorExpr)
-	if method && f.info.Selections[sel] == nil {
-		method = false
-	}
 	if _, ok := f.info.Types[fun]; ok && f.info.Types[fun].IsBuiltin() {
 		f.errorf(s, "deferred builtin")
 		return
 	}
+	sel, method := ast.Unparen(fun).(*ast.SelectorExpr)
+	if method && (f.info.Selections[sel] == nil || f.info.Selections[sel].Kind() != types.MethodVal) {
+		method = false
+	}
+	fn := f.static(fun)
 	sig := signatureOf(f.typ(fun))
+	// Direct lowering for static functions and method calls: avoids heap closure allocation and go_dispatch.
+	if method || fn != nil {
+		d.direct = true
+		var rvar string
+		var recv types.Type
+		if method {
+			base, _, _ := f.selection(sel)
+			recv = base.typ
+			rvar = flag + "_r"
+			if _, ok := types.Unalias(recv).Underlying().(*types.Pointer); !ok && !f.t.isIface(recv) {
+				d.decls = append(d.decls, fmt.Sprintf("var %s: u32 = 0;", rvar))
+				f.line("%s = %s;", rvar, f.address(s, base))
+				recv = types.NewPointer(recv)
+			} else {
+				rtyp := f.t.goose(recv)
+				d.decls = append(d.decls, fmt.Sprintf("var %s: %s = %s;", rvar, rtyp, f.t.zero(recv)))
+				f.line("%s = %s;", rvar, f.load(base))
+			}
+		}
+		values := f.arguments(s.Call, sig)
+		if f.spread != "" {
+			f.line("%s", f.spread)
+			f.spread = ""
+		}
+		var args []string
+		for i, v := range values {
+			n := fmt.Sprintf("%s_a%d", flag, i)
+			ptyp := f.t.apply(f.m, sig.Params().At(i).Type())
+			d.decls = append(d.decls, fmt.Sprintf("var %s: %s = %s;", n, f.t.goose(ptyp), f.t.zero(ptyp)))
+			f.line("%s = %s;", n, v)
+			args = append(args, n)
+		}
+		if method {
+			d.call = f.callMethod(f.typeArgs(sel.Sel), f.valuePlace(recv, rvar), f.pkg, sel.Sel.Name, args)
+		} else {
+			d.call = f.callFunction(s.Call, fn, args)
+		}
+		if strings.HasPrefix(d.call, "({") && sig != nil && sig.Results().Len() == 1 {
+			d.call = "let _ = " + d.call
+		}
+		f.line("%s = true;", flag)
+		f.defers = append(f.defers, d)
+		return
+	}
+	if sig != nil && sig.Params().Len() == 0 && sig.Results().Len() == 0 {
+		f.line("%s_call = %s;", flag, f.expr(s.Call.Fun))
+		d.call = f.callee(f.t.caller(none)) + "(" + flag + "_call)"
+		f.line("%s = true;", flag)
+		f.defers = append(f.defers, d)
+		return
+	}
+	// Evaluate the arguments now and call later through a generated function.
+	g := f.nested(none)
+	var args []string
 	values := f.arguments(s.Call, sig)
 	if f.spread != "" {
 		f.line("%s", f.spread)
@@ -1394,27 +1546,10 @@ func (f *function) deferStatement(s *ast.DeferStmt) {
 		g.capture(n, typ)
 		args = append(args, n)
 	}
-	call := ""
-	if method {
-		base, _, _ := f.selection(sel)
-		n := f.temp("d")
-		recv := base.typ
-		if _, ok := types.Unalias(recv).Underlying().(*types.Pointer); !ok && !f.t.isIface(recv) {
-			f.line("let %s: u32 = %s;", n, f.address(s, base))
-			recv = types.NewPointer(recv)
-		} else {
-			f.line("let %s: %s = %s;", n, f.t.goose(recv), f.load(base))
-		}
-		g.capture(n, f.t.goose(recv))
-		call = g.callMethod(f.typeArgs(sel.Sel), g.valuePlace(recv, n), f.pkg, sel.Sel.Name, args)
-	} else if fn := f.static(fun); fn != nil {
-		call = g.callFunction(s.Call, fn, args)
-	} else {
-		n := f.temp("d")
-		f.line("let %s = %s;", n, f.expr(fun))
-		g.capture(n, "Func")
-		call = g.callee(f.t.caller(sig)) + "(" + strings.Join(append([]string{n}, args...), ", ") + ")"
-	}
+	n := f.temp("d")
+	f.line("let %s = %s;", n, f.expr(fun))
+	g.capture(n, "Func")
+	call := g.callee(f.t.caller(sig)) + "(" + strings.Join(append([]string{n}, args...), ", ") + ")"
 	g.line("%s;", call)
 	f.line("%s_call = %s;", flag, f.closure(nil, g, nil, nil))
 	f.line("%s = true;", flag)
