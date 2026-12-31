@@ -650,7 +650,7 @@ inline fn text_ident_fast_k(w: u64) -> i64 {
         let c = ((w >> ((k << 3) as! u64)) & 0xff) as! u8;
         if IDENT_PART[c] == 0 { return k; }
     }
-    return -1;
+    return 8;
 }
 
 inline fn text_identifier_end_at(s: Str, pos: i64, end: i64) -> i64 {
@@ -1055,25 +1055,25 @@ fn hash_text(at: u32, n: u32) -> u64 {
         }
         h0 = (h0 ^ word_at(end)) * c0;
         h1 = (h1 ^ word_at(end + 8)) * c1;
-        let m = (h0 ^ (h0 >> 32) ^ h1 ^ (h1 >> 32)) * c0;
+        let m = (h0 ^ h1) * c0;
         return m ^ (m >> 32);
     }
     if size >= 8 {
-        let h0 = ((n as u64) ^ word_at(p)) * c0;
-        let h1 = (c1 ^ word_at(p + size - 8)) * c1;
-        let m = (h0 ^ (h0 >> 32) ^ h1 ^ (h1 >> 32)) * c0;
+        let w0 = word_at(p);
+        let w1 = word_at(p + size - 8);
+        let m = ((w0 ^ (w0 >> 33)) ^ c0) * ((w1 ^ (w1 >> 33)) ^ (c1 + (n as u64)));
         return m ^ (m >> 32);
     }
-    var last: u64 = 0;
     if size >= 4 {
-        last = half_at(p) | half_at(p + size - 4) << 32;
-    } else if size > 0 {
-        last = (HEAP[p] as u64) | (HEAP[p + (size >> 1)] as u64) << 8 | (HEAP[p + size - 1] as u64) << 16;
+        let m = ((half_at(p) as u64) ^ c0) * ((half_at(p + size - 4) as u64) ^ (c1 + (n as u64)));
+        return m ^ (m >> 32);
     }
-    // The last characters are the high bits of the last word. Once more, or they do not change the low bits of the hash.
-    let m1 = (((n as u64) * c1) ^ last) * c0;
-    let m2 = (m1 ^ (m1 >> 32)) * c0;
-    return m2 ^ (m2 >> 32);
+    if size > 0 {
+        let last = (HEAP[p] as u64) | (HEAP[p + (size >> 1)] as u64) << 8 | (HEAP[p + size - 1] as u64) << 16 | (n as u64) << 24;
+        let m = (last ^ c0) * c1;
+        return m ^ (m >> 32);
+    }
+    return c0;
 }
 
 // The host

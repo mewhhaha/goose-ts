@@ -1315,19 +1315,10 @@ func (m *TypeMapper) mapSlowLoop(t *Type) *Type {
 					if sym := locals.GetHash(name, nameHash); sym != nil {
 						if meaning&ast.SymbolFlagsAll != 0 {
 							if res := r.CheckSymbol(sym, meaning); res != nil {
-								if isUse && r.SymbolReferenced != nil {
-									r.SymbolReferenced(res, meaning)
-								}
-								if nameNotFoundMessage != nil && r.OnSuccessfullyResolvedSymbol != nil {
-									r.OnSuccessfullyResolvedSymbol(location, res, meaning, prev, nil, arrowDeferred)
-								}
-								return res
+								return r.finishResolved(location, res, meaning, nameNotFoundMessage, isUse, prev, arrowDeferred, true)
 							}
 						}
 					}
-				}
-				if k == ast.KindArrowFunction && !arrowDeferred {
-					arrowDeferred = getIsDeferredContext(cur, prev)
 				}
 				prev = cur
 				cur = cur.Parent
@@ -1389,33 +1380,39 @@ func (m *TypeMapper) mapSlowLoop(t *Type) *Type {
 				canCache = prev == cur.AsConditionalTypeNode().TrueType
 			}
 			if canCache {
-				if r.scopeCache != nil {
-					slot := &r.scopeCache[(words.Of(cur)*0x9e3779b1^nameHash^uint32(meaning))&4095]
-					if slot.scope == cur && slot.meaning == meaning && slot.nameHash == nameHash && textscan.Equal(slot.name, name) {
-						res := slot.result
-						if isUse && slot.canRef && r.SymbolReferenced != nil {
-							r.SymbolReferenced(res, meaning)
-						}
-						if nameNotFoundMessage != nil && r.OnSuccessfullyResolvedSymbol != nil {
-							r.OnSuccessfullyResolvedSymbol(location, res, meaning, slot.lastLocation, nil, slot.deferred || arrowDeferred)
-						}
+				if r.scopeCache == nil {
+					r.initScopeCacheSlow()
+				}
+				slot := &r.scopeCache[(words.Of(cur)*0x9e3779b1^nameHash^uint32(meaning))&4095]
+				if slot.scope == cur && slot.meaning == meaning && slot.nameHash == nameHash && textscan.Equal(slot.name, name) {
+					res := slot.result
+					if (!isUse || !slot.canRef || r.SymbolReferenced == nil) && (nameNotFoundMessage == nil || r.OnSuccessfullyResolvedSymbol == nil) {
 						return res
 					}
-					cacheSlot = slot
-					cacheScope = cur
-					startLoc = cur
-					startLast = prev
-				} else {
-					r.scopeCache = make([]nameScopeMemo, 4096)
-					cacheSlot = &r.scopeCache[(words.Of(cur)*0x9e3779b1^nameHash^uint32(meaning))&4095]
-					cacheScope = cur
-					startLoc = cur
-					startLast = prev
+					return r.finishResolved(location, res, meaning, nameNotFoundMessage, isUse, slot.lastLocation, slot.deferred || arrowDeferred, slot.canRef)
 				}
+				cacheSlot = slot
+				cacheScope = cur
+				startLoc = cur
+				startLast = prev
 			}
 		}
 	}
 	return r.resolveSlow(location, startLoc, startLast, name, nameHash, meaning, nameNotFoundMessage, isUse, excludeGlobals, cacheSlot, cacheScope, arrowDeferred)
+}
+
+func (r *NameResolver) initScopeCacheSlow() {
+	r.scopeCache = make([]nameScopeMemo, 4096)
+}
+
+func (r *NameResolver) finishResolved(location *ast.Node, res *ast.Symbol, meaning ast.SymbolFlags, nameNotFoundMessage *diagnostics.Message, isUse bool, lastLocation *ast.Node, deferred bool, canRef bool) *ast.Symbol {
+	if isUse && canRef && r.SymbolReferenced != nil {
+		r.SymbolReferenced(res, meaning)
+	}
+	if nameNotFoundMessage != nil && r.OnSuccessfullyResolvedSymbol != nil {
+		r.OnSuccessfullyResolvedSymbol(location, res, meaning, lastLocation, nil, deferred)
+	}
+	return res
 }
 
 func (r *NameResolver) resolveSlow(originalLocation *ast.Node, location *ast.Node, lastLocation *ast.Node, name string, nameHash uint32, meaning ast.SymbolFlags, nameNotFoundMessage *diagnostics.Message, isUse bool, excludeGlobals bool, cacheSlot *nameScopeMemo, cacheScope *ast.Node, initialDeferred bool) *ast.Symbol {
@@ -3068,7 +3065,7 @@ func (s *Scanner) scanIdent(pos int) ast.Kind {
 	end := s.end
 	if pos+9 <= end {
 		w := textscan.WordAt(text, pos+1)
-		if k := textscan.IdentFastK(w); k >= 0 {
+		if k := textscan.IdentFastK(w); k < 8 {
 			p := pos + 1 + k
 			s.tokenStart = pos
 			s.pos = p
@@ -3079,8 +3076,9 @@ func (s *Scanner) scanIdent(pos int) ast.Kind {
 					entry := &keywordTable[uint8((x*keywordHashMultiplier)>>24)]
 					if entry.key == x && (k <= 2 || uint32(b)|uint32(w)<<8 == uint32(entry.w0) && (k == 3 || uint32(w>>(uint((k-4)*8)&63)) == entry.w1)) {
 						s.tokenValue = entry.text
-						s.token = entry.kind
-						return entry.kind
+						kind := entry.kind
+						s.token = kind
+						return kind
 					}
 				}
 			}
@@ -8481,7 +8479,7 @@ func (c *Checker) instantiateTypeNow(t *Type, m *TypeMapper, alias *TypeAlias) *
 		of := t.objectFlags
 		if of&ObjectFlagsCouldContainTypeVariablesComputed != 0 {
 			if of&ObjectFlagsCouldContainTypeVariables == 0 {
-				if t.alias == nil || len(t.alias.typeArguments) == 0 || !c.someCouldContainTypeVariables(t.alias.typeArguments) {
+				if !c.someCouldContainTypeVariables(t.alias.typeArguments) {
 					return t
 				}
 			}
@@ -14840,10 +14838,17 @@ func (p *Parser) parseTypeReference() *ast.Node {
 	}
 	start := len(p.listStack)
 	for {
-		if fastTerm != ast.KindUnknown && p.token == fastTerm {
-			break
+		var isElem bool
+		if fastTerm != ast.KindUnknown {
+			tok := p.token
+			if tok == fastTerm {
+				break
+			}
+			isElem = tok == ast.KindIdentifier || p.isListElement(kind, false /*inErrorRecovery*/)
+		} else {
+			isElem = p.isListElement(kind, false /*inErrorRecovery*/)
 		}
-		if (fastTerm != ast.KindUnknown && p.token == ast.KindIdentifier) || p.isListElement(kind, false /*inErrorRecovery*/) {""")
+		if isElem {""")
     ch.sub("""	} else {
 		mapper = newTypeMapper(typeParameters, typeArguments)
 		callSignatures = c.instantiateSignatures(resolved.declaredCallSignatures, mapper)
@@ -15090,11 +15095,6 @@ func (t *StructuredType) getNamesake(prop *ast.Symbol) *ast.Symbol {
 			c.TotalInstantiationCount++
 			c.instantiationCount++
 			return tp
-		}
-		if m.pure {
-			c.TotalInstantiationCount++
-			c.instantiationCount++
-			return m.Map(tp)
 		}
 	}""")
     files["checker/utilities.go"].sub("""		if f1 == f2 && f1&(TypeFlagsAny|TypeFlagsUnknown|TypeFlagsString|TypeFlagsNumber|TypeFlagsBoolean|TypeFlagsBigInt|TypeFlagsESSymbol|TypeFlagsVoid|TypeFlagsUndefined|TypeFlagsNull|TypeFlagsNever|TypeFlagsNonPrimitive) != 0 && t1.alias == nil && t2.alias == nil && t1.symbol == nil && t2.symbol == nil {
@@ -16800,4 +16800,347 @@ func (b *Binder) declareSymbolExistingSlow(symbolTable ast.SymbolTable, parent *
 			// A symbol already exists, so don't add this as a declaration.
 			return symbol
 		} else if symbol.Flags()&excludes != 0 {""")
+
+    # Wave 69A: Pack flags in Relater.recursiveTypeRelatedTo (6->4 args, 0 stack args, -96B)
+    # and finishNodeNoAdopt on top 22 remaining hot AST nodes (eliminates ~90% of ast.AdoptChildren calls in P1).
+    files["checker/relater.go"].sub(
+        "\t\treturn r.recursiveTypeRelatedTo(source, target, false /*reportErrors*/, IntersectionStateNone, recursionFlags)\n",
+        "\t\treturn r.recursiveTypeRelatedTo(source, target, uint32(recursionFlags)<<8)\n",
+    )
+    files["checker/relater.go"].sub(
+        "\t\t\tresult = r.recursiveTypeRelatedTo(source, target, reportErrors, intersectionState, recursionFlags)\n",
+        """			flags := uint32(intersectionState) | uint32(recursionFlags)<<8
+			if reportErrors {
+				flags |= 1 << 16
+			}
+			result = r.recursiveTypeRelatedTo(source, target, flags)
+""",
+    )
+    files["checker/relater.go"].sub("""func (r *Relater) recursiveTypeRelatedTo(source *Type, target *Type, reportErrors bool, intersectionState IntersectionState, recursionFlags RecursionFlags) Ternary {
+	if r.overflow {
+		return TernaryFalse
+	}
+	if r.c.memos.tracing || (source.objectFlags&target.objectFlags&ObjectFlagsReference != 0 &&
+		!(source.variables&variablesSeen != 0 && source.variables&variableBits == 0) &&
+		!(target.variables&variablesSeen != 0 && target.variables&variableBits == 0)) {
+		return r.recursiveTypeRelatedToSpecialSlow(source, target, reportErrors, intersectionState, recursionFlags)
+	}
+	s, t := source, target
+	if r.relation == r.c.identityRelation && s.id > t.id {
+		s, t = t, s
+	}
+	idLo := (uint64(s.id)<<32 | uint64(t.id)) * 0x9e3779b97f4a7c15
+	idLo = (idLo ^ idLo>>32) * 0xbf58476d1ce4e5b9
+	if intersectionState != 0 {
+		idLo ^= uint64(intersectionState) * 0xff51afd7ed558ccd
+	}
+	idHi := uint64(s.id) ^ uint64(t.id)*0x85ebca6b ^ uint64(intersectionState)*0xc2b2ae35
+	entry := r.c.getRelatedPartsDirect(r.relation, idHi, idLo)
+	if entry == answerMiss {
+		flags := uint32(intersectionState) | uint32(recursionFlags)<<8
+		if reportErrors {
+			flags |= 1 << 16
+		}
+		return r.recursiveTypeRelatedToProbeSlow(source, target, flags, idHi, idLo)
+	}
+	if entry != 0 {
+		res := RelationComparisonResult(entry)
+		if !(reportErrors && res&RelationComparisonResultFailed != 0 && res&RelationComparisonResultOverflow == 0) {
+			r.c.reliabilityFlags |= res & (RelationComparisonResultReportsUnmeasurable | RelationComparisonResultReportsUnreliable)
+			if !(reportErrors && res&RelationComparisonResultOverflow != 0) {
+				if res&RelationComparisonResultSucceeded != 0 {
+					return TernaryTrue
+				}
+				if len(r.sourceStack) < 2 || len(r.targetStack) < 2 {
+					return TernaryFalse
+				}
+			}
+			return r.recursiveTypeRelatedToHitSlow(source, target, reportErrors, recursionFlags, res)
+		}
+	}
+	flags := uint32(intersectionState) | uint32(recursionFlags)<<8
+	if reportErrors {
+		flags |= 1 << 16
+	}
+	return r.recursiveTypeRelatedToSlow(source, target, flags, idHi, idLo)
+}""", """func (r *Relater) recursiveTypeRelatedTo(source *Type, target *Type, flags uint32) Ternary {
+	if r.overflow {
+		return TernaryFalse
+	}
+	if r.c.memos.tracing || (source.objectFlags&target.objectFlags&ObjectFlagsReference != 0 &&
+		!(source.variables&variablesSeen != 0 && source.variables&variableBits == 0) &&
+		!(target.variables&variablesSeen != 0 && target.variables&variableBits == 0)) {
+		return r.recursiveTypeRelatedToSpecialSlow(source, target, flags&(1<<16) != 0, IntersectionState(flags&0xff), RecursionFlags((flags>>8)&0xff))
+	}
+	s, t := source, target
+	if r.relation == r.c.identityRelation && s.id > t.id {
+		s, t = t, s
+	}
+	idLo := (uint64(s.id)<<32 | uint64(t.id)) * 0x9e3779b97f4a7c15
+	idLo = (idLo ^ idLo>>32) * 0xbf58476d1ce4e5b9
+	is := uint64(flags & 0xff)
+	if is != 0 {
+		idLo ^= is * 0xff51afd7ed558ccd
+	}
+	idHi := uint64(s.id) ^ uint64(t.id)*0x85ebca6b ^ is*0xc2b2ae35
+	entry := r.c.getRelatedPartsDirect(r.relation, idHi, idLo)
+	if entry == answerMiss {
+		return r.recursiveTypeRelatedToProbeSlow(source, target, flags, idHi, idLo)
+	}
+	if entry != 0 {
+		res := RelationComparisonResult(entry)
+		reportErrors := flags&(1<<16) != 0
+		if !(reportErrors && res&RelationComparisonResultFailed != 0 && res&RelationComparisonResultOverflow == 0) {
+			r.c.reliabilityFlags |= res & (RelationComparisonResultReportsUnmeasurable | RelationComparisonResultReportsUnreliable)
+			if !(reportErrors && res&RelationComparisonResultOverflow != 0) {
+				if res&RelationComparisonResultSucceeded != 0 {
+					return TernaryTrue
+				}
+				if len(r.sourceStack) < 2 || len(r.targetStack) < 2 {
+					return TernaryFalse
+				}
+			}
+			return r.recursiveTypeRelatedToHitSlow(source, target, reportErrors, RecursionFlags((flags>>8)&0xff), res)
+		}
+	}
+	return r.recursiveTypeRelatedToSlow(source, target, flags, idHi, idLo)
+}""")
+
+    p69 = files["parser/parser.go"]
+    p69.sub(
+        "\t\tresult := p.finishNode(p.factory.NewBlock(statements, multiline), pos)\n",
+        "\t\tresult := p.factory.NewBlock(statements, multiline)\n\t\tif statements != nil {\n\t\t\tast.AdoptAll(result, statements.Nodes)\n\t\t}\n\t\tp.finishNodeNoAdopt(result, pos)\n",
+    )
+    p69.sub(
+        "\tresult := p.finishNode(p.factory.NewReturnStatement(expression), pos)\n",
+        "\tresult := p.factory.NewReturnStatement(expression)\n\tif expression != nil {\n\t\texpression.Parent = result\n\t}\n\tp.finishNodeNoAdopt(result, pos)\n",
+    )
+    p69.sub(
+        "\tresult := p.finishNode(p.factory.NewExpressionStatement(expression), pos)\n",
+        "\tresult := p.factory.NewExpressionStatement(expression)\n\tif expression != nil {\n\t\texpression.Parent = result\n\t}\n\tp.finishNodeNoAdopt(result, pos)\n",
+    )
+    p69.sub(
+        "\tresult := p.finishNode(p.factory.NewVariableStatement(modifiers, declarationList), pos)\n",
+        "\tresult := p.factory.NewVariableStatement(modifiers, declarationList)\n\tif modifiers != nil {\n\t\tast.AdoptAll(result, modifiers.Nodes)\n\t}\n\tif declarationList != nil {\n\t\tdeclarationList.Parent = result\n\t}\n\tp.finishNodeNoAdopt(result, pos)\n",
+    )
+    p69.sub(
+        "\tresult := p.finishNode(p.factory.NewVariableDeclarationList(declarations, flags), pos)\n",
+        "\tresult := p.factory.NewVariableDeclarationList(declarations, flags)\n\tif declarations != nil {\n\t\tast.AdoptAll(result, declarations.Nodes)\n\t}\n\tp.finishNodeNoAdopt(result, pos)\n",
+    )
+    p69.sub(
+        "\tresult := p.finishNode(p.factory.NewVariableDeclaration(name, exclamationToken, typeNode, initializer), pos)\n",
+        "\tresult := p.factory.NewVariableDeclaration(name, exclamationToken, typeNode, initializer)\n\tif name != nil {\n\t\tname.Parent = result\n\t}\n\tif exclamationToken != nil {\n\t\texclamationToken.Parent = result\n\t}\n\tif typeNode != nil {\n\t\ttypeNode.Parent = result\n\t}\n\tif initializer != nil {\n\t\tinitializer.Parent = result\n\t}\n\tp.finishNodeNoAdopt(result, pos)\n",
+    )
+    p69.sub(
+        "\treturn p.finishNode(p.factory.NewNamedImports(imports), pos)\n",
+        "\tnode := p.factory.NewNamedImports(imports)\n\tif imports != nil {\n\t\tast.AdoptAll(node, imports.Nodes)\n\t}\n\treturn p.finishNodeNoAdopt(node, pos)\n",
+    )
+    p69.sub(
+        "\t\ttypeNode = p.createUnionOrIntersectionTypeNode(operator, p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(types)))\n\t\tp.finishNode(typeNode, pos)\n",
+        "\t\tlist := p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(types))\n\t\ttypeNode = p.createUnionOrIntersectionTypeNode(operator, list)\n\t\tast.AdoptAll(typeNode, list.Nodes)\n\t\tp.finishNodeNoAdopt(typeNode, pos)\n",
+    )
+    p69.sub(
+        "\t\t\t\ttypeNode = p.finishNode(p.factory.NewArrayTypeNode(typeNode), pos)\n",
+        "\t\t\t\telem := typeNode\n\t\t\t\ttypeNode = p.factory.NewArrayTypeNode(elem)\n\t\t\t\tif elem != nil {\n\t\t\t\t\telem.Parent = typeNode\n\t\t\t\t}\n\t\t\t\tp.finishNodeNoAdopt(typeNode, pos)\n",
+    )
+    p69.sub(
+        "\tresult := p.finishNode(p.factory.NewTypeLiteralNode(p.parseObjectTypeMembers()), pos)\n",
+        "\tmembers := p.parseObjectTypeMembers()\n\tresult := p.factory.NewTypeLiteralNode(members)\n\tif members != nil {\n\t\tast.AdoptAll(result, members.Nodes)\n\t}\n\tp.finishNodeNoAdopt(result, pos)\n",
+    )
+    p69.sub(
+        "\treturn p.finishNode(p.factory.NewParenthesizedTypeNode(typeNode), pos)\n",
+        "\tnode := p.factory.NewParenthesizedTypeNode(typeNode)\n\tif typeNode != nil {\n\t\ttypeNode.Parent = node\n\t}\n\treturn p.finishNodeNoAdopt(node, pos)\n",
+    )
+    p69.sub("""	result := p.factory.NewParameterDeclaration(
+		modifiers,
+		dotDotDotToken,
+		p.parseNameOfParameter(modifiers),
+		p.parseOptionalToken(ast.KindQuestionToken),
+		p.parseTypeAnnotation(),
+		p.parseInitializer(),
+	)
+	p.withJSDoc(p.finishNode(result, pos), jsdoc)""", """	name := p.parseNameOfParameter(modifiers)
+	questionToken := p.parseOptionalToken(ast.KindQuestionToken)
+	typeNode := p.parseTypeAnnotation()
+	initializer := p.parseInitializer()
+	result := p.factory.NewParameterDeclaration(modifiers, dotDotDotToken, name, questionToken, typeNode, initializer)
+	if modifiers != nil {
+		ast.AdoptAll(result, modifiers.Nodes)
+	}
+	if dotDotDotToken != nil {
+		dotDotDotToken.Parent = result
+	}
+	if name != nil {
+		name.Parent = result
+	}
+	if questionToken != nil {
+		questionToken.Parent = result
+	}
+	if typeNode != nil {
+		typeNode.Parent = result
+	}
+	if initializer != nil {
+		initializer.Parent = result
+	}
+	p.withJSDoc(p.finishNodeNoAdopt(result, pos), jsdoc)""")
+    p69.sub("""	if p.token == ast.KindOpenParenToken || p.token == ast.KindLessThanToken {
+		// Method signatures don't exist in expression contexts.  So they have neither
+		// [Yield] nor [Await]
+		typeParameters := p.parseTypeParameters()
+		parameters := p.parseParameters(ParseFlagsType)
+		returnType := p.parseReturnType(ast.KindColonToken /*isType*/, true)
+		result = p.factory.NewMethodSignatureDeclaration(modifiers, name, questionToken, typeParameters, parameters, returnType)
+	} else {
+		typeNode := p.parseTypeAnnotation()
+		// Although type literal properties cannot not have initializers, we attempt
+		// to parse an initializer so we can report in the checker that an interface
+		// property or type literal property cannot have an initializer.
+		var initializer *ast.Expression
+		if p.token == ast.KindEqualsToken {
+			initializer = p.parseInitializer()
+		}
+		result = p.factory.NewPropertySignatureDeclaration(modifiers, name, questionToken, typeNode, initializer)
+	}
+	p.parseTypeMemberSemicolon()
+	p.withJSDoc(p.finishNode(result, pos), jsdoc)""", """	if p.token == ast.KindOpenParenToken || p.token == ast.KindLessThanToken {
+		typeParameters := p.parseTypeParameters()
+		parameters := p.parseParameters(ParseFlagsType)
+		returnType := p.parseReturnType(ast.KindColonToken /*isType*/, true)
+		result = p.factory.NewMethodSignatureDeclaration(modifiers, name, questionToken, typeParameters, parameters, returnType)
+		if modifiers != nil {
+			ast.AdoptAll(result, modifiers.Nodes)
+		}
+		if name != nil {
+			name.Parent = result
+		}
+		if questionToken != nil {
+			questionToken.Parent = result
+		}
+		if typeParameters != nil {
+			ast.AdoptAll(result, typeParameters.Nodes)
+		}
+		if parameters != nil {
+			ast.AdoptAll(result, parameters.Nodes)
+		}
+		if returnType != nil {
+			returnType.Parent = result
+		}
+	} else {
+		typeNode := p.parseTypeAnnotation()
+		var initializer *ast.Expression
+		if p.token == ast.KindEqualsToken {
+			initializer = p.parseInitializer()
+		}
+		result = p.factory.NewPropertySignatureDeclaration(modifiers, name, questionToken, typeNode, initializer)
+		if modifiers != nil {
+			ast.AdoptAll(result, modifiers.Nodes)
+		}
+		if name != nil {
+			name.Parent = result
+		}
+		if questionToken != nil {
+			questionToken.Parent = result
+		}
+		if typeNode != nil {
+			typeNode.Parent = result
+		}
+		if initializer != nil {
+			initializer.Parent = result
+		}
+	}
+	p.parseTypeMemberSemicolon()
+	p.withJSDoc(p.finishNodeNoAdopt(result, pos), jsdoc)""")
+    p69.sub(
+        "\tresult := p.finishNode(p.factory.NewArrowFunction(modifiers, typeParameters, parameters, returnType, nil /*fullSignature*/, equalsGreaterThanToken, body), pos)\n",
+        "\tresult := p.factory.NewArrowFunction(modifiers, typeParameters, parameters, returnType, nil /*fullSignature*/, equalsGreaterThanToken, body)\n\tif modifiers != nil {\n\t\tast.AdoptAll(result, modifiers.Nodes)\n\t}\n\tif typeParameters != nil {\n\t\tast.AdoptAll(result, typeParameters.Nodes)\n\t}\n\tif parameters != nil {\n\t\tast.AdoptAll(result, parameters.Nodes)\n\t}\n\tif returnType != nil {\n\t\treturnType.Parent = result\n\t}\n\tif equalsGreaterThanToken != nil {\n\t\tequalsGreaterThanToken.Parent = result\n\t}\n\tif body != nil {\n\t\tbody.Parent = result\n\t}\n\tp.finishNodeNoAdopt(result, pos)\n",
+    )
+    p69.sub(
+        "\tparameter := p.finishNode(p.factory.NewParameterDeclaration(nil /*modifiers*/, nil /*dotDotDotToken*/, identifier, nil /*questionToken*/, nil /*typeNode*/, nil /*initializer*/), identifier.Pos())\n",
+        "\tparameter := p.factory.NewParameterDeclaration(nil /*modifiers*/, nil /*dotDotDotToken*/, identifier, nil /*questionToken*/, nil /*typeNode*/, nil /*initializer*/)\n\tif identifier != nil {\n\t\tidentifier.Parent = parameter\n\t}\n\tp.finishNodeNoAdopt(parameter, identifier.Pos())\n",
+    )
+    p69.sub(
+        "\treturn p.finishNode(p.factory.NewConditionalExpression(leftOperand, questionToken, trueExpression, colonToken, falseExpression), pos)\n",
+        "\tnode := p.factory.NewConditionalExpression(leftOperand, questionToken, trueExpression, colonToken, falseExpression)\n\tif leftOperand != nil {\n\t\tleftOperand.Parent = node\n\t}\n\tif questionToken != nil {\n\t\tquestionToken.Parent = node\n\t}\n\tif trueExpression != nil {\n\t\ttrueExpression.Parent = node\n\t}\n\tif colonToken != nil {\n\t\tcolonToken.Parent = node\n\t}\n\tif falseExpression != nil {\n\t\tfalseExpression.Parent = node\n\t}\n\treturn p.finishNodeNoAdopt(node, pos)\n",
+    )
+    p69.sub(
+        "\treturn p.checkJSSyntax(p.finishNode(p.factory.NewAsExpression(left, right), left.Pos()))\n",
+        "\tnode := p.factory.NewAsExpression(left, right)\n\tif left != nil {\n\t\tleft.Parent = node\n\t}\n\tif right != nil {\n\t\tright.Parent = node\n\t}\n\treturn p.checkJSSyntax(p.finishNodeNoAdopt(node, left.Pos()))\n",
+    )
+    p69.sub(
+        "\treturn p.finishNode(p.factory.NewJsxAttributes(p.parseList(PCJsxAttributes, (*Parser).parseJsxAttribute)), pos)\n",
+        "\tattrs := p.parseList(PCJsxAttributes, (*Parser).parseJsxAttribute)\n\tnode := p.factory.NewJsxAttributes(attrs)\n\tif attrs != nil {\n\t\tast.AdoptAll(node, attrs.Nodes)\n\t}\n\treturn p.finishNodeNoAdopt(node, pos)\n",
+    )
+    p69.sub(
+        "\treturn p.finishNode(p.factory.NewJsxAttribute(p.parseJsxAttributeName(), p.parseJsxAttributeValue()), pos)\n",
+        "\tname := p.parseJsxAttributeName()\n\tval := p.parseJsxAttributeValue()\n\tnode := p.factory.NewJsxAttribute(name, val)\n\tif name != nil {\n\t\tname.Parent = node\n\t}\n\tif val != nil {\n\t\tval.Parent = node\n\t}\n\treturn p.finishNodeNoAdopt(node, pos)\n",
+    )
+    p69.sub(
+        "\treturn p.finishNode(p.factory.NewElementAccessExpression(expression, questionDotToken, argumentExpression, core.IfElse(isOptionalChain, ast.NodeFlagsOptionalChain, ast.NodeFlagsNone)), pos)\n",
+        "\tnode := p.factory.NewElementAccessExpression(expression, questionDotToken, argumentExpression, core.IfElse(isOptionalChain, ast.NodeFlagsOptionalChain, ast.NodeFlagsNone))\n\tif expression != nil {\n\t\texpression.Parent = node\n\t}\n\tif questionDotToken != nil {\n\t\tquestionDotToken.Parent = node\n\t}\n\tif argumentExpression != nil {\n\t\targumentExpression.Parent = node\n\t}\n\treturn p.finishNodeNoAdopt(node, pos)\n",
+    )
+    p69.sub(
+        "\tresult := p.finishNode(p.factory.NewParenthesizedExpression(expression), pos)\n",
+        "\tresult := p.factory.NewParenthesizedExpression(expression)\n\tif expression != nil {\n\t\texpression.Parent = result\n\t}\n\tp.finishNodeNoAdopt(result, pos)\n",
+    )
+    p69.sub(
+        "\treturn p.finishNode(p.factory.NewArrayLiteralExpression(elements, multiLine), pos)\n",
+        "\tnode := p.factory.NewArrayLiteralExpression(elements, multiLine)\n\tif elements != nil {\n\t\tast.AdoptAll(node, elements.Nodes)\n\t}\n\treturn p.finishNodeNoAdopt(node, pos)\n",
+    )
+    p69.sub(
+        "\treturn p.finishNode(p.factory.NewObjectLiteralExpression(properties, multiLine), pos)\n",
+        "\tnode := p.factory.NewObjectLiteralExpression(properties, multiLine)\n\tif properties != nil {\n\t\tast.AdoptAll(node, properties.Nodes)\n\t}\n\treturn p.finishNodeNoAdopt(node, pos)\n",
+    )
+    p69.sub("""	if isShorthandPropertyAssignment {
+		equalsToken := p.parseOptionalToken(ast.KindEqualsToken)
+		var initializer *ast.Expression
+		if equalsToken != nil {
+			initializer = p.doInContext(ast.NodeFlagsDisallowInContext, false, (*Parser).parseAssignmentExpressionOrHigher)
+		}
+		node = p.factory.NewShorthandPropertyAssignment(modifiers, name, postfixToken, nil /*typeNode*/, equalsToken, initializer)
+	} else {
+		p.parseExpected(ast.KindColonToken)
+		initializer := p.doInContext(ast.NodeFlagsDisallowInContext, false, (*Parser).parseAssignmentExpressionOrHigher)
+		node = p.factory.NewPropertyAssignment(modifiers, name, postfixToken, nil /*typeNode*/, initializer)
+	}
+	p.finishNode(node, pos)""", """	if isShorthandPropertyAssignment {
+		equalsToken := p.parseOptionalToken(ast.KindEqualsToken)
+		var initializer *ast.Expression
+		if equalsToken != nil {
+			initializer = p.doInContext(ast.NodeFlagsDisallowInContext, false, (*Parser).parseAssignmentExpressionOrHigher)
+		}
+		node = p.factory.NewShorthandPropertyAssignment(modifiers, name, postfixToken, nil /*typeNode*/, equalsToken, initializer)
+		if modifiers != nil {
+			ast.AdoptAll(node, modifiers.Nodes)
+		}
+		if name != nil {
+			name.Parent = node
+		}
+		if postfixToken != nil {
+			postfixToken.Parent = node
+		}
+		if equalsToken != nil {
+			equalsToken.Parent = node
+		}
+		if initializer != nil {
+			initializer.Parent = node
+		}
+	} else {
+		p.parseExpected(ast.KindColonToken)
+		initializer := p.doInContext(ast.NodeFlagsDisallowInContext, false, (*Parser).parseAssignmentExpressionOrHigher)
+		node = p.factory.NewPropertyAssignment(modifiers, name, postfixToken, nil /*typeNode*/, initializer)
+		if modifiers != nil {
+			ast.AdoptAll(node, modifiers.Nodes)
+		}
+		if name != nil {
+			name.Parent = node
+		}
+		if postfixToken != nil {
+			postfixToken.Parent = node
+		}
+		if initializer != nil {
+			initializer.Parent = node
+		}
+	}
+	p.finishNodeNoAdopt(node, pos)""")
+
 
