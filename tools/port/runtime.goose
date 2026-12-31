@@ -184,6 +184,15 @@ fn slice_of_3<T>(arena: T[>..]&, a: T, b: T, c: T) -> Slice {
     return Slice { p: p, n: 3, c: 3 };
 }
 
+fn slice_of_4<T>(arena: T[>..]&, a: T, b: T, c: T, d: T) -> Slice {
+    let p = arena.len as! u32;
+    arena.push(a);
+    arena.push(b);
+    arena.push(c);
+    arena.push(d);
+    return Slice { p: p, n: 4, c: 4 };
+}
+
 inline fn slice_at(p: u32, n: i64) -> Slice { return Slice { p: p, n: n as! u32, c: n as! u32 }; }
 
 fn slice_from(s: Slice, lo: i64) -> Slice {
@@ -645,7 +654,11 @@ inline fn text_identifier_end_at(s: Str, pos: i64, end: i64) -> i64 {
         if marks != 0 {
             let k = trailing_zeros(marks) >> 3;
             let c = ((w >> ((k << 3) as! u64)) & 0xff) as! u8;
-            if !(c >= '0' && c <= '9' || c == '_' || c == '$') { return k; }
+            if c < '0' {
+                if c != '$' { return k; }
+            } else if c > '9' && c != '_' {
+                return k;
+            }
             return text_identifier_end_slow(p, size, k + 1);
         }
         return text_identifier_end_slow(p, size, 8);

@@ -173,7 +173,7 @@ func (s *splitter) heapCall(name string, args []string) string {
 		return s.newValue(arena, args[1])
 	case "slice_of":
 		if values := args[1]; strings.HasPrefix(values, "[") && closing(values, 0) == len(values)-1 && !strings.Contains(values, "; ") {
-			if list := divide(values[1 : len(values)-1]); len(list) <= 3 {
+			if list := divide(values[1 : len(values)-1]); len(list) <= 4 {
 				return s.template(fmt.Sprintf("slice_of_%d", len(list)), arena) + "(" + strings.Join(list, ", ") + ")"
 			}
 		}

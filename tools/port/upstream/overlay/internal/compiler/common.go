@@ -127,11 +127,10 @@ const (
 	schedInOrderPos  uint32 = 3
 	schedReadyLen    uint32 = 4
 	schedStop        uint32 = 5
-	schedLeafHead     uint32 = 6
-	schedLeafTail     uint32 = 7
-	schedPops         uint32 = 8
-	schedEarlyLeafPos uint32 = 9
-	schedHeaderWords  uint32 = 10
+	schedLeafHead    uint32 = 6
+	schedLeafTail    uint32 = 7
+	schedPops        uint32 = 8
+	schedHeaderWords uint32 = 9
 )
 
 // commonSchedule orders files bottom-up by project imports (heaviest ready file first) with
@@ -139,16 +138,14 @@ const (
 // Ready non-declaration leaf files (no importers) are also interleaved periodically so errors in
 // entry/script files surface mid-run and their private early recheck overlaps with the other workers.
 type commonSchedule struct {
-	base        uint32 // shared words: header + state[n] + open[n] + heap[n] + leaf[n]
-	n           int
-	totalWeight int
-	weights     []int
-	priority    []int
-	byWeight    []int
-	inOrder     []int
-	earlyLeaves []int
-	importers   [][]int
-	isLeaf      []bool
+	base      uint32 // shared words: header + state[n] + open[n] + heap[n] + leaf[n]
+	n         int
+	weights   []int
+	priority  []int
+	byWeight  []int
+	inOrder   []int
+	importers [][]int
+	isLeaf    []bool
 }
 
 func (p *checkerPool) newCommonSchedule() *commonSchedule {
@@ -250,32 +247,20 @@ func (p *checkerPool) newCommonSchedule() *commonSchedule {
 		}
 	}
 	isLeaf := make([]bool, n)
-	var earlyLeaves []int
 	for i := range n {
 		if !p.skipped[i] && len(importers[i]) == 0 && !p.program.files[i].IsDeclarationFile {
 			isLeaf[i] = true
-			if initOpen[i] > 0 {
-				earlyLeaves = append(earlyLeaves, i)
-			}
 		}
 	}
-	slices.SortFunc(earlyLeaves, func(a, b int) int {
-		if weights[a] != weights[b] {
-			return weights[a] - weights[b]
-		}
-		return a - b
-	})
 	s := &commonSchedule{
-		base:        base,
-		n:           n,
-		totalWeight: leftWeight,
-		weights:     weights,
-		priority:    priority,
-		byWeight:    byWeight,
-		inOrder:     inOrder,
-		earlyLeaves: earlyLeaves,
-		importers:   importers,
-		isLeaf:      isLeaf,
+		base:      base,
+		n:         n,
+		weights:   weights,
+		priority:  priority,
+		byWeight:  byWeight,
+		inOrder:   inOrder,
+		importers: importers,
+		isLeaf:    isLeaf,
 	}
 	*words.At[uint32](base + schedLeftWeight) = uint32(leftWeight)
 	for _, i := range byWeight {
@@ -411,26 +396,6 @@ func (s *commonSchedule) next(workers int) int {
 	popsPtr := words.At[uint32](s.base + schedPops)
 	pops := *popsPtr + 1
 	*popsPtr = pops
-	if pops&7 == 4 && len(s.earlyLeaves) > 0 && left*4 < s.totalWeight*3 {
-		elPtr := words.At[uint32](s.base + schedEarlyLeafPos)
-		el := int(*elPtr)
-		for el < len(s.earlyLeaves) && *s.statePtr(s.earlyLeaves[el]) != 0 {
-			el++
-		}
-		*elPtr = uint32(el)
-		if el < len(s.earlyLeaves) {
-			f := s.earlyLeaves[el]
-			*elPtr = uint32(el + 1)
-			*s.statePtr(f) = 1
-			if w := s.weights[f]; left >= w {
-				*leftPtr = uint32(left - w)
-			} else {
-				*leftPtr = 0
-			}
-			s.unlock()
-			return f
-		}
-	}
 	if pops&1 == 0 {
 		headPtr := words.At[uint32](s.base + schedLeafHead)
 		tail := *words.At[uint32](s.base + schedLeafTail)

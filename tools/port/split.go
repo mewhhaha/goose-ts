@@ -242,7 +242,7 @@ func (s *splitter) special(name string, args []string) string {
 			return ""
 		}
 		values := divide(args[1][1 : len(args[1])-1])
-		if len(values) == 0 || len(values) > 3 || strings.Contains(args[1], "; ") && !strings.Contains(args[1], "(") {
+		if len(values) == 0 || len(values) > 4 || strings.Contains(args[1], "; ") && !strings.Contains(args[1], "(") {
 			return ""
 		}
 		if scalars[s.arenas[arena]] {

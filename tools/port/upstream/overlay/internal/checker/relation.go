@@ -17,6 +17,10 @@ func (c *Checker) getRelatedParts(r *Relation, keyHi, keyLo uint64) RelationComp
 	return RelationComparisonResult(c.answers.find(question{low: keyLo ^ uint64(words.Of(r))*0x9e3779b97f4a7c15, tag: uint32(keyHi) | 1<<31}))
 }
 
+func (c *Checker) getRelatedPartsDirect(r *Relation, keyHi, keyLo uint64) uint32 {
+	return c.answers.findDirect(question{low: keyLo ^ uint64(words.Of(r))*0x9e3779b97f4a7c15, tag: uint32(keyHi) | 1<<31})
+}
+
 func (c *Checker) setRelated(r *Relation, key CacheHashKey, result RelationComparisonResult) {
 	r.count++
 	c.answers.set(answerKey(words.Of(r), key), uint32(result))

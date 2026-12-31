@@ -37,6 +37,15 @@ fn slice_of_3<T>(arena: T[>..]&, a: T, b: T, c: T) -> Slice {
     return Slice { p: p, n: 3, c: 3 };
 }
 
+fn slice_of_4<T>(arena: T[>..]&, a: T, b: T, c: T, d: T) -> Slice {
+    let p = new_words(WORDS * 4);
+    arena[p] = a;
+    arena[p + WORDS] = b;
+    arena[p + WORDS * 2] = c;
+    arena[p + WORDS * 3] = d;
+    return Slice { p: p, n: 4, c: 4 };
+}
+
 fn text_of_runes(arena: i32[>..]&, s: Slice) -> Str {
     let p = HEAP.len;
     for i in 0..s.n { put_rune(arena[s.p + i]); }

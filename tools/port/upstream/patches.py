@@ -3011,19 +3011,21 @@ var cannotFindNameOfNode = &diagnostics.Message{}
 func (s *Scanner) scanIdent(pos int) ast.Kind {
 	text := s.text
 	end := s.end
-	b := text[pos]
 	p := pos + 1 + textscan.IdentifierEndAt(text, pos+1, end)
 	if p == end || (text[p] < utf8.RuneSelf && text[p] != '\\\\') {
 		s.tokenStart = pos
 		s.pos = p
 		size := p - pos
-		if size >= 2 && size <= 11 && b >= 'a' && b <= 'z' {
-			x := uint32(size) | uint32(b)<<8 | uint32(text[pos+1])<<16 | uint32(text[p-1])<<24
-			entry := &keywordTable[uint8((x*keywordHashMultiplier)>>24)]
-			if entry.key == x && (size <= 3 || (size <= 8 && textscan.HalfAt(text, pos) == uint32(entry.w0) && textscan.HalfAt(text, p-4) == entry.w1) || (size > 8 && textscan.WordAt(text, pos) == entry.w0 && textscan.HalfAt(text, p-4) == entry.w1)) {
-				s.tokenValue = entry.text
-				s.token = entry.kind
-				return entry.kind
+		if size >= 2 && size <= 11 {
+			b := text[pos]
+			if b >= 'a' && b <= 'z' {
+				x := uint32(size) | uint32(b)<<8 | uint32(text[pos+1])<<16 | uint32(text[p-1])<<24
+				entry := &keywordTable[uint8((x*keywordHashMultiplier)>>24)]
+				if entry.key == x && (size <= 3 || (size <= 8 && textscan.HalfAt(text, pos) == uint32(entry.w0) && textscan.HalfAt(text, p-4) == entry.w1) || (size > 8 && textscan.WordAt(text, pos) == entry.w0 && textscan.HalfAt(text, p-4) == entry.w1)) {
+					s.tokenValue = entry.text
+					s.token = entry.kind
+					return entry.kind
+				}
 			}
 		}
 		s.tokenValue = text[pos:p]
@@ -8391,8 +8393,15 @@ func (c *Checker) instantiateTypeNow(t *Type, m *TypeMapper, alias *TypeAlias) *
 	// tests/cases/compiler/declarationEmitArrowFunctionNoRenaming.ts contains an example of this, which previously only worked in strada via some input node reuse logic instead.
 	if t == nil || m == nil || !(c.couldContainTypeVariablesWorker(t) || (t.alias != nil && len(t.alias.typeArguments) > 0 && c.someCouldContainTypeVariables(t.alias.typeArguments))) {
 		return t
-	}""", """	if t.flags&TypeFlagsTypeParameter == 0 && t.objectFlags&(ObjectFlagsCouldContainTypeVariablesComputed|ObjectFlagsCouldContainTypeVariables) != ObjectFlagsCouldContainTypeVariablesComputed|ObjectFlagsCouldContainTypeVariables {
-		if !(c.couldContainTypeVariablesWorker(t) || (t.alias != nil && len(t.alias.typeArguments) > 0 && c.someCouldContainTypeVariables(t.alias.typeArguments))) {
+	}""", """	if t.flags&TypeFlagsTypeParameter == 0 {
+		of := t.objectFlags
+		if of&ObjectFlagsCouldContainTypeVariablesComputed != 0 {
+			if of&ObjectFlagsCouldContainTypeVariables == 0 {
+				if t.alias == nil || len(t.alias.typeArguments) == 0 || !c.someCouldContainTypeVariables(t.alias.typeArguments) {
+					return t
+				}
+			}
+		} else if !(c.couldContainTypeVariablesWorker(t) || (t.alias != nil && len(t.alias.typeArguments) > 0 && c.someCouldContainTypeVariables(t.alias.typeArguments))) {
 			return t
 		}
 	}""")
@@ -10791,7 +10800,12 @@ func getRelationKeyParts(source *Type, target *Type, intersectionState Intersect
 		idLo ^= uint64(intersectionState) * 0xff51afd7ed558ccd
 	}
 	idHi := uint64(s.id) ^ uint64(t.id)*0x85ebca6b ^ uint64(intersectionState)*0xc2b2ae35
-	if res := r.c.getRelatedParts(r.relation, idHi, idLo); res != RelationComparisonResultNone {
+	entry := r.c.getRelatedPartsDirect(r.relation, idHi, idLo)
+	if entry == answerMiss {
+		return r.recursiveTypeRelatedToProbeSlow(source, target, reportErrors, intersectionState, recursionFlags, idHi, idLo)
+	}
+	if entry != 0 {
+		res := RelationComparisonResult(entry)
 		if !(reportErrors && res&RelationComparisonResultFailed != 0 && res&RelationComparisonResultOverflow == 0) {
 			r.c.reliabilityFlags |= res & (RelationComparisonResultReportsUnmeasurable | RelationComparisonResultReportsUnreliable)
 			if !(reportErrors && res&RelationComparisonResultOverflow != 0) {
@@ -10807,6 +10821,15 @@ func getRelationKeyParts(source *Type, target *Type, intersectionState Intersect
 	}
 	return r.recursiveTypeRelatedToSlow(source, target, reportErrors, intersectionState, recursionFlags, idHi, idLo, false)""")
     rel.text += """
+func (r *Relater) recursiveTypeRelatedToProbeSlow(source *Type, target *Type, reportErrors bool, intersectionState IntersectionState, recursionFlags RecursionFlags, idHi, idLo uint64) Ternary {
+	if entry := r.c.getRelatedParts(r.relation, idHi, idLo); entry != RelationComparisonResultNone {
+		if !(reportErrors && entry&RelationComparisonResultFailed != 0 && entry&RelationComparisonResultOverflow == 0) {
+			r.c.reliabilityFlags |= entry & (RelationComparisonResultReportsUnmeasurable | RelationComparisonResultReportsUnreliable)
+			return r.recursiveTypeRelatedToHitSlow(source, target, reportErrors, recursionFlags, entry)
+		}
+	}
+	return r.recursiveTypeRelatedToSlow(source, target, reportErrors, intersectionState, recursionFlags, idHi, idLo, false)
+}
 func (r *Relater) recursiveTypeRelatedToSpecialSlow(source *Type, target *Type, reportErrors bool, intersectionState IntersectionState, recursionFlags RecursionFlags) Ternary {
 	if r.c.memos.tracing {
 		r.c.trace(source, target)
@@ -15541,11 +15564,12 @@ func (c *Checker) getResolvedBaseConstraintSlow(t *Type, constrained *Constraine
 	text string
 	kind ast.Kind
 }""", """type keywordEntry struct {
-	text string
-	kind ast.Kind
-	key  uint32
-	w1   uint32
-	w0   uint64
+	text  string
+	kind  ast.Kind
+	key   uint32
+	w1    uint32
+	w0    uint64
+	extra uint32
 }""")
     files["scanner/scanner.go"].sub("""		*entry = keywordEntry{text, kind}""", """		k := uint32(len(text)) | uint32(text[0])<<8 | uint32(text[1])<<16 | uint32(text[len(text)-1])<<24
 		var w0 uint64
