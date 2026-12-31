@@ -243,6 +243,9 @@ func Splice(old, now *SourceFile, pairs []int) bool {
 	} else {
 		old.ExternalModuleIndicator = nil
 	}
+	old.Exits = nil
+	old.Assignments = nil
+	old.ExitsBuilt = false
 	delete(statementNames, old.AsNode())
 	return true
 }

@@ -1,8 +1,6 @@
 package checker
 
 import (
-	"slices"
-
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"
 )
@@ -58,7 +56,11 @@ func (c *Checker) newMappedState(t *Type, modifiersType *Type, modifiers MappedT
 // sortedLayout returns the layout with the members in the order of declaration, which the properties of a mapped type have.
 func (c *Checker) sortedLayout(l *MemberLayout) *MemberLayout {
 	if l.sorted == nil {
-		properties := slices.Collect(l.members.Values())
+		n := l.members.Len()
+		properties := make([]*ast.Symbol, n)
+		for i := range n {
+			properties[i] = l.members.SymbolAt(i)
+		}
 		c.sortSymbols(properties)
 		sorted := l
 		if !inOrder(l.members, properties) {
@@ -91,7 +93,8 @@ func tableOf(properties []*ast.Symbol) ast.SymbolTable {
 func (l *MemberLayout) isPublic() bool {
 	if l.public == 0 {
 		public := uint32(1)
-		for symbol := range l.members.Values() {
+		for i := range l.members.Len() {
+			symbol := l.members.SymbolAt(i)
 			if getDeclarationModifierFlagsFromSymbol(symbol)&ast.ModifierFlagsNonPublicAccessibilityModifier != 0 ||
 				symbol.ValueDeclaration() != nil && ast.IsPrivateIdentifierClassElementDeclaration(symbol.ValueDeclaration()) {
 				public = 2
@@ -117,10 +120,67 @@ func (l *LazyState) isOptional(symbol *ast.Symbol) bool {
 	return symbol.Flags()&ast.SymbolFlagsOptional != 0
 }
 
+// optionalMode reports how a mapped LazyState changes optionality:
+// 0 = inherits optionality from layout symbols, 1 = all optional, 2 = all required.
+func (l *LazyState) optionalMode() uint8 {
+	for l != nil && l.origin != nil {
+		if l.origin.modifiers&MappedTypeModifiersIncludeOptional != 0 {
+			return 1
+		}
+		if l.origin.modifiers&MappedTypeModifiersExcludeOptional != 0 {
+			return 2
+		}
+		l = l.origin.from
+	}
+	return 0
+}
+
+func (l *MemberLayout) getLayoutProps() []*ast.Symbol {
+	if l.layoutProperties == nil {
+		n := l.members.Len()
+		props := make([]*ast.Symbol, n)
+		for i := range n {
+			props[i] = l.members.SymbolAt(i)
+		}
+		words.PublishSlice(&l.layoutProperties, props)
+	}
+	return l.layoutProperties
+}
+
+func (l *MemberLayout) getRequiredProps() []*ast.Symbol {
+	if l.requiredDone != 2 {
+		if words.Claim(&l.requiredDone) {
+			var reqs []*ast.Symbol
+			for i := range l.members.Len() {
+				s := l.members.SymbolAt(i)
+				if !isStaticPrivateIdentifierProperty(s) && s.Flags()&ast.SymbolFlagsOptional == 0 && s.CheckFlags()&ast.CheckFlagsPartial == 0 {
+					reqs = append(reqs, s)
+				}
+			}
+			l.requiredProps = reqs
+			words.Finish(&l.requiredDone)
+		} else {
+			words.Await(&l.requiredDone)
+		}
+	}
+	return l.requiredProps
+}
+
 // makeProperty makes the property for a symbol of the layout.
-func (o *mappedOrigin) makeProperty(symbol *ast.Symbol) *ast.Symbol {
+func (o *mappedOrigin) makeProperty(index int, symbol *ast.Symbol) *ast.Symbol {
 	c := o.mapped.checker
-	modifiersProp := c.getNamesakeOfObjectType(o.modifiersType, symbol)
+	var modifiersProp *ast.Symbol
+	if o.from != nil {
+		if o.from.layout == o.mapped.AsStructuredType().lazy.layout {
+			modifiersProp = o.modifiersType.AsStructuredType().getPropertyAt(index)
+		} else {
+			modifiersProp = c.getNamesakeOfObjectType(o.modifiersType, symbol)
+		}
+	} else if st := o.modifiersType.AsStructuredType(); st.members != nil && st.members == o.mapped.AsStructuredType().lazy.layout.members {
+		modifiersProp = st.members.SymbolAt(index)
+	} else {
+		modifiersProp = c.getNamesakeOfObjectType(o.modifiersType, symbol)
+	}
 	keyType := c.getLiteralTypeFromProperty(modifiersProp, TypeFlagsStringOrNumberLiteralOrUnique, false /*includeNonPublic*/)
 	return c.newMappedProperty(o.mapped, o.modifiers, symbol.Name(), keyType, keyType, modifiersProp, true /*linkDeclarations*/)
 }
@@ -141,15 +201,13 @@ func (c *Checker) newMappedProperty(t *Type, modifiers MappedTypeModifiers, name
 			checkFlags |= ast.CheckFlagsStripOptional
 		}
 	}
-	prop := c.newSymbol(flags, name)
+	prop, _, extra := c.newWholeMappedSymbol(flags, name)
 	prop.SetCheckFlags(checkFlags)
-	valueLinks := c.linksOf(prop)
-	valueLinks.setContainingType(c, t)
-	valueLinks.setNameType(c, nameType)
-	mappedLinks := c.mappedLinksOf(prop)
-	mappedLinks.keyType = keyType
+	extra.containingType = t
+	extra.nameType = nameType
+	extra.mapped.keyType = keyType
 	if modifiersProp != nil {
-		mappedLinks.syntheticOrigin = modifiersProp
+		extra.mapped.syntheticOrigin = modifiersProp
 		if linkDeclarations {
 			prop.SetDeclarations(modifiersProp.Declarations())
 		}

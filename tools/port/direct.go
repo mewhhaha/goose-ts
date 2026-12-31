@@ -93,7 +93,9 @@ func (f *function) direct(x *ast.CallExpr, fn *types.Func) map[int]*knownFunc {
 				if intrinsics[called.Origin().FullName()] != nil {
 					continue
 				}
-			} else if s, ok := y.(*ast.SelectorExpr); !ok || f.info.Selections[s] == nil || f.info.Selections[s].Kind() != types.MethodVal || f.isPathReceiver(s.X) {
+			} else if s, ok := y.(*ast.SelectorExpr); !ok || f.info.Selections[s] == nil ||
+				(f.info.Selections[s].Kind() != types.MethodVal && f.info.Selections[s].Kind() != types.MethodExpr) ||
+				(f.info.Selections[s].Kind() == types.MethodVal && f.isPathReceiver(s.X)) {
 				continue
 			}
 		default:
