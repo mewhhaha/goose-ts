@@ -1310,8 +1310,7 @@ func (m *TypeMapper) mapSlowLoop(t *Type) *Type {
 				continue
 			}
 			if k == ast.KindBlock && cur.Parent != nil && (!ast.IsFunctionLike(cur.Parent) || (cur.Parent.Kind == ast.KindArrowFunction && cur == cur.Parent.AsArrowFunction().Body)) ||
-				k == ast.KindForStatement || k == ast.KindForInStatement || k == ast.KindForOfStatement || k == ast.KindCatchClause ||
-				(k == ast.KindArrowFunction && prev != nil && prev == cur.AsArrowFunction().Body) {
+				k == ast.KindForStatement || k == ast.KindForInStatement || k == ast.KindForOfStatement || k == ast.KindCatchClause {
 				if locals := cur.Locals(); locals != nil {
 					if sym := locals.GetHash(name, nameHash); sym != nil {
 						if meaning&ast.SymbolFlagsAll != 0 {
@@ -2827,6 +2826,9 @@ var cannotFindNameOfNode = &diagnostics.Message{}
 	if memo.node == start {
 		return memo.container
 	}
+	return c.getControlFlowContainerSlow(start, memo)""")
+    checker.text += """
+func (c *Checker) getControlFlowContainerSlow(start *ast.Node, memo *containerMemo) *ast.Node {
 	var anchor *ast.Node
 	for cur := start; cur != nil; cur = cur.Parent {
 		switch cur.Kind {
@@ -2872,7 +2874,9 @@ var cannotFindNameOfNode = &diagnostics.Message{}
 		}
 	}
 	*memo = containerMemo{node: start, container: nil}
-	return nil""")
+	return nil
+}
+"""
     # Most types are normal already, and most class and interface types have no single base that is the same.
     checker.sub("func (c *Checker) getNormalizedType(t *Type, writing bool) *Type {\n", """func (c *Checker) getNormalizedType(t *Type, writing bool) *Type {
 	if t.flags&(TypeFlagsFreshable|TypeFlagsUnionOrIntersection|TypeFlagsSubstitution|TypeFlagsSimplifiable) == 0 && t.objectFlags&ObjectFlagsReference == 0 {
@@ -16510,25 +16514,20 @@ func (c *Checker) getUnionOrIntersectionPropertyHashed(t *Type, name string, has
 	}
 	return prop
 }""", """func (c *Checker) getUnionOrIntersectionProperty(t *Type, name string, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
-	h64 := hashUnionPropName(name)
-	return c.getUnionOrIntersectionPropertyHashed64(t, name, h64, skipObjectFunctionPropertyAugment)
+	return c.getUnionOrIntersectionPropertyHashed(t, name, ast.HashKey(name), skipObjectFunctionPropertyAugment)
 }
 
 func (c *Checker) getUnionOrIntersectionPropertyHashed(t *Type, name string, hash uint32, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
-	h64 := hashUnionPropName(name)
-	return c.getUnionOrIntersectionPropertyHashed64(t, name, h64, skipObjectFunctionPropertyAugment)
-}
-
-func (c *Checker) getUnionOrIntersectionPropertyHashed64(t *Type, name string, h64 uint64, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
 	data := t.AsUnionOrIntersectionType()
-	bit := uint32(1) << (uint32(h64>>27) & 31)
+	bit := uint32(1) << (hash >> 27)
 	if skipObjectFunctionPropertyAugment {
 		if data.propCacheRawBloom&bit != 0 {
-			if prop := c.getUnionProp(t, name, h64, true); prop != nil {
+			if prop := c.getUnionProp(t, name, hashUnionPropName(name), true); prop != nil {
 				return prop
 			}
 		}
-	} else {
+	} else if (data.propCacheAugBloom|data.propCacheRawBloom)&bit != 0 {
+		h64 := hashUnionPropName(name)
 		if data.propCacheAugBloom&bit != 0 {
 			if prop := c.getUnionProp(t, name, h64, false); prop != nil {
 				return prop
@@ -16541,9 +16540,15 @@ func (c *Checker) getUnionOrIntersectionPropertyHashed64(t *Type, name string, h
 			}
 		}
 	}
-	prop := c.createUnionOrIntersectionPropertyHashed(t, name, uint32(h64), skipObjectFunctionPropertyAugment)
+	return c.getUnionOrIntersectionPropertyMiss(t, name, hash, bit, skipObjectFunctionPropertyAugment)
+}
+
+func (c *Checker) getUnionOrIntersectionPropertyMiss(t *Type, name string, hash uint32, bit uint32, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
+	prop := c.createUnionOrIntersectionPropertyHashed(t, name, hash, skipObjectFunctionPropertyAugment)
 	if prop != nil {
+		h64 := hashUnionPropName(name)
 		prop = c.internUnionProp(t, name, h64, skipObjectFunctionPropertyAugment, prop)
+		data := t.AsUnionOrIntersectionType()
 		if skipObjectFunctionPropertyAugment {
 			if data.propCacheRawBloom&bit == 0 {
 				words.Or(&data.propCacheRawBloom, bit)
@@ -16570,23 +16575,24 @@ func (c *Checker) getUnionOrIntersectionPropertyHashed64(t *Type, name string, h
 		return c.getPropertyOfApparentTypeHashed(t, prop.Name(), prop.Hash(), false, false)
 	}""", """	if t.flags&TypeFlagsUnionOrIntersection != 0 {
 		data := t.AsUnionOrIntersectionType()
-		name := prop.Name()
-		h64 := hashUnionPropName(name)
-		bit := uint32(1) << (uint32(h64>>27) & 31)
+		hash := prop.Hash()
+		bit := uint32(1) << (hash >> 27)
 		var symbol *ast.Symbol
 		if t.flags&TypeFlagsUnion != 0 {
 			if data.propCacheAugBloom&bit != 0 {
-				symbol = c.getUnionProp(t, name, h64, false)
+				name := prop.Name()
+				symbol = c.getUnionProp(t, name, hashUnionPropName(name), false)
 			}
 		} else {
 			if data.propCacheRawBloom&bit != 0 {
-				symbol = c.getUnionProp(t, name, h64, true)
+				name := prop.Name()
+				symbol = c.getUnionProp(t, name, hashUnionPropName(name), true)
 			}
 		}
 		if symbol != nil && symbol.CheckFlags()&ast.CheckFlagsReadPartial == 0 {
 			return symbol
 		}
-		return c.getPropertyOfApparentTypeHashed(t, name, uint32(h64), false, false)
+		return c.getPropertyOfApparentTypeHashed(t, prop.Name(), hash, false, false)
 	}""")
 
     # Wave 55C: Mark process-private maps in checker with words.Own to avoid shared spinlocks & double probes in in_common.
@@ -16621,3 +16627,27 @@ func (c *Checker) getUnionOrIntersectionPropertyHashed64(t *Type, name string, h
         "\t\t\t\t\tc.partialVariances = make(map[*VarianceLinks]bool)\n",
         "\t\t\t\t\tc.partialVariances = make(map[*VarianceLinks]bool)\n\t\t\t\t\twords.Own(c.partialVariances)\n",
     )
+
+    # Wave 56A: Outline cold existing/conflict diagnostic block out of Binder.declareSymbolEx (eliminates sparse stack frame & 169 spills).
+    files["binder/binder.go"].sub("""		} else if isReplaceableByMethod && symbol.Flags()&ast.SymbolFlagsReplaceableByMethod == 0 {
+			// A symbol already exists, so don't add this as a declaration.
+			return symbol
+		} else if symbol.Flags()&excludes != 0 {""", """		}
+		return b.declareSymbolExistingSlow(symbolTable, parent, node, includes, excludes, isReplaceableByMethod, isDefaultExport, name, symbol)
+	}
+	b.addDeclarationToSymbol(symbol, node, includes)
+	if symbol.Parent() == nil {
+		symbol.SetParent(parent)
+	} else if symbol.Parent() != parent {
+		panic("Existing symbol parent should match new one")
+	}
+	return symbol
+}
+
+func (b *Binder) declareSymbolExistingSlow(symbolTable ast.SymbolTable, parent *ast.Symbol, node *ast.Node, includes ast.SymbolFlags, excludes ast.SymbolFlags, isReplaceableByMethod bool, isDefaultExport bool, name string, symbol *ast.Symbol) *ast.Symbol {
+	if true {
+		if isReplaceableByMethod && symbol.Flags()&ast.SymbolFlagsReplaceableByMethod == 0 {
+			// A symbol already exists, so don't add this as a declaration.
+			return symbol
+		} else if symbol.Flags()&excludes != 0 {""")
+

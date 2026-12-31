@@ -622,48 +622,46 @@ inline fn text_identifier_end(s: Str) -> i64 {
     return i;
 }
 
-fn text_identifier_end_slow(p: i64, size: i64, start: i64) -> i64 {
-    var i = start;
-    while i + 8 <= size {
-        let w = word_at(p + i);
-        let low = w & ~HIGH_BITS;
-        let small = low | 0x2020202020202020;
-        let letters = (small + 0x1f * EACH_BYTE) & ~(small + 0x05 * EACH_BYTE);
-        let digits = (low + 0x50 * EACH_BYTE) & ~(low + 0x46 * EACH_BYTE);
-        let others = ((low ^ 0x5f * EACH_BYTE) + 0x7f * EACH_BYTE) & ((low ^ 0x24 * EACH_BYTE) + 0x7f * EACH_BYTE);
-        let marks = (w | others & ~(letters | digits)) & HIGH_BITS;
-        if marks != 0 { return i + (trailing_zeros(marks) >> 3); }
-        i += 8;
-    }
-    while i < size {
-        let x = HEAP[p + i];
-        let small = x | 0x20;
-        if !(small >= 'a' && small <= 'z' || x >= '0' && x <= '9' || x == '_' || x == '$') { break; }
-        i += 1;
-    }
-    return i;
-}
+// 1 for ASCII identifier-part bytes: A-Z, a-z, 0-9, _, $.
+const IDENT_PART: u8[256] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0,
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1,
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];
 
 inline fn text_identifier_end_at(s: Str, pos: i64, end: i64) -> i64 {
     let p: i64 = (s.p as i64) + pos;
     let size: i64 = end - pos;
-    if size >= 8 {
-        let w = word_at(p);
+    var i: i64 = 0;
+    while i + 8 <= size {
+        let w = word_at(p + i);
         let small = (w & ~HIGH_BITS) | 0x2020202020202020;
         let marks = (w | ~((small + 0x1f * EACH_BYTE) & ~(small + 0x05 * EACH_BYTE))) & HIGH_BITS;
         if marks != 0 {
             let k = trailing_zeros(marks) >> 3;
             let c = ((w >> ((k << 3) as! u64)) & 0xff) as! u8;
-            if c < '0' {
-                if c != '$' { return k; }
-            } else if c > '9' && c != '_' {
-                return k;
-            }
-            return text_identifier_end_slow(p, size, k + 1);
+            if IDENT_PART[c] == 0 { return i + k; }
+            i += k + 1;
+            while i < size && IDENT_PART[HEAP[p + i]] != 0 { i += 1; }
+            return i;
         }
-        return text_identifier_end_slow(p, size, 8);
+        i += 8;
     }
-    return text_identifier_end_slow(p, size, 0);
+    while i < size && IDENT_PART[HEAP[p + i]] != 0 { i += 1; }
+    return i;
 }
 
 // The text with small letters if it is ASCII, and whether it is.

@@ -96,7 +96,7 @@ func (l *MemberLayout) isPublic() bool {
 		for i := range l.members.Len() {
 			symbol := l.members.SymbolAt(i)
 			if getDeclarationModifierFlagsFromSymbol(symbol)&ast.ModifierFlagsNonPublicAccessibilityModifier != 0 ||
-				symbol.ValueDeclaration() != nil && ast.IsPrivateIdentifierClassElementDeclaration(symbol.ValueDeclaration()) {
+				symbol.CheckFlags()&ast.CheckFlagsHasInternalPrefix != 0 && symbol.ValueDeclaration() != nil && ast.IsPrivateIdentifierClassElementDeclaration(symbol.ValueDeclaration()) {
 				public = 2
 				break
 			}
