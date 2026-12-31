@@ -167,6 +167,9 @@ func (p *checkerPool) newCommonSchedule() *commonSchedule {
 			if w < 1 {
 				w = 1
 			}
+			if !p.program.files[i].IsDeclarationFile {
+				w *= 4
+			}
 			weights[i] = w
 			leftWeight += w
 			byWeight = append(byWeight, i)
@@ -184,6 +187,11 @@ func (p *checkerPool) newCommonSchedule() *commonSchedule {
 	for k := 0; k < len(edges); k += 2 {
 		from, to := int(edges[k]), int(edges[k+1])
 		if from < 0 || to < 0 || from == to || p.skipped[from] || p.skipped[to] {
+			continue
+		}
+		// Never block user source files behind declaration files: source files run first
+		// so any early private recheck overlaps with the declaration-file checking pool.
+		if !p.program.files[from].IsDeclarationFile && p.program.files[to].IsDeclarationFile {
 			continue
 		}
 		ek := uint64(uint32(from))<<32 | uint64(uint32(to))
@@ -226,10 +234,10 @@ func (p *checkerPool) newCommonSchedule() *commonSchedule {
 	priority := make([]int, n)
 	for i := range n {
 		priority[i] = weights[i]
-		// Give project-internal modules a baseline priority so small leaf scripts/entry points
-		// unlock well before the end of the run and any early error recheck overlaps with workers.
-		if !p.skipped[i] && !p.program.files[i].IsDeclarationFile && len(importers[i]) > 0 {
-			priority[i] += 12000
+		// Schedule non-declaration source files ahead of declaration files so heavy project
+		// files finish early and any error-triggered early recheck overlaps with declaration checking.
+		if !p.skipped[i] && !p.program.files[i].IsDeclarationFile {
+			priority[i] += 1_000_000
 		}
 	}
 	// Critical-path propagation: boost dependencies of the heaviest files so giant files unlock early.

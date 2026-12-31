@@ -33,7 +33,7 @@ type answer struct {
 
 const (
 	answerWords = 4
-	answerSteps = 64 // Even in a table that is a third full, a few of a million questions need more than 16.
+	answerSteps = 128 // Avoid single-entry overflow chains around 55-60% load while keeping fast-path 2-slot probing unchanged.
 	answerMiss  = ^uint32(0)
 )
 
@@ -130,19 +130,14 @@ func (l *answers) at(q question, step uint32) *answer {
 
 // find returns the answer to a question, or 0.
 func (l *answers) find(q question) uint32 {
-	if l == nil {
-		return 0
-	}
-	base := l.base
-	first := uint32(q.low>>32) & l.mask
-	a := words.At[answer](base + first*answerWords)
+	a := words.At[answer](l.base + (uint32(q.low>>32)&l.mask)*answerWords)
 	if tag := a.tag; tag == q.tag && a.low == q.low {
 		return a.value
 	} else if tag == 0 {
 		return 0
 	}
-	next := (first &^ 3) | ((first + 1) & 3)
-	a = words.At[answer](base + next*answerWords)
+	first := uint32(q.low>>32) & l.mask
+	a = words.At[answer](l.base + ((first&^3)|((first+1)&3))*answerWords)
 	if tag := a.tag; tag == q.tag && a.low == q.low {
 		return a.value
 	} else if tag == 0 {
@@ -152,9 +147,6 @@ func (l *answers) find(q question) uint32 {
 }
 
 func (l *answers) findDirect(q question) uint32 {
-	if l == nil || l.base == 0 {
-		return 0
-	}
 	a := words.At[answer](l.base + (uint32(q.low>>32)&l.mask)*answerWords)
 	tag := a.tag
 	if tag == q.tag && a.low == q.low {

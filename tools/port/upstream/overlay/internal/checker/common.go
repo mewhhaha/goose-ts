@@ -151,9 +151,10 @@ func (c *Checker) PrepareCommon(weight int) {
 	less := 0
 	for ; less < 3 && weight<<less < fullRoomWeight; less++ {
 	}
-	// Size answers tightly to fit L3 cache while avoiding chained tables.
+	// Size answers for fixed lib baseline + linear program weight so load stays ~30-50% (avoids findSlow & overflow chains).
+	want := 220_000 + weight*4/3
 	places := 1 << 19
-	for places < weight*3/2 && places < 1<<23 {
+	for places < want && places < 1<<23 {
 		places *= 2
 	}
 	c.answers = c.answers.copy(places)
