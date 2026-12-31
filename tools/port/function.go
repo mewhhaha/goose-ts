@@ -58,8 +58,10 @@ type frame struct {
 }
 
 type deferred struct {
-	flag string
-	call string
+	flag   string
+	call   string
+	direct bool
+	decls  []string
 }
 
 // rangedBody describes how the body of a range over a function leaves the loop.
@@ -263,7 +265,14 @@ func (f *function) finish(params string, body *ast.BlockStmt) {
 	var defers strings.Builder
 	for i := len(f.defers) - 1; i >= 0; i-- {
 		d := f.defers[i]
-		header += "    var " + d.flag + ": bool = false;\n    var " + d.flag + "_call: Func = Func {};\n"
+		header += "    var " + d.flag + ": bool = false;\n"
+		if d.direct {
+			for _, decl := range d.decls {
+				header += "    " + decl + "\n"
+			}
+		} else {
+			header += "    var " + d.flag + "_call: Func = Func {};\n"
+		}
 		fmt.Fprintf(&defers, "if %s { %s = false; %s; } ", d.flag, d.flag, d.call)
 	}
 	text = strings.ReplaceAll(text, "\x02", defers.String())
@@ -923,7 +932,7 @@ func (f *function) methodExpression(x *ast.SelectorExpr) string {
 	key := "expr " + f.t.typeKey(recv) + "." + x.Sel.Name
 	pkg, name := f.pkg, x.Sel.Name
 	targs := f.typeArgs(x.Sel)
-	tag := f.t.value(s, key, key, func(g *function, env string, a []string) string {
+	tag := f.register(x, s, key, f.t.shortName(recv)+"_"+name, func(g *function, env string, a []string) string {
 		return g.callMethod(targs, g.valuePlace(recv, a[0]), pkg, name, a[1:])
 	})
 	return fmt.Sprintf("Func { tag: %d } /*%s.%s*/", tag, f.t.shortName(recv), name)
@@ -1005,7 +1014,11 @@ func (f *function) closure(node ast.Node, g *function, params []string, body *as
 	text := g.body.String()
 	g.body.Reset()
 	env := "0"
-	if len(g.captures) > 0 {
+	if len(g.captures) == 1 && g.captures[0].typ == "u32" {
+		c := g.captures[0]
+		text = fmt.Sprintf("    let %s = env_0;\n", c.name) + text
+		env = c.name
+	} else if len(g.captures) > 0 {
 		name := "Env_" + g.name
 		var fields, values []string
 		var open strings.Builder
@@ -1269,6 +1282,57 @@ func (f *function) arithmetic(n ast.Node, op token.Token, typ types.Type, a, b s
 	return "(" + a + " " + op.String() + " " + b + ")"
 }
 
+func (f *function) shiftInRange(count ast.Expr, width int) bool {
+	for {
+		switch e := count.(type) {
+		case *ast.ParenExpr:
+			count = e.X
+			continue
+		case *ast.CallExpr:
+			if len(e.Args) == 1 {
+				if basic, ok := types.Unalias(f.typ(e)).Underlying().(*types.Basic); ok && basic.Info()&types.IsUnsigned != 0 {
+					if f.info.Types[e.Fun].IsType() {
+						count = e.Args[0]
+						continue
+					}
+				}
+			}
+		case *ast.BinaryExpr:
+			if e.Op == token.AND {
+				for _, side := range [2]ast.Expr{e.X, e.Y} {
+					if tv := f.info.Types[side]; tv.Value != nil {
+						if n, ok := constant.Int64Val(constant.ToInt(tv.Value)); ok && n >= 0 && n < int64(width) {
+							return true
+						}
+					}
+				}
+			} else if e.Op == token.SHR {
+				if basic, ok := types.Unalias(f.typ(e.X)).Underlying().(*types.Basic); ok && basic.Info()&types.IsUnsigned != 0 {
+					if tv := f.info.Types[e.Y]; tv.Value != nil {
+						if k, ok := constant.Int64Val(constant.ToInt(tv.Value)); ok && k > 0 {
+							bw := 0
+							switch basic.Kind() {
+							case types.Uint8:
+								bw = 8
+							case types.Uint16:
+								bw = 16
+							case types.Uint32:
+								bw = 32
+							case types.Uint64, types.Uint, types.Uintptr:
+								bw = 64
+							}
+							if rem := bw - int(k); rem >= 0 && rem < 63 && (int64(1)<<rem) <= int64(width) {
+								return true
+							}
+						}
+					}
+				}
+			}
+		}
+		return false
+	}
+}
+
 func (f *function) shift(op token.Token, typ types.Type, a string, count ast.Expr) string {
 	g := f.t.goose(typ)
 	width, _ := strconv.Atoi(g[1:])
@@ -1276,6 +1340,9 @@ func (f *function) shift(op token.Token, typ types.Type, a string, count ast.Exp
 		if n, ok := constant.Int64Val(constant.ToInt(tv.Value)); ok && n < int64(width) {
 			return fmt.Sprintf("(%s %s %d)", f.typed(typ, a), op, n)
 		}
+	}
+	if f.shiftInRange(count, width) {
+		return fmt.Sprintf("(%s %s ((%s) as! i64))", f.typed(typ, a), op, f.expr(count))
 	}
 	name := "shift_left"
 	if op == token.SHR {

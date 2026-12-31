@@ -14,11 +14,11 @@ permissions:
 
 env:
   VERSION: ${{ inputs.version }}
-  GOOSEW_COMMIT: ad1e5a32f08e7df7f0f6bd29e8633ab9f014f90a
+  GOOSEW_COMMIT: b793332826ef9319f98f04339ab083100680778d
   # The released wtime-aot builds the one from this commit.
   WTIME_VERSION: v0.18.59
   WTIME_SHA256: c3d6761af1bf893e35b3472561c90de052fa955bb7d544d31615cef5c7e2bdec
-  WTIME_COMMIT: 47afe32494665893ec676c0fc2d19ba48904875c
+  WTIME_COMMIT: 5503b6ba76d14309d9adfe717f3f88358d79c0f6
 
 jobs:
   release:

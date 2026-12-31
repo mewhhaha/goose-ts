@@ -31,6 +31,19 @@ func library(rest string) (string, bool) {
 	return libs.Lookup(name)
 }
 
+func (vfs *wrappedFS) HasOwnDirCache() bool {
+	if oc, ok := vfs.fs.(interface{ HasOwnDirCache() bool }); ok {
+		return oc.HasOwnDirCache()
+	}
+	return false
+}
+
+func (vfs *wrappedFS) ClearCache() {
+	if cc, ok := vfs.fs.(interface{ ClearCache() }); ok {
+		cc.ClearCache()
+	}
+}
+
 func (vfs *wrappedFS) CaseSensitivity() tspath.CaseSensitivity {
 	return vfs.fs.CaseSensitivity()
 }

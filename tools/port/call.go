@@ -68,6 +68,27 @@ func (f *function) plainCall(x *ast.CallExpr) string {
 	}
 	sig := signatureOf(f.typ(fun))
 	if fn := f.static(fun); fn != nil {
+		if fn.Origin().FullName() == "github.com/microsoft/TypeScript/tsc/internal/goosert/words.OrByte" {
+			u, ok := ast.Unparen(x.Args[0]).(*ast.UnaryExpr)
+			if !ok || u.Op != token.AND {
+				return f.errorf(x, "words.OrByte requires &s.field")
+			}
+			sel, ok := ast.Unparen(u.X).(*ast.SelectorExpr)
+			if !ok {
+				return f.errorf(x, "words.OrByte requires &s.field")
+			}
+			base, _, index := f.selection(sel)
+			for _, i := range index {
+				base = f.field(base, i)
+			}
+			if base.id == "" || f.t.goose(base.typ) != "u8" {
+				return f.errorf(x, "words.OrByte requires u8 field in MEM")
+			}
+			bits := f.convert(x.Args[1], types.Typ[types.Uint8])
+			wordAddr := plus(base.id, base.offset/4, "")
+			shift := (base.offset % 4) * 8
+			return fmt.Sprintf("or_word(%s, (%s as u32) << %d)", wordAddr, bits, shift)
+		}
 		known := f.direct(x, fn)
 		args := f.arguments(x, sig)
 		if known = settle(known); known != nil {

@@ -1,6 +1,9 @@
 package checker
 
-import "github.com/microsoft/TypeScript/tsc/internal/ast"
+import (
+	"github.com/microsoft/TypeScript/tsc/internal/ast"
+	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"
+)
 
 // Half of all instantiations give back the type they were asked for, because none of the type parameters in it is one
 // that the mapper maps. That shows only after a walk through the whole type. So types and mappers keep which type
@@ -24,7 +27,11 @@ func variableBitOf(t *Type) uint32 {
 // identityBitOf returns a bit for a type that a target led to. Whoever looks for one that is no type parameter looks for
 // all bits.
 func identityBitOf(t *Type) uint32 {
-	return 1 << ((uint32(t.id) * 2654435761 >> 16) * 29 >> 16)
+	b := (uint32(t.id) * 2654435761) >> 27
+	if b >= 29 {
+		b -= 29
+	}
+	return uint32(1) << (b & 31)
 }
 
 // variablesOf returns the bits for a type, or 0 if they are not known yet.
@@ -81,18 +88,36 @@ func (c *Checker) findVariables(t *Type) uint32 {
 				}
 				return result
 			}
+			key := words.Of(declaration)
+			if memo := &c.memos.outerParams[key*0x9e3779b1>>(32-outerParamsMemoBits)]; memo.key == key {
+				mapper := t.AsObjectType().mapper
+				kept := t.alias == nil && mapper != nil && t.objectFlags&ObjectFlagsInstantiated != 0 && t.objectFlags&ObjectFlagsSingleSignatureType == 0
+				return c.variablesOfMapped(memo.typeParameters, mapper, t.alias, kept)
+			}
 		case t.objectFlags&ObjectFlagsInstantiationExpressionType != 0:
 			declaration = t.AsInstantiationExpressionType().node
 		default:
+			target := t
+			if t.objectFlags&ObjectFlagsInstantiated != 0 {
+				target = t.Target()
+			}
+			key := words.Of(target)
+			if memo := &c.memos.outerParams[key*0x9e3779b1>>(32-outerParamsMemoBits)]; memo.key == key {
+				mapper := t.AsObjectType().mapper
+				kept := t.alias == nil && mapper != nil && t.objectFlags&ObjectFlagsInstantiated != 0 && t.objectFlags&ObjectFlagsSingleSignatureType == 0
+				return c.variablesOfMapped(memo.typeParameters, mapper, t.alias, kept)
+			}
 			declaration = t.symbol.Declarations()[0]
 		}
 		links := c.typeNodeLinks.Get(declaration)
 		if links.getOuterTypeParameters() == nil {
 			return 0
 		}
-		return c.variablesOfMapped(links.getOuterTypeParameters(), t.AsObjectType().mapper, t.alias)
+		mapper := t.AsObjectType().mapper
+		kept := t.alias == nil && mapper != nil && t.objectFlags&ObjectFlagsInstantiated != 0 && t.objectFlags&ObjectFlagsSingleSignatureType == 0
+		return c.variablesOfMapped(links.getOuterTypeParameters(), mapper, t.alias, kept)
 	case t.flags&TypeFlagsConditional != 0:
-		return c.variablesOfMapped(t.AsConditionalType().root.outerTypeParameters, t.AsConditionalType().mapper, t.alias)
+		return c.variablesOfMapped(t.AsConditionalType().root.outerTypeParameters, t.AsConditionalType().mapper, t.alias, false)
 	case t.flags&TypeFlagsUnionOrIntersection != 0:
 		types := t.Types()
 		if t.flags&TypeFlagsUnion != 0 {
@@ -100,7 +125,11 @@ func (c *Checker) findVariables(t *Type) uint32 {
 				types = origin.Types()
 			}
 		}
-		return c.variablesOfAll(c.variablesOfAll(variablesSeen, types), t.alias.TypeArguments())
+		base := variablesSeen
+		if t.alias == nil {
+			base = none
+		}
+		return c.variablesOfAll(c.variablesOfAll(base, types), t.alias.TypeArguments())
 	case t.flags&TypeFlagsTemplateLiteral != 0:
 		return c.variablesOfAll(variablesSeen, t.Types())
 	case t.flags&TypeFlagsIndexedAccess != 0:
@@ -125,15 +154,18 @@ func (c *Checker) variablesOfAll(result uint32, types []*Type) uint32 {
 }
 
 // variablesOfMapped is for a type that is made anew from the types that its mapper has for some type parameters.
-func (c *Checker) variablesOfMapped(typeParameters []*Type, mapper *TypeMapper, alias *TypeAlias) uint32 {
+func (c *Checker) variablesOfMapped(typeParameters []*Type, mapper *TypeMapper, alias *TypeAlias, kept bool) uint32 {
 	if mapper != nil && !mapper.isPlain() {
 		return variablesSeen | variableBits
 	}
 	result := variablesSeen
+	if kept {
+		result |= variablesKept
+	}
 	for _, t := range typeParameters {
 		if declared := getNonDistributedTypeParameter(t); declared != t {
 			// Conditional types ask a mapper for the distributed type parameter, others for the declared one.
-			result |= variableBitOf(t)
+			result = (result | variableBitOf(t)) &^ variablesKept
 			t = declared
 		}
 		if mapper != nil {
@@ -147,7 +179,7 @@ func (c *Checker) variablesOfMapped(typeParameters []*Type, mapper *TypeMapper, 
 // isPlain reports whether asking a mapper for a type does nothing else.
 func (m *TypeMapper) isPlain() bool {
 	switch m.kind {
-	case TypeMapperKindSimple, TypeMapperKindArray, TypeMapperKindArrayToSingle:
+	case TypeMapperKindSimple, TypeMapperKindPair, TypeMapperKindTriple, TypeMapperKindQuad, TypeMapperKindArray, TypeMapperKindArrayToSingle:
 		return true
 	case TypeMapperKindMerged:
 		merged := castTypeMapper[MergedTypeMapper](m, TypeMapperKindMerged)
@@ -191,6 +223,15 @@ func findMapperVariables(m *TypeMapper) uint32 {
 	switch m.kind {
 	case TypeMapperKindSimple:
 		result |= variableBitOf(castTypeMapper[SimpleTypeMapper](m, TypeMapperKindSimple).source)
+	case TypeMapperKindPair:
+		p := castTypeMapper[PairTypeMapper](m, TypeMapperKindPair)
+		result |= variableBitOf(p.s0) | variableBitOf(p.s1)
+	case TypeMapperKindTriple:
+		tr := castTypeMapper[TripleTypeMapper](m, TypeMapperKindTriple)
+		result |= variableBitOf(tr.s0) | variableBitOf(tr.s1) | variableBitOf(tr.s2)
+	case TypeMapperKindQuad:
+		q := castTypeMapper[QuadTypeMapper](m, TypeMapperKindQuad)
+		result |= variableBitOf(q.s0) | variableBitOf(q.s1) | variableBitOf(q.s2) | variableBitOf(q.s3)
 	case TypeMapperKindArray:
 		result |= bitsOfAll(castTypeMapper[ArrayTypeMapper](m, TypeMapperKindArray).sources)
 	case TypeMapperKindArrayToSingle:

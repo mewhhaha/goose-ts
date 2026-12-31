@@ -53,6 +53,15 @@ func IdentifierEnd(text string) int {
 	return i
 }
 
+// SkipSpaces returns how many leading space bytes start text.
+func SkipSpaces(text string) int {
+	i := 0
+	for i < len(text) && text[i] == ' ' {
+		i++
+	}
+	return i
+}
+
 // SlashBeforeSlashOrDot returns the index of the first slash that has a slash or a dot after it, or -1.
 func SlashBeforeSlashOrDot(text string) int {
 	for i := 0; i+1 < len(text); i++ {
@@ -86,6 +95,15 @@ func PlainJSONString(text string) int {
 	return i
 }
 
+// StringEnd returns how many bytes come before the first that is quote, backslash, or a line break.
+func StringEnd(text string, quote byte) int {
+	i := 0
+	for i < len(text) && text[i] != quote && text[i] != '\\' && text[i] != '\n' && text[i] != '\r' {
+		i++
+	}
+	return i
+}
+
 // LowerASCII returns text with small letters if it is ASCII. Otherwise it returns false.
 func LowerASCII(text string) (string, bool) {
 	b := []byte(text)
@@ -98,4 +116,52 @@ func LowerASCII(text string) (string, bool) {
 		}
 	}
 	return string(b), true
+}
+
+// Equal reports whether a and b have the same bytes, with an inline fast path for short strings.
+func Equal(a, b string) bool { return a == b }
+
+// Equal16 compares a and b without any call when len <= 16: returns 1 if equal, 0 if unequal, -1 if len > 16.
+func Equal16(a, b string) int {
+	if a == b {
+		return 1
+	}
+	if len(a) != len(b) || len(a) <= 16 {
+		return 0
+	}
+	return -1
+}
+
+// SkipSpacesAt returns how many leading space bytes start text[pos:end].
+func SkipSpacesAt(text string, pos, end int) int { return SkipSpaces(text[pos:end]) }
+
+// IdentifierEndAt returns how many identifier bytes start text[pos:end].
+func IdentifierEndAt(text string, pos, end int) int { return IdentifierEnd(text[pos:end]) }
+
+// StringEndAt returns how many ASCII bytes start text[pos:end] before quote, backslash, line break, or non-ASCII.
+func StringEndAt(text string, pos, end int, quote byte) int {
+	i := pos
+	for i < end && text[i] < 0x80 && text[i] != quote && text[i] != '\\' && text[i] != '\n' && text[i] != '\r' {
+		i++
+	}
+	return i - pos
+}
+
+// LineCommentEndAt returns how many ASCII bytes start text[pos:end] before a line break, '@', or non-ASCII.
+func LineCommentEndAt(text string, pos, end int) int {
+	i := pos
+	for i < end && text[i] < 0x80 && text[i] != '\n' && text[i] != '\r' && text[i] != '@' {
+		i++
+	}
+	return i - pos
+}
+
+// HalfAt returns 4 little-endian bytes starting at text[pos].
+func HalfAt(text string, pos int) uint32 {
+	return uint32(text[pos]) | uint32(text[pos+1])<<8 | uint32(text[pos+2])<<16 | uint32(text[pos+3])<<24
+}
+
+// WordAt returns 8 little-endian bytes starting at text[pos].
+func WordAt(text string, pos int) uint64 {
+	return uint64(HalfAt(text, pos)) | uint64(HalfAt(text, pos+4))<<32
 }

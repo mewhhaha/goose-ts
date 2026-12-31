@@ -14,6 +14,7 @@ extern fn wt_snapshot_light(path: const u8[:]) -> i32 = "wt_snapshot_light";
 extern fn wt_stat_all(names: const u8[:], starts: const u32&, count: i64, out: u8&) -> i32 = "wt_stat_all";
 extern fn wt_stat(path: const u8[:], out: u8&) -> i32 = "wt_stat"; // out has 48 bytes
 extern fn wt_list_kinds(path: const u8[:], out: u8&, size: i64) -> i64 = "wt_list_kinds";
+extern fn wt_path_kind(path: const u8[:]) -> i32 = "wt_path_kind";
 extern fn is_terminal(fd: i64) -> i32 = "gs_os_is_terminal";
 extern fn wt_fork() -> i64 = "wt_fork";
 extern fn wt_fork_send(handle: i64, data: const u8[:]) -> i32 = "wt_fork_send";
@@ -29,6 +30,7 @@ extern fn wt_lanes_settle(count: i64) -> i32 = "wt_lanes_settle";
 extern fn wt_lanes_renew(first: i64) -> i32 = "wt_lanes_renew";
 extern fn wt_lanes_warm(words: const u32[:], lane: i64, page: i64) -> i32 = "wt_lanes_warm";
 extern fn wt_lanes_fill(words: const u32[:], size: i64) -> i32 = "wt_lanes_fill";
+extern fn wt_lanes_grow(words: const u32[:], new_len: i64) -> i32 = "wt_lanes_grow";
 extern fn wt_word_cas(word: u32[:], old: i64, next: i64) -> i64 = "wt_word_cas";
 extern fn wt_memory_share(words: const u32[:], size: i64) -> i32 = "wt_memory_share";
 
@@ -84,17 +86,17 @@ inline fn box_in<T>(arena: T[>..]&, slot: u32&, zero: T) -> u32 {
 // Slices. Element 0 of every array is the zero value.
 
 inline fn elem_at(s: Slice, i: i64) -> u32 {
-    if (i as! u64) >= s.n { out_of_range(); }
+    if CHECKED && (i as! u64) >= s.n { out_of_range(); }
     return s.p + (i as! u32);
 }
 
 inline fn elem_at(s: Str, i: i64) -> u32 {
-    if (i as! u64) >= s.n { out_of_range(); }
+    if CHECKED && (i as! u64) >= s.n { out_of_range(); }
     return s.p + (i as! u32);
 }
 
 inline fn in_range(i: i64, n: i64) -> i64 {
-    if (i as! u64) >= (n as! u64) { out_of_range(); }
+    if CHECKED && (i as! u64) >= (n as! u64) { out_of_range(); }
     return i;
 }
 
@@ -129,7 +131,7 @@ fn add_copies<T>(arena: T[>..]&, n: i64, value: T) {
 
 // The position of an element of an array that is stored as separate elements, where 0 means all zero.
 inline fn array_at(p: u32, i: i64, n: i64) -> u32 {
-    if (i as! u64) >= (n as! u64) { out_of_range(); }
+    if CHECKED && (i as! u64) >= (n as! u64) { out_of_range(); }
     return if p == 0 { 0 } else { p + (i as! u32) };
 }
 
@@ -185,19 +187,19 @@ fn slice_of_3<T>(arena: T[>..]&, a: T, b: T, c: T) -> Slice {
 inline fn slice_at(p: u32, n: i64) -> Slice { return Slice { p: p, n: n as! u32, c: n as! u32 }; }
 
 fn slice_from(s: Slice, lo: i64) -> Slice {
-    if (lo as! u64) > s.n { out_of_range(); }
+    if CHECKED && (lo as! u64) > s.n { out_of_range(); }
     let k = lo as! u32;
     return Slice { p: s.p + k, n: s.n - k, c: s.c - k };
 }
 
 fn slice_part(s: Slice, lo: i64, hi: i64) -> Slice {
-    if (hi as! u64) > room_of(s) || (lo as! u64) > (hi as! u64) { out_of_range(); }
+    if CHECKED && ((hi as! u64) > room_of(s) || (lo as! u64) > (hi as! u64)) { out_of_range(); }
     let k = lo as! u32;
     return Slice { p: s.p + k, n: (hi as! u32) - k, c: s.c - k };
 }
 
 fn slice_limit(s: Slice, lo: i64, hi: i64, limit: i64) -> Slice {
-    if (limit as! u64) > room_of(s) || (hi as! u64) > (limit as! u64) || (lo as! u64) > (hi as! u64) { out_of_range(); }
+    if CHECKED && ((limit as! u64) > room_of(s) || (hi as! u64) > (limit as! u64) || (lo as! u64) > (hi as! u64)) { out_of_range(); }
     let k = lo as! u32;
     return Slice { p: s.p + k, n: (hi as! u32) - k, c: (limit as! u32) - k };
 }
@@ -289,12 +291,12 @@ fn join_text(a: Str, b: Str) -> Str {
 fn copy_bytes(p: u32, n: u32) { HEAP.append(HEAP[p..p + n]); }
 
 fn text_from(s: Str, lo: i64) -> Str {
-    if (lo as! u64) > s.n { out_of_range(); }
+    if CHECKED && (lo as! u64) > s.n { out_of_range(); }
     return Str { p: s.p + (lo as! u32), n: s.n - (lo as! u32) };
 }
 
 fn text_part(s: Str, lo: i64, hi: i64) -> Str {
-    if (hi as! u64) > s.n || (lo as! u64) > (hi as! u64) { out_of_range(); }
+    if CHECKED && ((hi as! u64) > s.n || (lo as! u64) > (hi as! u64)) { out_of_range(); }
     return Str { p: s.p + (lo as! u32), n: (hi as! u32) - (lo as! u32) };
 }
 
@@ -458,6 +460,94 @@ fn text_comment_end(s: Str) -> i64 {
     return -1;
 }
 
+// The index after the last line break, or 0 if there is none.
+fn text_last_line_start(s: Str) -> i64 {
+    let p: i64 = s.p;
+    var i: i64 = s.n;
+    while i >= 8 {
+        let w = word_at(p + i - 8);
+        let marks = (w | zero_bytes(w ^ 0x0a0a0a0a0a0a0a0a) | zero_bytes(w ^ 0x0d0d0d0d0d0d0d0d)) & HIGH_BITS;
+        if marks == 0 { i -= 8; continue; }
+        var j: i64 = i;
+        while j > i - 8 {
+            let b = HEAP[p + j - 1];
+            if b == '\n' || b == '\r' { return j; }
+            if (b == 0xa8 || b == 0xa9) && j > 2 && HEAP[p + j - 2] == 0x80 && HEAP[p + j - 3] == 0xe2 { return j; }
+            j -= 1;
+        }
+        i -= 8;
+    }
+    while i > 0 {
+        let b = HEAP[p + i - 1];
+        if b == '\n' || b == '\r' { return i; }
+        if (b == 0xa8 || b == 0xa9) && i > 2 && HEAP[p + i - 2] == 0x80 && HEAP[p + i - 3] == 0xe2 { return i; }
+        i -= 1;
+    }
+    return 0;
+}
+
+// How many bytes come before the first that is quote, backslash, or a line break.
+fn text_string_end(s: Str, quote: u8) -> i64 {
+    let p: i64 = s.p;
+    let size: i64 = s.n;
+    let q8 = (quote as u64) * EACH_BYTE;
+    var i: i64 = 0;
+    while i + 8 <= size {
+        let w = word_at(p + i);
+        let marks = (zero_bytes(w ^ q8) | zero_bytes(w ^ 0x5c5c5c5c5c5c5c5c) |
+            zero_bytes(w ^ 0x0a0a0a0a0a0a0a0a) | zero_bytes(w ^ 0x0d0d0d0d0d0d0d0d)) & HIGH_BITS;
+        if marks != 0 { return i + (trailing_zeros(marks) >> 3); }
+        i += 8;
+    }
+    while i < size {
+        let x = HEAP[p + i];
+        if x == quote || x == '\\' || x == '\n' || x == '\r' { break; }
+        i += 1;
+    }
+    return i;
+}
+
+// How many ASCII bytes from pos..end come before quote, backslash, line break, or non-ASCII.
+fn text_string_end_at(s: Str, pos: i64, end: i64, quote: u8) -> i64 {
+    let p: i64 = (s.p as i64) + pos;
+    let size: i64 = end - pos;
+    let q8 = (quote as u64) * EACH_BYTE;
+    var i: i64 = 0;
+    while i + 8 <= size {
+        let w = word_at(p + i);
+        let marks = (w | zero_bytes(w ^ q8) | zero_bytes(w ^ 0x5c5c5c5c5c5c5c5c) |
+            zero_bytes(w ^ 0x0a0a0a0a0a0a0a0a) | zero_bytes(w ^ 0x0d0d0d0d0d0d0d0d)) & HIGH_BITS;
+        if marks != 0 { return i + (trailing_zeros(marks) >> 3); }
+        i += 8;
+    }
+    while i < size {
+        let x = HEAP[p + i];
+        if x >= 0x80 || x == quote || x == '\\' || x == '\n' || x == '\r' { break; }
+        i += 1;
+    }
+    return i;
+}
+
+// How many ASCII bytes from pos..end come before line break, '@', or non-ASCII.
+fn text_line_comment_end_at(s: Str, pos: i64, end: i64) -> i64 {
+    let p: i64 = (s.p as i64) + pos;
+    let size: i64 = end - pos;
+    var i: i64 = 0;
+    while i + 8 <= size {
+        let w = word_at(p + i);
+        let marks = (w | zero_bytes(w ^ 0x0a0a0a0a0a0a0a0a) |
+            zero_bytes(w ^ 0x0d0d0d0d0d0d0d0d) | zero_bytes(w ^ 0x4040404040404040)) & HIGH_BITS;
+        if marks != 0 { return i + (trailing_zeros(marks) >> 3); }
+        i += 8;
+    }
+    while i < size {
+        let x = HEAP[p + i];
+        if x >= 0x80 || x == '\n' || x == '\r' || x == '@' { break; }
+        i += 1;
+    }
+    return i;
+}
+
 // The same for a line break, a backquote, an opening brace and an at sign.
 fn text_until_jsdoc_mark(s: Str) -> i64 {
     let p: i64 = s.p;
@@ -478,8 +568,27 @@ fn text_until_jsdoc_mark(s: Str) -> i64 {
     return i;
 }
 
+// How many leading space bytes (' ') start s.
+inline fn text_skip_spaces(s: Str) -> i64 {
+    let p: i64 = s.p;
+    let size: i64 = s.n;
+    var i: i64 = 0;
+    while i + 8 <= size && word_at(p + i) == 0x2020202020202020 { i += 8; }
+    while i < size && HEAP[p + i] == ' ' { i += 1; }
+    return i;
+}
+
+inline fn text_skip_spaces_at(s: Str, pos: i64, end: i64) -> i64 {
+    let p: i64 = (s.p as i64) + pos;
+    let size: i64 = end - pos;
+    var i: i64 = 0;
+    while i + 8 <= size && word_at(p + i) == 0x2020202020202020 { i += 8; }
+    while i < size && HEAP[p + i] == ' ' { i += 1; }
+    return i;
+}
+
 // How many bytes come before the first that is not a letter, a digit, an underscore or a dollar sign.
-fn text_identifier_end(s: Str) -> i64 {
+inline fn text_identifier_end(s: Str) -> i64 {
     let p: i64 = s.p;
     let size: i64 = s.n;
     var i: i64 = 0;
@@ -494,6 +603,41 @@ fn text_identifier_end(s: Str) -> i64 {
         let marks = (w | others & ~(letters | digits)) & HIGH_BITS;
         if marks != 0 { return i + (trailing_zeros(marks) >> 3); }
         i += 8;
+    }
+    while i < size {
+        let x = HEAP[p + i];
+        let small = x | 0x20;
+        if !(small >= 'a' && small <= 'z' || x >= '0' && x <= '9' || x == '_' || x == '$') { break; }
+        i += 1;
+    }
+    return i;
+}
+
+inline fn text_identifier_end_at(s: Str, pos: i64, end: i64) -> i64 {
+    let p: i64 = (s.p as i64) + pos;
+    let size: i64 = end - pos;
+    var i: i64 = 0;
+    if size >= 8 {
+        let w = word_at(p);
+        let low = w & ~HIGH_BITS;
+        let small = low | 0x2020202020202020;
+        let letters = (small + 0x1f * EACH_BYTE) & ~(small + 0x05 * EACH_BYTE);
+        let digits = (low + 0x50 * EACH_BYTE) & ~(low + 0x46 * EACH_BYTE);
+        let others = ((low ^ 0x5f * EACH_BYTE) + 0x7f * EACH_BYTE) & ((low ^ 0x24 * EACH_BYTE) + 0x7f * EACH_BYTE);
+        let marks = (w | others & ~(letters | digits)) & HIGH_BITS;
+        if marks != 0 { return trailing_zeros(marks) >> 3; }
+        i = 8;
+        while i + 8 <= size {
+            let w2 = word_at(p + i);
+            let low2 = w2 & ~HIGH_BITS;
+            let small2 = low2 | 0x2020202020202020;
+            let letters2 = (small2 + 0x1f * EACH_BYTE) & ~(small2 + 0x05 * EACH_BYTE);
+            let digits2 = (low2 + 0x50 * EACH_BYTE) & ~(low2 + 0x46 * EACH_BYTE);
+            let others2 = ((low2 ^ 0x5f * EACH_BYTE) + 0x7f * EACH_BYTE) & ((low2 ^ 0x24 * EACH_BYTE) + 0x7f * EACH_BYTE);
+            let marks2 = (w2 | others2 & ~(letters2 | digits2)) & HIGH_BITS;
+            if marks2 != 0 { return i + (trailing_zeros(marks2) >> 3); }
+            i += 8;
+        }
     }
     while i < size {
         let x = HEAP[p + i];
@@ -639,13 +783,16 @@ fn text_index(s: Str, sub: Str) -> i64 {
     if sub.n == 0 { return 0; }
     if sub.n > s.n { return -1; }
     let first = HEAP[sub.p];
+    if sub.n == 1 { return byte_index(s.p, s.n, first); }
+    let last_off = sub.n - 1;
+    let last = HEAP[sub.p + last_off];
     let starts = s.n - sub.n + 1;
     var i: u32 = 0;
     while i < starts {
         let next = byte_index(s.p + i, starts - i, first);
         if next < 0 { return -1; }
         i += next as! u32;
-        if HEAP[s.p + i..s.p + i + sub.n] == bytes_in(sub) { return i; }
+        if HEAP[s.p + i + last_off] == last && same_bytes(s.p + i, sub.p, sub.n) { return i; }
         i += 1;
     }
     return -1;
@@ -690,9 +837,17 @@ fn text_trim_left(s: Str, cutset: Str) -> Str {
     return text_from(s, i);
 }
 
-fn text_has_prefix(s: Str, p: Str) -> bool { return s.n >= p.n && HEAP[s.p..s.p + p.n] == bytes_in(p); }
+fn text_has_prefix(s: Str, p: Str) -> bool {
+    if s.n < p.n { return false; }
+    if p.n == 0 { return true; }
+    if HEAP[s.p] != HEAP[p.p] { return false; }
+    return same_bytes(s.p, p.p, p.n);
+}
 fn text_has_suffix(s: Str, p: Str) -> bool {
-    return s.n >= p.n && HEAP[s.p + (s.n - p.n)..s.p + s.n] == bytes_in(p);
+    if s.n < p.n { return false; }
+    if p.n == 0 { return true; }
+    if HEAP[s.p + s.n - 1] != HEAP[p.p + p.n - 1] { return false; }
+    return same_bytes(s.p + (s.n - p.n), p.p, p.n);
 }
 
 // Numbers
@@ -729,9 +884,52 @@ inline fn same_value(a: u32, b: u32) -> bool { return a == b; }
 inline fn same_value(a: u64, b: u64) -> bool { return a == b; }
 inline fn same_value(a: f64, b: f64) -> bool { return a == b; }
 inline fn same_value(a: Unit, b: Unit) -> bool { return true; }
-inline fn same_value(a: Str, b: Str) -> bool { return a.n == b.n && (a.p == b.p || same_bytes(a.p, b.p, a.n)); }
+inline fn same_value(a: Str, b: Str) -> bool {
+    if a.p == b.p { return a.n == b.n; }
+    if a.n != b.n { return false; }
+    return same_bytes(a.p, b.p, a.n);
+}
 
-fn same_text(a: Str, b: Str) -> bool { return a.n == b.n && (a.p == b.p || same_bytes(a.p, b.p, a.n)); }
+inline fn text_same_fast(a: Str, b: Str) -> bool {
+    if a.p == b.p { return a.n == b.n; }
+    let n: i64 = a.n;
+    if n != (b.n as i64) { return false; }
+    let x: i64 = a.p;
+    let y: i64 = b.p;
+    if n <= 16 {
+        if n >= 8 { return word_at(x) == word_at(y) && word_at(x + n - 8) == word_at(y + n - 8); }
+        if n >= 4 { return half_at(x) == half_at(y) && half_at(x + n - 4) == half_at(y + n - 4); }
+        if n == 0 { return true; }
+        if HEAP[x] != HEAP[y] { return false; }
+        if n == 1 { return true; }
+        if HEAP[x + 1] != HEAP[y + 1] { return false; }
+        return n == 2 || HEAP[x + 2] == HEAP[y + 2];
+    }
+    return same_bytes(a.p, b.p, a.n);
+}
+
+// Call-free string comparison for <= 16 bytes: returns 1 if equal, 0 if unequal, -1 if len > 16.
+inline fn text_same_16(a: Str, b: Str) -> i64 {
+    if a.p == b.p { return if a.n == b.n { 1 } else { 0 }; }
+    let n: i64 = a.n;
+    if n != (b.n as i64) { return 0; }
+    if n > 16 { return -1; }
+    let x: i64 = a.p;
+    let y: i64 = b.p;
+    if n >= 8 { return if word_at(x) == word_at(y) && word_at(x + n - 8) == word_at(y + n - 8) { 1 } else { 0 }; }
+    if n >= 4 { return if half_at(x) == half_at(y) && half_at(x + n - 4) == half_at(y + n - 4) { 1 } else { 0 }; }
+    if n == 0 { return 1; }
+    if HEAP[x] != HEAP[y] { return 0; }
+    if n == 1 { return 1; }
+    if HEAP[x + 1] != HEAP[y + 1] { return 0; }
+    return if n == 2 || HEAP[x + 2] == HEAP[y + 2] { 1 } else { 0 };
+}
+
+fn same_text(a: Str, b: Str) -> bool {
+    if a.p == b.p { return a.n == b.n; }
+    if a.n != b.n { return false; }
+    return same_bytes(a.p, b.p, a.n);
+}
 
 inline fn word_at(p: i64) -> u64 {
     return (HEAP[p] as u64) | (HEAP[p + 1] as u64) << 8 | (HEAP[p + 2] as u64) << 16 | (HEAP[p + 3] as u64) << 24 |
@@ -742,21 +940,40 @@ inline fn half_at(p: i64) -> u64 {
     return (HEAP[p] as u64) | (HEAP[p + 1] as u64) << 8 | (HEAP[p + 2] as u64) << 16 | (HEAP[p + 3] as u64) << 24;
 }
 
+inline fn text_half_at(s: Str, pos: i64) -> u32 { return half_at((s.p as i64) + pos) as! u32; }
+inline fn text_word_at(s: Str, pos: i64) -> u64 { return word_at((s.p as i64) + pos); }
+
 fn same_bytes(a: u32, b: u32, n: u32) -> bool {
     let x: i64 = a;
     let y: i64 = b;
     let size: i64 = n;
     if size >= 8 {
-        var i: i64 = 0;
-        while i < size - 8 {
-            if word_at(x + i) != word_at(y + i) { return false; }
-            i += 8;
+        if word_at(x + size - 8) != word_at(y + size - 8) { return false; }
+        if word_at(x) != word_at(y) { return false; }
+        if size <= 16 { return true; }
+        if size <= 32 {
+            return word_at(x + 8) == word_at(y + 8) && word_at(x + size - 16) == word_at(y + size - 16);
         }
-        return word_at(x + size - 8) == word_at(y + size - 8);
+        var p = x + 8;
+        var q = y + 8;
+        let end = x + size - 8;
+        while p + 16 <= end {
+            if ((word_at(p) ^ word_at(q)) | (word_at(p + 8) ^ word_at(q + 8))) != 0 { return false; }
+            p += 16;
+            q += 16;
+        }
+        if p < end {
+            if word_at(p) != word_at(q) { return false; }
+            if p + 8 < end && word_at(p + 8) != word_at(q + 8) { return false; }
+        }
+        return true;
     }
     if size >= 4 { return half_at(x) == half_at(y) && half_at(x + size - 4) == half_at(y + size - 4); }
-    for i in 0..size { if HEAP[x + i] != HEAP[y + i] { return false; } }
-    return true;
+    if size == 0 { return true; }
+    if HEAP[x] != HEAP[y] { return false; }
+    if size == 1 { return true; }
+    if HEAP[x + 1] != HEAP[y + 1] { return false; }
+    return size == 2 || HEAP[x + 2] == HEAP[y + 2];
 }
 
 inline fn mix_hash(h: u64, x: u64) -> u64 {
@@ -781,24 +998,39 @@ inline fn hash_value(a: Str) -> u64 { return hash_text(a.p, a.n); }
 fn hash_text(at: u32, n: u32) -> u64 {
     let p: i64 = at;
     let size: i64 = n;
-    var h = (n as u64) * 0x9e3779b97f4a7c15;
-    var last: u64 = 0;
-    if size > 8 {
-        var i: i64 = 0;
-        let end = size - 8;
-        loop {
-            h = mix_hash(h, word_at(p + i));
-            i += 8;
-            if i >= end { break; }
+    let c0: u64 = 0x9e3779b97f4a7c15;
+    let c1: u64 = 0xbf58476d1ce4e5b9;
+    if size >= 16 {
+        var h0 = (n as u64) * c0;
+        var h1 = (n as u64) * c1;
+        var cur = p;
+        let end = p + size - 16;
+        while cur < end {
+            h0 = (h0 ^ word_at(cur)) * c0;
+            h1 = (h1 ^ word_at(cur + 8)) * c1;
+            cur += 16;
         }
-        last = word_at(p + end);
-    } else if size >= 4 {
+        h0 = (h0 ^ word_at(end)) * c0;
+        h1 = (h1 ^ word_at(end + 8)) * c1;
+        let m = (h0 ^ (h0 >> 32) ^ h1 ^ (h1 >> 32)) * c0;
+        return m ^ (m >> 32);
+    }
+    if size >= 8 {
+        let h0 = ((n as u64) ^ word_at(p)) * c0;
+        let h1 = (c1 ^ word_at(p + size - 8)) * c1;
+        let m = (h0 ^ (h0 >> 32) ^ h1 ^ (h1 >> 32)) * c0;
+        return m ^ (m >> 32);
+    }
+    var last: u64 = 0;
+    if size >= 4 {
         last = half_at(p) | half_at(p + size - 4) << 32;
     } else if size > 0 {
         last = (HEAP[p] as u64) | (HEAP[p + (size >> 1)] as u64) << 8 | (HEAP[p + size - 1] as u64) << 16;
     }
     // The last characters are the high bits of the last word. Once more, or they do not change the low bits of the hash.
-    return mix_hash(0, mix_hash(h, last));
+    let m1 = (((n as u64) * c1) ^ last) * c0;
+    let m2 = (m1 ^ (m1 >> 32)) * c0;
+    return m2 ^ (m2 >> 32);
 }
 
 // The host
@@ -813,6 +1045,7 @@ fn host_ReadFile(path: Str) -> Str, bool {
 fn host_WriteFile(path: Str, data: Str) -> bool { return write_file(bytes_in(path), bytes_in(data)); }
 fn host_IsDir(path: Str) -> bool { return is_dir(bytes_in(path)); }
 fn host_FileExists(path: Str) -> bool { return file_exists(bytes_in(path)); }
+fn host_PathKind(path: Str) -> u8 { return wt_path_kind(bytes_in(path)) as! u8; }
 // Makes the missing parents too. A parent outside the granted directories fails, which does not matter if it exists.
 fn host_MakeDir(path: Str) -> bool {
     let name = bytes_in(path);
@@ -836,7 +1069,8 @@ fn host_Stat(path: Str) -> Str, i64, bool {
 fn host_StatAll(names: Str, starts: Slice) -> Str, bool {
     let p = HEAP.len;
     if starts.n == 0 { return Str {}, true; }
-    HEAP.resize(p + (starts.n as i64) * 48, 0);
+    let z: u8[48] = [0; 48];
+    for _ in 0..(starts.n as i64) { HEAP.append(z[..]); }
     if wt_stat_all(bytes_in(names), MEM[starts.p], starts.n as i64, HEAP[p]) != 1 { return Str {}, false; }
     return text_since(p), true;
 }
@@ -927,23 +1161,48 @@ fn host_ShareWords(count: i64) -> u32 {
 }
 
 fn host_StoreText(at: u32, s: Str) {
-    var word: u32 = 0;
-    for i in 0..s.n {
-        word |= (HEAP[s.p + i] as u32) << ((i & 3) * 8);
-        if (i & 3) == 3 || i + 1 == s.n {
-            MEM[at + i / 4] = word;
-            word = 0;
+    let p: i64 = s.p;
+    let n: i64 = s.n;
+    var i: i64 = 0;
+    while i + 4 <= n {
+        MEM[at + ((i >> 2) as! u32)] = half_at(p + i) as! u32;
+        i += 4;
+    }
+    if i < n {
+        var word: u32 = 0;
+        var shift: u32 = 0;
+        while i < n {
+            word |= (HEAP[p + i] as u32) << shift;
+            shift += 8;
+            i += 1;
         }
+        MEM[at + (((n - 1) >> 2) as! u32)] = word;
     }
 }
 
 fn host_LoadText(at: u32, size: i64) -> Str {
     let p = HEAP.len;
-    for i in 0..size { HEAP.push((MEM[at + ((i / 4) as! u32)] >> (((i & 3) * 8) as! u32)) as! u8); }
+    var i: i64 = 0;
+    while i + 4 <= size {
+        let w = MEM[at + ((i >> 2) as! u32)];
+        HEAP.push((w & 0xff) as! u8);
+        HEAP.push(((w >> 8) & 0xff) as! u8);
+        HEAP.push(((w >> 16) & 0xff) as! u8);
+        HEAP.push((w >> 24) as! u8);
+        i += 4;
+    }
+    if i < size {
+        var w = MEM[at + ((i >> 2) as! u32)];
+        while i < size {
+            HEAP.push((w & 0xff) as! u8);
+            w >>= 8;
+            i += 1;
+        }
+    }
     return text_since(p);
 }
 
-fn host_CompareAndSwap(at: u32, old: u32, next: u32) -> u32 {
+inline fn host_CompareAndSwap(at: u32, old: u32, next: u32) -> u32 {
     // On V8 a single worker owns MEM. Avoid a call to JavaScript for each new link.
     if NO_FORK {
         let held = MEM[at];
@@ -969,17 +1228,36 @@ fn host_EnterLane(lane: i64) -> bool {
     spare_end = 0;
     spare_blocks = 0;
     lane_start = MEM.len;
+    common_lane_start = MEM.len;
     my_lane = lane;
     return true;
 }
 fn host_BeginCommon() {
     in_common = true;
-    slice_lock = new_words(2);
+    slice_lock = new_words(64 * 16);
 }
+fn host_EndCommon() {
+    in_common = false;
+    let watermark = if spare_end != 0 { end_word } else { free_word };
+    if watermark > lane_start { lane_start = watermark; }
+}
+fn host_PauseCommon() -> i64 {
+    let saved = lane_start;
+    let watermark = if spare_end != 0 { end_word } else { free_word };
+    if watermark > lane_start { lane_start = watermark; }
+    in_common = false;
+    return saved;
+}
+fn host_ResumeCommon(saved: i64) {
+    lane_start = saved;
+    in_common = true;
+}
+inline fn host_IsCommon() -> bool { return in_common; }
+inline fn host_LaneStart() -> u32 { return lane_start as! u32; }
 fn host_FillLane(at: u32, count: i64) { wt_lanes_fill(MEM[at..at + count], 4); }
 fn host_WarmLane(lane: i64, page: i64) -> bool { return wt_lanes_warm(MEM[1..2], lane, page) == 1; }
 fn host_SaveLane(lane: i64) -> bool { return wt_lanes_save(lane) == 1; }
 fn host_SettleLanes(count: i64) -> bool { return wt_lanes_settle(count) == 1; }
 fn host_RenewLanes(first: i64) -> bool { return wt_lanes_renew(first) == 1; }
-fn host_Share(pointer: Iface) -> i64 { return ((pointer.tag as i64) << 32) | pointer.id; }
+inline fn host_Share(pointer: Iface) -> i64 { return ((pointer.tag as i64) << 32) | pointer.id; }
 fn host_Shared(number: i64) -> Iface { return Iface { tag: (number >> 32) as! u32, id: (number & 0xffffffff) as! u32 }; }
