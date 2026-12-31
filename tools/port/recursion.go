@@ -110,7 +110,10 @@ func (t *translator) inlined(cyclic map[string]bool) map[string]bool {
 	chosen := map[string]bool{}
 	for name, size := range t.sizes {
 		n := uses[name] - 1 // the definition
-		if !cyclic[name] && !strings.HasPrefix(name, "init_") && (size <= 45 || n <= 1 && size <= 150 || size*n <= 400) {
+		if !cyclic[name] && !strings.HasPrefix(name, "init_") &&
+			!strings.HasSuffix(name, "Slow") && !strings.HasSuffix(name, "Miss") &&
+			!strings.HasSuffix(name, "Fallback") && !strings.HasSuffix(name, "WithAlias") &&
+			(size <= 45 || n <= 1 && size <= 150 || size*n <= 400) {
 			chosen[name] = true
 		}
 	}

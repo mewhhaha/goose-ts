@@ -53,6 +53,15 @@ func IdentifierEnd(text string) int {
 	return i
 }
 
+// SkipSpaces returns how many leading space bytes start text.
+func SkipSpaces(text string) int {
+	i := 0
+	for i < len(text) && text[i] == ' ' {
+		i++
+	}
+	return i
+}
+
 // SlashBeforeSlashOrDot returns the index of the first slash that has a slash or a dot after it, or -1.
 func SlashBeforeSlashOrDot(text string) int {
 	for i := 0; i+1 < len(text); i++ {
@@ -86,6 +95,15 @@ func PlainJSONString(text string) int {
 	return i
 }
 
+// StringEnd returns how many bytes come before the first that is quote, backslash, or a line break.
+func StringEnd(text string, quote byte) int {
+	i := 0
+	for i < len(text) && text[i] != quote && text[i] != '\\' && text[i] != '\n' && text[i] != '\r' {
+		i++
+	}
+	return i
+}
+
 // LowerASCII returns text with small letters if it is ASCII. Otherwise it returns false.
 func LowerASCII(text string) (string, bool) {
 	b := []byte(text)
@@ -99,3 +117,12 @@ func LowerASCII(text string) (string, bool) {
 	}
 	return string(b), true
 }
+
+// Equal reports whether a and b have the same bytes, with an inline fast path for short strings.
+func Equal(a, b string) bool { return a == b }
+
+// SkipSpacesAt returns how many leading space bytes start text[pos:end].
+func SkipSpacesAt(text string, pos, end int) int { return SkipSpaces(text[pos:end]) }
+
+// IdentifierEndAt returns how many identifier bytes start text[pos:end].
+func IdentifierEndAt(text string, pos, end int) int { return IdentifierEnd(text[pos:end]) }

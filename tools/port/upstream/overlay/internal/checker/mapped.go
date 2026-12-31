@@ -141,15 +141,13 @@ func (c *Checker) newMappedProperty(t *Type, modifiers MappedTypeModifiers, name
 			checkFlags |= ast.CheckFlagsStripOptional
 		}
 	}
-	prop := c.newSymbol(flags, name)
+	prop, _, extra := c.newWholeMappedSymbol(flags, name)
 	prop.SetCheckFlags(checkFlags)
-	valueLinks := c.linksOf(prop)
-	valueLinks.setContainingType(c, t)
-	valueLinks.setNameType(c, nameType)
-	mappedLinks := c.mappedLinksOf(prop)
-	mappedLinks.keyType = keyType
+	extra.containingType = t
+	extra.nameType = nameType
+	extra.mapped.keyType = keyType
 	if modifiersProp != nil {
-		mappedLinks.syntheticOrigin = modifiersProp
+		extra.mapped.syntheticOrigin = modifiersProp
 		if linkDeclarations {
 			prop.SetDeclarations(modifiersProp.Declarations())
 		}

@@ -15,6 +15,7 @@ var end_end: i64 = 0;
 var spare_blocks: u32 = 0;
 // Blocks before this word cannot be filled: a process in a lane keeps only what it makes in the lane.
 var lane_start: i64 = 0;
+var common_lane_start: i64 = 0;
 var my_lane: i64 = -1;
 var in_common: bool = false; // other processes use what this one makes, see publish
 var slice_lock: u32 = 0;
@@ -58,7 +59,8 @@ fn new_words_grown(n: i64) -> u32 {
 fn new_words_at_end(n: i64) -> u32 {
     if free_word + n > free_end {
         if free_end != MEM.len { free_word = MEM.len; }
-        MEM.resize(free_word + n + 0x40000, 0);
+        let want = free_word + n + 0x40000;
+        if my_lane < 0 || wt_lanes_grow(MEM[1..2], want) != 1 { MEM.resize(want, 0); }
         free_end = MEM.len;
         if in_common { wt_lanes_save(my_lane); }
     }
@@ -88,7 +90,8 @@ fn extend_words(n: i64) -> bool {
         if spare_end != 0 { if !clear_spare(n) { return false; } }
         else if free_end != MEM.len { return false; }
         else {
-            MEM.resize(free_end + n + 0x40000, 0);
+            let want = free_end + n + 0x40000;
+            if my_lane < 0 || wt_lanes_grow(MEM[1..2], want) != 1 { MEM.resize(want, 0); }
             free_end = MEM.len;
             if in_common { wt_lanes_save(my_lane); }
         }
@@ -101,6 +104,12 @@ fn extend_words(n: i64) -> bool {
 // Give back words that nothing refers to anymore. Small values fill them.
 fn give_words(p: u32, n: u32) {
     if n < 64 || p < lane_start || in_common { return; }
+    give_own_words(p, n);
+}
+
+// Give back words that only this process has ever reached, even during in_common.
+fn give_own_words(p: u32, n: u32) {
+    if n < 64 || p < lane_start { return; }
     if spare_end == 0 {
         end_word = free_word;
         end_end = free_end;
@@ -115,6 +124,13 @@ fn give_words(p: u32, n: u32) {
 fn copy_words(to: u32, from: u32, n: u32) {
     if to <= from || from + n <= to {
         var i: u32 = 0;
+        while i + 8 <= n {
+            u64_in_MEM[to + i] = u64_in_MEM[from + i];
+            u64_in_MEM[to + i + 2] = u64_in_MEM[from + i + 2];
+            u64_in_MEM[to + i + 4] = u64_in_MEM[from + i + 4];
+            u64_in_MEM[to + i + 6] = u64_in_MEM[from + i + 6];
+            i += 8;
+        }
         while i + 2 <= n { u64_in_MEM[to + i] = u64_in_MEM[from + i]; i += 2; }
         if i < n { MEM[to + i] = MEM[from + i]; }
     } else {
@@ -125,34 +141,41 @@ fn copy_words(to: u32, from: u32, n: u32) {
 
 fn clear_words(p: u32, n: u32) {
     var i: u32 = 0;
+    while i + 8 <= n {
+        u64_in_MEM[p + i] = 0;
+        u64_in_MEM[p + i + 2] = 0;
+        u64_in_MEM[p + i + 4] = 0;
+        u64_in_MEM[p + i + 6] = 0;
+        i += 8;
+    }
     while i + 2 <= n { u64_in_MEM[p + i] = 0; i += 2; }
     if i < n { MEM[p + i] = 0; }
 }
 
 inline fn elem_at(s: Slice, i: i64, k: u32) -> u32 {
-    if (i as! u64) >= s.n { out_of_range(); }
+    if CHECKED && (i as! u64) >= s.n { out_of_range(); }
     return s.p + (i as! u32) * k;
 }
 
 inline fn array_at(p: u32, i: i64, n: i64, k: u32) -> u32 {
-    if (i as! u64) >= (n as! u64) { out_of_range(); }
+    if CHECKED && (i as! u64) >= (n as! u64) { out_of_range(); }
     return if p == 0 { 0 } else { p + (i as! u32) * k };
 }
 
 fn words_slice_from(s: Slice, lo: i64, k: u32) -> Slice {
-    if (lo as! u64) > s.n { out_of_range(); }
+    if CHECKED && (lo as! u64) > s.n { out_of_range(); }
     let at = lo as! u32;
     return Slice { p: s.p + at * k, n: s.n - at, c: s.c - at };
 }
 
 fn words_slice_part(s: Slice, lo: i64, hi: i64, k: u32) -> Slice {
-    if (hi as! u64) > room_of(s) || (lo as! u64) > (hi as! u64) { out_of_range(); }
+    if CHECKED && ((hi as! u64) > room_of(s) || (lo as! u64) > (hi as! u64)) { out_of_range(); }
     let at = lo as! u32;
     return Slice { p: s.p + at * k, n: (hi as! u32) - at, c: s.c - at };
 }
 
 fn words_slice_limit(s: Slice, lo: i64, hi: i64, limit: i64, k: u32) -> Slice {
-    if (limit as! u64) > room_of(s) || (hi as! u64) > (limit as! u64) || (lo as! u64) > (hi as! u64) { out_of_range(); }
+    if CHECKED && ((limit as! u64) > room_of(s) || (hi as! u64) > (limit as! u64) || (lo as! u64) > (hi as! u64)) { out_of_range(); }
     let at = lo as! u32;
     return Slice { p: s.p + at * k, n: (hi as! u32) - at, c: (limit as! u32) - at };
 }
@@ -226,7 +249,10 @@ fn words_clear_all(k: u32, s: Slice) { clear_words(s.p, s.n * k); }
 // stores of a process to the others in their order.
 fn lock_word(p: u32) {
     var tries: i64 = 0;
-    while host_CompareAndSwap(p, 0, 1) != 0 { tries = wait_again(tries); }
+    loop {
+        if MEM[p] == 0 && host_CompareAndSwap(p, 0, 1) == 0 { return; }
+        tries = wait_again(tries);
+    }
 }
 
 fn unlock_word(p: u32) { MEM[p] = 0; }
@@ -253,14 +279,16 @@ fn publish(at: u32, value: u32) -> u32 {
 
 fn publish_slice(at: u32, value: Slice) -> Slice {
     if MEM[at] == 0 {
-        if in_common { lock_word(slice_lock); }
+        let locked = in_common || (slice_lock != 0 && (at as i64) < common_lane_start);
+        let lock_at = slice_lock + (((at >> 4) & 63) << 4);
+        if locked { lock_word(lock_at); }
         if MEM[at] == 0 {
             // The position is last, because the others look at that.
             MEM[at + 2] = value.c;
             MEM[at + 1] = value.n;
             MEM[at] = value.p;
         }
-        if in_common { unlock_word(slice_lock); }
+        if locked { unlock_word(lock_at); }
     }
     return Slice { p: MEM[at], n: MEM[at + 1], c: MEM[at + 2] };
 }
@@ -280,6 +308,7 @@ fn claim(at: u32) -> bool {
 fn finish(at: u32) { MEM[at] = 2; }
 
 fn await_word(at: u32) {
+    if MEM[at] == 2 { return; }
     var tries: i64 = 0;
     while host_CompareAndSwap(at, 2, 2) != 2 { tries = wait_again(tries); }
 }
@@ -305,10 +334,17 @@ fn map_index_entry(at: u32, mask: u32, h: u32, i: u32) {
 // The lowest bit of packed tells that a range over the map has begun, and the others count the moves.
 struct MapRange { i: u32 = 0, p: u32 = 0, used: u32 = 0, packed: u32 = 0 }
 
-fn map_range(m: u32) -> MapRange {
+inline fn map_range(m: u32) -> MapRange {
+    if m == 0 { return MapRange {}; }
     let head .= MapHead_in_MEM[m];
-    if m != 0 { head.packed |= 1; }
-    return MapRange { p: head.p, used: head.used, packed: head.packed };
+    let used = head.used;
+    if used == 0 { return MapRange {}; }
+    var packed = head.packed;
+    if (packed & 1) == 0 {
+        packed |= 1;
+        head.packed = packed;
+    }
+    return MapRange { p: head.p, used: used, packed: packed };
 }
 
 fn map_own(m: u32) { MEM[m + 1] = 2; }
@@ -341,7 +377,7 @@ fn host_ListDir(path: Str) -> Slice, bool {
     return r, true;
 }
 
-var kinds: u8[65536] = [0; 65536];
+var kinds: u8[262144] = [0; 262144];
 
 fn host_ListKinds(path: Str) -> Slice, bool {
     let size = wt_list_kinds(bytes_in(path), kinds[0], kinds.len);
@@ -356,6 +392,37 @@ fn host_ListKinds(path: Str) -> Slice, bool {
         }
     }
     return r, true;
+}
+
+fn host_ListKindsSmall(path: Str) -> Slice, bool {
+    let size = wt_list_kinds(bytes_in(path), kinds[0], 16384);
+    if size < 0 { return Slice {}, false; }
+    var p = HEAP.len;
+    HEAP.append(kinds[..size]);
+    var r = Slice {};
+    for i in p..HEAP.len {
+        if HEAP[i] == '\n' {
+            r = append_one(Str_in_MEM, r, Str { p: p as! u32, n: (i - p) as! u32 });
+            p = i + 1;
+        }
+    }
+    return r, true;
+}
+
+fn host_ListKindsProbe(path: Str) -> Slice, i64 {
+    let size = wt_list_kinds(bytes_in(path), kinds[0], 16384);
+    if size == -2 { return Slice {}, 0; }
+    if size < 0 { return Slice {}, -1; }
+    var p = HEAP.len;
+    HEAP.append(kinds[..size]);
+    var r = Slice {};
+    for i in p..HEAP.len {
+        if HEAP[i] == '\n' {
+            r = append_one(Str_in_MEM, r, Str { p: p as! u32, n: (i - p) as! u32 });
+            p = i + 1;
+        }
+    }
+    return r, 1;
 }
 
 fn host_Args() -> Slice {
