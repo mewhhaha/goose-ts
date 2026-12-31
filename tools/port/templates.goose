@@ -74,13 +74,58 @@ fn map_find<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K) -> u32 {
 fn map_find_hash<K, V>(entries: Entry<K, V>[>..]&, index: u32, h: u32, k: K) -> u32 {
     let mask = MEM[index];
     let p = MEM[index + 1];
+    let inv = ~mask;
     var slot = h & mask;
     loop {
         let i = MEM[index + 2 + slot];
-        if ((i ^ h) & ~mask) == 0 {
+        if i == 0 { return 0; }
+        if ((i ^ h) & inv) == 0 {
             let at = p + ((i & mask) - 1) * WORDS;
             if entries[at].hash == h && same_value(entries[at].k, k) { return at; }
-        } else if i == 0 { return 0; }
+        }
+        slot = (slot + 1) & mask;
+    }
+    return 0;
+}
+
+fn map_find_hash_str<K, V>(entries: Entry<K, V>[>..]&, index: u32, h: u32, k: K) -> u32 {
+    let mask = MEM[index];
+    let i = MEM[index + 2 + (h & mask)];
+    if i == 0 { return 0; }
+    if ((i ^ h) & ~mask) == 0 {
+        let at = MEM[index + 1] + ((i & mask) - 1) * WORDS;
+        if entries[at].hash == h {
+            let a = entries[at].k;
+            if a.p == k.p && a.n == k.n { return at; }
+            let n: i64 = a.n;
+            if n == (k.n as i64) && n <= 16 {
+                let x: i64 = a.p;
+                let y: i64 = k.p;
+                if n >= 8 {
+                    if word_at(x) == word_at(y) && word_at(x + n - 8) == word_at(y + n - 8) { return at; }
+                } else if n >= 4 {
+                    if half_at(x) == half_at(y) && half_at(x + n - 4) == half_at(y + n - 4) { return at; }
+                } else if n == 0 || (HEAP[x] == HEAP[y] && (n == 1 || (HEAP[x + 1] == HEAP[y + 1] && (n == 2 || HEAP[x + 2] == HEAP[y + 2])))) {
+                    return at;
+                }
+            }
+        }
+    }
+    return map_find_hash_slow(entries, index, h, k);
+}
+
+fn map_find_hash_slow<K, V>(entries: Entry<K, V>[>..]&, index: u32, h: u32, k: K) -> u32 {
+    let mask = MEM[index];
+    let p = MEM[index + 1];
+    let inv = ~mask;
+    var slot = h & mask;
+    loop {
+        let i = MEM[index + 2 + slot];
+        if i == 0 { return 0; }
+        if ((i ^ h) & inv) == 0 {
+            let at = p + ((i & mask) - 1) * WORDS;
+            if entries[at].hash == h && same_value(entries[at].k, k) { return at; }
+        }
         slot = (slot + 1) & mask;
     }
     return 0;
@@ -130,12 +175,16 @@ fn map_grow<K, V>(entries: Entry<K, V>[>..]&, m: u32, least: u32) {
         }
         head.index = index;
         head.mask = mask;
-        if old.mask != 0 { give_words(old.index, old.mask + 3); }
+        if old.mask != 0 {
+            if old.lock == 2 { give_own_words(old.index, old.mask + 3); } else { give_words(old.index, old.mask + 3); }
+        }
     }
     head.p = p;
     head.used = used;
     head.room = room;
-    if p != old.p && old.packed & 1 == 0 { give_words(old.p, old.room * WORDS); }
+    if p != old.p && old.packed & 1 == 0 {
+        if old.lock == 2 { give_own_words(old.p, old.room * WORDS); } else { give_words(old.p, old.room * WORDS); }
+    }
 }
 
 // Makes room for as many entries, a power of two, in a map that no other process uses yet.
@@ -147,9 +196,12 @@ fn map_reserve<K, V>(entries: Entry<K, V>[>..]&, m: u32, room: u32) {
 fn map_add<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K, v: V) -> u32 {
     if m == 0 { abort("assignment to entry in nil map"); }
     let head .= MapHead_in_MEM[m];
+    let shared = in_common && head.lock != 2;
     var h: u32 = if head.mask != 0 { map_hash(k) } else { 1 };
-    if in_common && h != 1 { map_find_hash(entries, head.index, h, k); } // so that the memory is near while others wait
-    lock_map(m);
+    if shared {
+        if h != 1 { map_find_hash(entries, head.index, h, k); } // so that the memory is near while others wait
+        lock_word(m + 1);
+    }
     let mask = head.mask;
     if mask != 0 && h == 1 { h = map_hash(k); }
     let at = if mask != 0 { map_find_hash(entries, head.index, h, k) } else { map_find(entries, m, k) };
@@ -173,6 +225,13 @@ fn map_put<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K, v: V) {
 
 // Returns the value that the map has then.
 fn map_intern<K, V>(entries: Entry<K, V>[>..]&, m: u32, k: K, v: V) -> V {
+    if in_common && m != 0 {
+        let head .= MapHead_in_MEM[m];
+        if head.lock != 2 && head.index != 0 {
+            let at = map_find_hash(entries, head.index, map_hash(k), k);
+            if at != 0 { return entries[at].v; }
+        }
+    }
     let at = map_add(entries, m, k, v);
     let kept = if at != 0 { entries[at].v } else { v };
     unlock_map(m);

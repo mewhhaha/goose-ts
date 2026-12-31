@@ -45,7 +45,7 @@ func (c *Checker) ForgetNamed() {
 	c.classExpressionNameTables = nil
 	c.externalModuleContainers = nil
 	c.modulesByImporter = nil
-	c.symbolContainerLinks = core.LinkStore[*ast.Symbol, ContainingSymbolLinks]{}
+	c.symbolContainerLinks = symbolLinkStore[ContainingSymbolLinks]{}
 }
 
 // importsOfFile is what the modules that a file imports depend on, for imports that say nothing themselves.

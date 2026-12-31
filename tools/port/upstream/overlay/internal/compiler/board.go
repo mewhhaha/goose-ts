@@ -18,7 +18,7 @@ type board struct {
 
 const (
 	boardPlaces    = 512 // a power of two. More files wait in the first process.
-	boardNameWords = 64  // for up to 255 bytes. The first process parses files with longer names itself.
+	boardNameWords = 128 // for up to 511 bytes. The first process parses files with longer names itself.
 	boardLooks     = 200 // before a process goes to sleep
 
 	// Words that processes compete for have a line of the processor's cache of their own.

@@ -25,7 +25,7 @@ func (c *Checker) ForgetAssignments(node *ast.Node) {
 			}
 		}
 		for _, symbol := range node.Locals().All() {
-			forget(&c.markedAssignmentSymbolLinks, words.Of(symbol))
+			forgetInline(&c.markedAssignmentSymbolLinks.InlineLinkStore, words.Of(symbol)>>1)
 		}
 	}
 }
@@ -48,7 +48,7 @@ func (c *Checker) CheckAgain(file *ast.SourceFile, statements []*ast.Node, funct
 	}
 	c.checkDeferredNodes(file)
 	if ast.IsExternalOrCommonJSModule(file) {
-		c.moduleSymbolLinks.Get(c.getSymbolOfDeclaration(file.AsNode())).exportsChecked = false
+		c.moduleLinksOf(c.getSymbolOfDeclaration(file.AsNode())).exportsChecked = false
 		c.checkExternalModuleExports(file.AsNode())
 	}
 	c.checkUnusedRenamedBindingElements()
@@ -60,6 +60,12 @@ func (c *Checker) CheckAgain(file *ast.SourceFile, statements []*ast.Node, funct
 // Reopen prepares a file that was checked for CheckAgain. It must come before anything asks for a type of what the checker
 // forgot: that can already leave functions for the end of the check. Where variables are assigned to is worked out anew.
 func (c *Checker) Reopen(file *ast.SourceFile) {
+	c.memos.clearDerived()
+	c.condCache = nil
+	c.optionalTypes = nil
+	if c.nameResolver != nil {
+		c.nameResolver.ResetScopeCache()
+	}
 	if links := c.sourceFileLinks.Get(file); links.typeChecked {
 		links.typeChecked = false
 		links.deferredNodes = collections.OrderedSet[*ast.Node]{}
