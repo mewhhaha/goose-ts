@@ -83,14 +83,18 @@ func ParseMembers(text string, skip func(name string) bool) (*Value, error) {
 }
 
 func (r *reader) space() {
-	for r.pos < len(r.text) {
-		switch r.text[r.pos] {
-		case ' ', '\t', '\n', '\r':
-			r.pos++
-		default:
-			return
+	text := r.text
+	pos := r.pos
+	n := len(text)
+	for pos < n {
+		c := text[pos]
+		if c == ' ' || c == '\n' || c == '\t' || c == '\r' {
+			pos++
+		} else {
+			break
 		}
 	}
+	r.pos = pos
 }
 
 // next skips space and returns the following byte, or 0 at the end.
@@ -199,45 +203,144 @@ func (r *reader) value(depth int) *Value {
 	return nil
 }
 
-// pass reads a value without keeping it.
+// pass reads a value without keeping it or allocating Value nodes.
 func (r *reader) pass(depth int) bool {
-	c := r.next()
-	if c == '"' {
-		_, ok := r.string()
-		return ok
+	if depth > 10000 {
+		return false
 	}
-	if c != '[' && c != '{' || depth > 10000 {
-		return r.value(depth) != nil
+	switch c := r.next(); c {
+	case '"':
+		return r.skipString()
+	case '{':
+		r.pos++
+		if r.next() == '}' {
+			r.pos++
+			return true
+		}
+		for {
+			if r.next() != '"' || !r.skipString() || r.next() != ':' {
+				return false
+			}
+			r.pos++
+			if !r.pass(depth + 1) {
+				return false
+			}
+			switch r.next() {
+			case ',':
+				r.pos++
+			case '}':
+				r.pos++
+				return true
+			default:
+				return false
+			}
+		}
+	case '[':
+		r.pos++
+		if r.next() == ']' {
+			r.pos++
+			return true
+		}
+		for {
+			if !r.pass(depth + 1) {
+				return false
+			}
+			switch r.next() {
+			case ',':
+				r.pos++
+			case ']':
+				r.pos++
+				return true
+			default:
+				return false
+			}
+		}
+	case 't':
+		return r.word("true")
+	case 'f':
+		return r.word("false")
+	case 'n':
+		return r.word("null")
+	default:
+		if c == '-' || '0' <= c && c <= '9' {
+			return r.skipNumber()
+		}
+		return false
 	}
-	end := c + 2
+}
+
+func (r *reader) skipNumber() bool {
+	r.word("-")
+	if !r.word("0") && !r.digits() {
+		return false
+	}
+	if r.word(".") && !r.digits() {
+		return false
+	}
+	if r.word("e") || r.word("E") {
+		if !r.word("+") {
+			r.word("-")
+		}
+		if !r.digits() {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *reader) skipString() bool {
+	text := r.text
+	n := len(text)
 	r.pos++
-	if r.next() == end {
+	r.pos += textscan.PlainJSONString(text[r.pos:])
+	if r.pos < n && text[r.pos] == '"' {
 		r.pos++
 		return true
 	}
-	for {
-		if c == '{' {
-			if r.next() != '"' {
-				return false
-			}
-			if _, ok := r.string(); !ok || r.next() != ':' {
-				return false
-			}
-			r.pos++
-		}
-		if !r.pass(depth + 1) {
-			return false
-		}
-		switch r.next() {
-		case ',':
-			r.pos++
-		case end:
+	for r.pos < n {
+		c := text[r.pos]
+		switch {
+		case c == '"':
 			r.pos++
 			return true
-		default:
+		case c < ' ':
 			return false
+		case c >= utf8.RuneSelf:
+			char, size := utf8.DecodeRuneInString(text[r.pos:])
+			if char == utf8.RuneError && size == 1 {
+				return false
+			}
+			r.pos += size
+		case c != '\\':
+			r.pos++
+		default:
+			if r.pos+1 == n {
+				return false
+			}
+			escape := text[r.pos+1]
+			r.pos += 2
+			switch escape {
+			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+			case 'u':
+				unit, ok := r.hex()
+				if !ok {
+					return false
+				}
+				if 0xD800 <= unit && unit < 0xE000 {
+					if unit >= 0xDC00 || !r.word("\\u") {
+						return false
+					}
+					low, ok := r.hex()
+					if !ok || low < 0xDC00 || low >= 0xE000 {
+						return false
+					}
+				}
+			default:
+				return false
+			}
 		}
 	}
+	return false
 }
 
 func (r *reader) digits() bool {
