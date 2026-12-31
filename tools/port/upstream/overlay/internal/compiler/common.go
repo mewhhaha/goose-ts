@@ -8,6 +8,8 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/context"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"
+	"github.com/microsoft/TypeScript/tsc/internal/goosert/sync"
+	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"
 )
 
 // A check with several processes starts with one checker that they all use, see checker/common.go. What it finds can
@@ -106,9 +108,370 @@ func (p *checkerPool) prepareCommon(activeCount int, weight int) int {
 		return activeCount
 	}
 	p.stopDeclaring = host.ShareWords(1)
+	p.badOwner = host.ShareWords(maxCommonWorkers)
+	p.activeFiles = host.ShareWords(maxCommonWorkers * 4)
+	p.sched = p.newCommonSchedule()
 	p.common, p.commonLock = checker.NewChecker(p.program)
 	p.common.PrepareCommon(weight)
 	return processes
+}
+
+const (
+	schedLock        uint32 = 0
+	schedLeftWeight  uint32 = 1
+	schedByWeightPos uint32 = 2
+	schedInOrderPos  uint32 = 3
+	schedReadyLen    uint32 = 4
+	schedStop        uint32 = 5
+	schedLeafHead    uint32 = 6
+	schedLeafTail    uint32 = 7
+	schedPops        uint32 = 8
+	schedHeaderWords uint32 = 10
+)
+
+// commonSchedule orders files bottom-up by project imports (heaviest ready file first) with
+// tail-guard promotion so heavy files start early and concurrent workers rarely duplicate module types.
+// Ready non-declaration leaf files (no importers) are also interleaved periodically so errors in
+// entry/script files surface mid-run and their private early recheck overlaps with the other workers.
+type commonSchedule struct {
+	base      uint32 // shared words: header + state[n] + open[n] + heap[n] + leaf[n]
+	n         int
+	weights   []int
+	priority  []int
+	byWeight  []int
+	inOrder   []int
+	importers [][]int
+	isLeaf    []bool
+}
+
+func (p *checkerPool) newCommonSchedule() *commonSchedule {
+	n := len(p.program.files)
+	if n == 0 {
+		return nil
+	}
+	base := host.ShareWords(int(schedHeaderWords) + 4*n)
+	if base == 0 {
+		return nil
+	}
+	weights := make([]int, n)
+	byWeight := make([]int, 0, n)
+	inOrder := make([]int, 0, n)
+	leftWeight := 0
+	for i := range n {
+		if !p.skipped[i] {
+			w := int(p.program.note(i).weight)
+			if w < 1 {
+				w = 1
+			}
+			weights[i] = w
+			leftWeight += w
+			byWeight = append(byWeight, i)
+			inOrder = append(inOrder, i)
+		}
+	}
+	if len(byWeight) == 0 {
+		return nil
+	}
+	edges := p.program.importEdges()
+	initOpen := make([]int, n)
+	impCounts := make([]int, n)
+	seen := make(map[uint64]struct{}, len(edges)/2)
+	dedup := make([]int32, 0, len(edges))
+	for k := 0; k < len(edges); k += 2 {
+		from, to := int(edges[k]), int(edges[k+1])
+		if from < 0 || to < 0 || from == to || p.skipped[from] || p.skipped[to] {
+			continue
+		}
+		ek := uint64(uint32(from))<<32 | uint64(uint32(to))
+		if _, dup := seen[ek]; dup {
+			continue
+		}
+		seen[ek] = struct{}{}
+		initOpen[from]++
+		impCounts[to]++
+		dedup = append(dedup, int32(from), int32(to))
+	}
+	allImps := make([]int, len(dedup)/2)
+	importers := make([][]int, n)
+	pos := 0
+	for i, cnt := range impCounts {
+		if cnt > 0 {
+			importers[i] = allImps[pos : pos : pos+cnt]
+			pos += cnt
+		}
+	}
+	for k := 0; k < len(dedup); k += 2 {
+		from, to := int(dedup[k]), int(dedup[k+1])
+		importers[to] = append(importers[to], from)
+	}
+	slices.SortFunc(byWeight, func(a, b int) int {
+		if weights[a] != weights[b] {
+			return weights[b] - weights[a]
+		}
+		return a - b
+	})
+	slices.SortFunc(inOrder, func(a, b int) int {
+		if initOpen[a] != initOpen[b] {
+			return initOpen[a] - initOpen[b]
+		}
+		if weights[a] != weights[b] {
+			return weights[b] - weights[a]
+		}
+		return a - b
+	})
+	priority := make([]int, n)
+	for i := range n {
+		priority[i] = weights[i]
+		// Give project-internal modules a baseline priority so small leaf scripts/entry points
+		// unlock well before the end of the run and any early error recheck overlaps with workers.
+		if !p.skipped[i] && !p.program.files[i].IsDeclarationFile && len(importers[i]) > 0 {
+			priority[i] += 12000
+		}
+	}
+	// Critical-path propagation: boost dependencies of the heaviest files so giant files unlock early.
+	for range 3 {
+		for i := range n {
+			best := 0
+			for _, imp := range importers[i] {
+				if priority[imp] > best {
+					best = priority[imp]
+				}
+			}
+			if w := weights[i] + best; w > priority[i] {
+				priority[i] = w
+			}
+		}
+	}
+	isLeaf := make([]bool, n)
+	for i := range n {
+		if !p.skipped[i] && len(importers[i]) == 0 && !p.program.files[i].IsDeclarationFile {
+			isLeaf[i] = true
+		}
+	}
+	s := &commonSchedule{
+		base:      base,
+		n:         n,
+		weights:   weights,
+		priority:  priority,
+		byWeight:  byWeight,
+		inOrder:   inOrder,
+		importers: importers,
+		isLeaf:    isLeaf,
+	}
+	*words.At[uint32](base + schedLeftWeight) = uint32(leftWeight)
+	for _, i := range byWeight {
+		if initOpen[i] == 0 {
+			s.pushReady(i)
+			if isLeaf[i] {
+				s.pushLeaf(i)
+			}
+		} else {
+			*words.At[uint32](base + schedHeaderWords + uint32(n+i)) = uint32(initOpen[i])
+		}
+	}
+	return s
+}
+
+func (s *commonSchedule) lock() {
+	for host.CompareAndSwap(s.base+schedLock, 0, 1) != 0 {
+	}
+}
+
+func (s *commonSchedule) unlock() {
+	host.CompareAndSwap(s.base+schedLock, 1, 0)
+}
+
+func (s *commonSchedule) statePtr(i int) *uint32 {
+	return words.At[uint32](s.base + schedHeaderWords + uint32(i))
+}
+
+func (s *commonSchedule) openPtr(i int) *uint32 {
+	return words.At[uint32](s.base + schedHeaderWords + uint32(s.n+i))
+}
+
+func (s *commonSchedule) heapPtr(k int) *uint32 {
+	return words.At[uint32](s.base + schedHeaderWords + uint32(2*s.n+k))
+}
+
+func (s *commonSchedule) leafPtr(k int) *uint32 {
+	return words.At[uint32](s.base + schedHeaderWords + uint32(3*s.n+k))
+}
+
+func (s *commonSchedule) pushLeaf(f int) {
+	tailPtr := words.At[uint32](s.base + schedLeafTail)
+	t := int(*tailPtr)
+	if t < s.n {
+		*s.leafPtr(t) = uint32(f)
+		*tailPtr = uint32(t + 1)
+	}
+}
+
+func (s *commonSchedule) better(a, b int) bool {
+	pa, pb := s.priority[a], s.priority[b]
+	return pa > pb || pa == pb && a < b
+}
+
+func (s *commonSchedule) pushReady(f int) {
+	lenPtr := words.At[uint32](s.base + schedReadyLen)
+	k := int(*lenPtr)
+	*lenPtr = uint32(k + 1)
+	*s.heapPtr(k) = uint32(f)
+	for k > 0 {
+		p := (k - 1) >> 1
+		pf := int(*s.heapPtr(p))
+		if !s.better(f, pf) {
+			break
+		}
+		*s.heapPtr(k) = uint32(pf)
+		*s.heapPtr(p) = uint32(f)
+		k = p
+	}
+}
+
+func (s *commonSchedule) popReady() int {
+	lenPtr := words.At[uint32](s.base + schedReadyLen)
+	n := int(*lenPtr) - 1
+	top := int(*s.heapPtr(0))
+	*lenPtr = uint32(n)
+	if n > 0 {
+		last := int(*s.heapPtr(n))
+		k := 0
+		for {
+			l := k*2 + 1
+			if l >= n {
+				break
+			}
+			best := l
+			bestF := int(*s.heapPtr(l))
+			if r := l + 1; r < n {
+				rf := int(*s.heapPtr(r))
+				if s.better(rf, bestF) {
+					best = r
+					bestF = rf
+				}
+			}
+			if !s.better(bestF, last) {
+				break
+			}
+			*s.heapPtr(k) = uint32(bestF)
+			k = best
+		}
+		*s.heapPtr(k) = uint32(last)
+	}
+	return top
+}
+
+func (s *commonSchedule) next(workers int) int {
+	s.lock()
+	if *words.At[uint32](s.base+schedStop) != 0 {
+		s.unlock()
+		return -1
+	}
+	bwPtr := words.At[uint32](s.base + schedByWeightPos)
+	bw := int(*bwPtr)
+	for bw < len(s.byWeight) && *s.statePtr(s.byWeight[bw]) != 0 {
+		bw++
+	}
+	*bwPtr = uint32(bw)
+	leftPtr := words.At[uint32](s.base + schedLeftWeight)
+	left := int(*leftPtr)
+	if bw < len(s.byWeight) {
+		heavy := s.byWeight[bw]
+		if w := s.weights[heavy]; w*workers*2 >= left {
+			*s.statePtr(heavy) = 1
+			*bwPtr = uint32(bw + 1)
+			if left >= w {
+				*leftPtr = uint32(left - w)
+			} else {
+				*leftPtr = 0
+			}
+			s.unlock()
+			return heavy
+		}
+	}
+	popsPtr := words.At[uint32](s.base + schedPops)
+	pops := *popsPtr + 1
+	*popsPtr = pops
+	if pops&1 == 0 {
+		headPtr := words.At[uint32](s.base + schedLeafHead)
+		tail := *words.At[uint32](s.base + schedLeafTail)
+		h := *headPtr
+		for h < tail {
+			f := int(*s.leafPtr(int(h)))
+			h++
+			if *s.statePtr(f) == 0 {
+				*headPtr = h
+				*s.statePtr(f) = 1
+				if w := s.weights[f]; left >= w {
+					*leftPtr = uint32(left - w)
+				} else {
+					*leftPtr = 0
+				}
+				s.unlock()
+				return f
+			}
+		}
+		*headPtr = h
+	}
+	lenPtr := words.At[uint32](s.base + schedReadyLen)
+	for *lenPtr > 0 {
+		f := s.popReady()
+		if *s.statePtr(f) == 0 {
+			*s.statePtr(f) = 1
+			if w := s.weights[f]; left >= w {
+				*leftPtr = uint32(left - w)
+			} else {
+				*leftPtr = 0
+			}
+			s.unlock()
+			return f
+		}
+	}
+	ioPtr := words.At[uint32](s.base + schedInOrderPos)
+	io := int(*ioPtr)
+	for io < len(s.inOrder) && *s.statePtr(s.inOrder[io]) != 0 {
+		io++
+	}
+	*ioPtr = uint32(io)
+	if io < len(s.inOrder) {
+		f := s.inOrder[io]
+		*s.statePtr(f) = 1
+		*ioPtr = uint32(io + 1)
+		if w := s.weights[f]; left >= w {
+			*leftPtr = uint32(left - w)
+		} else {
+			*leftPtr = 0
+		}
+		s.unlock()
+		return f
+	}
+	s.unlock()
+	return -1
+}
+
+func (s *commonSchedule) finish(i int) {
+	s.lock()
+	*s.statePtr(i) = 2
+	for _, imp := range s.importers[i] {
+		op := s.openPtr(imp)
+		if v := *op; v > 0 {
+			v--
+			*op = v
+			if v == 0 && *s.statePtr(imp) == 0 {
+				s.pushReady(imp)
+				if s.isLeaf[imp] {
+					s.pushLeaf(imp)
+				}
+			}
+		}
+	}
+	s.unlock()
+}
+
+func (s *commonSchedule) stop() {
+	s.lock()
+	*words.At[uint32](s.base + schedStop) = 1
+	s.unlock()
 }
 
 // enterCommon goes on after the fork.
@@ -124,6 +487,7 @@ func (p *checkerPool) enterCommon(processes int) {
 // upstream's threads do.
 func (p *checkerPool) leaveCommon() {
 	checker.InCommon = false
+	host.EndCommon()
 	for i, c := range p.checkers {
 		if c != nil && c == p.common {
 			p.checkers[i], p.locks[i] = nil, nil
@@ -147,9 +511,10 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 			results[i] = collect(nil, file)
 		}
 	}
+	ownIdx := p.ownIndex()
 	var own []int // stays empty in a process that only helps the others
-	if index := p.ownIndex(); index >= 0 {
-		own = lists[index]
+	if ownIdx >= 0 {
+		own = lists[ownIdx]
 	}
 	bad := make([]bool, len(files))
 	// Errors that a comment hides count as much as finding none in other files, unless they depend on the order. Files with
@@ -158,8 +523,12 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 	clean := make([]bool, len(files))
 	var second *checker.Checker
 	checkHidden := true
+	var early *checker.Checker
+	var earlyLock *sync.Mutex
+	earlyFile := -1
+	var earlyRes []*ast.Diagnostic
 	reaches := false // whether an error can be the reason that another file has none
-	nested := 0 // checks begun and not ended: one that waits for another process goes on with other files
+	nested := 0      // checks begun and not ended: one that waits for another process goes on with other files
 	declares := p.program.Options().GetEmitDeclarations() && p.declarer.stop != 0
 	for i := range files {
 		// No checker looks at these.
@@ -169,30 +538,59 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 	}
 	check := func(i int) {
 		p.declarer.files = append(p.declarer.files, i)
+		var activeSlot uint32
+		if nested == 0 && p.activeFiles != 0 && w.rank < maxCommonWorkers && !files[i].IsDeclarationFile &&
+			len(files[i].Statements.Nodes) >= 6 && len(files[i].Text()) >= 12288 {
+			activeSlot = p.activeFiles + uint32(w.rank*4)
+			gen := *words.At[uint32](activeSlot+3) + 1
+			*words.At[uint32](activeSlot + 3) = gen
+			*words.At[uint32](activeSlot + 1) = 0
+			*words.At[uint32](activeSlot + 2) = uint32(len(files[i].Statements.Nodes))
+			c.ActiveStmtPtr = words.At[uint32](activeSlot + 1)
+			host.CompareAndSwap(activeSlot, 0, uint32(i+1))
+		}
 		nested++
 		errors := collect(c, files[i])
 		nested--
+		if activeSlot != 0 {
+			host.CompareAndSwap(activeSlot, uint32(i+1), 0)
+			c.ActiveStmtPtr = nil
+		}
+		if p.sched != nil {
+			p.sched.finish(i)
+		}
 		bad[i] = len(errors) > 0
 		if declares && bad[i] {
 			p.declarer.giveUp()
+		}
+		if bad[i] && !reaches && p.badOwner != 0 && !slices.ContainsFunc(errors, checker.ReachesOtherFiles) {
+			if owner := p.fileAssociations[files[i]]; owner >= 0 && owner < maxCommonWorkers {
+				host.CompareAndSwap(p.badOwner+uint32(owner), 0, uint32(i+1))
+			}
 		}
 		if !bad[i] && p.hasErrors(c, files[i]) && !c.HasErrorsWith(files[i], checker.DependsOnOrder) {
 			clean[i] = true
 		} else if checkHidden && !reaches && !bad[i] && p.hasErrors(c, files[i]) {
 			checker.InCommon = false
+			saved := host.PauseCommon()
 			if second == nil {
 				second, _ = checker.NewChecker(p.program)
 			}
 			clean[i] = len(collect(second, files[i])) == 0
 			// The owners check all files that do have errors, in their order.
 			checkHidden = clean[i]
+			host.ResumeCommon(saved)
 			checker.InCommon = true
 		}
 		if !reaches && slices.ContainsFunc(errors, checker.ReachesOtherFiles) {
 			reaches = true
 			// All files will be checked again, so no process has to begin with another one.
-			for file := range files {
-				checker.TakeFile(file, true)
+			if p.sched != nil {
+				p.sched.stop()
+			} else {
+				for file := range files {
+					checker.TakeFile(file, true)
+				}
 			}
 		}
 	}
@@ -201,6 +599,24 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 		if declares && nested == 0 {
 			// Not after all files, because others can take those that are left, so that all processes end at about the same time.
 			p.declarer.declare(p)
+		}
+		if nested == 0 && ownIdx >= 0 && ownIdx < maxCommonWorkers && early == nil && !reaches && p.badOwner != 0 {
+			if v := host.CompareAndSwap(p.badOwner+uint32(ownIdx), 0, 0); v != 0 {
+				earlyFile = int(v - 1)
+				checker.InCommon = false
+				saved := host.PauseCommon()
+				early, earlyLock = checker.NewChecker(p.program)
+				earlyRes = collect(early, files[earlyFile])
+				host.ResumeCommon(saved)
+				checker.InCommon = true
+			}
+		}
+		if p.sched != nil {
+			if i := p.sched.next(w.count); i >= 0 {
+				check(i)
+				return true
+			}
+			return false
 		}
 		for begun < len(own) {
 			i := own[begun]
@@ -222,6 +638,65 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 	for checkNext() {
 	}
 	c.CheckOther = nil
+
+	// While waiting for remaining giant files in other workers, check for ready early rechecks
+	// and warm unchecked trailing statements of active large files into the shared common store.
+	if !reaches && p.activeFiles != 0 {
+		var badSlot uint32
+		if ownIdx >= 0 && ownIdx < maxCommonWorkers && p.badOwner != 0 {
+			badSlot = p.badOwner + uint32(ownIdx)
+		}
+		for !reaches {
+			if badSlot != 0 && early == nil {
+				if v := host.CompareAndSwap(badSlot, 0, 0); v != 0 {
+					earlyFile = int(v - 1)
+					checker.InCommon = false
+					saved := host.PauseCommon()
+					early, earlyLock = checker.NewChecker(p.program)
+					earlyRes = collect(early, files[earlyFile])
+					host.ResumeCommon(saved)
+					checker.InCommon = true
+					continue
+				}
+			}
+			bestR, bestF, bestMid, bestEnd := -1, -1, 0, 0
+			var bestGen uint32
+			bestLeft := 3
+			for r := 0; r < w.count && r < maxCommonWorkers; r++ {
+				if r == w.rank {
+					continue
+				}
+				slot := p.activeFiles + uint32(r*4)
+				fv := host.CompareAndSwap(slot, 0, 0)
+				if fv == 0 {
+					continue
+				}
+				gen := *words.At[uint32](slot + 3)
+				cur := int(*words.At[uint32](slot + 1))
+				end := int(host.CompareAndSwap(slot+2, 0, 0))
+				if left := end - cur; left > bestLeft {
+					bestLeft = left
+					bestR, bestF, bestEnd, bestGen = r, int(fv-1), end, gen
+					bestMid = cur + (left+1)/2
+				}
+			}
+			if bestR < 0 {
+				break
+			}
+			slot := p.activeFiles + uint32(bestR*4)
+			if host.CompareAndSwap(slot+2, uint32(bestEnd), uint32(bestMid)) != uint32(bestEnd) {
+				continue
+			}
+			if host.CompareAndSwap(slot, 0, 0) != uint32(bestF+1) || *words.At[uint32](slot+3) != bestGen {
+				continue
+			}
+			var watchBad uint32
+			if early == nil {
+				watchBad = badSlot
+			}
+			c.WarmSourceElements(files[bestF], bestMid, bestEnd, slot, uint32(bestF+1), slot+3, bestGen, watchBad)
+		}
+	}
 
 	e := &ast.Encoder{}
 	isBad := reaches || slices.Contains(bad, true)
@@ -250,9 +725,25 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 
 	p.leaveCommon()
 	p.noGlobals = !all
+	reusedEarly := false
+	if early != nil && !all && ownIdx >= 0 {
+		for _, i := range own {
+			if again[i] {
+				if i == earlyFile {
+					results[i] = earlyRes
+					p.checkers[ownIdx], p.locks[ownIdx] = early, earlyLock
+					reusedEarly = true
+				}
+				break
+			}
+		}
+	}
 	for _, i := range own {
 		if all || again[i] {
-			results[i] = collect(p.checker(p.ownIndex()), files[i])
+			if reusedEarly && i == earlyFile {
+				continue
+			}
+			results[i] = collect(p.checker(ownIdx), files[i])
 		}
 	}
 	p.program.shareDiagnostics(w, results)

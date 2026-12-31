@@ -48,14 +48,11 @@ func (c *Checker) PrepareCommon(weight int) {
 	c.typeNodeLinks.Prepare()
 	c.enumMemberLinks.Prepare()
 	c.computedNameLinks.Prepare()
-	c.symbolReferenceLinks.Prepare()
+	if c.compilerOptions.NoUnusedLocals.IsTrue() || c.compilerOptions.NoUnusedParameters.IsTrue() {
+		c.symbolReferenceLinks.Prepare()
+	}
 	c.valueSymbolLinks.Prepare()
 	c.otherSymbolLinks.Prepare()
-	c.deferredSymbolLinks.Prepare()
-	c.moduleSymbolLinks.Prepare()
-	c.exportTypeLinks.Prepare()
-	c.spreadLinks.Prepare()
-	c.ReverseMappedSymbolLinks.Prepare()
 	c.markedAssignmentSymbolLinks.Prepare()
 	c.symbolContainerLinks.Prepare()
 	if c.fileIndexMap == nil {
@@ -145,8 +142,11 @@ func (c *Checker) PrepareCommon(weight int) {
 	less := 0
 	for ; less < 3 && weight<<less < fullRoomWeight; less++ {
 	}
-	// A program needs about half as many answers as its weight.
+	// Size answers generously up to 4M entries (64 MiB) to avoid chained tables on Effect-heavy small projects.
 	places := 1 << 16
+	for places < weight*2 && places < 1<<22 {
+		places *= 2
+	}
 	for places < weight && places < 1<<23 {
 		places *= 2
 	}
@@ -167,6 +167,10 @@ func (c *Checker) EnterCommon(rank int, count int) {
 	c.idRank = uint32(rank)
 	c.idStep = uint32(count)
 	c.TypeCount = 0
+	c.condCache = nil
+	c.globalObjectFilter = 0
+	c.globalCallableFilter = 0
+	c.globalNewableFilter = 0
 
 	// What was found out about checking a node belongs to the process that checks it. To check an expression also finds
 	// errors and leaves function bodies for later, which a process that takes the type from another one would miss.
@@ -187,14 +191,13 @@ func (c *Checker) EnterCommon(rank int, count int) {
 	c.typeNodeLinks.Forked()
 	c.enumMemberLinks.Forked()
 	c.computedNameLinks.Forked()
-	c.symbolReferenceLinks.Forked()
+	if c.compilerOptions.NoUnusedLocals.IsTrue() || c.compilerOptions.NoUnusedParameters.IsTrue() {
+		c.symbolReferenceLinks.Forked()
+	} else {
+		c.symbolReferenceLinks.Renew()
+	}
 	c.valueSymbolLinks.Forked()
 	c.otherSymbolLinks.Forked()
-	c.deferredSymbolLinks.Forked()
-	c.moduleSymbolLinks.Forked()
-	c.exportTypeLinks.Forked()
-	c.spreadLinks.Forked()
-	c.ReverseMappedSymbolLinks.Forked()
 	c.markedAssignmentSymbolLinks.Forked()
 	c.symbolContainerLinks.Forked()
 	c.symbolExtraArena = ast.SymbolExtraArena{}
@@ -228,7 +231,6 @@ func (c *Checker) EnterCommon(rank int, count int) {
 	c.flowLoopCache = make(map[FlowLoopKey]*Type)
 	c.flowNodeReachable = make(map[*ast.FlowNode]bool)
 	c.flowNodePostSuper = make(map[*ast.FlowNode]bool)
-	c.fruitless = make(map[CacheHashKey]uint32)
 	c.circles = make(map[string]bool)
 	c.classExpressionNameTables = make(map[ast.NodeId]ast.SymbolTable)
 	c.resolvingExplicitTypeOfSymbol = collections.Set[*ast.Symbol]{}
@@ -265,42 +267,126 @@ func (c *Checker) EnterCommon(rank int, count int) {
 	c.freeinferenceState = nil
 	c.freeFlowState = nil
 	c.freeRelater = nil
+	c.partialStack = nil
+	c.freePartials = nil
+	c.freeStringSets = nil
+	c.freeUnionTypeSets = nil
+	c.freeCondInfs = nil
+	if c.nameResolver != nil {
+		nr := *c.nameResolver
+		nr.ResetScopeCache()
+		c.nameResolver = &nr
+	}
 	c.memos = newMemos()
 
 	// No other process gets to these.
-	c.partialTypes = make(map[*Type]*StructuredType)
 	c.earlyTypes = make(map[*Type]*StructuredType)
 	c.partialDeclared = make(map[*Type]*InterfaceType)
 	c.partialBases = make(map[*Type]*[]*Type)
 	c.declaring = make(map[*DeclaredTypeLinks]*Type)
-	words.Own(c.partialTypes)
+	c.unionOfUnionTypes = make(map[UnionOfUnionKey]*Type)
 	words.Own(c.earlyTypes)
 	words.Own(c.partialDeclared)
 	words.Own(c.partialBases)
 	words.Own(c.declaring)
+	words.Own(c.unionOfUnionTypes)
 	words.Own(c.contextFreeTypes)
 	words.Own(c.flowLoopCache)
 	words.Own(c.flowNodeReachable)
 	words.Own(c.flowNodePostSuper)
-	words.Own(c.fruitless)
 }
 
-// newPartial returns the record of this process that holds the members of a type until all of them are known. It stands
-// for the type, so it has what is known about that. For a type with a layout, see LazyState, it is a TypeReference.
-func (c *Checker) newPartial(t *Type) *StructuredType {
-	var partial *StructuredType
-	if t.objectFlags&(ObjectFlagsClassOrInterface|ObjectFlagsReference) == 0 {
-		partial = &StructuredType{}
-	} else {
-		reference := &TypeReference{}
-		reference.kind = typeKindTypeReference
-		partial = reference.AsStructuredType()
+type partialTypeEntry struct {
+	t       *Type
+	partial *StructuredType
+	ref     *TypeReference
+}
+
+func (c *Checker) findPartialType(t *Type) *StructuredType {
+	for i := len(c.partialStack) - 1; i >= 0; i-- {
+		if c.partialStack[i].t == t {
+			return c.partialStack[i].partial
+		}
 	}
+	return nil
+}
+
+func (c *Checker) deletePartialType(t *Type) {
+	for i := len(c.partialStack) - 1; i >= 0; i-- {
+		if c.partialStack[i].t == t {
+			last := len(c.partialStack) - 1
+			c.partialStack[i] = c.partialStack[last]
+			c.partialStack[last] = partialTypeEntry{}
+			c.partialStack = c.partialStack[:last]
+			return
+		}
+	}
+}
+
+// newPartialRef returns a pooled scratch TypeReference that holds the members of a type until all of them are known.
+func (c *Checker) newPartialRef(t *Type) *TypeReference {
+	var reference *TypeReference
+	if n := len(c.freePartials); n > 0 {
+		reference = c.freePartials[n-1]
+		c.freePartials[n-1] = nil
+		c.freePartials = c.freePartials[:n-1]
+		*reference = TypeReference{}
+	} else {
+		reference = &TypeReference{}
+	}
+	if t.objectFlags&(ObjectFlagsClassOrInterface|ObjectFlagsReference) != 0 {
+		reference.kind = typeKindTypeReference
+	}
+	partial := reference.AsStructuredType()
 	partial.checker = c
 	partial.flags = t.flags
 	partial.objectFlags = t.objectFlags
 	partial.symbol = t.symbol
-	return partial
+	return reference
+}
+
+func (c *Checker) putPartialRef(reference *TypeReference) {
+	if reference != nil && len(c.freePartials) < 16 {
+		c.freePartials = append(c.freePartials, reference)
+	}
+}
+
+func (c *Checker) getScratchStringSet() map[string]struct{} {
+	if n := len(c.freeStringSets); n > 0 {
+		s := c.freeStringSets[n-1]
+		c.freeStringSets[n-1] = nil
+		c.freeStringSets = c.freeStringSets[:n-1]
+		return s
+	}
+	s := make(map[string]struct{})
+	words.Own(s)
+	return s
+}
+
+func (c *Checker) putScratchStringSet(s map[string]struct{}) {
+	if len(c.freeStringSets) < 8 {
+		clear(s)
+		c.freeStringSets = append(c.freeStringSets, s)
+	}
+}
+
+func (c *Checker) getScratchUnionTypeSet() map[*Type]struct{} {
+	if n := len(c.freeUnionTypeSets); n > 0 {
+		s := c.freeUnionTypeSets[n-1]
+		c.freeUnionTypeSets[n-1] = nil
+		c.freeUnionTypeSets = c.freeUnionTypeSets[:n-1]
+		return s
+	}
+	s := make(map[*Type]struct{})
+	words.Own(s)
+	return s
+}
+
+func (c *Checker) putScratchUnionTypeSet(s map[*Type]struct{}) {
+	if len(c.freeUnionTypeSets) < 4 {
+		clear(s)
+		c.freeUnionTypeSets = append(c.freeUnionTypeSets, s)
+	}
 }
 
 // publishMembers stores the members of a type, unless another process has done so.

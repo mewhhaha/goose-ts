@@ -1,0 +1,255 @@
+name: Bench GHA Temp
+on:
+  push:
+    branches: ['bench-gha-*']
+permissions:
+  contents: read
+
+env:
+  GOOSEW_BASE: ad1e5a32f08e7df7f0f6bd29e8633ab9f014f90a
+  GOOSEW_EXP: b793332826ef9319f98f04339ab083100680778d
+  WTIME_VERSION: v0.18.59
+  WTIME_SHA256: c3d6761af1bf893e35b3472561c90de052fa955bb7d544d31615cef5c7e2bdec
+  WTIME_COMMIT: 47afe32494665893ec676c0fc2d19ba48904875c
+  RATTLE_RUST_COMMIT: 8b3c3541572c84c2cc52c5ad210a009c75c7e3d9
+  T3CODE_COMMIT: cd41c4ada0c70cc2eec95ecd7266f3dab010c58c
+
+jobs:
+  build-rattle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: pingdotgg/ts-rattle
+          ref: ${{ env.RATTLE_RUST_COMMIT }}
+          path: ts-rattle-rust
+      - uses: actions/checkout@v4
+        with:
+          repository: microsoft/TypeScript
+          ref: v7.1.2
+          path: TypeScript
+      - name: Install Rust 1.95.0
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup default 1.95.0
+      - name: Build and prepare ts-rattle (Rust)
+        run: |
+          cd ts-rattle-rust
+          cargo build --profile goport --target x86_64-unknown-linux-gnu --bin tsgo
+          mkdir -p out/loc
+          cp lib/lib*.d.ts lib/LICENSE.txt lib/NOTICE.txt out/
+          cp lib/loc/*.json.gz out/loc/
+          TS_GO_REPO="$GITHUB_WORKSPACE/TypeScript/tsc" GOPORT_SAVE_LIBRARY="$PWD/lib" \
+            ./target/x86_64-unknown-linux-gnu/goport/tsgo out/ts-rattle-rust-prep
+          chmod +x out/ts-rattle-rust-prep
+          TS_GO_REPO="$GITHUB_WORKSPACE/TypeScript/tsc" out/ts-rattle-rust-prep --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rattle-rust
+          path: ts-rattle-rust/out
+          retention-days: 1
+
+  build-base:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: ts-goose
+      - uses: actions/checkout@v4
+        with:
+          repository: mewhhaha/goose-to-wasm
+          ref: ${{ env.GOOSEW_BASE }}
+          path: goose-to-wasm
+      - uses: actions/checkout@v4
+        with:
+          repository: mewhhaha/wtime
+          ref: ${{ env.WTIME_COMMIT }}
+          path: wtime
+      - uses: actions/checkout@v4
+        with:
+          repository: microsoft/TypeScript
+          ref: v7.1.2
+          path: TypeScript
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ts-goose/tools/port/go.mod
+      - name: Build tools, tsc, and base ts-goose
+        run: |
+          mkdir -p tools/wtime tsc-bin
+          curl -fsSL --retry 4 -o wtime.tar.gz "https://github.com/mewhhaha/wtime/releases/download/$WTIME_VERSION/wtime-aot-$WTIME_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$WTIME_SHA256  wtime.tar.gz" | sha256sum --check
+          tar -xzf wtime.tar.gz -C tools/wtime wtime-aot
+          (cd TypeScript/tsc && go build -o "$GITHUB_WORKSPACE/tsc-bin/tsc" ./cmd/tsc)
+          cp TypeScript/tsc/internal/bundled/libs/*.d.ts tsc-bin/ 2>/dev/null || find TypeScript -name 'lib*.d.ts' -path '*bundled*' -exec cp {} tsc-bin/ \;
+          (cd goose-to-wasm && python3 -B scripts/bootstrap.py --build-dir build --jobs "$(nproc)")
+          (cd wtime && python3 -B scripts/build.py --goosew "$GITHUB_WORKSPACE/goose-to-wasm/build/bin/goosew" \
+            --wtime-aot "$GITHUB_WORKSPACE/tools/wtime/wtime-aot" --target wtime-aot)
+          export PATH="$GITHUB_WORKSPACE/goose-to-wasm/build/bin:$GITHUB_WORKSPACE/wtime/build:$PATH"
+          sh ts-goose/tools/port/build.sh TypeScript/tsc build-base
+          mkdir -p out-base
+          cp build-base/tsc build-base/ts-goose build-base/LICENSE-TYPESCRIPT out-base/
+          chmod +x out-base/tsc out-base/ts-goose
+      - uses: actions/upload-artifact@v4
+        with:
+          name: base-and-tsc
+          path: |
+            out-base
+            tsc-bin
+          retention-days: 1
+
+  build-exp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ts-goose
+      - uses: actions/checkout@v4
+        with:
+          repository: mewhhaha/goose-to-wasm
+          ref: ${{ env.GOOSEW_EXP }}
+          path: goose-to-wasm
+      - uses: actions/checkout@v4
+        with:
+          repository: mewhhaha/wtime
+          ref: ${{ env.WTIME_COMMIT }}
+          path: wtime
+      - uses: actions/checkout@v4
+        with:
+          repository: microsoft/TypeScript
+          ref: v7.1.2
+          path: TypeScript
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ts-goose/tools/port/go.mod
+      - name: Build patched wtime-aot and exp ts-goose
+        run: |
+          mkdir -p tools/wtime
+          curl -fsSL --retry 4 -o wtime.tar.gz "https://github.com/mewhhaha/wtime/releases/download/$WTIME_VERSION/wtime-aot-$WTIME_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$WTIME_SHA256  wtime.tar.gz" | sha256sum --check
+          tar -xzf wtime.tar.gz -C tools/wtime wtime-aot
+          (cd wtime && git apply "$GITHUB_WORKSPACE/ts-goose/wtime-hp.patch")
+          (cd goose-to-wasm && python3 -B scripts/bootstrap.py --build-dir build --jobs "$(nproc)")
+          (cd wtime && python3 -B scripts/build.py --goosew "$GITHUB_WORKSPACE/goose-to-wasm/build/bin/goosew" \
+            --wtime-aot "$GITHUB_WORKSPACE/tools/wtime/wtime-aot" --target wtime-aot)
+          export PATH="$GITHUB_WORKSPACE/goose-to-wasm/build/bin:$GITHUB_WORKSPACE/wtime/build:$PATH"
+          sh ts-goose/tools/port/build.sh TypeScript/tsc build-exp
+          python3 -B ts-goose/tools/port/check.py
+          mkdir -p out-exp out-exp-nw
+          cp build-exp/tsc build-exp/ts-goose build-exp/LICENSE-TYPESCRIPT out-exp/
+          chmod +x out-exp/tsc out-exp/ts-goose
+          sed -i 's/sys_madvise(page, HUGE_PAGE, 25)/0/g' wtime/src/aot/support/snapshot.goose
+          (cd wtime && python3 -B scripts/build.py --goosew "$GITHUB_WORKSPACE/goose-to-wasm/build/bin/goosew" --wtime-aot "$GITHUB_WORKSPACE/tools/wtime/wtime-aot" --target wtime-aot)
+          sh ts-goose/tools/port/build.sh TypeScript/tsc build-exp-nw
+          cp build-exp-nw/tsc build-exp-nw/ts-goose build-exp-nw/LICENSE-TYPESCRIPT out-exp-nw/
+          chmod +x out-exp-nw/tsc out-exp-nw/ts-goose
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exp-goose
+          path: |
+            out-exp
+            out-exp-nw
+          retention-days: 1
+
+  bench:
+    runs-on: ubuntu-24.04
+    needs: [build-rattle, build-base, build-exp]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ts-goose
+      - uses: actions/checkout@v4
+        with:
+          repository: microsoft/TypeScript
+          ref: v7.1.2
+          path: TypeScript
+      - uses: actions/checkout@v4
+        with:
+          repository: pingdotgg/t3code
+          ref: ${{ env.T3CODE_COMMIT }}
+          path: t3code
+      - uses: actions/download-artifact@v4
+        with:
+          name: rattle-rust
+          path: bin/rattle
+      - uses: actions/download-artifact@v4
+        with:
+          name: base-and-tsc
+          path: bin/base_pkg
+      - uses: actions/download-artifact@v4
+        with:
+          name: exp-goose
+          path: bin/exp
+      - name: Setup pnpm & install t3code deps
+        run: |
+          chmod +x bin/rattle/ts-rattle-rust-prep bin/base_pkg/out-base/* bin/base_pkg/tsc-bin/tsc bin/exp/out-exp/* bin/exp/out-exp-nw/*
+          npm install -g pnpm@11.10.0 || npm install -g pnpm
+          (cd t3code && pnpm install --frozen-lockfile --ignore-scripts)
+      - name: Machine info & benchmark (Full + P1)
+        run: |
+          lscpu | grep -E "Model name|CPU\(s\):" || true
+          free -h
+          echo "THP enabled: $(cat /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null || true)"
+          echo "THP shmem: $(cat /sys/kernel/mm/transparent_hugepage/shmem_enabled 2>/dev/null || true)"
+          export GOMAXPROCS=4
+          export TS_GO_REPO="$GITHUB_WORKSPACE/TypeScript/tsc"
+          TSC="$GITHUB_WORKSPACE/bin/base_pkg/tsc-bin/tsc"
+          BASE="$GITHUB_WORKSPACE/bin/base_pkg/out-base/ts-goose"
+          EXP="$GITHUB_WORKSPACE/bin/exp/out-exp/ts-goose"
+          EXPNW="$GITHUB_WORKSPACE/bin/exp/out-exp-nw/ts-goose"
+          RUSTY="$GITHUB_WORKSPACE/bin/rattle/ts-rattle-rust-prep"
+
+          echo "=== FULL CHECK BENCHMARK (6 rounds, 1 warmup) ==="
+          python3 -Bu ts-goose/docs/speed/compare.py t3code \
+            --reference "$TSC" --warmups 1 --rounds 6 --limit 360 \
+            --tool "rusty=$RUSTY --fast --checkers 4" \
+            --tool "base=$BASE" \
+            --tool "exp=$EXP" \
+            --tool "exp_nw=$EXPNW" \
+            --out report-full.json
+
+          echo "=== PHASE 1 (--listFilesOnly, 6 rounds, 1 warmup) ==="
+          python3 -Bu ts-goose/docs/speed/compare.py t3code \
+            --reference "$TSC" --warmups 1 --rounds 6 --limit 360 --list-only \
+            --tool "rusty=$RUSTY --fast --checkers 4" \
+            --tool "base=$BASE" \
+            --tool "exp=$EXP" \
+            --tool "exp_nw=$EXPNW" \
+            --out report-p1.json
+
+          echo "=== FULL + P1 + P2 SUMMARY ==="
+          python3 -B - <<'PY'
+          import json, math, statistics
+          full = json.load(open("report-full.json"))
+          p1 = json.load(open("report-p1.json"))
+          projs = ["packages/contracts","packages/shared","packages/client-runtime","apps/mobile","apps/web","apps/server"]
+          def med_row(rows, tool, key, scale=1.0):
+              vals = [r[key]*scale for r in rows if r["tool"] == tool and not r["warmup"]]
+              return statistics.median(vals) if vals else 0.0
+          print(f"{'Project':24s} {'rusty':>7s} {'base':>7s} {'exp':>7s} {'exp_nw':>7s} {'r/exp':>6s} {'r/nw':>6s} | {'P1_r':>6s} {'P1_e':>6s} {'P1_nw':>6s} | {'P2_r':>7s} {'P2_e':>7s} {'P2_nw':>7s} | {'sys_e':>6s} {'sys_nw':>6s}")
+          re_ratios, nw_ratios, be_ratios = [], [], []
+          for p in projs:
+              sf = full["projects"][p]["summary"]
+              sp = p1["projects"][p]["summary"]
+              rf = full["projects"][p]["rows"]
+              fr, fb, fe, fnw = sf["rusty"]["ms"], sf["base"]["ms"], sf["exp"]["ms"], sf["exp_nw"]["ms"]
+              pr, pb, pe, pnw = sp["rusty"]["ms"], sp["base"]["ms"], sp["exp"]["ms"], sp["exp_nw"]["ms"]
+              re_ratios.append(fr / fe)
+              nw_ratios.append(fr / fnw)
+              be_ratios.append(fb / fe)
+              se = med_row(rf, "exp", "system_us", 1e-3)
+              snw = med_row(rf, "exp_nw", "system_us", 1e-3)
+              print(f"{p:24s} {fr:7.1f} {fb:7.1f} {fe:7.1f} {fnw:7.1f} {fr/fe:5.2f}x {fr/fnw:5.2f}x | {pr:6.1f} {pe:6.1f} {pnw:6.1f} | {fr-pr:7.1f} {fe-pe:7.1f} {fnw-pnw:7.1f} | {se:6.1f} {snw:6.1f}")
+          print(f"GEOMEAN: rusty/exp = {statistics.geometric_mean(re_ratios):.3f}x, rusty/exp_nw = {statistics.geometric_mean(nw_ratios):.3f}x, base/exp = {statistics.geometric_mean(be_ratios):.3f}x")
+          print("compare.py geomean (vs rusty):", full.get("geomean"))
+          print("compare.py P1 geomean (vs rusty):", p1.get("geomean"))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-reports
+          path: report-*.json
+          retention-days: 1
