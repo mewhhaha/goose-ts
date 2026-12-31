@@ -861,6 +861,9 @@ func (f *function) rangeStatement(s *ast.RangeStmt, label string) {
 	typ := types.Unalias(f.typ(s.X))
 	integer := types.Typ[types.Int]
 	if sig, ok := typ.Underlying().(*types.Signature); ok {
+		if f.rangeSymbolMap(s, label) {
+			return
+		}
 		f.rangeFunction(s, sig, label)
 		return
 	}
@@ -959,6 +962,109 @@ func (f *function) rangeStatement(s *ast.RangeStmt, label string) {
 	}
 	f.depth--
 	f.line("}")
+}
+
+// rangeSymbolMap lowers range over (*ast.SymbolMap).All/Keys/Values directly to an index loop,
+// avoiding closure allocation and indirect yield calls.
+func (f *function) rangeSymbolMap(s *ast.RangeStmt, label string) bool {
+	call, ok := ast.Unparen(s.X).(*ast.CallExpr)
+	if !ok || len(call.Args) != 0 {
+		return false
+	}
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	selection := f.info.Selections[sel]
+	if selection == nil || selection.Kind() != types.MethodVal {
+		return false
+	}
+	fn, ok := selection.Obj().(*types.Func)
+	if !ok || fn.Pkg() == nil || !strings.HasSuffix(fn.Pkg().Path(), "/internal/ast") {
+		return false
+	}
+	mode := fn.Name()
+	if mode != "All" && mode != "Keys" && mode != "Values" {
+		return false
+	}
+	ptr, ok := types.Unalias(selection.Recv()).(*types.Pointer)
+	if !ok {
+		return false
+	}
+	named, ok := types.Unalias(ptr.Elem()).(*types.Named)
+	if !ok || named.Obj().Name() != "SymbolMap" {
+		return false
+	}
+	var keyAtFn, symAtFn *types.Func
+	for i := range named.NumMethods() {
+		m := named.Method(i)
+		switch m.Name() {
+		case "KeyAt":
+			keyAtFn = m
+		case "SymbolAt":
+			symAtFn = m
+		}
+	}
+	if keyAtFn == nil || symAtFn == nil {
+		return false
+	}
+	// Resolve SymbolMap.entries field type.
+	st, ok := named.Underlying().(*types.Struct)
+	if !ok {
+		return false
+	}
+	var entriesField *types.Var
+	for i := range st.NumFields() {
+		if st.Field(i).Name() == "entries" {
+			entriesField = st.Field(i)
+			break
+		}
+	}
+	if entriesField == nil {
+		return false
+	}
+	f.line("{")
+	f.depth++
+	mVar := f.temp("sm")
+	f.line("let %s = %s;", mVar, f.expr(sel.X))
+	f.line("if %s != 0 {", mVar)
+	f.depth++
+	eVar := f.temp("se")
+	i := f.temp("i")
+	f.line("let %s = %s[%s].entries;", eVar, f.t.arena(named), mVar)
+	fr := &frame{label: label, loop: true, goose: true}
+	done := f.enter(fr)
+	f.line("for %s in 0..len_of(%s) {", i, eVar)
+	f.depth++
+	keyAt := func() string { return f.callee(f.t.want(keyAtFn, nil, nil)) + "(" + mVar + ", " + i + ")" }
+	symAt := func() string { return f.callee(f.t.want(symAtFn, nil, nil)) + "(" + mVar + ", " + i + ")" }
+	symType := symAtFn.Signature().Results().At(0).Type()
+	switch mode {
+	case "All":
+		if !blank(s.Key) {
+			f.bind(s, s.Key, types.Typ[types.String], keyAt())
+		}
+		if !blank(s.Value) {
+			f.bind(s, s.Value, symType, symAt())
+		}
+	case "Keys":
+		if !blank(s.Key) {
+			f.bind(s, s.Key, types.Typ[types.String], keyAt())
+		}
+	case "Values":
+		if !blank(s.Key) {
+			f.bind(s, s.Key, symType, symAt())
+		}
+	}
+	f.block(s.Body.List)
+	f.depth--
+	f.line("}")
+	done()
+	f.depth--
+	f.line("}")
+	f.depth--
+	f.line("}")
+	return true
 }
 
 // rangeFunction turns the loop body into a function that returns false to stop.
@@ -1103,6 +1209,9 @@ func fallsThrough(c *ast.CaseClause) bool {
 }
 
 func (f *function) switchStatement(s *ast.SwitchStmt, label string) {
+	if f.tryOffsetSwitch(s, label) {
+		return
+	}
 	f.line("{")
 	f.depth++
 	if s.Init != nil {

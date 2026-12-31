@@ -1,11 +1,10 @@
 package checker
 
 import (
-	"context"
-
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/collections"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
+	"github.com/microsoft/TypeScript/tsc/internal/goosert/context"
 	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"
 	"github.com/microsoft/TypeScript/tsc/internal/scanner"
 )
@@ -24,7 +23,7 @@ const (
 	maxAside = 7
 	// In smaller programs no type takes long, and it counts more that the slow files do not come last. The unit is that of
 	// fullRoomWeight.
-	minAsideWeight = 200000
+	minAsideWeight = 40000
 	// Most types are done long before this many looks at the table.
 	workLooks = 400
 )
@@ -55,7 +54,7 @@ func (c *Checker) beginWork(what uint32) *work {
 	place := &c.work.entries[what*2654435769>>(32-workBits)]
 	if c.isWorkOfOther(place, what) {
 		for range workLooks {
-			if words.Take(&place.what, 0) != what {
+			if place.what != what {
 				break
 			}
 		}
@@ -111,19 +110,19 @@ func (c *Checker) checkOther() bool {
 // checks. The last part of EnterCommon has them too.
 type begun struct {
 	ctx                           context.Context
-	nodeLinks                     core.LinkStore[*ast.Node, NodeLinks]
-	symbolNodeLinks               nodeLinkStore[SymbolNodeLinks]
-	lateBoundLinks                core.LinkStore[*ast.Symbol, LateBoundLinks]
-	sourceFileLinks               core.LinkStore[*ast.SourceFile, SourceFileLinks]
-	assertionLinks                core.LinkStore[*ast.Node, AssertionLinks]
-	switchStatementLinks          core.LinkStore[*ast.Node, SwitchStatementLinks]
-	arrayLiteralLinks             core.LinkStore[*ast.Node, ArrayLiteralLinks]
-	jsxElementLinks               core.LinkStore[*ast.Node, JsxElementLinks]
-	callLinks                     core.LinkStore[*ast.Node, SignatureLinks]
-	expressionLinks               core.LinkStore[*ast.Node, ExpressionLinks]
+	nodeLinks                     nodeLinkStore[NodeLinks]
+	symbolNodeLinks               nodeInlineLinkStore[SymbolNodeLinks]
+	lateBoundLinks                core.MapLinkStore[*ast.Symbol, LateBoundLinks]
+	sourceFileLinks               core.MapLinkStore[*ast.SourceFile, SourceFileLinks]
+	assertionLinks                core.MapLinkStore[*ast.Node, AssertionLinks]
+	switchStatementLinks          core.MapLinkStore[*ast.Node, SwitchStatementLinks]
+	arrayLiteralLinks             core.MapLinkStore[*ast.Node, ArrayLiteralLinks]
+	jsxElementLinks               core.MapLinkStore[*ast.Node, JsxElementLinks]
+	callLinks                     nodeLinkStore[SignatureLinks]
+	expressionLinks               nodeInlineLinkStore[ExpressionLinks]
 	names                         []nameMemo // the rest of memos has only answers, and these stand for a symbol in symbolNodeLinks too
 	members                       []memberMemo
-	partialTypes                  map[*Type]*StructuredType
+	partialStack                  []partialTypeEntry
 	earlyTypes                    map[*Type]*StructuredType
 	partialMembers                map[*MembersAndExportsLinks]*MembersAndExportsLinks
 	partialDeclared               map[*Type]*InterfaceType
@@ -163,6 +162,7 @@ type begun struct {
 	activeMappers                 [100]*TypeMapper
 	activeTypeMappersCaches       [100]clearableMap[*Type]
 	activeMapperCount             int
+	activeMapperMask              uint64
 	instantiationCount            uint32
 	instantiationDepth            int
 	conditionalConstraintDepth    uint32
@@ -187,7 +187,6 @@ func newBegun() *begun {
 	b := &begun{
 		names:            make([]nameMemo, 1<<memoBits),
 		members:          make([]memberMemo, 1<<memoBits),
-		partialTypes:     make(map[*Type]*StructuredType),
 		earlyTypes:       make(map[*Type]*StructuredType),
 		partialDeclared:  make(map[*Type]*InterfaceType),
 		partialBases:     make(map[*Type]*[]*Type),
@@ -195,7 +194,6 @@ func newBegun() *begun {
 		contextFreeTypes: make(map[*ast.Node]*Type),
 		flowLoopCache:    make(map[FlowLoopKey]*Type),
 	}
-	words.Own(b.partialTypes)
 	words.Own(b.earlyTypes)
 	words.Own(b.partialDeclared)
 	words.Own(b.partialBases)
@@ -231,7 +229,7 @@ func (c *Checker) exchange(b *begun) {
 	swap(&c.expressionLinks, &b.expressionLinks)
 	swap(&c.memos.names, &b.names)
 	swap(&c.memos.members, &b.members)
-	swap(&c.partialTypes, &b.partialTypes)
+	swap(&c.partialStack, &b.partialStack)
 	swap(&c.earlyTypes, &b.earlyTypes)
 	swap(&c.partialMembers, &b.partialMembers)
 	swap(&c.partialDeclared, &b.partialDeclared)
@@ -271,6 +269,7 @@ func (c *Checker) exchange(b *begun) {
 	swap(&c.activeMappers, &b.activeMappers)
 	swap(&c.activeTypeMappersCaches, &b.activeTypeMappersCaches)
 	swap(&c.activeMapperCount, &b.activeMapperCount)
+	swap(&c.activeMapperMask, &b.activeMapperMask)
 	swap(&c.instantiationCount, &b.instantiationCount)
 	swap(&c.instantiationDepth, &b.instantiationDepth)
 	swap(&c.conditionalConstraintDepth, &b.conditionalConstraintDepth)
@@ -289,4 +288,11 @@ func (c *Checker) exchange(b *begun) {
 	swap(&c.reverseExpandingFlags, &b.reverseExpandingFlags)
 	swap(&c.resolutionStart, &b.resolutionStart)
 	swap(&c.apparentArgumentCount, &b.apparentArgumentCount)
+	if c.nameResolver != nil && !c.compilerOptions.NoUnusedLocals.IsTrue() && !c.compilerOptions.NoUnusedParameters.IsTrue() {
+		if len(c.renamedBindingElementsInTypes) != 0 {
+			c.nameResolver.SymbolReferenced = c.symbolReferenced
+		} else {
+			c.nameResolver.SymbolReferenced = nil
+		}
+	}
 }

@@ -76,6 +76,11 @@ const (
 // PrepareSharing makes the memory. It is called before the fork.
 func PrepareSharing(processes int, files int) {
 	shareCount = min(processes, shareProcesses)
+	if InCommon {
+		shareBase = 0
+		shareFiles = host.ShareWords(files)
+		return
+	}
 	shareBase = host.ShareWords(shareCount*sharePartWords + files)
 	shareFiles = shareBase + uint32(shareCount*sharePartWords)
 }
@@ -96,11 +101,15 @@ func StartSharing(rank int, count int) {
 // same moment can both be told so.
 func TakeFile(file int, owns bool) bool {
 	at := shareFiles + uint32(file)
-	if state := shareLoad(at); state == fileIsTaken || state == fileIsReturned && !owns {
-		return false
+	for {
+		state := shareLoad(at)
+		if state == fileIsTaken || state == fileIsReturned && !owns {
+			return false
+		}
+		if host.CompareAndSwap(at, state, fileIsTaken) == state {
+			return true
+		}
 	}
-	shareStore(at, fileIsTaken)
-	return true
 }
 
 // ReturnFile leaves a file to the checker that owns it.
@@ -126,7 +135,7 @@ func (c *Checker) StartSharing(index int, owner func(file *ast.SourceFile) int) 
 }
 
 // Shares reports whether the checker can exchange types with other processes.
-func (c *Checker) Shares() bool { return c.sharing != nil }
+func (c *Checker) Shares() bool { return c.sharing != nil || InCommon }
 
 // Visit tells the checker that it checks a file that another one owns, so that it works out all types in it itself.
 func (c *Checker) Visit(file *ast.SourceFile) { c.sharing.visited = file }

@@ -150,21 +150,32 @@ func init() {
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Finish":       named("finish"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Await":        named("await_word"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Take":         named("take"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Or":           named("or_word"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Intern": func(f *function, x *ast.CallExpr, a []string, targs []types.Type) string {
 			m := types.Unalias(f.typ(x.Args[0])).Underlying().(*types.Map)
 			return "map_intern(" + f.t.entries(m) + ", " + strings.Join(a, ", ") + ")"
 		},
-		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Own": named("map_own"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Own":  named("map_own"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Give": named("give_own_words"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/words.Reserve": func(f *function, x *ast.CallExpr, a []string, targs []types.Type) string {
 			m := types.Unalias(f.typ(x.Args[0])).Underlying().(*types.Map)
 			return "map_reserve(" + f.t.entries(m) + ", " + a[0] + ", (" + a[1] + ") as! u32)"
 		},
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.CommentEnd":            named("text_comment_end"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.Equal":                 named("text_same_fast"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.Equal16":               named("text_same_16"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.IdentifierEnd":         named("text_identifier_end"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.IdentifierEndAt":       named("text_identifier_end_at"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.IsPlainRelativePath":   named("text_is_plain_relative_path"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.LastLineStart":         named("text_last_line_start"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.LineCommentEndAt":      named("text_line_comment_end_at"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.LowerASCII":            named("text_lower_ascii"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.PlainJSONString":       named("text_plain_json_string"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.SkipSpaces":            named("text_skip_spaces"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.SkipSpacesAt":          named("text_skip_spaces_at"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.SlashBeforeSlashOrDot": named("text_slash_before_slash_or_dot"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.StringEnd":             named("text_string_end"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.StringEndAt":           named("text_string_end_at"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.Until3":                named("text_until_3"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.UntilJSDocMark":        named("text_until_jsdoc_mark"),
 		"maps.Clone": func(f *function, _ *ast.CallExpr, a []string, targs []types.Type) string {

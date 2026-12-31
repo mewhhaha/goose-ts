@@ -49,6 +49,9 @@ func Own[K comparable, V any](m map[K]V) {}
 // Reserve makes room for a number of entries, a power of two, in a map that no other process uses yet.
 func Reserve[K comparable, V any](m map[K]V, room int) {}
 
+// Give returns words that only this process has ever reached, so later small allocations can reuse them.
+func Give(at uint32, count uint32) {}
+
 // Claim reports whether this process is to fill in what the word stands for, and then call Finish.
 func Claim(word *uint32) bool { *word = 1; return true }
 
@@ -65,4 +68,14 @@ func Take(word *uint32, value uint32) uint32 {
 		*word = value
 	}
 	return found
+}
+
+// Or sets bits in a uint32 word atomically when other processes share memory.
+func Or[T ~uint32](word *T, bits T) {
+	*word |= bits
+}
+
+// OrByte sets bits in a uint8 struct field atomically when other processes share memory.
+func OrByte(place *uint8, bits uint8) {
+	*place |= bits
 }

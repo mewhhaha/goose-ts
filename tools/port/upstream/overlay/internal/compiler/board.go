@@ -18,7 +18,7 @@ type board struct {
 
 const (
 	boardPlaces    = 512 // a power of two. More files wait in the first process.
-	boardNameWords = 64  // for up to 255 bytes. The first process parses files with longer names itself.
+	boardNameWords = 128 // for up to 511 bytes. The first process parses files with longer names itself.
 	boardLooks     = 200 // before a process goes to sleep
 
 	// Words that processes compete for have a line of the processor's cache of their own.
@@ -28,8 +28,9 @@ const (
 	boardSleeping uint32 = 48 // 1 if the first process waits for a message
 	boardClosed   uint32 = 64 // 1 when there will be no more files
 	boardSleepers uint32 = 65 // 1 for each parser that waits for a message
-	boardChecking uint32 = 68 // 1 when the checkers begin
-	boardRing     uint32 = 80 // 1 + the place of a finished file, or 0
+	boardChecking   uint32 = 68 // 1 when the checkers begin
+	boardLaneMiddle uint32 = 69 // starting MEM word offset of lane 0 (shared parser/checker memory)
+	boardRing       uint32 = 80 // 1 + the place of a finished file, or 0
 	boardFirst    uint32 = boardRing + boardPlaces
 
 	// A place
