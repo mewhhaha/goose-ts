@@ -169,6 +169,7 @@ func init() {
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.WordAt":                named("text_word_at"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.IdentifierEnd":         named("text_identifier_end"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.IdentifierEndAt":       named("text_identifier_end_at"),
+		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.IdentFastK":            named("text_ident_fast_k"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.IsPlainRelativePath":   named("text_is_plain_relative_path"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.LastLineStart":         named("text_last_line_start"),
 		"github.com/microsoft/TypeScript/tsc/internal/goosert/textscan.LineCommentEndAt":      named("text_line_comment_end_at"),

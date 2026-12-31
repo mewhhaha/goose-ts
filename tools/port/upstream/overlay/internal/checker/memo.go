@@ -283,7 +283,7 @@ const (
 	containerMemoBits      = 11
 	outerParamsMemoBits    = 9
 	constRefMemoBits       = 10
-	stringLiteralMemoBits  = 9
+	stringLiteralMemoBits  = 11
 )
 
 func newMemos() memos {

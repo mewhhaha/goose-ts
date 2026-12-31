@@ -135,8 +135,37 @@ func Equal16(a, b string) int {
 // SkipSpacesAt returns how many leading space bytes start text[pos:end].
 func SkipSpacesAt(text string, pos, end int) int { return SkipSpaces(text[pos:end]) }
 
-// IdentifierEndAt returns how many identifier bytes start text[pos:end].
-func IdentifierEndAt(text string, pos, end int) int { return IdentifierEnd(text[pos:end]) }
+// IdentFastK returns k in 0..7 if bytes 0..k-1 of w are ASCII letters and byte k is a clean ASCII terminator
+// (not letter, digit, '_', '$', '\\', or >= 0x80), otherwise -1.
+func IdentFastK(w uint64) int {
+	for k := range 8 {
+		c := byte(w >> (k * 8))
+		if c|0x20 >= 'a' && c|0x20 <= 'z' {
+			continue
+		}
+		if c >= 0x80 || c == '\\' || c >= '0' && c <= '9' || c == '_' || c == '$' {
+			return -1
+		}
+		return k
+	}
+	return -1
+}
+
+// IdentifierEndAt returns the end index of an ASCII identifier starting at pos in text[:end],
+// or -1 if terminated by '\\' or a non-ASCII byte.
+func IdentifierEndAt(text string, pos, end int) int {
+	for pos < end {
+		c := text[pos]
+		if c >= 0x80 || c == '\\' {
+			return -1
+		}
+		if !(c|0x20 >= 'a' && c|0x20 <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '$') {
+			return pos
+		}
+		pos++
+	}
+	return pos
+}
 
 // StringEndAt returns how many ASCII bytes start text[pos:end] before quote, backslash, line break, or non-ASCII.
 func StringEndAt(text string, pos, end int, quote byte) int {

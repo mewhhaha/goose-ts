@@ -2163,6 +2163,39 @@ func (s *FlowSkip) Before(hash uint32, flow *FlowNode) *FlowNode {
 				ast.BindAmbientType(t, b)
 			}
 			return false
+		case ast.KindTypeQuery:
+			tq := node.AsTypeQueryNode()
+			if tq.ExprName == nil || tq.ExprName.Kind == ast.KindIdentifier {
+				if ta := tq.TypeArguments; ta != nil {
+					ast.BindTreeAll(ta.Nodes, b, 2)
+				}
+				return false
+			}
+		case ast.KindTypePredicate:
+			tp := node.AsTypePredicateNode()
+			if tp.ParameterName == nil || tp.ParameterName.Kind == ast.KindIdentifier {
+				if t := tp.Type; t != nil && t.Kind > ast.KindLastToken {
+					ast.BindAmbientType(t, b)
+				}
+				return false
+			}
+		case ast.KindTemplateLiteralType:
+			if spans := node.AsTemplateLiteralTypeNode().TemplateSpans; spans != nil {
+				for _, span := range spans.Nodes {
+					if t := span.AsTemplateLiteralTypeSpan().Type; t != nil && t.Kind > ast.KindLastToken {
+						ast.BindAmbientType(t, b)
+					}
+				}
+			}
+			return false
+		case ast.KindExpressionWithTypeArguments:
+			ewa := node.AsExpressionWithTypeArguments()
+			if ewa.Expression == nil || ewa.Expression.Kind == ast.KindIdentifier {
+				if ta := ewa.TypeArguments; ta != nil {
+					ast.BindTreeAll(ta.Nodes, b, 2)
+				}
+				return false
+			}
 		}
 	}
 	if b.currentFlow != b.unreachableFlow {
@@ -3033,28 +3066,57 @@ func (c *Checker) getControlFlowContainerSlow(start *ast.Node, memo *containerMe
 func (s *Scanner) scanIdent(pos int) ast.Kind {
 	text := s.text
 	end := s.end
-	p := pos + 1 + textscan.IdentifierEndAt(text, pos+1, end)
-	if p == end || (text[p] < utf8.RuneSelf && text[p] != '\\\\') {
-		s.tokenStart = pos
-		s.pos = p
-		size := p - pos
-		if size >= 2 && size <= 11 {
-			b := text[pos]
-			if b >= 'a' && b <= 'z' {
-				x := uint32(size) | uint32(b)<<8 | uint32(text[pos+1])<<16 | uint32(text[p-1])<<24
-				entry := &keywordTable[uint8((x*keywordHashMultiplier)>>24)]
-				if entry.key == x && (size <= 3 || (size <= 8 && textscan.HalfAt(text, pos) == uint32(entry.w0) && textscan.HalfAt(text, p-4) == entry.w1) || (size > 8 && textscan.WordAt(text, pos) == entry.w0 && textscan.HalfAt(text, p-4) == entry.w1)) {
-					s.tokenValue = entry.text
-					s.token = entry.kind
-					return entry.kind
+	if pos+9 <= end {
+		w := textscan.WordAt(text, pos+1)
+		if k := textscan.IdentFastK(w); k >= 0 {
+			p := pos + 1 + k
+			s.tokenStart = pos
+			s.pos = p
+			if k > 0 {
+				b := text[pos]
+				if b-'a' <= 'z'-'a' {
+					x := uint32(k+1) | uint32(b)<<8 | uint32(byte(w))<<16 | uint32(byte(w>>(uint((k-1)*8)&63)))<<24
+					entry := &keywordTable[uint8((x*keywordHashMultiplier)>>24)]
+					if entry.key == x && (k <= 2 || uint32(b)|uint32(w)<<8 == uint32(entry.w0) && (k == 3 || uint32(w>>(uint((k-4)*8)&63)) == entry.w1)) {
+						s.tokenValue = entry.text
+						s.token = entry.kind
+						return entry.kind
+					}
 				}
 			}
+			s.tokenValue = text[pos:p]
+			s.token = ast.KindIdentifier
+			return ast.KindIdentifier
 		}
-		s.tokenValue = text[pos:p]
-		s.token = ast.KindIdentifier
-		return ast.KindIdentifier
 	}
-	return s.scanSlow(pos)
+	return s.scanIdentLong(pos)
+}
+
+func (s *Scanner) scanIdentLong(pos int) ast.Kind {
+	text := s.text
+	end := s.end
+	p := textscan.IdentifierEndAt(text, pos+1, end)
+	if p < 0 {
+		return s.scanSlow(pos)
+	}
+	s.tokenStart = pos
+	s.pos = p
+	size := p - pos
+	if uint(size-2) <= 9 {
+		b := text[pos]
+		if b-'a' <= 'z'-'a' {
+			x := uint32(size) | uint32(b)<<8 | uint32(text[pos+1])<<16 | uint32(text[p-1])<<24
+			entry := &keywordTable[uint8((x*keywordHashMultiplier)>>24)]
+			if entry.key == x && (size <= 3 || (size <= 8 && textscan.HalfAt(text, pos) == uint32(entry.w0) && textscan.HalfAt(text, p-4) == entry.w1) || (size > 8 && textscan.WordAt(text, pos) == entry.w0 && textscan.HalfAt(text, p-4) == entry.w1)) {
+				s.tokenValue = entry.text
+				s.token = entry.kind
+				return entry.kind
+			}
+		}
+	}
+	s.tokenValue = text[pos:p]
+	s.token = ast.KindIdentifier
+	return ast.KindIdentifier
 }
 
 func (s *Scanner) scanFastString(pos int) ast.Kind {
@@ -8706,6 +8768,53 @@ func BindAmbientType[B TreeBinder](c *Node, b B) {{
 			if c == nil || c.Kind <= KindLastToken {{
 				return
 			}}
+		case KindTypeQuery:
+			tq := c.AsTypeQueryNode()
+			if tq.ExprName != nil && tq.ExprName.Kind != KindIdentifier {{
+				b.BindChild(c)
+				return
+			}}
+			if ta := tq.TypeArguments; ta != nil {{
+				for _, a := range ta.Nodes {{
+					if a.Kind > KindLastToken {{
+						BindAmbientType(a, b)
+					}}
+				}}
+			}}
+			return
+		case KindTypePredicate:
+			tp := c.AsTypePredicateNode()
+			if tp.ParameterName != nil && tp.ParameterName.Kind != KindIdentifier {{
+				b.BindChild(c)
+				return
+			}}
+			c = tp.Type
+			if c == nil || c.Kind <= KindLastToken {{
+				return
+			}}
+		case KindTemplateLiteralType:
+			if spans := c.AsTemplateLiteralTypeNode().TemplateSpans; spans != nil {{
+				for _, span := range spans.Nodes {{
+					if t := span.AsTemplateLiteralTypeSpan().Type; t != nil && t.Kind > KindLastToken {{
+						BindAmbientType(t, b)
+					}}
+				}}
+			}}
+			return
+		case KindExpressionWithTypeArguments:
+			ewa := c.AsExpressionWithTypeArguments()
+			if ewa.Expression != nil && ewa.Expression.Kind != KindIdentifier {{
+				b.BindChild(c)
+				return
+			}}
+			if ta := ewa.TypeArguments; ta != nil {{
+				for _, a := range ta.Nodes {{
+					if a.Kind > KindLastToken {{
+						BindAmbientType(a, b)
+					}}
+				}}
+			}}
+			return
 		default:
 			b.BindChild(c)
 			return

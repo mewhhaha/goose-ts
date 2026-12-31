@@ -622,25 +622,36 @@ inline fn text_identifier_end(s: Str) -> i64 {
     return i;
 }
 
-// 1 for ASCII identifier-part bytes: A-Z, a-z, 0-9, _, $.
+// 0 = ASCII non-identifier (clean end), 1 = ASCII identifier part (A-Z, a-z, 0-9, _, $), 2 = '\\' or >= 0x80 (slow path).
 const IDENT_PART: u8[256] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0,
     0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 2, 0, 0, 1,
     0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
 ];
+
+inline fn text_ident_fast_k(w: u64) -> i64 {
+    let small = (w & ~HIGH_BITS) | 0x2020202020202020;
+    let marks = (w | ~((small + 0x1f * EACH_BYTE) & ~(small + 0x05 * EACH_BYTE))) & HIGH_BITS;
+    if marks != 0 {
+        let k = trailing_zeros(marks) >> 3;
+        let c = ((w >> ((k << 3) as! u64)) & 0xff) as! u8;
+        if IDENT_PART[c] == 0 { return k; }
+    }
+    return -1;
+}
 
 inline fn text_identifier_end_at(s: Str, pos: i64, end: i64) -> i64 {
     let p: i64 = (s.p as i64) + pos;
@@ -653,15 +664,31 @@ inline fn text_identifier_end_at(s: Str, pos: i64, end: i64) -> i64 {
         if marks != 0 {
             let k = trailing_zeros(marks) >> 3;
             let c = ((w >> ((k << 3) as! u64)) & 0xff) as! u8;
-            if IDENT_PART[c] == 0 { return i + k; }
+            let kind = IDENT_PART[c];
+            if kind == 0 { return pos + i + k; }
+            if kind == 2 { return -1; }
             i += k + 1;
-            while i < size && IDENT_PART[HEAP[p + i]] != 0 { i += 1; }
-            return i;
+            while i < size {
+                let kind2 = IDENT_PART[HEAP[p + i]];
+                if kind2 != 1 {
+                    if kind2 == 0 { return pos + i; }
+                    return -1;
+                }
+                i += 1;
+            }
+            return pos + i;
         }
         i += 8;
     }
-    while i < size && IDENT_PART[HEAP[p + i]] != 0 { i += 1; }
-    return i;
+    while i < size {
+        let kind2 = IDENT_PART[HEAP[p + i]];
+        if kind2 != 1 {
+            if kind2 == 0 { return pos + i; }
+            return -1;
+        }
+        i += 1;
+    }
+    return pos + i;
 }
 
 // The text with small letters if it is ASCII, and whether it is.
