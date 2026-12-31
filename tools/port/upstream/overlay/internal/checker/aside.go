@@ -35,7 +35,7 @@ type work struct {
 
 type workTable struct {
 	entries [1 << workBits]work
-	aside   [8]uint32 // by rank, how much each process has set aside. A common checker has no more processes than this.
+	aside   [8][16]uint32 // cache-line padded by rank: how much each process has set aside.
 }
 
 // prepareWork makes the table for a program of some weight, if it is worth it.
@@ -76,7 +76,7 @@ func (c *Checker) endWork(place *work, what uint32) {
 }
 
 func (c *Checker) isActive(who uint32) bool {
-	return c.work.aside[who/(maxAside+1)] == who%(maxAside+1)
+	return c.work.aside[who/(maxAside+1)][0] == who%(maxAside+1)
 }
 
 func (c *Checker) isWorkOfOther(place *work, what uint32) bool {
@@ -98,10 +98,10 @@ func (c *Checker) checkOther() bool {
 	}
 	c.exchange(state)
 	c.asideCount++
-	c.work.aside[c.idRank] = uint32(c.asideCount)
+	c.work.aside[c.idRank][0] = uint32(c.asideCount)
 	found := c.CheckOther()
 	c.asideCount--
-	c.work.aside[c.idRank] = uint32(c.asideCount)
+	c.work.aside[c.idRank][0] = uint32(c.asideCount)
 	c.exchange(state)
 	return found
 }

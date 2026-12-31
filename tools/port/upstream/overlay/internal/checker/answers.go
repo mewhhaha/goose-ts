@@ -199,8 +199,36 @@ func (l *answers) place(q question) (*answer, bool) {
 
 // intern adds an answer unless there is one, and returns the one that the table has then.
 func (l *answers) intern(q question, value uint32) uint32 {
-	a := words.At[answer](l.base + (uint32(q.low>>32)&l.mask)*answerWords)
+	base := l.base
+	first := uint32(q.low>>32) & l.mask
+	a := words.At[answer](base + first*answerWords)
 	tag := a.tag
+	if tag == 0 {
+		if !InCommon {
+			a.low = q.low
+			a.tag = q.tag
+			a.value = value
+			return value
+		}
+		if host.CompareAndSwap(words.Of(&a.tag), 0, q.tag) == 0 {
+			a.low = q.low
+			a.value = value
+			return value
+		}
+		return l.internSlow(q, value)
+	}
+	if tag == q.tag {
+		cur := a.value
+		if cur == 0 {
+			return l.internSlow(q, value)
+		}
+		if a.low == q.low {
+			return cur
+		}
+	}
+	next := (first &^ 3) | ((first + 1) & 3)
+	a = words.At[answer](base + next*answerWords)
+	tag = a.tag
 	if tag == 0 {
 		if !InCommon {
 			a.low = q.low
@@ -243,8 +271,41 @@ func (l *answers) set(q question, value uint32) {
 	if value == 0 {
 		return
 	}
-	a := words.At[answer](l.base + (uint32(q.low>>32)&l.mask)*answerWords)
+	base := l.base
+	first := uint32(q.low>>32) & l.mask
+	a := words.At[answer](base + first*answerWords)
 	tag := a.tag
+	if tag == 0 {
+		if !InCommon {
+			a.low = q.low
+			a.tag = q.tag
+			a.value = value
+			return
+		}
+		if host.CompareAndSwap(words.Of(&a.tag), 0, q.tag) == 0 {
+			a.low = q.low
+			a.value = value
+			return
+		}
+		l.setSlow(q, value)
+		return
+	}
+	if tag == q.tag {
+		cur := a.value
+		if cur == 0 {
+			l.setSlow(q, value)
+			return
+		}
+		if a.low == q.low {
+			if cur != value {
+				a.value = value
+			}
+			return
+		}
+	}
+	next := (first &^ 3) | ((first + 1) & 3)
+	a = words.At[answer](base + next*answerWords)
+	tag = a.tag
 	if tag == 0 {
 		if !InCommon {
 			a.low = q.low

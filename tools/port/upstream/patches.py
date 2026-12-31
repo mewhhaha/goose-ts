@@ -3012,10 +3012,7 @@ func (s *Scanner) scanIdent(pos int) ast.Kind {
 	text := s.text
 	end := s.end
 	b := text[pos]
-	p := pos + 1
-	for p < end && isASCIIIdentifierPart[text[p]] {
-		p++
-	}
+	p := pos + 1 + textscan.IdentifierEndAt(text, pos+1, end)
 	if p == end || (text[p] < utf8.RuneSelf && text[p] != '\\\\') {
 		s.tokenStart = pos
 		s.pos = p
@@ -11664,6 +11661,22 @@ func (r *Relater) haveNoIndexInfos(source, target *Type) bool {
 		}
 		var resT *Type
 		var resInc bool
+		if flags&(ast.FlowFlagsCall|ast.FlowFlagsCondition|ast.FlowFlagsSwitchClause|ast.FlowFlagsBranchLabel) != 0 && c.condCache != nil {
+			if e := &c.condCache[(words.Of(flow)>>3)&flowCondCacheMask]; e.flow == flow && e.skipTo != nil {
+				meta := e.meta
+				eMask := meta & flowCondMaskAll
+				eFlags := uint8((meta >> 54) & 3)
+				eDepth := int(meta >> 56)
+				if ((eMask == 0 && flags&ast.FlowFlagsCall != 0) || (refBit != 0 && eMask&refBit == 0)) && f.depth+skippedDepth+eDepth < 1900 && (eFlags == 0 || (nonAuto && len(f.reduceLabels) == 0)) {
+					if eFlags != 0 {
+						sawBranch = true
+					}
+					flow = e.skipTo
+					skippedDepth += eDepth
+					continue
+				}
+			}
+		}
 		switch {
 		case flags&ast.FlowFlagsAssignment != 0:
 			if flow.Skip != nil && f.nameHash != 0 {
@@ -11693,18 +11706,6 @@ func (r *Relater) haveNoIndexInfos(source, target *Type) bool {
 			}
 			resT, resInc = ft.t, ft.incomplete
 		case flags&ast.FlowFlagsCall != 0:
-			if c.condCache != nil {
-				if e := &c.condCache[(words.Of(flow)>>3)&flowCondCacheMask]; e.flow == flow && e.skipTo != nil && (e.mask == 0 || (refBit != 0 && e.mask&refBit == 0)) && f.depth+skippedDepth+int(e.depth) < 1900 {
-					if e.flags == 0 || (nonAuto && len(f.reduceLabels) == 0) {
-						if e.flags != 0 {
-							sawBranch = true
-						}
-						flow = e.skipTo
-						skippedDepth += int(e.depth)
-						continue
-					}
-				}
-			}
 			ft := c.getTypeAtFlowCall(f, flow)
 			if ft.t == nil {
 				c.recordFlowCallNoEffect(flow)
@@ -11713,33 +11714,9 @@ func (r *Relater) haveNoIndexInfos(source, target *Type) bool {
 			}
 			resT, resInc = ft.t, ft.incomplete
 		case flags&ast.FlowFlagsCondition != 0:
-			if refBit != 0 && c.condCache != nil {
-				if e := &c.condCache[(words.Of(flow)>>3)&flowCondCacheMask]; e.flow == flow && e.skipTo != nil && e.mask&refBit == 0 && f.depth+skippedDepth+int(e.depth) < 1900 {
-					if e.flags == 0 || (nonAuto && len(f.reduceLabels) == 0) {
-						if e.flags != 0 {
-							sawBranch = true
-						}
-						flow = e.skipTo
-						skippedDepth += int(e.depth)
-						continue
-					}
-				}
-			}
 			ft := c.getTypeAtFlowCondition(f, flow)
 			resT, resInc = ft.t, ft.incomplete
 		case flags&ast.FlowFlagsSwitchClause != 0:
-			if refBit != 0 && c.condCache != nil {
-				if e := &c.condCache[(words.Of(flow)>>3)&flowCondCacheMask]; e.flow == flow && e.skipTo != nil && e.mask&refBit == 0 && f.depth+skippedDepth+int(e.depth) < 1900 {
-					if e.flags == 0 || (nonAuto && len(f.reduceLabels) == 0) {
-						if e.flags != 0 {
-							sawBranch = true
-						}
-						flow = e.skipTo
-						skippedDepth += int(e.depth)
-						continue
-					}
-				}
-			}
 			ft := c.getTypeAtSwitchClause(f, flow)
 			if c.condCache == nil || c.condCache[(words.Of(flow)>>3)&flowCondCacheMask].flow != flow {
 				c.recordFlowSwitchClause(flow)
@@ -11752,18 +11729,10 @@ func (r *Relater) haveNoIndexInfos(source, target *Type) bool {
 					flow = antecedents.Flow
 					continue
 				}
-				if refBit != 0 && nonAuto && c.condCache != nil {
-					if e := &c.condCache[(words.Of(flow)>>3)&flowCondCacheMask]; e.flow == flow && e.skipTo != nil && e.mask&refBit == 0 && f.depth+skippedDepth+int(e.depth) < 1900 {
-						sawBranch = true
-						flow = e.skipTo
-						skippedDepth += int(e.depth)
-						continue
-					}
-				}
 				ft := c.getTypeAtFlowBranchLabel(f, flow, antecedents)
 				if c.condCache == nil {
 					c.recordFlowBranch(flow)
-				} else if e := &c.condCache[(words.Of(flow)>>3)&flowCondCacheMask]; e.flow != flow || e.flags == flowCondSeenOnce {
+				} else if e := &c.condCache[(words.Of(flow)>>3)&flowCondCacheMask]; e.flow != flow || uint8((e.meta>>54)&3) == flowCondSeenOnce {
 					c.recordFlowBranch(flow)
 				}
 				resT, resInc = ft.t, ft.incomplete
@@ -15853,84 +15822,98 @@ func (w *filesParser) start(ctx context.Context, loader *fileLoader, tasks []*pa
 		w.queue[head] = parseWorkItem{}
 		task := item.task
 		data := item.data
-		startSubtasks := false
-		if item.loaded {
-			if data.tasks == nil {
-				if data.firstTask != nil && data.firstTask.normalizedFilePath == task.normalizedFilePath {
-					task.loadedTask = data.firstTask
-				} else {
-					data.tasks = make(map[tspath.RootedFilePath]*parseTask, 2)
-					if data.firstTask != nil {
-						data.tasks[data.firstTask.normalizedFilePath] = data.firstTask
-					}
-					data.tasks[task.normalizedFilePath] = task
-					w.early.unusual = true
-					startSubtasks = data.startedSubTasks
-				}
-			} else if existingTask, ok := data.tasks[task.normalizedFilePath]; ok {
-				task.loadedTask = existingTask
-			} else {
-				data.tasks[task.normalizedFilePath] = task
-				w.early.unusual = true
-				startSubtasks = data.startedSubTasks
-			}
+		if data.tasks != nil || (item.loaded && (data.firstTask == nil || data.firstTask.normalizedFilePath != task.normalizedFilePath)) {
+			w.parseMultiCasingSlow(ctx, loader, item)
+			continue
 		}
-
-		// Propagate packageId to data if we have one and data doesn't yet
+		if item.loaded {
+			task.loadedTask = data.firstTask
+		}
 		if data.packageId.Name == "" && task.packageId != nil {
 			data.packageId = *task.packageId
 			w.early.inPackage(data)
 		}
-
 		currentDepth := core.IfElse(task.increaseDepth, item.depth+1, item.depth)
 		lowered := currentDepth < data.lowestDepth
+		startSubtasks := lowered
 		if lowered {
 			data.lowestDepth = currentDepth
-			startSubtasks = true
 			data.startedSubTasks = true
 		}
-
 		if task.elideOnDepth && currentDepth > w.maxDepth {
 			continue
 		}
-
-		if data.tasks == nil {
-			taskByFileName := data.firstTask
-			if taskByFileName != nil {
-				loadSubTasks := startSubtasks
-				if !taskByFileName.loaded {
-					taskByFileName.load(ctx, loader)
-					if taskByFileName.redirectedParseTask != nil {
-						loadSubTasks = true
-						data.startedSubTasks = true
-					}
-				}
-				if loadSubTasks && (lowered || !taskByFileName.startedSubTasks) {
-					taskByFileName.startedSubTasks = true
-					w.start(ctx, loader, taskByFileName.subTasks, data.lowestDepth)
+		taskByFileName := data.firstTask
+		if taskByFileName != nil {
+			loadSubTasks := startSubtasks
+			if !taskByFileName.loaded {
+				taskByFileName.load(ctx, loader)
+				if taskByFileName.redirectedParseTask != nil {
+					loadSubTasks = true
+					data.startedSubTasks = true
 				}
 			}
-		} else {
-			for _, taskByFileName := range data.tasks {
-				if ctx.Err() != nil {
-					return
-				}
-				loadSubTasks := startSubtasks
-				if !taskByFileName.loaded {
-					taskByFileName.load(ctx, loader)
-					if taskByFileName.redirectedParseTask != nil {
-						loadSubTasks = true
-						data.startedSubTasks = true
-					}
-				}
-				if loadSubTasks && (lowered || !taskByFileName.startedSubTasks) {
-					taskByFileName.startedSubTasks = true
-					w.start(ctx, loader, taskByFileName.subTasks, data.lowestDepth)
-				}
+			if loadSubTasks && (lowered || !taskByFileName.startedSubTasks) {
+				taskByFileName.startedSubTasks = true
+				w.start(ctx, loader, taskByFileName.subTasks, data.lowestDepth)
 			}
 		}
 	}
 	w.queue = nil
+}
+
+func (w *filesParser) parseMultiCasingSlow(ctx context.Context, loader *fileLoader, item parseWorkItem) {
+	task := item.task
+	data := item.data
+	startSubtasks := false
+	if item.loaded {
+		if data.tasks == nil {
+			data.tasks = make(map[tspath.RootedFilePath]*parseTask, 2)
+			if data.firstTask != nil {
+				data.tasks[data.firstTask.normalizedFilePath] = data.firstTask
+			}
+			data.tasks[task.normalizedFilePath] = task
+			w.early.unusual = true
+			startSubtasks = data.startedSubTasks
+		} else if existingTask, ok := data.tasks[task.normalizedFilePath]; ok {
+			task.loadedTask = existingTask
+		} else {
+			data.tasks[task.normalizedFilePath] = task
+			w.early.unusual = true
+			startSubtasks = data.startedSubTasks
+		}
+	}
+	if data.packageId.Name == "" && task.packageId != nil {
+		data.packageId = *task.packageId
+		w.early.inPackage(data)
+	}
+	currentDepth := core.IfElse(task.increaseDepth, item.depth+1, item.depth)
+	lowered := currentDepth < data.lowestDepth
+	if lowered {
+		data.lowestDepth = currentDepth
+		startSubtasks = true
+		data.startedSubTasks = true
+	}
+	if task.elideOnDepth && currentDepth > w.maxDepth {
+		return
+	}
+	for _, taskByFileName := range data.tasks {
+		if ctx.Err() != nil {
+			return
+		}
+		loadSubTasks := startSubtasks
+		if !taskByFileName.loaded {
+			taskByFileName.load(ctx, loader)
+			if taskByFileName.redirectedParseTask != nil {
+				loadSubTasks = true
+				data.startedSubTasks = true
+			}
+		}
+		if loadSubTasks && (lowered || !taskByFileName.startedSubTasks) {
+			taskByFileName.startedSubTasks = true
+			w.start(ctx, loader, taskByFileName.subTasks, data.lowestDepth)
+		}
+	}
 }
 
 func (w *filesParser) start(ctx context.Context, loader *fileLoader, tasks []*parseTask, depth int) {
@@ -16070,3 +16053,58 @@ type dirModuleKey struct {
         "			isTSOrJson := ext == tspath.ExtensionDts || ext == tspath.ExtensionTs || ext == tspath.ExtensionTsx || ext == tspath.ExtensionMts || ext == tspath.ExtensionDmts || ext == tspath.ExtensionCts || ext == tspath.ExtensionDcts || ext == tspath.ExtensionJson\n"
         "			isJsFile := !resolvedModule.ResolvedUsingExtraExtensions && !isTSOrJson && !resolvedFileName.ExtensionIsOneOf(tspath.SupportedTSExtensionsWithJsonFlat) && p.projectReferences.getRedirectParsedCommandLineForResolution(ast.NewHasFileName(resolvedFileName, resolvedModule.ResolvedPath)) == nil",
     )
+
+    # Wave 51:
+    # Scan c.typeResolutions in L1 before ever touching LinkStores in typeResolutionHasProperty (99.9% non-cycle fast path).
+    files["checker/checker.go"].sub("""func (c *Checker) pushTypeResolutionSlow(target TypeSystemEntity, propertyName TypeSystemPropertyName) bool {
+	resolutionCycleStartIndex := c.findResolutionCycleStartIndex(target, propertyName)
+	if resolutionCycleStartIndex >= 0 {
+		// A cycle was found
+		for i := resolutionCycleStartIndex; i < len(c.typeResolutions); i++ {
+			c.typeResolutions[i].result = false
+		}
+		c.circularities++
+		return false
+	}
+	for i := range min(c.resolutionStart, len(c.typeResolutions)) {
+		if c.typeResolutions[i].target == target && c.typeResolutions[i].propertyName == propertyName {
+			c.hiddenCircles++
+		}
+	}
+	c.typeResolutions = append(c.typeResolutions, TypeResolution{target: target, propertyName: propertyName, result: true})
+	return true
+}""", """func (c *Checker) pushTypeResolutionSlow(target TypeSystemEntity, propertyName TypeSystemPropertyName) bool {
+	found := -1
+	for i := len(c.typeResolutions) - 1; i >= c.resolutionStart; i-- {
+		r := &c.typeResolutions[i]
+		if r.target == target && r.propertyName == propertyName {
+			found = i
+			break
+		}
+	}
+	if found >= 0 && c.findResolutionCycleCheckSlow(found) {
+		for i := found; i < len(c.typeResolutions); i++ {
+			c.typeResolutions[i].result = false
+		}
+		c.circularities++
+		return false
+	}
+	if c.resolutionStart > 0 {
+		for i := range min(c.resolutionStart, len(c.typeResolutions)) {
+			if c.typeResolutions[i].target == target && c.typeResolutions[i].propertyName == propertyName {
+				c.hiddenCircles++
+			}
+		}
+	}
+	c.typeResolutions = append(c.typeResolutions, TypeResolution{target: target, propertyName: propertyName, result: true})
+	return true
+}
+
+func (c *Checker) findResolutionCycleCheckSlow(found int) bool {
+	for i := len(c.typeResolutions) - 1; i >= found; i-- {
+		if c.typeResolutionHasProperty(&c.typeResolutions[i]) {
+			return false
+		}
+	}
+	return true
+}""")

@@ -153,7 +153,7 @@ func (c *Checker) PrepareCommon(weight int) {
 	}
 	// Size answers tightly to fit L3 cache while avoiding chained tables.
 	places := 1 << 18
-	for places < weight*3/2 && places < 1<<21 {
+	for places < weight*3/2 && places < 1<<23 {
 		places *= 2
 	}
 	c.answers = c.answers.copy(places)

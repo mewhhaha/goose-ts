@@ -10,7 +10,7 @@ import (
 const (
 	flowCondCacheSize = 16384
 	flowCondCacheMask = flowCondCacheSize - 1
-	flowCondMaskAll   = ^uint64(0)
+	flowCondMaskAll   = (uint64(1) << 54) - 1
 	flowCondBitNoName = uint64(1)
 	flowCondHasBranch = uint8(1)
 	flowCondSeenOnce  = uint8(2)
@@ -19,9 +19,11 @@ const (
 type flowCondEntry struct {
 	flow   *ast.FlowNode
 	skipTo *ast.FlowNode
-	mask   uint64
-	depth  uint16
-	flags  uint8
+	meta   uint64 // bits 0..53: mask, bits 54..55: flags, bits 56..63: depth
+}
+
+func packFlowCondMeta(mask uint64, depth uint16, flags uint8) uint64 {
+	return (mask & flowCondMaskAll) | (uint64(flags&3) << 54) | (uint64(depth) << 56)
 }
 
 func flowCondBit(hash uint32) uint64 {
@@ -29,8 +31,8 @@ func flowCondBit(hash uint32) uint64 {
 		return flowCondBitNoName
 	}
 	b := hash & 63
-	if b == 0 {
-		b = 1
+	if b == 0 || b >= 54 {
+		b = (hash % 53) + 1
 	}
 	return uint64(1) << b
 }
@@ -44,7 +46,7 @@ func (c *Checker) putFlowCondEntry(flow, skipTo *ast.FlowNode, mask uint64, dept
 		c.condCache = new([flowCondCacheSize]flowCondEntry)
 	}
 	idx := (words.Of(flow) >> 3) & flowCondCacheMask
-	c.condCache[idx] = flowCondEntry{flow: flow, skipTo: skipTo, mask: mask, depth: depth, flags: flags}
+	c.condCache[idx] = flowCondEntry{flow: flow, skipTo: skipTo, meta: packFlowCondMeta(mask, depth, flags)}
 }
 
 func (c *Checker) scanFlowAssignment(node *ast.Node) uint64 {
@@ -68,8 +70,10 @@ func (c *Checker) stepFlowSkip(cur *ast.FlowNode, scanCond bool) (*ast.FlowNode,
 	}
 	if c.condCache != nil {
 		if e := &c.condCache[(words.Of(cur)>>3)&flowCondCacheMask]; e.flow == cur {
-			if e.skipTo != nil && e.mask != flowCondMaskAll {
-				return e.skipTo, e.mask, e.depth, e.flags, true
+			meta := e.meta
+			mask := meta & flowCondMaskAll
+			if e.skipTo != nil && mask != flowCondMaskAll {
+				return e.skipTo, mask, uint16(meta >> 56), uint8((meta >> 54) & 3), true
 			}
 			return nil, 0, 0, 0, false
 		}
@@ -212,9 +216,9 @@ func (c *Checker) recordFlowBranch(flow *ast.FlowNode) {
 		c.condCache = new([flowCondCacheSize]flowCondEntry)
 	}
 	if e := &c.condCache[idx]; e.flow != flow {
-		*e = flowCondEntry{flow: flow, skipTo: nil, mask: flowCondMaskAll, flags: flowCondSeenOnce}
+		*e = flowCondEntry{flow: flow, skipTo: nil, meta: packFlowCondMeta(flowCondMaskAll, 0, flowCondSeenOnce)}
 		return
-	} else if e.flags != flowCondSeenOnce {
+	} else if uint8((e.meta>>54)&3) != flowCondSeenOnce {
 		return
 	}
 	ants := flow.Antecedents

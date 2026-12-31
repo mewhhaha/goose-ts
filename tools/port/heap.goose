@@ -448,8 +448,10 @@ fn host_ListKindsSmall(path: Str) -> Slice, bool {
 
 fn host_ListKindsProbe(path: Str) -> Slice, i64 {
     let size = wt_list_kinds(bytes_in(path), kinds[0], 16384);
-    if size == -2 { return Slice {}, 0; }
-    if size < 0 { return Slice {}, -1; }
+    if size < 0 {
+        if wt_path_kind(bytes_in(path)) != 100 { return Slice {}, 0; }
+        return Slice {}, -1;
+    }
     var p = HEAP.len;
     HEAP.append(kinds[..size]);
     var r = Slice {};
