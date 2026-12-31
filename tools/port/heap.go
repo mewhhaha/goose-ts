@@ -197,9 +197,13 @@ func (s *splitter) template(name, arena string) string {
 	if s.extra[full] != "" {
 		return full
 	}
-	at := strings.Index(templateText, "\nfn "+name) + 1
-	if at == 0 || !strings.ContainsRune("<(", rune(templateText[at+len("fn "+name)])) {
-		panic("no template " + name + " for " + arena)
+	tplName := name
+	if name == "map_find_hash" && s.entries[arena][0] == "Str" {
+		tplName = "map_find_hash_str"
+	}
+	at := strings.Index(templateText, "\nfn "+tplName) + 1
+	if at == 0 || !strings.ContainsRune("<(", rune(templateText[at+len("fn "+tplName)])) {
+		panic("no template " + tplName + " for " + arena)
 	}
 	text := templateText[at : at+strings.Index(templateText[at:], "\n}\n")+3]
 	open := strings.IndexByte(text, '(')

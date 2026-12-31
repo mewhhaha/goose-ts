@@ -47,6 +47,11 @@ func Graft(old, now *Node) bool {
 	body.Parent = old
 	const fromBody = NodeFlagsReachabilityAndEmitFlags | NodeFlagsContainsThis
 	old.Flags = old.Flags&^fromBody | now.Flags&fromBody
+	if sf := GetSourceFileOfNode(old); sf != nil {
+		sf.Exits = nil
+		sf.Assignments = nil
+		sf.ExitsBuilt = false
+	}
 	return true
 }
 

@@ -69,6 +69,7 @@ if [ "${CHECKED:-0}" = 1 ]; then
   indexes=
   memory=
   optimize=
+  port_flags="$port_flags -check"
 fi
 python3 -B "$here/upstream/derive.py" --source "$source" --output "$out/tree"
 (cd "$here" && go build -o "$out/port" .)
