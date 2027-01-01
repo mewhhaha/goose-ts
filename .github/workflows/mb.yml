@@ -1,0 +1,18 @@
+name: Bench Idle Temp
+on:
+  push:
+    branches: ['bench-gha-idle-mb*']
+permissions:
+  contents: read
+jobs:
+  mb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        machine: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          uname -r; lscpu | grep "Model name"; grep . /sys/kernel/mm/transparent_hugepage/hugepages-*/shmem_enabled /sys/kernel/mm/transparent_hugepage/shmem_enabled
+          cc -O2 -o mb mb.c && timeout 300 ./mb
