@@ -80,7 +80,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2]
+        machine: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -106,6 +106,7 @@ jobs:
           (cd t3code && pnpm install --frozen-lockfile --ignore-scripts)
       - name: Record
         run: |
+          uname -r
           lscpu | grep -E "Model name|CPU\(s\)|Thread|L2|L3"
           grep . /sys/kernel/mm/transparent_hugepage/{enabled,defrag,shmem_enabled,khugepaged/defrag} || true
           set --

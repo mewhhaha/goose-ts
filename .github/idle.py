@@ -35,6 +35,7 @@ def main():
         r = subprocess.run(command, cwd=root / project, user=user.pw_uid, group=user.pw_gid, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         end = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
         after = os.times()
+        time.sleep(0.03) # a program can leave the freeing of its memory to others
         return dict(tool=tool, project=project, exit=r.returncode, start=start, end=end, user=after.children_user - before.children_user, system=after.children_system - before.children_system)
 
     put("tracing_on", 0)
