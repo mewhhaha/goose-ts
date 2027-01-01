@@ -38,6 +38,7 @@ type function struct {
 	ranged     *rangedBody  // set for the body of a range over a function
 	rangeLabel string
 	known      map[*types.Var]*knownFunc
+	knownKinds map[*types.Var][]int64
 	directs    map[ast.Node]*knownFunc // arguments whose callee is translated for them
 	holder     *types.Var              // variable that gets the next function literal
 	loose      []*function             // finished function literals, written after this function
@@ -77,7 +78,7 @@ type rangedBody struct {
 
 func (t *translator) newFunction(name string, pkg *types.Package, m subst, sig *types.Signature) *function {
 	t.recursion.node(name)
-	return &function{known: map[*types.Var]*knownFunc{}, t: t, name: name, pkg: pkg, info: t.info[pkg], m: m, sig: sig,
+	return &function{known: map[*types.Var]*knownFunc{}, knownKinds: map[*types.Var][]int64{}, t: t, name: name, pkg: pkg, info: t.info[pkg], m: m, sig: sig,
 		names: map[*types.Var]string{}, lits: new(int), held: map[string]bool{}}
 }
 

@@ -113,9 +113,13 @@ type translator struct {
 	dispatchSeq []string
 	implemented map[string]types.Type
 	implOrder   []string
-	ifaceEqual  bool
-	ifaceHash   bool
-	lookups     map[lookupKey]lookupResult
+	ifaceEqual           bool
+	ifaceHash            bool
+	lookups              map[lookupKey]lookupResult
+	offsetMethods        map[*types.Func]offsetMethodInfo
+	offsetMethodChecked  map[*types.Func]bool
+	kindPredicates       map[*types.Func][]int64
+	kindPredicateChecked map[*types.Func]bool
 }
 
 type lookupKey struct {
@@ -180,6 +184,10 @@ func (t *translator) reset() {
 	t.implemented = map[string]types.Type{}
 	t.implOrder = nil
 	t.ifaceEqual, t.ifaceHash = false, false
+	t.offsetMethods = map[*types.Func]offsetMethodInfo{}
+	t.offsetMethodChecked = map[*types.Func]bool{}
+	t.kindPredicates = map[*types.Func][]int64{}
+	t.kindPredicateChecked = map[*types.Func]bool{}
 	for _, n := range strings.Fields("Str Slice Iface Func Unit Entry MapHead MapRange HEAP MEM") {
 		t.globals[n] = "runtime"
 	}

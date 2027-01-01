@@ -183,7 +183,7 @@ func (s *splitter) heapCall(name string, args []string) string {
 			args = args[:2]
 		}
 	case "map_clear":
-		return "map_clear(" + args[1] + ")"
+		return s.template("map_clear_entries", arena) + "(" + args[1] + ")"
 	}
 	if strings.Contains(heapText, "fn words_"+name+"(") {
 		return "words_" + name + "(" + strings.Join(append([]string{words}, args[1:]...), ", ") + ")"

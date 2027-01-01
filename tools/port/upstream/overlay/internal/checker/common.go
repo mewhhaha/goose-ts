@@ -285,6 +285,7 @@ func (c *Checker) EnterCommon(rank int, count int) {
 	c.freePartials = nil
 	c.freeStringSets = nil
 	c.freeUnionTypeSets = nil
+	c.freeSymbolSets = nil
 	c.freeCondInfs = nil
 	if c.nameResolver != nil {
 		nr := *c.nameResolver
@@ -414,6 +415,25 @@ func (c *Checker) putScratchUnionTypeSet(s map[*Type]struct{}) {
 	if len(c.freeUnionTypeSets) < 4 {
 		clear(s)
 		c.freeUnionTypeSets = append(c.freeUnionTypeSets, s)
+	}
+}
+
+func (c *Checker) getScratchSymbolSet() map[*ast.Symbol]struct{} {
+	if n := len(c.freeSymbolSets); n > 0 {
+		s := c.freeSymbolSets[n-1]
+		c.freeSymbolSets[n-1] = nil
+		c.freeSymbolSets = c.freeSymbolSets[:n-1]
+		return s
+	}
+	s := make(map[*ast.Symbol]struct{})
+	words.Own(s)
+	return s
+}
+
+func (c *Checker) putScratchSymbolSet(s map[*ast.Symbol]struct{}) {
+	if len(c.freeSymbolSets) < 8 {
+		clear(s)
+		c.freeSymbolSets = append(c.freeSymbolSets, s)
 	}
 }
 

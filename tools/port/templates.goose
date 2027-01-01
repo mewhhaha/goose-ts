@@ -348,3 +348,25 @@ fn map_clone<K, V>(entries: Entry<K, V>[>..]&, m: u32) -> u32 {
     }
     return r;
 }
+
+fn map_clear_entries<K, V>(entries: Entry<K, V>[>..]&, m: u32) {
+    if m == 0 || MapHead_in_MEM[m].used == 0 { return; }
+    let head = MapHead_in_MEM[m];
+    if head.lock == 2 && (head.packed & 1) == 0 && head.mask != 0 && head.count == head.used && head.used * 8 < head.mask {
+        let index = head.index + 2;
+        let mask = head.mask;
+        var i = head.used;
+        while i > 0 {
+            i -= 1;
+            let h = entries[head.p + i * WORDS].hash;
+            let want = (i + 1) | (h & ~mask);
+            var slot = h & mask;
+            while MEM[index + slot] != want { slot = (slot + 1) & mask; }
+            MEM[index + slot] = 0;
+        }
+        MapHead_in_MEM[m].count = 0;
+        MapHead_in_MEM[m].used = 0;
+        return;
+    }
+    map_clear(m);
+}

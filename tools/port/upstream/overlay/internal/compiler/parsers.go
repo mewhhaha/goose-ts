@@ -53,7 +53,7 @@ const (
 	minParserFiles = 16
 	// The pages of 2 MB that warm prepares: one for this many files, capped so parsers do not over-allocate unused pages.
 	warmFiles = 24
-	warmFirst = 16
+	warmFirst = 4
 	warmMax   = 96
 )
 

@@ -141,7 +141,7 @@ func (c *Checker) inferTypes(inferences []*InferenceInfo, originalSource *Type, 
 	th := words.Of(originalTarget) * 0x9e3779b1
 	tIdx := th >> 26
 	tBit := uint64(1) << ((th >> 20) & 63)
-	if c.memos.longInferBits[tIdx]&tBit != 0 {
+	if c.memos.cold.longInferBits[tIdx]&tBit != 0 {
 		c.inferTypesMemoSlow(inferences, originalSource, originalTarget, priority, contravariant)
 		return
 	}
@@ -180,7 +180,7 @@ func (c *Checker) inferTypes(inferences []*InferenceInfo, originalSource *Type, 
 	if c.instantiationCount-instCount0 != instDelta || instDelta >= 100000 || (depth0 != 0 && instDelta != 0) {
 		return
 	}
-	c.memos.longInferBits[tIdx] |= tBit
+	c.memos.cold.longInferBits[tIdx] |= tBit
 	if isBlind {
 		c.recordInferBlindSlow(inferences, originalSource, originalTarget, priority, contravariant, instDelta, int32(deepest-depth0))
 	}
@@ -614,7 +614,7 @@ func compareTypesCached(t1, t2 *Type) int {
 	th := w1 * 0x9e3779b1
 	tIdx := th >> 26
 	tBit := uint64(1) << ((th >> 20) & 63)
-	if c.memos.longCompareBits[tIdx]&tBit != 0 && c.memos.longCompares != nil {
+	if c.memos.cold.longCompareBits[tIdx]&tBit != 0 && c.memos.longCompares != nil {
 		if v, ok := c.memos.longCompares[uint64(w1)<<32|uint64(words.Of(t2))]; ok {
 			return int(v)
 		}
@@ -624,8 +624,8 @@ func compareTypesCached(t1, t2 *Type) int {
 	if c.compareSteps-before > 16 {
 		w2 := words.Of(t2)
 		th2 := w2 * 0x9e3779b1
-		c.memos.longCompareBits[tIdx] |= tBit
-		c.memos.longCompareBits[th2>>26] |= uint64(1) << ((th2 >> 20) & 63)
+		c.memos.cold.longCompareBits[tIdx] |= tBit
+		c.memos.cold.longCompareBits[th2>>26] |= uint64(1) << ((th2 >> 20) & 63)
 		if c.memos.longCompares == nil {
 			c.memos.longCompares = make(map[uint64]int8, 128)
 			words.Own(c.memos.longCompares)

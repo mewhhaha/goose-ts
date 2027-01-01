@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"strconv"
@@ -579,6 +580,42 @@ func (f *function) emitReturn(values []string, explicit bool) {
 	f.line("return %s;", strings.Join(temps, ", "))
 }
 
+func (f *function) nestWithKinds(list []ast.Stmt, guards map[*types.Var][]int64) {
+	if len(guards) == 0 || hasLabeledStmt(list) {
+		f.nest(list)
+		return
+	}
+	type savedKind struct {
+		v    *types.Var
+		prev []int64
+		had  bool
+	}
+	var saved []savedKind
+	for v, ks := range guards {
+		if len(ks) == 0 || f.t.boxed[v] || f.t.taken[v] || f.recv == v || varMutatedIn(f.info, v, list) {
+			continue
+		}
+		prev, had := f.knownKinds[v]
+		if had {
+			inter := intersectInt64(prev, ks)
+			if len(inter) == 0 {
+				continue
+			}
+			ks = inter
+		}
+		saved = append(saved, savedKind{v: v, prev: prev, had: had})
+		f.knownKinds[v] = ks
+	}
+	f.nest(list)
+	for _, s := range saved {
+		if s.had {
+			f.knownKinds[s.v] = s.prev
+		} else {
+			delete(f.knownKinds, s.v)
+		}
+	}
+}
+
 func (f *function) ifStatement(s *ast.IfStmt, prefix string) {
 	if s.Init != nil {
 		if prefix != "" {
@@ -592,7 +629,7 @@ func (f *function) ifStatement(s *ast.IfStmt, prefix string) {
 		defer func() { f.depth--; f.line("}") }()
 	}
 	f.line("%sif %s {", prefix, f.condition(s.Cond))
-	f.nest(s.Body.List)
+	f.nestWithKinds(s.Body.List, f.t.extractKindGuards(f.info, s.Cond))
 	switch e := s.Else.(type) {
 	case nil:
 		f.line("}")
@@ -1321,6 +1358,36 @@ func (f *function) switchStatement(s *ast.SwitchStmt, label string) {
 			f.line("}")
 		}
 	}
+	var kindVar *types.Var
+	if s.Tag != nil {
+		if v, ok := kindSelectorVar(f.info, s.Tag); ok {
+			kindVar = v
+		}
+	}
+	clauseBody := func(c *ast.CaseClause) {
+		if kindVar != nil && len(c.List) > 0 {
+			var ks []int64
+			allConst := true
+			for _, e := range c.List {
+				val := f.info.Types[e].Value
+				if val == nil || val.Kind() != constant.Int {
+					allConst = false
+					break
+				}
+				k, ok := constant.Int64Val(val)
+				if !ok || k < 0 || k > 511 {
+					allConst = false
+					break
+				}
+				ks = append(ks, k)
+			}
+			if allConst && len(ks) > 0 {
+				f.nestWithKinds(c.Body, map[*types.Var][]int64{kindVar: ks})
+				return
+			}
+		}
+		f.nest(c.Body)
+	}
 	if falls {
 		// Clauses that fall through and the clauses after them run in order, from the clause that was picked. The others run
 		// at once.
@@ -1331,7 +1398,7 @@ func (f *function) switchStatement(s *ast.SwitchStmt, label string) {
 			if linked(i) {
 				f.line("    %s = %d;", at, i)
 			} else {
-				f.nest(c.Body)
+				clauseBody(c)
 			}
 		})
 		f.line("if %s >= 0 {", at)
@@ -1350,7 +1417,7 @@ func (f *function) switchStatement(s *ast.SwitchStmt, label string) {
 		f.depth--
 		f.line("}")
 	} else {
-		open(func(i int, c *ast.CaseClause) { f.nest(c.Body) })
+		open(func(i int, c *ast.CaseClause) { clauseBody(c) })
 	}
 	if leaves {
 		f.line("break;")

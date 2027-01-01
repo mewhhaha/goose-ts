@@ -10,6 +10,12 @@ import (
 // Most questions between types are asked many times, and half of the references in control flow are followed again when
 // the arguments of a call are checked again. These small tables have the latest answers. An entry gives way to any other
 // one with the same place, so that the tables never grow. Each process has its own.
+type memoColdBits struct {
+	longInferBits     [64]uint64
+	longCompareBits   [64]uint64
+	seenGenericTarget [256]uint64
+}
+
 type memos struct {
 	related             []relatedMemo
 	apart               []apartMemo
@@ -32,10 +38,8 @@ type memos struct {
 	longCompares        map[uint64]int8
 	unionSubsets        map[uint64]bool
 	noDiscriminantUnion map[*Type]struct{}
-	longInferBits       [64]uint64
-	longCompareBits     [64]uint64
-	seenGenericTarget    [256]uint64
-	probeParamBits       uint32
+	cold                *memoColdBits
+	probeParamBits      uint32
 	inGenericTarget      bool
 	probeNeedsConstraint bool
 	probeUnsafe          bool
@@ -301,6 +305,7 @@ func newMemos() memos {
 		outerParams:     make([]outerParamsMemo, 1<<outerParamsMemoBits),
 		constRefs:       make([]constRefMemo, 1<<constRefMemoBits),
 		stringLiterals:  make([]stringLiteralMemo, 1<<stringLiteralMemoBits),
+		cold:            &memoColdBits{},
 	}
 }
 
@@ -336,9 +341,9 @@ func (m *memos) clearDerived() {
 	clear(m.longCompares)
 	clear(m.unionSubsets)
 	clear(m.noDiscriminantUnion)
-	clear(m.longInferBits[:])
-	clear(m.longCompareBits[:])
-	clear(m.seenGenericTarget[:])
+	if m.cold != nil {
+		*m.cold = memoColdBits{}
+	}
 	m.matchRef = matchingRefMemo{}
 }
 

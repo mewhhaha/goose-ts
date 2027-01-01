@@ -109,6 +109,42 @@ func (f *function) plainCall(x *ast.CallExpr) string {
 		}
 	}
 	if ok && f.info.Selections[sel] != nil && f.info.Selections[sel].Kind() == types.MethodVal {
+		if len(x.Args) == 0 && len(f.typeArgs(sel.Sel)) == 0 && len(f.info.Selections[sel].Index()) == 1 {
+			if id, isId := ast.Unparen(sel.X).(*ast.Ident); isId {
+				if v, isVar := f.info.Uses[id].(*types.Var); isVar && !f.t.boxed[v] && f.recv != v {
+					if ks := f.knownKinds[v]; len(ks) > 0 {
+						if m, isFn := f.info.Selections[sel].Obj().(*types.Func); isFn &&
+							types.Identical(f.typ(sel.X), m.Origin().Signature().Recv().Type()) {
+							if om, okOm := f.t.offsetMethodOf(m.Origin()); okOm {
+								wordOff := uint8(0)
+								uniform := true
+								for i, k := range ks {
+									if k < 0 || int(k) >= len(om.table) || om.table[k] == 0 {
+										uniform = false
+										break
+									}
+									if i == 0 {
+										wordOff = om.table[k]
+									} else if om.table[k] != wordOff {
+										uniform = false
+										break
+									}
+								}
+								if uniform && wordOff != 0 {
+									if name, okLoc := f.local(v); okLoc {
+										addr := plus(name, int(wordOff), "")
+										if om.loadMode {
+											return "MEM[" + addr + "]"
+										}
+										return addr
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
 		base, obj, _ := f.selection(sel)
 		var known map[int]*knownFunc
 		if m, ok := obj.(*types.Func); ok && !f.t.isIface(m.Signature().Recv().Type()) {

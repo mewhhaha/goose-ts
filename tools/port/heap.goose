@@ -390,7 +390,7 @@ fn map_clear(m: u32) {
     if MapHead_in_MEM[m].used == 0 { return; }
     lock_map(m);
     let head = MapHead_in_MEM[m];
-    if head.lock == 2 && head.packed & 1 == 0 && head.mask < 256 {
+    if head.lock == 2 && head.packed & 1 == 0 && head.mask < 8192 {
         // Nobody looks at the entries anymore, so the next ones can have their place.
         if head.mask != 0 { clear_words(head.index + 2, head.mask + 1); }
         MapHead_in_MEM[m].count = 0;

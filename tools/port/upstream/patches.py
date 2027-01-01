@@ -223,14 +223,19 @@ func (m *SymbolMap) findHash(key string, hash uint32) int {
 	if (p^hash)&^mask == 0 {
 		i := int(p&mask - 1)
 		if e := m.entries[i]; uint32(e>>32) == hash {
-			eq := textscan.Equal16(words.At[Symbol](uint32(e)).name, key)
-			if eq > 0 {
-				return i
-			}
-			if eq < 0 {
-				return m.findHashLongSlow(key, hash, i)
-			}
+			return m.findHashVerifySlow(key, hash, i, uint32(e))
 		}
+	}
+	return m.findHashSlow(key, hash)
+}
+
+func (m *SymbolMap) findHashVerifySlow(key string, hash uint32, i int, sym uint32) int {
+	eq := textscan.Equal16(words.At[Symbol](sym).name, key)
+	if eq > 0 {
+		return i
+	}
+	if eq < 0 {
+		return m.findHashLongSlow(key, hash, i)
 	}
 	return m.findHashSlow(key, hash)
 }
@@ -238,16 +243,21 @@ func (m *SymbolMap) findHash(key string, hash uint32) int {
 func (m *SymbolMap) findHashLinearSlow(key string, hash uint32) int {
 	for i, e := range m.entries {
 		if uint32(e>>32) == hash {
-			eq := textscan.Equal16(words.At[Symbol](uint32(e)).name, key)
-			if eq > 0 {
-				return i
-			}
-			if eq < 0 {
-				return m.findHashLinearLongSlow(key, hash, i)
-			}
+			return m.findHashLinearMatchSlow(key, hash, i, uint32(e))
 		}
 	}
 	return -1
+}
+
+func (m *SymbolMap) findHashLinearMatchSlow(key string, hash uint32, i int, sym uint32) int {
+	eq := textscan.Equal16(words.At[Symbol](sym).name, key)
+	if eq > 0 {
+		return i
+	}
+	if eq < 0 {
+		return m.findHashLinearLongSlow(key, hash, i)
+	}
+	return m.findHashLinearLongSlow(key, hash, i+1)
 }
 
 func (m *SymbolMap) findHashLinearLongSlow(key string, hash uint32, start int) int {
@@ -7880,7 +7890,8 @@ func (c *Checker) createTypeReferenceWithKey(target *Type, intf *InterfaceType, 
             "	partialStack                                []partialTypeEntry        // what this process has begun, also below: common.go\n"
             "	freePartials                                []*TypeReference\n"
             "	freeStringSets                              []map[string]struct{}\n"
-            "	freeUnionTypeSets                           []map[*Type]struct{}\n")
+            "	freeUnionTypeSets                           []map[*Type]struct{}\n"
+            "	freeSymbolSets                              []map[*ast.Symbol]struct{}\n")
     cgo.sub("""	if t.done != 2 {
 		partial := c.partialTypes[t]
 		if partial != nil && partial.done != 0 {
@@ -9724,8 +9735,7 @@ func (r *EmitResolver) markAliasesInStatements(stmts []*ast.Node, isCJS bool) {
 					} else if !slices.Contains(propList, prop) {
 						propList = append(propList, prop)
 						if len(propList) > 16 {
-							propMap = make(map[*ast.Symbol]struct{}, len(propList)*2)
-							words.Own(propMap)
+							propMap = c.getScratchSymbolSet()
 							for _, p := range propList {
 								propMap[p] = struct{}{}
 							}
@@ -12846,8 +12856,7 @@ func (c *Checker) createUnionOrIntersectionPropertyManySlow(containingType *Type
 					} else if !slices.Contains(propList, prop) {
 						propList = append(propList, prop)
 						if len(propList) > 16 {
-							propMap = make(map[*ast.Symbol]struct{}, len(propList)*2)
-							words.Own(propMap)
+							propMap = c.getScratchSymbolSet()
 							for _, p := range propList {
 								propMap[p] = struct{}{}
 							}
@@ -12909,6 +12918,9 @@ func (c *Checker) createUnionOrIntersectionPropertyManySlow(containingType *Type
 				checkFlags |= ast.CheckFlagsReadPartial
 			}
 		}
+	}
+	if propMap != nil {
+		c.putScratchSymbolSet(propMap)
 	}
 	if singleProp == nil {
 		return nil
@@ -14074,7 +14086,7 @@ func (r *Relater) tryGenericTargetRelatedTo(source *Type, target *Type) Ternary 
 	if ans == 0 {
 		// Gate probing on the 2nd visit to (g, target) so one-off pairs pay zero extra work.
 		sk := uint64(words.Of(g))<<32 | uint64(words.Of(target))
-		slot := &c.memos.seenGenericTarget[(uint32(sk>>32)*0x9e3779b1^uint32(sk)*0x85ebca6b)&255]
+		slot := &c.memos.cold.seenGenericTarget[(uint32(sk>>32)*0x9e3779b1^uint32(sk)*0x85ebca6b)&255]
 		if *slot != sk {
 			*slot = sk
 			return TernaryUnknown
@@ -19051,5 +19063,50 @@ func (c *Checker) getTypeAtFlowNodeWorker(f *FlowState, flow *ast.FlowNode) Flow
         "\treturn c.propagateOptionalTypeMarker(c.checkPropertyAccessExpressionOrQualifiedName(node, node.Expression(), c.checkNonNullType(nonOptionalType, node.Expression()), node.Name(), checkMode, false), node, nonOptionalType != leftType)\n",
         "\treturn c.propagateOptionalTypeMarker(c.checkPropertyAccessExpressionOrQualifiedName(node, node.Expression(), c.checkNonNullType(nonOptionalType, node.Expression()), node.Name(), uint32(checkMode)), node, nonOptionalType != leftType)\n",
     )
+
+    # Wave 78D: Cluster hot scalar/pointer fields into the first 2-3 cache lines of Checker (offsets < 128 use disp8)
+    # and sink the large inline arrays to the tail of Checker.
+    def reorder_checker_struct(text):
+        marker = "type Checker struct {\n"
+        start = text.index(marker) + len(marker)
+        end = text.index("\n}\n", start) + 1
+        lines = text[start:end].splitlines(keepends=True)
+        hot_order = [
+            "answers", "currentNode", "reliabilityFlags",
+            "TypeCount", "SymbolCount", "SignatureCount", "TotalInstantiationCount", "instantiationCount",
+            "strictNullChecks", "strictFunctionTypes", "strictBindCallApply", "exactOptionalPropertyTypes",
+            "noImplicitAny", "noImplicitThis", "useUnknownInCatchVariables", "strictBuiltinIteratorReturn",
+            "anyType", "errorType", "unknownType", "undefinedType", "nullType", "neverType",
+            "voidType", "stringType", "numberType", "booleanType", "emptyObjectType",
+            "silentNeverType", "wildcardType", "autoType", "optionalType", "missingType",
+            "subtypeRelation", "strictSubtypeRelation", "assignableRelation", "comparableRelation", "identityRelation",
+            "freeRelater", "freeFlowState", "freeCallState", "freeinferenceState", "freeTypeSets",
+            "mergedFilterPtr", "nameResolver", "contextualReads",
+            "activeMapperCount", "activeMapperMask", "instantiationDepth",
+            "reports", "circularities", "contextualReferences",
+            "contextualBindingPatterns", "flowLoopStack", "resolvingObjectTypeStack", "partialStack",
+            "valueSymbolLinks", "symbolNodeLinks", "typeNodeLinks", "nodeLinks", "signatureLinks",
+            "memos",
+        ]
+        cold_tail = {
+            "instantiationStack", "mergedFilterBuf",
+            "activeMappers", "activeTypeMappersCaches", "activeTypeIdCaches",
+        }
+        hot_map = {}
+        cold_lines = []
+        mid_lines = []
+        for ln in lines:
+            stripped = ln.strip()
+            fname = stripped.split()[0] if stripped and not stripped.startswith("//") else ""
+            if fname in hot_order and fname not in hot_map:
+                hot_map[fname] = ln
+            elif fname in cold_tail:
+                cold_lines.append(ln)
+            else:
+                mid_lines.append(ln)
+        reordered = [hot_map[k] for k in hot_order if k in hot_map] + mid_lines + cold_lines
+        return text[:start] + "".join(reordered) + text[end:]
+
+    ch75.text = reorder_checker_struct(ch75.text)
 
 
