@@ -1,0 +1,267 @@
+name: Bench README Charts
+on:
+  push:
+    branches: ['bench-gha-charts-*']
+permissions:
+  contents: read
+
+env:
+  GOOSEW_COMMIT: b793332826ef9319f98f04339ab083100680778d
+  WTIME_VERSION: v0.18.59
+  WTIME_SHA256: c3d6761af1bf893e35b3472561c90de052fa955bb7d544d31615cef5c7e2bdec
+  WTIME_COMMIT: c594ae56e4a50e7360c4b62b33c3f1005897f6e9
+  RATTLE_RUST_COMMIT: 8b3c3541572c84c2cc52c5ad210a009c75c7e3d9
+  TS_RUST_WASM_COMMIT: ab2e8c364a99f12d7638e897326073517b073402
+  T3CODE_COMMIT: cd41c4ada0c70cc2eec95ecd7266f3dab010c58c
+  NODE_VERSION: v26.15.1
+  BINARYEN_TAG: version_134.a
+
+jobs:
+  build-rattle-rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: pingdotgg/ts-rattle
+          ref: ${{ env.RATTLE_RUST_COMMIT }}
+          path: ts-rattle-rust
+      - uses: actions/checkout@v4
+        with:
+          repository: microsoft/TypeScript
+          ref: v7.1.2
+          path: TypeScript
+      - name: Install Rust 1.95.0 & build prepared ts-rattle (Rust)
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup default 1.95.0
+          cd ts-rattle-rust
+          cargo build --profile goport --target x86_64-unknown-linux-gnu --bin tsgo
+          mkdir -p out/loc
+          cp lib/lib*.d.ts lib/LICENSE.txt lib/NOTICE.txt out/
+          cp lib/loc/*.json.gz out/loc/
+          TS_GO_REPO="$GITHUB_WORKSPACE/TypeScript/tsc" GOPORT_SAVE_LIBRARY="$PWD/lib" \
+            ./target/x86_64-unknown-linux-gnu/goport/tsgo out/ts-rattle-rust-prep
+          chmod +x out/ts-rattle-rust-prep
+          TS_GO_REPO="$GITHUB_WORKSPACE/TypeScript/tsc" out/ts-rattle-rust-prep --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chart-rattle-rust
+          path: ts-rattle-rust/out
+          retention-days: 1
+
+  build-tsc-and-npm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: microsoft/TypeScript
+          ref: v7.1.2
+          path: TypeScript
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+      - name: Build tsc 7.1.2 and fetch npm binaries
+        run: |
+          mkdir -p out/tsc out/tsc-rs out/tsrs-native out/tsrs-wasm
+          (cd TypeScript/tsc && go build -o "$GITHUB_WORKSPACE/out/tsc/tsc" ./cmd/tsc)
+          find TypeScript -name 'lib*.d.ts' -path '*bundled*' -exec cp {} out/tsc/ \;
+          curl -fsSL https://registry.npmjs.org/@tsc-rs/linux-x64/-/linux-x64-0.9.1.tgz | tar -xz --strip-components=1 -C out/tsc-rs
+          curl -fsSL https://registry.npmjs.org/@tsrs/linux-x64-gnu/-/linux-x64-gnu-7.1.0.tgz | tar -xz --strip-components=1 -C out/tsrs-native
+          curl -fsSL https://registry.npmjs.org/@tsrs/wasm/-/wasm-7.1.0.tgz | tar -xz --strip-components=1 -C out/tsrs-wasm
+          chmod +x out/tsc/tsc out/tsc-rs/lib/tsc out/tsrs-native/tsrs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chart-tsc-and-npm
+          path: out
+          retention-days: 1
+
+  build-goose-both:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ts-goose
+      - uses: actions/checkout@v4
+        with:
+          repository: mewhhaha/goose-to-wasm
+          ref: ${{ env.GOOSEW_COMMIT }}
+          path: goose-to-wasm
+      - uses: actions/checkout@v4
+        with:
+          repository: mewhhaha/wtime
+          ref: ${{ env.WTIME_COMMIT }}
+          path: wtime
+      - uses: actions/checkout@v4
+        with:
+          repository: microsoft/TypeScript
+          ref: v7.1.2
+          path: TypeScript
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ts-goose/tools/port/go.mod
+      - name: Install Node 26.15.1, Binaryen 134, goosew, wtime-aot
+        run: |
+          mkdir -p tools/wtime tools/node tools/binaryen
+          curl -fsSL "https://nodejs.org/dist/$NODE_VERSION/node-$NODE_VERSION-linux-x64.tar.xz" | tar -xJ --strip-components=1 -C tools/node
+          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/$BINARYEN_TAG/binaryen-$BINARYEN_TAG-x86_64-linux.tar.gz" | tar -xz --strip-components=1 -C tools/binaryen
+          curl -fsSL --retry 4 -o wtime.tar.gz "https://github.com/mewhhaha/wtime/releases/download/$WTIME_VERSION/wtime-aot-$WTIME_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$WTIME_SHA256  wtime.tar.gz" | sha256sum --check
+          tar -xzf wtime.tar.gz -C tools/wtime wtime-aot
+          (cd goose-to-wasm && python3 -B scripts/bootstrap.py --build-dir build --jobs "$(nproc)")
+          (cd wtime && python3 -B scripts/build.py --goosew "$GITHUB_WORKSPACE/goose-to-wasm/build/bin/goosew" \
+            --wtime-aot "$GITHUB_WORKSPACE/tools/wtime/wtime-aot" --target wtime-aot)
+          echo "$GITHUB_WORKSPACE/goose-to-wasm/build/bin" >> "$GITHUB_PATH"
+          echo "$GITHUB_WORKSPACE/wtime/build" >> "$GITHUB_PATH"
+          echo "$GITHUB_WORKSPACE/tools/node/bin" >> "$GITHUB_PATH"
+          echo "$GITHUB_WORKSPACE/tools/binaryen/bin" >> "$GITHUB_PATH"
+      - name: Build native ts-goose and V8 prepared wasm32 o3.wasm
+        run: |
+          node --version
+          wasm-opt --version
+          sh ts-goose/tools/port/build.sh TypeScript/tsc build-native
+          V8=1 STACK_RESERVE=256M WORD_RESERVE=2G sh ts-goose/tools/port/build.sh TypeScript/tsc build-v8-small
+          node ts-goose/tools/port/v8.mjs --prepare build-v8-small/tsc.wasm build-v8-small/library.wasm
+          WASM_OPT="$(which wasm-opt)" node ts-goose/tools/port/optimize.mjs --wasm32 build-v8-small/library.wasm build-v8-small/o3.wasm
+          mkdir -p out-goose/native out-goose/v8-small
+          cp build-native/tsc build-native/ts-goose build-native/tsc.wasm build-native/LICENSE-TYPESCRIPT out-goose/native/
+          cp build-v8-small/o3.wasm out-goose/v8-small/
+          chmod +x out-goose/native/tsc out-goose/native/ts-goose
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chart-goose
+          path: out-goose
+          retention-days: 1
+
+  build-tsrust-wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: pingdotgg/ts-rust
+          ref: ${{ env.TS_RUST_WASM_COMMIT }}
+          path: ts-rust
+      - name: Build tsc-rs Wasm speed and size packages
+        run: |
+          mkdir -p tools/node tools/binaryen
+          curl -fsSL "https://nodejs.org/dist/$NODE_VERSION/node-$NODE_VERSION-linux-x64.tar.xz" | tar -xJ --strip-components=1 -C tools/node
+          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/$BINARYEN_TAG/binaryen-$BINARYEN_TAG-x86_64-linux.tar.gz" | tar -xz --strip-components=1 -C tools/binaryen
+          export PATH="$GITHUB_WORKSPACE/tools/node/bin:$GITHUB_WORKSPACE/tools/binaryen/bin:$PATH"
+          rustup target add wasm32-wasip1
+          mkdir -p out/speed out/size out/libs
+          cp -a ts-rust/npm/wasm/. out/speed/
+          cp -a ts-rust/npm/wasm/. out/size/
+          cp -a ts-rust/crates/ts_goport/libs/. out/libs/
+          (cd ts-rust && WASM_PROFILE=release WASM_OPT=-O3 bash scripts/wasm/build.sh "$GITHUB_WORKSPACE/out/speed/ts_rust.wasm")
+          (cd ts-rust && bash scripts/wasm/build.sh "$GITHUB_WORKSPACE/out/size/ts_rust.wasm")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chart-tsrust-wasm
+          path: out
+          retention-days: 1
+
+  bench-charts:
+    runs-on: ubuntu-24.04
+    needs: [build-rattle-rust, build-tsc-and-npm, build-goose-both, build-tsrust-wasm]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ts-goose
+      - uses: actions/checkout@v4
+        with:
+          repository: microsoft/TypeScript
+          ref: v7.1.2
+          path: TypeScript
+      - uses: actions/checkout@v4
+        with:
+          repository: pingdotgg/t3code
+          ref: ${{ env.T3CODE_COMMIT }}
+          path: t3code
+      - uses: actions/download-artifact@v4
+        with:
+          name: chart-rattle-rust
+          path: bin/rattle-rust
+      - uses: actions/download-artifact@v4
+        with:
+          name: chart-tsc-and-npm
+          path: bin/npm
+      - uses: actions/download-artifact@v4
+        with:
+          name: chart-goose
+          path: bin/goose
+      - uses: actions/download-artifact@v4
+        with:
+          name: chart-tsrust-wasm
+          path: bin/tsrust-wasm
+      - name: Setup Node 26.15.1, pnpm, and t3code deps
+        run: |
+          mkdir -p tools/node
+          curl -fsSL "https://nodejs.org/dist/$NODE_VERSION/node-$NODE_VERSION-linux-x64.tar.xz" | tar -xJ --strip-components=1 -C tools/node
+          export PATH="$GITHUB_WORKSPACE/tools/node/bin:$PATH"
+          node --version
+          chmod +x bin/rattle-rust/ts-rattle-rust-prep bin/npm/tsc/tsc bin/npm/tsc-rs/lib/tsc bin/npm/tsrs-native/tsrs bin/goose/native/tsc bin/goose/native/ts-goose
+          # Rewrite ts-goose wrapper to point to its unpacked directory
+          cat > bin/goose/native/ts-goose <<'SH'
+          #!/bin/sh
+          exec "$(dirname "$0")/tsc" --allow-files / --allow-fork --allow-env FORCE_COLOR --allow-env NO_COLOR --allow-env TERM --output-limit 64000000000 -- "$@"
+          SH
+          chmod +x bin/goose/native/ts-goose
+          npm install -g pnpm@11.10.0 || npm install -g pnpm
+          (cd t3code && pnpm install --frozen-lockfile --ignore-scripts)
+      - name: Run full Native + V8 README chart suite on same runner
+        run: |
+          lscpu | grep -E "Model name|CPU\(s\):" || true
+          export GOMAXPROCS=4
+          export TS_GO_REPO="$GITHUB_WORKSPACE/TypeScript/tsc"
+          NODE="$GITHUB_WORKSPACE/tools/node/bin/node"
+          TSC="$GITHUB_WORKSPACE/bin/npm/tsc/tsc"
+          RUSTY="$GITHUB_WORKSPACE/bin/rattle-rust/ts-rattle-rust-prep"
+          TSC_RS="$GITHUB_WORKSPACE/bin/npm/tsc-rs/lib/tsc"
+          TSRS_NATIVE="$GITHUB_WORKSPACE/bin/npm/tsrs-native/tsrs"
+          TSRS="$GITHUB_WORKSPACE/bin/npm/tsrs-wasm"
+          SPEED="$GITHUB_WORKSPACE/bin/tsrust-wasm/speed"
+          SIZE="$GITHUB_WORKSPACE/bin/tsrust-wasm/size"
+          LIBS="$GITHUB_WORKSPACE/bin/tsrust-wasm/libs"
+          GOOSE_NATIVE="$GITHUB_WORKSPACE/bin/goose/native/ts-goose"
+          GOOSE_WASM="$GITHUB_WORKSPACE/bin/goose/native/tsc.wasm"
+          GOOSE_V8="$GITHUB_WORKSPACE/bin/goose/v8-small/o3.wasm"
+
+          "$NODE" -e 'console.log("Node", process.version, "V8", process.versions.v8)'
+          base=(--reference "$TSC" --library "$(dirname "$TSC")" --limit 360)
+          chart=(python3 -Bu ts-goose/docs/speed/bench.py record t3code "${base[@]}" --warmups 1 --rounds 6)
+
+          echo "=== NATIVE CHART RUN ==="
+          "${chart[@]}" \
+            --tool "goose=$GOOSE_NATIVE" --library "$GOOSE_WASM" \
+            --tool "rusty=$RUSTY --fast --checkers 4" --library "$(dirname "$RUSTY")" \
+            --tool "tsc-rs=$TSC_RS --fast --checkers 4" --library "$(dirname "$TSC_RS")" \
+            --tool "tsrs=$TSRS_NATIVE --fast --checkers 4" --library "$(dirname "$TSRS_NATIVE")" \
+            --tool "aa=$RUSTY --fast --checkers 4" \
+            --tool "tsc=$TSC" \
+            --seed 581039 --out readme-native.json
+
+          echo "=== V8 CHART RUN ==="
+          "${chart[@]}" \
+            --tool "tsrs=$NODE $TSRS/bin/tsrs-wasm.js --fast" \
+            --tool "goose=$NODE $GITHUB_WORKSPACE/ts-goose/tools/port/v8.mjs $GOOSE_V8 --singleThreaded" \
+            --tool "tsc-rs=$NODE $SPEED/bin/tsc-wasm.js --singleThreaded" \
+            --tool "small=$NODE $SIZE/bin/tsc-wasm.js --singleThreaded" \
+            --tool "aa=$NODE $TSRS/bin/tsrs-wasm.js --fast" \
+            --artifact "$SPEED" --artifact "$SIZE" --artifact "$TSRS" \
+            --library "$TSRS/tsrs.wasm" --library "$LIBS" --library "$GOOSE_V8" \
+            --seed 273161 --out readme-v8.json
+
+          echo "=== AUDIT ==="
+          python3 -B ts-goose/docs/speed/analyze.py readme-native.json goose rusty --balanced --control aa --same-inputs readme-v8.json
+          python3 -B ts-goose/docs/speed/analyze.py readme-v8.json goose tsrs --balanced --control aa --same-inputs readme-native.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: readme-chart-reports
+          path: |
+            readme-native.json
+            readme-v8.json
+          retention-days: 2
