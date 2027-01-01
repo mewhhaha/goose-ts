@@ -35,15 +35,15 @@ ts-goose uses `wtime-aot` and a prepared standard library. Both builds of ts-rat
 
 <!-- speed:checks -->
 <p>
-<img width="49%" src="docs/speed/contracts.svg" alt="Native medians for packages/contracts: ts-rattle 0.27 s, ts-goose 0.29 s, ts-rattle (Rust) 0.30 s, tsc-rs 0.30 s, tsrs 0.48 s, tsc 2.83 s">
-<img width="49%" src="docs/speed/shared.svg" alt="Native medians for packages/shared: ts-rattle 0.36 s, ts-rattle (Rust) 0.37 s, ts-goose 0.38 s, tsc-rs 0.43 s, tsrs 0.55 s, tsc 2.92 s">
-<img width="49%" src="docs/speed/client-runtime.svg" alt="Native medians for packages/client-runtime: tsc-rs 0.67 s, ts-rattle 0.71 s, ts-rattle (Rust) 0.71 s, ts-goose 0.77 s, tsrs 1.55 s, tsc 7.10 s">
-<img width="49%" src="docs/speed/mobile.svg" alt="Native medians for apps/mobile: ts-goose 1.30 s, ts-rattle 1.44 s, tsc-rs 1.53 s, ts-rattle (Rust) 1.58 s, tsrs 2.60 s, tsc 12.8 s">
-<img width="49%" src="docs/speed/web.svg" alt="Native medians for apps/web: tsc-rs 2.37 s, ts-goose 2.42 s, ts-rattle 2.44 s, ts-rattle (Rust) 2.46 s, tsrs 3.78 s, tsc 18.3 s">
-<img width="49%" src="docs/speed/server.svg" alt="Native medians for apps/server: ts-goose 5.11 s, ts-rattle 5.12 s, ts-rattle (Rust) 5.48 s, tsc-rs 5.94 s, tsrs 7.56 s, tsc 41.6 s">
+<img width="49%" src="docs/speed/contracts.svg" alt="Native medians for packages/contracts: ts-goose 0.16 s, tsc-rs 0.16 s, ts-rattle (Rust) 0.21 s, tsrs 0.36 s, tsc 1.53 s">
+<img width="49%" src="docs/speed/shared.svg" alt="Native medians for packages/shared: ts-goose 0.20 s, tsc-rs 0.22 s, ts-rattle (Rust) 0.28 s, tsrs 0.38 s, tsc 1.57 s">
+<img width="49%" src="docs/speed/client-runtime.svg" alt="Native medians for packages/client-runtime: ts-goose 0.36 s, tsc-rs 0.45 s, ts-rattle (Rust) 0.55 s, tsrs 0.91 s, tsc 3.47 s">
+<img width="49%" src="docs/speed/mobile.svg" alt="Native medians for apps/mobile: ts-goose 0.69 s, tsc-rs 0.82 s, ts-rattle (Rust) 1.01 s, tsrs 1.69 s, tsc 6.19 s">
+<img width="49%" src="docs/speed/web.svg" alt="Native medians for apps/web: ts-goose 1.12 s, tsc-rs 1.28 s, ts-rattle (Rust) 1.60 s, tsrs 2.42 s, tsc 8.39 s">
+<img width="49%" src="docs/speed/server.svg" alt="Native medians for apps/server: ts-goose 1.93 s, tsc-rs 2.18 s, ts-rattle (Rust) 2.71 s, tsrs 3.41 s, tsc 18.1 s">
 </p>
 
-<sub>ts-goose ed6277c, ts-rattle 7816fdb, ts-rattle (Rust) 8b3c354, tsc-rs 0.9.1, tsrs 7.1.0, tsc 7.1.2. [T3 Code cd41c4a](https://github.com/pingdotgg/t3code/tree/cd41c4ada0c70cc2eec95ecd7266f3dab010c58c). INTEL(R) XEON(R) PLATINUM 8573C, 4 vCPUs. 2026-12-30.</sub>
+<sub>ts-goose 7881e79, ts-rattle (Rust) 8b3c354, tsc-rs 0.9.1, tsrs 7.1.0, tsc 7.1.2. [T3 Code cd41c4a](https://github.com/pingdotgg/t3code/tree/cd41c4ada0c70cc2eec95ecd7266f3dab010c58c). AMD EPYC 7763 64-Core Processor, 4 vCPUs. 2027-01-01.</sub>
 <!-- /speed:checks -->
 
 ### WebAssembly on V8
@@ -54,15 +54,15 @@ It and both builds of [tsc-rs](https://github.com/pingdotgg/ts-rust/tree/main/np
 
 <!-- speed:wasm -->
 <p>
-<img width="49%" src="docs/speed/wasm-contracts.svg" alt="V8 medians for packages/contracts: tsrs 2.37 s, tsc-rs (size) 2.41 s, ts-goose 2.49 s, tsc-rs (speed) 2.58 s">
-<img width="49%" src="docs/speed/wasm-shared.svg" alt="V8 medians for packages/shared: tsrs 3.01 s, tsc-rs (speed) 3.14 s, tsc-rs (size) 3.15 s, ts-goose 3.23 s">
-<img width="49%" src="docs/speed/wasm-client-runtime.svg" alt="V8 medians for packages/client-runtime: tsc-rs (speed) 4.50 s, tsc-rs (size) 4.87 s, ts-goose 5.01 s, tsrs 5.25 s">
-<img width="49%" src="docs/speed/wasm-mobile.svg" alt="V8 medians for apps/mobile: tsc-rs (speed) 7.46 s, tsc-rs (size) 8.48 s, tsrs 8.54 s, ts-goose 9.23 s">
-<img width="49%" src="docs/speed/wasm-web.svg" alt="V8 medians for apps/web: tsc-rs (speed) 11.1 s, tsc-rs (size) 13.1 s, ts-goose 13.9 s, tsrs 14.2 s">
-<img width="49%" src="docs/speed/wasm-server.svg" alt="V8 medians for apps/server: tsc-rs (speed) 15.9 s, tsc-rs (size) 18.9 s, tsrs 20.2 s, ts-goose 22.0 s">
+<img width="49%" src="docs/speed/wasm-contracts.svg" alt="V8 medians for packages/contracts: ts-goose 1.24 s, tsc-rs (speed) 1.42 s, tsrs 1.61 s, tsc-rs (size) 1.64 s">
+<img width="49%" src="docs/speed/wasm-shared.svg" alt="V8 medians for packages/shared: ts-goose 1.57 s, tsc-rs (speed) 1.75 s, tsrs 2.09 s, tsc-rs (size) 2.13 s">
+<img width="49%" src="docs/speed/wasm-client-runtime.svg" alt="V8 medians for packages/client-runtime: ts-goose 2.38 s, tsc-rs (speed) 2.62 s, tsc-rs (size) 3.30 s, tsrs 3.45 s">
+<img width="49%" src="docs/speed/wasm-mobile.svg" alt="V8 medians for apps/mobile: ts-goose 4.11 s, tsc-rs (speed) 4.39 s, tsc-rs (size) 5.53 s, tsrs 5.71 s">
+<img width="49%" src="docs/speed/wasm-web.svg" alt="V8 medians for apps/web: ts-goose 6.32 s, tsc-rs (speed) 6.51 s, tsc-rs (size) 8.20 s, tsrs 9.40 s">
+<img width="49%" src="docs/speed/wasm-server.svg" alt="V8 medians for apps/server: tsc-rs (speed) 9.46 s, ts-goose 9.83 s, tsc-rs (size) 12.0 s, tsrs 13.7 s">
 </p>
 
-<sub>ts-goose ed6277c, tsc-rs ab2e8c3, tsrs 7.1.0, V8 14.6.202.34-node.59 (Node.js 26.15.1). [T3 Code cd41c4a](https://github.com/pingdotgg/t3code/tree/cd41c4ada0c70cc2eec95ecd7266f3dab010c58c). INTEL(R) XEON(R) PLATINUM 8573C, 4 vCPUs. 2026-12-30.</sub>
+<sub>ts-goose 7881e79, tsc-rs ab2e8c3, tsrs 7.1.0, V8 14.6.202.34-node.59 (Node.js 26.15.1). [T3 Code cd41c4a](https://github.com/pingdotgg/t3code/tree/cd41c4ada0c70cc2eec95ecd7266f3dab010c58c). AMD EPYC 7763 64-Core Processor, 4 vCPUs. 2027-01-01.</sub>
 <!-- /speed:wasm -->
 
 [Measurements and controls](docs/speed/experiments.md) · [Reproduce the charts](docs/speed/reproduce.md#readme-charts) ·
