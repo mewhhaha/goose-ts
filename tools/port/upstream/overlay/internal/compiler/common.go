@@ -130,13 +130,21 @@ const (
 	schedLeafHead    uint32 = 6
 	schedLeafTail    uint32 = 7
 	schedPops        uint32 = 8
-	schedHeaderWords uint32 = 9
+	schedDeepPos     uint32 = 9
+	schedHeaderWords uint32 = 10
+	// The share of the work that is left, in percent, when no file that nobody imports waits for its imports any more.
+	schedDeepShare = 30
 )
 
 // commonSchedule orders files bottom-up by project imports (heaviest ready file first) with
 // tail-guard promotion so heavy files start early and concurrent workers rarely duplicate module types.
 // Ready non-declaration leaf files (no importers) are also interleaved periodically so errors in
 // entry/script files surface mid-run and their private early recheck overlaps with the other workers.
+//
+// A file at the top of a long chain of imports would be ready at the end only, and it is the one that takes longest to
+// check again if it has errors, because a private checker then needs the types of the whole chain. Nobody else would have
+// work meanwhile. So all files that nobody imports start before the last part of the work, and that part has files below
+// them, which take little time to check again.
 type commonSchedule struct {
 	base      uint32 // shared words: header + state[n] + open[n] + heap[n] + leaf[n]
 	n         int
@@ -146,6 +154,8 @@ type commonSchedule struct {
 	inOrder   []int
 	importers [][]int
 	isLeaf    []bool
+	deep      []int // the files that nobody imports
+	total     int   // weight
 }
 
 func (p *checkerPool) newCommonSchedule() *commonSchedule {
@@ -265,11 +275,19 @@ func (p *checkerPool) newCommonSchedule() *commonSchedule {
 		}
 	}
 	isLeaf := make([]bool, n)
+	var deep []int
 	for i := range n {
 		if !p.skipped[i] && len(importers[i]) == 0 && !p.program.files[i].IsDeclarationFile {
 			isLeaf[i] = true
+			deep = append(deep, i)
 		}
 	}
+	slices.SortFunc(deep, func(a, b int) int {
+		if priority[a] != priority[b] {
+			return priority[b] - priority[a]
+		}
+		return a - b
+	})
 	s := &commonSchedule{
 		base:      base,
 		n:         n,
@@ -279,6 +297,8 @@ func (p *checkerPool) newCommonSchedule() *commonSchedule {
 		inOrder:   inOrder,
 		importers: importers,
 		isLeaf:    isLeaf,
+		deep:      deep,
+		total:     leftWeight,
 	}
 	*words.At[uint32](base + schedLeftWeight) = uint32(leftWeight)
 	for _, i := range byWeight {
@@ -410,6 +430,19 @@ func (s *commonSchedule) next(workers int) int {
 			s.unlock()
 			return heavy
 		}
+	}
+	if left*100 <= s.total*schedDeepShare {
+		deepPtr := words.At[uint32](s.base + schedDeepPos)
+		for at := int(*deepPtr); at < len(s.deep); at++ {
+			if f := s.deep[at]; *s.statePtr(f) == 0 {
+				*deepPtr = uint32(at + 1)
+				*s.statePtr(f) = 1
+				*leftPtr = uint32(max(0, left-s.weights[f]))
+				s.unlock()
+				return f
+			}
+		}
+		*deepPtr = uint32(len(s.deep))
 	}
 	popsPtr := words.At[uint32](s.base + schedPops)
 	pops := *popsPtr + 1

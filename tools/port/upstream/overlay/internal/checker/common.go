@@ -247,6 +247,7 @@ func (c *Checker) EnterCommon(rank int, count int) {
 	c.layoutMembers = nil
 	c.partialMembers = nil
 	c.partialDefaults = nil
+	c.partialEnums = nil
 	c.partialVariances = nil
 	c.typeToStringNodebuilder = nil
 	c.regExpScanner = nil
@@ -297,7 +298,7 @@ func (c *Checker) EnterCommon(rank int, count int) {
 	// No other process gets to these.
 	c.earlyTypes = make(map[*Type]*StructuredType)
 	c.partialDeclared = make(map[*Type]*InterfaceType)
-	c.partialBases = make(map[*Type]*[]*Type)
+	c.partialBases = make(map[*Type]*partialBaseTypes)
 	c.declaring = make(map[*DeclaredTypeLinks]*Type)
 	c.unionOfUnionTypes = make(map[UnionOfUnionKey]*Type)
 	words.Own(c.earlyTypes)
@@ -330,6 +331,16 @@ type partialTypeEntry struct {
 	partial *StructuredType
 	ref     *TypeReference
 }
+
+// partialBaseTypes has the base types of a class or interface that this process has found so far. A resolution can contain
+// another one of the same type that sees no circle, for example while variances are measured. The inner one ends first and
+// its result counts until the outer one ends, which can find more.
+type partialBaseTypes struct {
+	types []*Type
+	done  bool // the inner one has ended
+}
+
+func (p *partialBaseTypes) isDone() bool { return p != nil && p.done }
 
 func (c *Checker) findPartialType(t *Type) *StructuredType {
 	for i := len(c.partialStack) - 1; i >= 0; i-- {
@@ -508,4 +519,37 @@ func (c *Checker) symbolOfTypeNode(node *ast.Node) *ast.Symbol {
 		return c.symbolNodeLinks.Get(node).resolvedSymbol
 	}
 	return nil
+}
+
+// publishEnumMembers makes the types of an enum's members those of all processes, and puts the ones that another process
+// was first with in the list. The type of an initializer can lead back to the enum, which then gets a first set of types
+// while some values are not known yet. Those stay in partialEnums until they are replaced.
+func (c *Checker) publishEnumMembers(symbol *ast.Symbol, memberTypes []*Type) {
+	index := 0
+	for _, declaration := range symbol.Declarations() {
+		if declaration.Kind == ast.KindEnumDeclaration {
+			for _, member := range declaration.Members() {
+				if !ast.HasDynamicName(member) {
+					links := c.declaredTypeLinksOf(c.getSymbolOfDeclaration(member))
+					if fresh := c.partialEnums[links]; fresh != nil {
+						delete(c.partialEnums, links)
+						if first := words.Publish(&links.declaredType, fresh); first != fresh {
+							memberTypes[index] = c.getRegularTypeOfLiteralType(first)
+						}
+					}
+					index++
+				}
+			}
+		}
+	}
+}
+
+// declaredMembersOf returns the declared members of a class or interface, also while its signatures are worked out.
+func (c *Checker) declaredMembersOf(t *Type) ast.SymbolTable {
+	if len(c.partialDeclared) != 0 {
+		if partial := c.partialDeclared[t]; partial != nil {
+			return partial.declaredMembers
+		}
+	}
+	return t.AsInterfaceType().declaredMembers
 }

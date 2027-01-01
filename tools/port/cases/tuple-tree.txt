@@ -1,0 +1,5 @@
+tuple-tree.ts(4,7): error TS2322: Type '0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19' is not assignable to type 'never'.
+  Type '0' is not assignable to type 'never'.
+tuple-tree.ts(7,7): error TS2322: Type '[[1, [2, 3]], [4, [5, [6]]]]' is not assignable to type '0'.
+tuple-tree.ts(9,42): error TS2322: Type 'string' is not assignable to type 'number'.
+exit 2

@@ -13,9 +13,15 @@ sh build.sh /path/to/typescript/tsc /tmp/build
 
 It needs `goosew` and `wtime-aot` on `PATH`, or named by `GOOSEW` and `WTIME_AOT`.
 
-The program is compiled twice. The first one counts how often each block of code runs while it checks TypeScript's own
-sources in `packages/typescript/src`, next to `tsc`. The second one uses the counts (`--block-counts` of `wtime-aot`) to
-decide which calls to inline and which code to keep together. This takes 15% to 20% off the instructions of a full check.
+The program is compiled twice. The first one counts how often each block of code runs while it checks two programs:
+TypeScript's own sources in `packages/typescript/src`, next to `tsc`, and `training/`. The second one uses the counts
+(`--block-counts` of `wtime-aot`) to decide which calls to inline, which code to keep together and which to put out of the
+way. This takes 15% to 20% off the instructions of a full check.
+
+`training/` is written for this. It has what the compiler's own sources lack and today's projects are full of: typed
+effects, schemas, components and long inferred types. `expand.py` repeats its two features under other names, because a
+large project mostly repeats its patterns. Do not add code of a project that is used to compare speeds: the numbers would
+then say less about other projects.
 
 For comparisons of native compilers, `KEEP_BLOCKS=1` leaves the counts in the output directory as `blocks`.
 To repeat with the same counts, set `BLOCK_COUNTS` to that file instead. This skips training. It requires the
@@ -24,6 +30,7 @@ same Wasm module. See [replaying a profile](../../docs/speed/profile.md#replayin
 `-check` makes the program stop when it reads through a nil pointer. Without it such a read returns a zero value. An
 unsupported construct is listed with its position, and the command fails.
 
+`python3 check_cases.py BUILD` checks small programs that a build once got wrong although the conformance cases passed.
 `python3 check.py` runs the test programs in Go and in Goose and compares what they print. `--parser TREE FILE...`
 compares the syntax trees that the TypeScript parser builds.
 

@@ -1,0 +1,8 @@
+parameter-intersection.ts(5,35): error TS2322: Type '{ a: 1; } & { b: 2; }' is not assignable to type 'never'.
+parameter-intersection.ts(6,35): error TS2322: Type '{ a: 1; } & { b: 2; }' is not assignable to type 'never'.
+parameter-intersection.ts(7,47): error TS2322: Type 'unknown' is not assignable to type 'never'.
+parameter-intersection.ts(8,50): error TS2322: Type 'undefined' is not assignable to type 'never'.
+parameter-intersection.ts(9,44): error TS2322: Type 'null' is not assignable to type 'never'.
+parameter-intersection.ts(10,42): error TS2322: Type '{}' is not assignable to type 'never'.
+parameter-intersection.ts(11,44): error TS2322: Type '[a: AB]' is not assignable to type 'never'.
+exit 2

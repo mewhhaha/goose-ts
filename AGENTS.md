@@ -7,7 +7,8 @@ The compiler is TypeScript 7.1.2 translated to Goose by `tools/port`. See [docs/
   `upstream/overlay/`. Never edit the generated Goose, and do not commit it.
 - Take TypeScript 7.1.2 as the reference. If upstream has the behavior, make the translation keep it. Do not add rules.
 - After a change, run `python3 tools/port/check.py`, then `python3 tools/conform.py build ../TypeScript-7.1.2/tsc` and
-  `python3 tools/conform.py run`. Both suites must stay at 100%. Compare the five T3 projects before reporting speed.
+  `python3 tools/conform.py run`, and `python3 tools/port/check_cases.py BUILD`. Both suites must stay at 100%. Compare
+  the five T3 projects before reporting speed.
 - After a change to checks that start from a kept program, also run `tools/port/check_kept.py`, and
   `tools/port/check_edits.py` on multi-file programs of the corpus and on T3 projects. For changes to `recheck.go`
   or what it uses, also run `tools/port/check_warm.py` until it has compared ten thousand answers on the corpus and a

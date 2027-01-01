@@ -1,0 +1,28 @@
+with-places.ts(3,1): error TS1101: 'with' statements are not allowed in strict mode.
+with-places.ts(3,1): error TS2410: The 'with' statement is not supported. All symbols in a 'with' block will have type 'any'.
+with-places.ts(4,9): error TS2304: Cannot find name 'bing1'.
+with-places.ts(4,18): error TS2304: Cannot find name 'bang1'.
+with-places.ts(5,13): error TS2304: Cannot find name 'bing3'.
+with-places.ts(6,5): error TS2304: Cannot find name 'bing4'.
+with-places.ts(9,12): error TS2304: Cannot find name 'bing8'.
+with-places.ts(10,6): error TS2304: Cannot find name 'bing10'.
+with-places.ts(10,20): error TS2304: Cannot find name 'bing11'.
+with-places.ts(10,38): error TS18004: No value exists in scope for the shorthand property 'bing12'. Either declare one or provide an initializer.
+with-places.ts(11,5): error TS2304: Cannot find name 'bing13'.
+with-places.ts(11,19): error TS2304: Cannot find name 'bing14'.
+with-places.ts(12,9): error TS2304: Cannot find name 'bing17'.
+with-places.ts(12,20): error TS2304: Cannot find name 'bing18'.
+with-places.ts(13,9): error TS2304: Cannot find name 'bing20'.
+with-places.ts(13,22): error TS2304: Cannot find name 'bing21'.
+with-places.ts(14,9): error TS2304: Cannot find name 'bing22'.
+with-places.ts(14,50): error TS2304: Cannot find name 'bing24'.
+with-places.ts(17,7): error TS2322: Type 'string | number' is not assignable to type 'never'.
+  Type 'string' is not assignable to type 'never'.
+with-places.ts(18,7): error TS2322: Type 'string | number' is not assignable to type 'never'.
+  Type 'string' is not assignable to type 'never'.
+with-places.ts(19,22): error TS2322: Type 'string | number' is not assignable to type 'never'.
+  Type 'string' is not assignable to type 'never'.
+with-places.ts(19,37): error TS1101: 'with' statements are not allowed in strict mode.
+with-places.ts(19,37): error TS2410: The 'with' statement is not supported. All symbols in a 'with' block will have type 'any'.
+with-places.ts(19,50): error TS2304: Cannot find name 'bong1'.
+exit 2

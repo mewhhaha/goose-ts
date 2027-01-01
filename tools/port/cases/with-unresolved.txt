@@ -1,0 +1,5 @@
+with-unresolved.ts(2,1): error TS1101: 'with' statements are not allowed in strict mode.
+with-unresolved.ts(2,1): error TS2410: The 'with' statement is not supported. All symbols in a 'with' block will have type 'any'.
+with-unresolved.ts(3,5): error TS2304: Cannot find name 'bing'.
+with-unresolved.ts(5,7): error TS2322: Type 'any' is not assignable to type 'never'.
+exit 2

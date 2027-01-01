@@ -161,6 +161,10 @@ func (b *board) parse(fs vfs.FS, lane int, warm bool) {
 		host.CompareAndSwap(b.base+boardLaneMiddle, 0, host.LaneStart())
 	}
 	checkcache.Forked()
+	if warm {
+		// Its first trees would fill small pages before anybody else could prepare this one.
+		host.WarmLane(lane, 0)
+	}
 	files, page := 0, lane // the next one to prepare
 	for {
 		number := b.take(lane)

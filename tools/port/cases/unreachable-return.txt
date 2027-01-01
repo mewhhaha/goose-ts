@@ -1,0 +1,2 @@
+unreachable-return.ts(5,7): error TS2322: Type '() => 3 | null' is not assignable to type '0'.
+exit 2

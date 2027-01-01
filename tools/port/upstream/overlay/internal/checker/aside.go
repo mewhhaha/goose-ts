@@ -126,8 +126,9 @@ type begun struct {
 	earlyTypes                    map[*Type]*StructuredType
 	partialMembers                map[*MembersAndExportsLinks]*MembersAndExportsLinks
 	partialDeclared               map[*Type]*InterfaceType
-	partialBases                  map[*Type]*[]*Type
+	partialBases                  map[*Type]*partialBaseTypes
 	partialDefaults               map[*Type]*Type
+	partialEnums                  map[*DeclaredTypeLinks]*Type
 	partialVariances              map[*VarianceLinks]bool
 	declaring                     map[*DeclaredTypeLinks]*Type
 	contextFreeTypes              map[*ast.Node]*Type
@@ -191,7 +192,7 @@ func newBegun() *begun {
 		members:          make([]memberMemo, 1<<memoBits),
 		earlyTypes:       make(map[*Type]*StructuredType),
 		partialDeclared:  make(map[*Type]*InterfaceType),
-		partialBases:     make(map[*Type]*[]*Type),
+		partialBases:     make(map[*Type]*partialBaseTypes),
 		declaring:        make(map[*DeclaredTypeLinks]*Type),
 		contextFreeTypes: make(map[*ast.Node]*Type),
 		flowLoopCache:    make(map[FlowLoopKey]*Type),
@@ -237,6 +238,7 @@ func (c *Checker) exchange(b *begun) {
 	swap(&c.partialDeclared, &b.partialDeclared)
 	swap(&c.partialBases, &b.partialBases)
 	swap(&c.partialDefaults, &b.partialDefaults)
+	swap(&c.partialEnums, &b.partialEnums)
 	swap(&c.partialVariances, &b.partialVariances)
 	swap(&c.declaring, &b.declaring)
 	swap(&c.contextFreeTypes, &b.contextFreeTypes)
@@ -292,11 +294,4 @@ func (c *Checker) exchange(b *begun) {
 	swap(&c.reverseExpandingFlags, &b.reverseExpandingFlags)
 	swap(&c.resolutionStart, &b.resolutionStart)
 	swap(&c.apparentArgumentCount, &b.apparentArgumentCount)
-	if c.nameResolver != nil && !c.compilerOptions.NoUnusedLocals.IsTrue() && !c.compilerOptions.NoUnusedParameters.IsTrue() {
-		if len(c.renamedBindingElementsInTypes) != 0 {
-			c.nameResolver.SymbolReferenced = c.symbolReferenced
-		} else {
-			c.nameResolver.SymbolReferenced = nil
-		}
-	}
 }

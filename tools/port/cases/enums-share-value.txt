@@ -1,0 +1,23 @@
+enums-share-value.ts(6,7): error TS2322: Type '(A.CAT | B)[]' is not assignable to type 'never'.
+enums-share-value.ts(8,7): error TS2322: Type 'any' is not assignable to type 'never'.
+enums-share-value.ts(8,31): error TS2339: Property 'cat' does not exist on type 'Partial<Both>'.
+enums-share-value.ts(9,7): error TS2322: Type 'A.DOG[] | undefined' is not assignable to type 'never'.
+  Type 'undefined' is not assignable to type 'never'.
+enums-share-value.ts(11,7): error TS2322: Type 'any' is not assignable to type 'never'.
+enums-share-value.ts(11,27): error TS2339: Property 'cat' does not exist on type '{ dog: A.DOG[]; }'.
+enums-share-value.ts(13,7): error TS2322: Type 'any' is not assignable to type 'never'.
+enums-share-value.ts(13,29): error TS2339: Property 'cat' does not exist on type 'Readonly<Required<Both>>'.
+enums-share-value.ts(16,7): error TS2322: Type 'any' is not assignable to type 'never'.
+enums-share-value.ts(16,37): error TS2339: Property 'cat' does not exist on type 'Partial<{ more: number; cat: (A.CAT | B)[]; dog: A.DOG[]; }>'.
+enums-share-value.ts(19,7): error TS2322: Type 'any' is not assignable to type 'never'.
+enums-share-value.ts(19,32): error TS2339: Property 'cat' does not exist on type 'Partial<Extends>'.
+enums-share-value.ts(20,7): error TS2322: Type '1 | undefined' is not assignable to type 'never'.
+  Type 'undefined' is not assignable to type 'never'.
+enums-share-value.ts(24,7): error TS2322: Type 'any' is not assignable to type 'never'.
+enums-share-value.ts(24,31): error TS2339: Property 'cat' does not exist on type 'Partial<Derived>'.
+enums-share-value.ts(26,7): error TS2322: Type 'any' is not assignable to type 'never'.
+enums-share-value.ts(26,30): error TS2339: Property 'cat' does not exist on type 'Partial<Both & { x: 1; }>'.
+enums-share-value.ts(27,49): error TS2353: Object literal may only specify known properties, and 'cat' does not exist in type 'Partial<Record<B | A, number>>'.
+enums-share-value.ts(30,7): error TS2322: Type 'A.CAT | B' is not assignable to type 'never'.
+  Type 'A.CAT' is not assignable to type 'never'.
+exit 2

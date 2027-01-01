@@ -1,0 +1,12 @@
+unresolved-this.ts(1,19): error TS2304: Cannot find name 'Foo'.
+unresolved-this.ts(3,67): error TS2322: Type 'any' is not assignable to type 'never'.
+unresolved-this.ts(4,16): error TS2304: Cannot find name 'Foo'.
+unresolved-this.ts(4,27): error TS2322: Type 'Foo' is not assignable to type 'never'.
+unresolved-this.ts(5,16): error TS2304: Cannot find name 'Foo'.
+unresolved-this.ts(5,38): error TS2304: Cannot find name 'Foo'.
+unresolved-this.ts(5,51): error TS2304: Cannot find name 'Foo'.
+unresolved-this.ts(5,64): error TS2322: Type '{ no: Foo; } | [Foo]' is not assignable to type 'never'.
+  Type '{ no: Foo; }' is not assignable to type 'never'.
+unresolved-this.ts(6,28): error TS2322: Type 'any' is not assignable to type 'never'.
+unresolved-this.ts(8,7): error TS2322: Type 'any' is not assignable to type 'never'.
+exit 2

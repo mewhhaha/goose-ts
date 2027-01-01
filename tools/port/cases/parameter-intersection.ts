@@ -1,0 +1,11 @@
+type AB = { a: 1 } & { b: 2 };
+type P<T> = T extends (a: infer A) => void ? A : 1;
+type Q<T> = T extends (a: infer A extends object) => void ? A : 1;
+declare function f(a: AB): void;
+declare let d: P<typeof f>; const dd: never = d;
+declare let e: Q<typeof f>; const ee: never = e;
+declare let g: P<(a: unknown) => void>; const gg: never = g;
+declare let h: P<(a?: undefined) => void>; const hh: never = h;
+declare let i: P<(a: null) => void>; const ii: never = i;
+declare let j: P<(a: {}) => void>; const jj: never = j;
+declare let k: Parameters<typeof f>; const kk: never = k;

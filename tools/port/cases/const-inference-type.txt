@@ -1,0 +1,3 @@
+const-inference-type.ts(2,38): error TS2339: Property 'x' does not exist on type 'Scope<{ c: [1]; b: unknown; }>'.
+const-inference-type.ts(5,7): error TS2322: Type 'Scope<{ c: [1]; b: unknown; }>' is not assignable to type '0'.
+exit 2

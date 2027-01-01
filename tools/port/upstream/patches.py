@@ -144,7 +144,7 @@ func appendJson(out []byte, input any) ([]byte, error) {
                 "	lazy       *LazyState // Resolved member layout and instantiation state\n")
     types.body("StructuredType.getLazyState", "	return t.lazy")
     types.sub("type LazyState struct {\n", "type LazyState struct {\n	origin             *mappedOrigin // for a mapped type\n")
-    types.regex(r"^type MemberLayout struct \{\n", "type MemberLayout struct {\n	public           uint32          // 1 if all members are public, 2 if not, 0 if not known\n"
+    types.regex(r"^type MemberLayout struct \{\n", "type MemberLayout struct {\n	allKeys          uint32          // 1 if keyof gives the names of all members, 2 if not, 0 if not known\n"
                 "	requiredDone     uint32          // 0=not computed, 1=computing, 2=computed\n"
                 "	sorted           *MemberLayout   // the same members in the order of declaration\n"
                 "	requiredProps    []*ast.Symbol   // non-static-private, non-optional, non-partial symbols in members\n")
@@ -571,13 +571,13 @@ func (r *EmitResolver) GetEffectiveDeclarationFlags(""")
     f["checker/mapper.go"].body("newTypeMapper", """	if len(sources) == 1 {
 		return newSimpleTypeMapper(sources[0], targets[0])
 	}
-	if len(sources) == 2 && len(targets) >= 2 {
+	if len(sources) == 2 && len(targets) == 2 {
 		return newPairTypeMapper(sources[0], sources[1], targets[0], targets[1])
 	}
-	if len(sources) == 3 && len(targets) >= 3 {
+	if len(sources) == 3 && len(targets) == 3 {
 		return newTripleTypeMapper(sources[0], sources[1], sources[2], targets[0], targets[1], targets[2])
 	}
-	if len(sources) == 4 && len(targets) >= 4 {
+	if len(sources) == 4 && len(targets) == 4 {
 		return newQuadTypeMapper(sources[0], sources[1], sources[2], sources[3], targets[0], targets[1], targets[2], targets[3])
 	}
 	return newArrayTypeMapper(sources, targets)""")
@@ -588,20 +588,22 @@ func (r *EmitResolver) GetEffectiveDeclarationFlags(""")
 		if m1.kind == TypeMapperKindSimple {
 			s1 := castTypeMapper[SimpleTypeMapper](m1, TypeMapperKindSimple)
 			if s1.target == s1.source {
-				return m2
+				if m := opaqueMapper(m2); m != nil {
+					return m
+				}
 			}
 			if isClosedForInstantiate(s1.target) {
 				if m2.kind == TypeMapperKindSimple {
 					s2 := castTypeMapper[SimpleTypeMapper](m2, TypeMapperKindSimple)
-					return newPairTypeMapper(s1.source, s2.source, s1.target, s2.target)
+					return newPairTypeMapper(s1.source, s2.source, s1.target, s2.target).withTree(treeOpaque)
 				}
 				if m2.kind == TypeMapperKindPair {
 					p2 := castTypeMapper[PairTypeMapper](m2, TypeMapperKindPair)
-					return newTripleTypeMapper(s1.source, p2.s0, p2.s1, s1.target, p2.t0, p2.t1)
+					return newTripleTypeMapper(s1.source, p2.s0, p2.s1, s1.target, p2.t0, p2.t1).withTree(treeOpaque)
 				}
 				if m2.kind == TypeMapperKindTriple {
 					tr2 := castTypeMapper[TripleTypeMapper](m2, TypeMapperKindTriple)
-					return newQuadTypeMapper(s1.source, tr2.s0, tr2.s1, tr2.s2, s1.target, tr2.t0, tr2.t1, tr2.t2)
+					return newQuadTypeMapper(s1.source, tr2.s0, tr2.s1, tr2.s2, s1.target, tr2.t0, tr2.t1, tr2.t2).withTree(treeOpaque)
 				}
 			}
 		} else if m1.kind == TypeMapperKindPair {
@@ -609,183 +611,65 @@ func (r *EmitResolver) GetEffectiveDeclarationFlags(""")
 			if p1.t0 != p1.s0 && p1.t1 != p1.s1 && isClosedForInstantiate(p1.t0) && isClosedForInstantiate(p1.t1) {
 				if m2.kind == TypeMapperKindSimple {
 					s2 := castTypeMapper[SimpleTypeMapper](m2, TypeMapperKindSimple)
-					return newTripleTypeMapper(p1.s0, p1.s1, s2.source, p1.t0, p1.t1, s2.target)
+					return newTripleTypeMapper(p1.s0, p1.s1, s2.source, p1.t0, p1.t1, s2.target).withTree(treeOpaque)
 				}
 				if m2.kind == TypeMapperKindPair {
 					p2 := castTypeMapper[PairTypeMapper](m2, TypeMapperKindPair)
-					return newQuadTypeMapper(p1.s0, p1.s1, p2.s0, p2.s1, p1.t0, p1.t1, p2.t0, p2.t1)
+					return newQuadTypeMapper(p1.s0, p1.s1, p2.s0, p2.s1, p1.t0, p1.t1, p2.t0, p2.t1).withTree(treeOpaque)
 				}
 			}
 		} else if m1.kind == TypeMapperKindTriple && m2.kind == TypeMapperKindSimple {
 			tr1 := castTypeMapper[TripleTypeMapper](m1, TypeMapperKindTriple)
 			if tr1.t0 != tr1.s0 && tr1.t1 != tr1.s1 && tr1.t2 != tr1.s2 && isClosedForInstantiate(tr1.t0) && isClosedForInstantiate(tr1.t1) && isClosedForInstantiate(tr1.t2) {
 				s2 := castTypeMapper[SimpleTypeMapper](m2, TypeMapperKindSimple)
-				return newQuadTypeMapper(tr1.s0, tr1.s1, tr1.s2, s2.source, tr1.t0, tr1.t1, tr1.t2, s2.target)
+				return newQuadTypeMapper(tr1.s0, tr1.s1, tr1.s2, s2.source, tr1.t0, tr1.t1, tr1.t2, s2.target).withTree(treeOpaque)
 			}
 		}
 	}
 	return newCompositeTypeMapper(c, m1, m2)""")
+    # mappers.go has the small mappers, and keeps in their tree what upstream sorts by.
+    f["checker/utilities.go"].body("compareTypeMappers", """	if m1 != nil && m2 != nil {
+		if c, ok := compareSmallMappers(m1, m2); ok {
+			return c
+		}
+	}
+	return compareMapperTrees(treeOfMapper(m1), treeOfMapper(m2))""")
     f["checker/mapper.go"].body("mergeTypeMappers", """	if m1 == nil {
 		return m2
 	}
 	if m2 != nil {
-		if m1.kind == TypeMapperKindSimple {
-			s1 := castTypeMapper[SimpleTypeMapper](m1, TypeMapperKindSimple)
-			if m2.kind == TypeMapperKindSimple {
-				s2 := castTypeMapper[SimpleTypeMapper](m2, TypeMapperKindSimple)
-				nt0 := s1.target
-				if nt0 == s2.source {
-					nt0 = s2.target
-				}
-				return newPairTypeMapper(s1.source, s2.source, nt0, s2.target)
-			}
-			if m2.kind == TypeMapperKindPair {
-				p2 := castTypeMapper[PairTypeMapper](m2, TypeMapperKindPair)
-				nt0 := s1.target
-				if nt0 == p2.s0 {
-					nt0 = p2.t0
-				} else if nt0 == p2.s1 {
-					nt0 = p2.t1
-				}
-				return newTripleTypeMapper(s1.source, p2.s0, p2.s1, nt0, p2.t0, p2.t1)
-			}
-			if m2.kind == TypeMapperKindTriple {
-				tr2 := castTypeMapper[TripleTypeMapper](m2, TypeMapperKindTriple)
-				nt0 := s1.target
-				if nt0 == tr2.s0 {
-					nt0 = tr2.t0
-				} else if nt0 == tr2.s1 {
-					nt0 = tr2.t1
-				} else if nt0 == tr2.s2 {
-					nt0 = tr2.t2
-				}
-				return newQuadTypeMapper(s1.source, tr2.s0, tr2.s1, tr2.s2, nt0, tr2.t0, tr2.t1, tr2.t2)
-			}
-		} else if m1.kind == TypeMapperKindPair {
-			p1 := castTypeMapper[PairTypeMapper](m1, TypeMapperKindPair)
-			if m2.kind == TypeMapperKindSimple {
-				s2 := castTypeMapper[SimpleTypeMapper](m2, TypeMapperKindSimple)
-				nt0 := p1.t0
-				if nt0 == s2.source {
-					nt0 = s2.target
-				}
-				nt1 := p1.t1
-				if nt1 == s2.source {
-					nt1 = s2.target
-				}
-				return newTripleTypeMapper(p1.s0, p1.s1, s2.source, nt0, nt1, s2.target)
-			}
-			if m2.kind == TypeMapperKindPair {
-				p2 := castTypeMapper[PairTypeMapper](m2, TypeMapperKindPair)
-				nt0 := p1.t0
-				if nt0 == p2.s0 {
-					nt0 = p2.t0
-				} else if nt0 == p2.s1 {
-					nt0 = p2.t1
-				}
-				nt1 := p1.t1
-				if nt1 == p2.s0 {
-					nt1 = p2.t0
-				} else if nt1 == p2.s1 {
-					nt1 = p2.t1
-				}
-				return newQuadTypeMapper(p1.s0, p1.s1, p2.s0, p2.s1, nt0, nt1, p2.t0, p2.t1)
-			}
-		} else if m1.kind == TypeMapperKindTriple && m2.kind == TypeMapperKindSimple {
-			tr1 := castTypeMapper[TripleTypeMapper](m1, TypeMapperKindTriple)
-			s2 := castTypeMapper[SimpleTypeMapper](m2, TypeMapperKindSimple)
-			nt0 := tr1.t0
-			if nt0 == s2.source {
-				nt0 = s2.target
-			}
-			nt1 := tr1.t1
-			if nt1 == s2.source {
-				nt1 = s2.target
-			}
-			nt2 := tr1.t2
-			if nt2 == s2.source {
-				nt2 = s2.target
-			}
-			return newQuadTypeMapper(tr1.s0, tr1.s1, tr1.s2, s2.source, nt0, nt1, nt2, s2.target)
+		var m *TypeMapper
+		switch {
+		case m1.kind == TypeMapperKindSimple:
+			d := castTypeMapper[SimpleTypeMapper](m1, TypeMapperKindSimple)
+			m = prependEntry(d.source, d.target, m1.tree, m2)
+		case m2.kind == TypeMapperKindSimple:
+			d := castTypeMapper[SimpleTypeMapper](m2, TypeMapperKindSimple)
+			m = appendEntry(m1, d.source, d.target, m2.tree)
+		case m1.kind == TypeMapperKindPair && m2.kind == TypeMapperKindPair:
+			m = mergePairs(m1, m2)
+		}
+		if m != nil {
+			return m
 		}
 	}
 	return newMergedTypeMapper(m1, m2)""")
-    f["checker/mapper.go"].body("prependTypeMapping", """	s0 := getNonDistributedTypeParameter(source)
+    f["checker/mapper.go"].body("prependTypeMapping", """	source = getNonDistributedTypeParameter(source)
 	if mapper == nil {
-		return newSimpleTypeMapper(s0, target)
+		return newSimpleTypeMapper(source, target)
 	}
-	if mapper.kind == TypeMapperKindSimple {
-		s2 := castTypeMapper[SimpleTypeMapper](mapper, TypeMapperKindSimple)
-		nt0 := target
-		if nt0 == s2.source {
-			nt0 = s2.target
-		}
-		return newPairTypeMapper(s0, s2.source, nt0, s2.target)
+	if m := prependEntry(source, target, treeList, mapper); m != nil {
+		return m
 	}
-	if mapper.kind == TypeMapperKindPair {
-		p2 := castTypeMapper[PairTypeMapper](mapper, TypeMapperKindPair)
-		nt0 := target
-		if nt0 == p2.s0 {
-			nt0 = p2.t0
-		} else if nt0 == p2.s1 {
-			nt0 = p2.t1
-		}
-		return newTripleTypeMapper(s0, p2.s0, p2.s1, nt0, p2.t0, p2.t1)
-	}
-	if mapper.kind == TypeMapperKindTriple {
-		tr2 := castTypeMapper[TripleTypeMapper](mapper, TypeMapperKindTriple)
-		nt0 := target
-		if nt0 == tr2.s0 {
-			nt0 = tr2.t0
-		} else if nt0 == tr2.s1 {
-			nt0 = tr2.t1
-		} else if nt0 == tr2.s2 {
-			nt0 = tr2.t2
-		}
-		return newQuadTypeMapper(s0, tr2.s0, tr2.s1, tr2.s2, nt0, tr2.t0, tr2.t1, tr2.t2)
-	}
-	return newMergedTypeMapper(newSimpleTypeMapper(s0, target), mapper)""")
-    f["checker/mapper.go"].body("appendTypeMapping", """	s := getNonDistributedTypeParameter(source)
+	return newMergedTypeMapper(newSimpleTypeMapper(source, target), mapper)""")
+    f["checker/mapper.go"].body("appendTypeMapping", """	source = getNonDistributedTypeParameter(source)
 	if mapper == nil {
-		return newSimpleTypeMapper(s, target)
+		return newSimpleTypeMapper(source, target)
 	}
-	if mapper.kind == TypeMapperKindSimple {
-		s1 := castTypeMapper[SimpleTypeMapper](mapper, TypeMapperKindSimple)
-		nt0 := s1.target
-		if nt0 == s {
-			nt0 = target
-		}
-		return newPairTypeMapper(s1.source, s, nt0, target)
+	if m := appendEntry(mapper, source, target, treeList); m != nil {
+		return m
 	}
-	if mapper.kind == TypeMapperKindPair {
-		p1 := castTypeMapper[PairTypeMapper](mapper, TypeMapperKindPair)
-		nt0 := p1.t0
-		if nt0 == s {
-			nt0 = target
-		}
-		nt1 := p1.t1
-		if nt1 == s {
-			nt1 = target
-		}
-		return newTripleTypeMapper(p1.s0, p1.s1, s, nt0, nt1, target)
-	}
-	if mapper.kind == TypeMapperKindTriple {
-		tr1 := castTypeMapper[TripleTypeMapper](mapper, TypeMapperKindTriple)
-		nt0 := tr1.t0
-		if nt0 == s {
-			nt0 = target
-		}
-		nt1 := tr1.t1
-		if nt1 == s {
-			nt1 = target
-		}
-		nt2 := tr1.t2
-		if nt2 == s {
-			nt2 = target
-		}
-		return newQuadTypeMapper(tr1.s0, tr1.s1, tr1.s2, s, nt0, nt1, nt2, target)
-	}
-	return newMergedTypeMapper(mapper, newSimpleTypeMapper(s, target))""")
+	return newMergedTypeMapper(mapper, newSimpleTypeMapper(source, target))""")
     f["checker/mapper.go"].body("TypeMapper.Map", """	switch m.kind {
 	case TypeMapperKindSimple:
 		s := castTypeMapper[SimpleTypeMapper](m, TypeMapperKindSimple)
@@ -5728,11 +5612,16 @@ func getValueMemberOfResolvedObjectTypeHashed(t *Type, name string, hash uint32,
 	case c.isConstContext(node):
 """, """	t := c.checkExpressionEx(node, checkMode)
 	if t.flags&(TypeFlagsLiteral|TypeFlagsEnumLike|TypeFlagsUniqueESSymbol|TypeFlagsUnion) == 0 {
+		c.settleContext(node)
 		return t
 	}
 	switch {
 	case c.isConstContext(node):
 """)
+    checker.sub("	contextualType := c.getApparentTypeOfContextualType(node, ContextFlagsNone)\n	inTupleContext := ",
+                "	contextualType := c.getApparentTypeOfContextualType(node, ContextFlagsNone)\n	c.noteApparentContext(contextualType)\n	inTupleContext := ")
+    checker.sub("	contextualType := c.getApparentTypeOfContextualType(node, ContextFlagsNone)\n	var contextualTypeHasPattern bool\n",
+                "	contextualType := c.getApparentTypeOfContextualType(node, ContextFlagsNone)\n	c.noteApparentContext(contextualType)\n	var contextualTypeHasPattern bool\n")
     checker.sub("		isReadonly := c.isConstContext(node)\n",
                 "		isReadonly := (hasComputedStringProperty || hasComputedNumberProperty || hasComputedSymbolProperty) && c.isConstContext(node)\n")
     # A question about a statement goes back over all earlier ones that no label ends. Remember the answer in some places.
@@ -6001,6 +5890,7 @@ type RecursionId struct {
     f["checker/mapper.go"].sub("""	kind TypeMapperKind `customlint:"protected"`
 """, """	kind      TypeMapperKind `customlint:"protected"`
 	pure      bool   // true when mapper tree contains only Simple/Array/ArrayToSingle/Merged (never recurses into instantiateType)
+	tree      uint16 // see mappers.go
 	variables uint32 // see variablesOfMapper
 """)
     f["checker/mapper.go"].sub("	m.kind = TypeMapperKindSimple //nolint:customlint\n",
@@ -6375,7 +6265,7 @@ func (s *orderedSet) replace(oldValue *Type, newValue *Type) bool {
 		if tk == ast.KindIdentifier {
 			if source.Kind == ast.KindIdentifier {
 				st := source.AsIdentifier().Text
-				if st != target.AsIdentifier().Text {
+				if st != target.AsIdentifier().Text && target.Flags&ast.NodeFlagsInWithStatement == 0 {
 					srcSym := mr.resolved
 					if srcSym == nil {
 						srcSym = c.getResolvedSymbol(source)
@@ -10607,12 +10497,9 @@ func (c *Checker) allNonGenericObjectTypes(types []*Type) bool {
     ch.sub("""		CheckSymbol:                      c.checkResolvedSymbol,
 		SymbolReferenced:                 c.symbolReferenced,""", """		CheckSymbol:                      c.checkResolvedSymbol,
 		SymbolReferenced:                 core.IfElse(c.compilerOptions.NoUnusedLocals.IsTrue() || c.compilerOptions.NoUnusedParameters.IsTrue(), c.symbolReferenced, nil),""")
-    ch.sub("""		c.renamedBindingElementsInTypes = nil""", """		c.renamedBindingElementsInTypes = nil
-		if !c.compilerOptions.NoUnusedLocals.IsTrue() && !c.compilerOptions.NoUnusedParameters.IsTrue() {
-			c.nameResolver.SymbolReferenced = nil
-		}""")
-    ch.sub("""			c.renamedBindingElementsInTypes = append(c.renamedBindingElementsInTypes, node)""", """			c.renamedBindingElementsInTypes = append(c.renamedBindingElementsInTypes, node)
-			c.nameResolver.SymbolReferenced = c.symbolReferenced""")
+    ch.sub("""		if c.symbolReferenceLinks.Get(c.getSymbolOfDeclaration(node)).referenceKinds == 0 {
+			wrappingDeclaration :=""", """		if c.symbolReferenceLinks.Get(c.getSymbolOfDeclaration(node)).referenceKinds == 0 && !c.isUsedInSignature(node) {
+			wrappingDeclaration :=""")
     ch.sub("""func (c *Checker) markPropertyAsReferenced(prop *ast.Symbol, nodeForCheckWriteOnly *ast.Node, isSelfTypeAccess bool) {
 	if prop.Flags()&ast.SymbolFlagsClassMember == 0 || prop.ValueDeclaration() == nil {""", """func (c *Checker) markPropertyAsReferenced(prop *ast.Symbol, nodeForCheckWriteOnly *ast.Node, isSelfTypeAccess bool) {
 	if !c.compilerOptions.NoUnusedLocals.IsTrue() && !c.compilerOptions.NoUnusedParameters.IsTrue() {
@@ -10827,7 +10714,7 @@ func (c *Checker) resolveCondConstrainedInfer(tp *Type, info *InferenceInfo, map
 				inferredType = c.getUnionTypeEx(info.candidates, UnionReductionSubtype, nil, nil)
 			}
 		} else if n := len(info.contraCandidates); n != 0 {
-			if n == 1 {
+			if n == 1 && isOwnIntersection(info.contraCandidates[0]) {
 				inferredType = info.contraCandidates[0]
 			} else {
 				inferredType = c.getIntersectionType(info.contraCandidates)
@@ -10882,6 +10769,11 @@ func (c *Checker) putScratchCondInfs(infs []*InferenceInfo) {
 	}
 }
 
+// isOwnIntersection reports whether getIntersectionType returns the type itself if there is no other one.
+func isOwnIntersection(t *Type) bool {
+	return t.flags&(TypeFlagsAnyOrUnknown|TypeFlagsNullable|TypeFlagsIntersection) == 0
+}
+
 func (c *Checker) getCondInferredType(info *InferenceInfo) *Type {
 	if info.typeParameter == c.errorType {
 		return info.typeParameter
@@ -10893,7 +10785,7 @@ func (c *Checker) getCondInferredType(info *InferenceInfo) *Type {
 		return c.getUnionTypeEx(info.candidates, UnionReductionSubtype, nil, nil)
 	}
 	if n := len(info.contraCandidates); n != 0 {
-		if n == 1 {
+		if n == 1 && isOwnIntersection(info.contraCandidates[0]) {
 			return info.contraCandidates[0]
 		}
 		return c.getIntersectionType(info.contraCandidates)
@@ -12090,6 +11982,9 @@ func (r *Relater) relateVariances(sourceTypeArguments []*Type, targetTypeArgumen
 """)
     files["binder/binder.go"].sub("		file.SymbolCount = b.symbolCount\n",
                                   "		file.SymbolCount = b.symbolCount\n		file.SortExits()\n")
+    # The binder skips the cases of bindChildren in code that is never reached.
+    files["binder/binder.go"].sub("			node.Flags |= ast.NodeFlagsUnreachable\n		}\n		b.bindEachChild(node)\n",
+                                  "			node.Flags |= ast.NodeFlagsUnreachable\n		}\n		if node.Kind == ast.KindReturnStatement || node.Kind == ast.KindYieldExpression {\n			b.file.RecordExit(node)\n		}\n		b.bindEachChild(node)\n")
     files["binder/binder.go"].sub("	case ast.KindReturnStatement:\n		b.bindReturnStatement(node)\n",
                                   "	case ast.KindReturnStatement:\n		b.file.RecordExit(node)\n		b.bindReturnStatement(node)\n	case ast.KindYieldExpression:\n		b.file.RecordExit(node)\n		b.bindEachChild(node)\n")
     # Wave 25: Binder Assignments index for markNodeAssignmentsFast, isDistributionDependent cache, isConstContext cache, getOptionalType 128-slot cache.
@@ -12256,6 +12151,9 @@ func (c *Checker) markNodeAssignmentsFast(root *ast.Node) {
 	t        *Type
 	isCache  bool
 	constCtx uint8
+	// For a literal, what getApparentTypeOfContextualType returned
+	hasApparent bool
+	apparent    *Type
 }
 
 type optionalTypeEntry struct {
@@ -12691,7 +12589,7 @@ func (r *Relater) haveNoIndexInfos(source, target *Type) bool {
 			if refIsIdent {
 				node := flow.Node
 				if node.Kind == ast.KindIdentifier {
-					if node.AsIdentifier().Text != ref.AsIdentifier().Text {
+					if node.AsIdentifier().Text != ref.AsIdentifier().Text && node.Flags&ast.NodeFlagsInWithStatement == 0 {
 						flow = flow.Antecedent
 						continue
 					}
@@ -15777,6 +15675,9 @@ func (p *Parser) parseTypeReference() *ast.Node {
 				}
 			}
 		}""")
+    # Upstream stores the declared members before it works out the signatures, which can lead back here.
+    ch.sub("b.writeInt(t.AsInterfaceType().declaredMembers.Len())", "b.writeInt(c.declaredMembersOf(t).Len())")
+    ch.sub("for id, symbol := range t.AsInterfaceType().declaredMembers.All() {", "for id, symbol := range c.declaredMembersOf(t).All() {")
     ch.sub("""func (c *Checker) getMemberLayout(t *Type, baseTypes []*Type) *MemberLayout {
 	if t.objectFlags&ObjectFlagsReference == 0 {
 		return c.createMemberLayout(t, baseTypes)
@@ -15796,7 +15697,7 @@ func (p *Parser) parseTypeReference() *ast.Node {
 	source := c.getTargetType(t)
 	if len(baseTypes) == 0 {
 		intf := source.AsInterfaceType()
-		dc := int32(intf.declaredMembers.Len())
+		dc := int32(c.declaredMembersOf(source).Len())
 		if layout := intf.defaultLayout; layout != nil && layout.declaredCount == dc {
 			return layout
 		}
@@ -18205,7 +18106,8 @@ func FlowIdentReachBit(name string) uint64 {
 }
 
 func FlowAssignReachBit(node *Node) uint64 {
-	if node == nil {
+	// A name in a with statement is only looked up, and reported if it is unknown, where control flow gets there.
+	if node == nil || node.Flags&NodeFlagsInWithStatement != 0 {
 		return FlowReachComplex
 	}
 	if node.Kind == KindVariableDeclaration {
@@ -18596,11 +18498,15 @@ func (c *Checker) putCallState(s *CallState) {
 	c.freeCallState = s
 }""")
 
-    # Wave 73: Bare 3-instruction fast path in getGenericObjectFlags (95% of types are non-generic).
+    # Wave 73: Fast path in getGenericObjectFlags (95% of types are non-generic). Only the target of a tuple type has the
+    # flag that it is one, but no other reference is without a symbol.
     ch71.sub("""func (c *Checker) getGenericObjectFlags(t *Type) ObjectFlags {
 	var combinedFlags ObjectFlags""", """func (c *Checker) getGenericObjectFlags(t *Type) ObjectFlags {
 	if t.flags&(TypeFlagsUnionOrIntersection|TypeFlagsInstantiable|TypeFlagsTemplateLiteral|TypeFlagsStringMapping) == 0 &&
-		t.objectFlags&(ObjectFlagsMapped|ObjectFlagsTuple) == 0 {
+		t.objectFlags&ObjectFlagsMapped == 0 {
+		if t.objectFlags&ObjectFlagsReference != 0 && t.symbol == nil && isGenericTupleType(t) {
+			return ObjectFlagsIsGenericObjectType
+		}
 		return 0
 	}
 	var combinedFlags ObjectFlags""")
@@ -19847,13 +19753,11 @@ func (c *Checker) checkIdentifierFlowSlow(node *ast.Node, symbol *ast.Symbol, lo
 		(c.isConstantVariable(localOrExportSymbol) && t != c.autoArrayType || c.isParameterOrMutableLocalVariable(localOrExportSymbol) && c.isPastLastAssignment(localOrExportSymbol, node)) {
 		flowContainer = c.getControlFlowContainer(flowContainer)
 	}
-	assumeInitialized := isParameter || isAlias
-	if !assumeInitialized && isOuterVariable {
-		isNeverInitialized := immediateDeclaration != nil && ast.IsVariableDeclaration(immediateDeclaration) && !ast.IsForInOrOfStatement(immediateDeclaration.Parent.Parent) &&
-			immediateDeclaration.Initializer() == nil && immediateDeclaration.AsVariableDeclaration().ExclamationToken == nil &&
-			c.isMutableLocalVariableDeclaration(immediateDeclaration) && !c.isSymbolAssignedDefinitely(symbol)
-		assumeInitialized = !isNeverInitialized
-	}
+	// This may be the first that looks up the names in a with statement, which reports the unknown ones.
+	isNeverInitialized := immediateDeclaration != nil && ast.IsVariableDeclaration(immediateDeclaration) && !ast.IsForInOrOfStatement(immediateDeclaration.Parent.Parent) &&
+		immediateDeclaration.Initializer() == nil && immediateDeclaration.AsVariableDeclaration().ExclamationToken == nil &&
+		c.isMutableLocalVariableDeclaration(immediateDeclaration) && !c.isSymbolAssignedDefinitely(symbol)
+	assumeInitialized := isParameter || isAlias || isOuterVariable && !isNeverInitialized
 	if !assumeInitialized {
 		assumeInitialized = (node.Parent != nil && node.Parent.Parent != nil && ast.IsSpreadAssignment(node.Parent) && c.isDestructuringAssignmentTarget(node.Parent.Parent)) ||
 			symbol.Flags()&ast.SymbolFlagsModuleExports != 0 ||

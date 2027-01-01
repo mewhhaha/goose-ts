@@ -1,0 +1,4 @@
+unresolved-member.ts(3,28): error TS2694: Namespace 'T' has no exported member 'Foo'.
+unresolved-member.ts(4,25): error TS2322: Type 'R' is not assignable to type 'never'.
+  Type '{ type: T.Foo; payload: string; }' is not assignable to type 'never'.
+exit 2

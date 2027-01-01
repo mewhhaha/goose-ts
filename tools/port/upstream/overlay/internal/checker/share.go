@@ -207,11 +207,11 @@ func DependsOnOrder(d *ast.Diagnostic) bool {
 	return ReportedOnce(d)
 }
 
-// ReportedOnce reports whether an error can be about a type or function as a whole and is at the first use of it. The
+// ReportedOnce reports whether an error can be about a type, function or file as a whole and is at the first use of it. The
 // checker does not find it again.
 func ReportedOnce(d *ast.Diagnostic) bool {
 	switch d.Code() {
-	case 1320, 1321, 1322, 2489, 2490, 2519, 2547, 2563, 2767, 2768:
+	case 1320, 1321, 1322, 2489, 2490, 2519, 2547, 2563, 2767, 2768, 2879:
 		return true
 	}
 	return false

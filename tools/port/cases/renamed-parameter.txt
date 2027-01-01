@@ -1,0 +1,2 @@
+renamed-parameter.ts(1,44): error TS2322: Type '({ name: alias }: Named, p: string) => void' is not assignable to type '0'.
+exit 2

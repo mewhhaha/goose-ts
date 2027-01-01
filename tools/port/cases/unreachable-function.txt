@@ -1,0 +1,2 @@
+unreachable-function.ts(9,7): error TS2322: Type '() => ((x: Object) => void) | undefined' is not assignable to type '0'.
+exit 2

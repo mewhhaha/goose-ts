@@ -31,13 +31,14 @@ func (c *Checker) newMappedState(t *Type, modifiersType *Type, modifiers MappedT
 	var layout *MemberLayout
 	if from != nil {
 		layout = from.layout
-		if from.origin == nil && !layout.isPublic() {
+		if from.origin == nil && !layout.hasAllKeys(c) {
 			return nil
 		}
 		layout = c.sortedLayout(layout)
 	} else {
 		if resolved.members == nil || resolved.members.Len() != len(resolved.properties) || modifiersType.objectFlags&(ObjectFlagsAnonymous|ObjectFlagsMapped) == 0 ||
-			modifiersType.symbol != nil && modifiersType.symbol.Flags()&(ast.SymbolFlagsClass|ast.SymbolFlagsValueModule|ast.SymbolFlagsEnum) != 0 {
+			modifiersType.symbol != nil && modifiersType.symbol.Flags()&(ast.SymbolFlagsClass|ast.SymbolFlagsValueModule|ast.SymbolFlagsEnum) != 0 ||
+			c.hasUnionName(resolved.properties) {
 			return nil
 		}
 		layout = c.memberLayoutArena.New()
@@ -89,21 +90,45 @@ func tableOf(properties []*ast.Symbol) ast.SymbolTable {
 	return members
 }
 
-// isPublic tells whether keyof gives the names of all members.
-func (l *MemberLayout) isPublic() bool {
-	if l.public == 0 {
-		public := uint32(1)
+// hasAllKeys tells whether keyof gives the names of all members.
+func (l *MemberLayout) hasAllKeys(c *Checker) bool {
+	if l.allKeys == 0 {
+		allKeys := uint32(1)
 		for i := range l.members.Len() {
 			symbol := l.members.SymbolAt(i)
 			if getDeclarationModifierFlagsFromSymbol(symbol)&ast.ModifierFlagsNonPublicAccessibilityModifier != 0 ||
-				symbol.CheckFlags()&ast.CheckFlagsHasInternalPrefix != 0 && symbol.ValueDeclaration() != nil && ast.IsPrivateIdentifierClassElementDeclaration(symbol.ValueDeclaration()) {
-				public = 2
+				symbol.CheckFlags()&ast.CheckFlagsHasInternalPrefix != 0 && symbol.ValueDeclaration() != nil && ast.IsPrivateIdentifierClassElementDeclaration(symbol.ValueDeclaration()) ||
+				c.isNamedByUnion(symbol) {
+				allKeys = 2
 				break
 			}
 		}
-		l.public = public
+		l.allKeys = allKeys
 	}
-	return l.public == 1
+	return l.allKeys == 1
+}
+
+func (c *Checker) hasUnionName(properties []*ast.Symbol) bool {
+	for _, symbol := range properties {
+		if c.isNamedByUnion(symbol) {
+			return true
+		}
+	}
+	return false
+}
+
+// isNamedByUnion tells whether a property has the union of several keys as its name: the members of two enums can have the
+// same value. getLiteralTypeFromProperty gives no key for it, so { [P in keyof T]: X } does not have the property.
+func (c *Checker) isNamedByUnion(symbol *ast.Symbol) bool {
+	if symbol.Flags()&ast.SymbolFlagsTransient == 0 {
+		return false // it has a declaration, and the name of that
+	}
+	links := c.knownLinksOf(symbol)
+	if links == nil {
+		return false
+	}
+	name := links.getNameType()
+	return name != nil && name.flags&TypeFlagsUnion != 0
 }
 
 // isOptional tells whether the property for a symbol of the layout is optional.

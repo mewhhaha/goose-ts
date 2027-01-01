@@ -66,7 +66,9 @@ func (c *Checker) Reopen(file *ast.SourceFile) {
 	if c.nameResolver != nil {
 		c.nameResolver.ResetScopeCache()
 	}
-	if links := c.sourceFileLinks.Get(file); links.typeChecked {
+	links := c.sourceFileLinks.Get(file)
+	links.jsxFragmentType = nil
+	if links.typeChecked {
 		links.typeChecked = false
 		links.deferredNodes = collections.OrderedSet[*ast.Node]{}
 	}

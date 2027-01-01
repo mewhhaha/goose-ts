@@ -92,19 +92,31 @@ if [ -n "${BLOCK_COUNTS:-}" ]; then
   # wtime-aot checks the module hash and instruction count before use.
   compile -o "$out/tsc-plain" $map --block-counts "$BLOCK_COUNTS"
 elif [ -n "$optimize" ]; then
-  # A run over TypeScript's own sources shows which code is worth optimizing. Errors in them do not matter, crashes do.
+  # These runs show which code is worth optimizing. TypeScript's own sources use much of the compiler, a little of it in
+  # the way of today's projects. training/ has that, and is small, so it is checked several times. Errors in TypeScript's
+  # sources do not matter, because their imports are missing. Crashes do.
   compile -o "$out/tsc-counting" --count-blocks "$out/blocks"
-  for single in true false; do
+  train() {
     code=0
-    (cd "$source/../packages/typescript" && "$out/tsc-counting" --allow-files / --allow-fork -- --pretty false --singleThreaded $single --ignoreConfig \
-      --noEmit --strict --target esnext --module nodenext --allowImportingTsExtensions --types "" src/*/*.ts src/*/*/*.ts) \
-      > "$out/training.txt" || code=$?
+    "$out/tsc-counting" --allow-files / --allow-fork -- --pretty false "$@" > "$out/training.txt" || code=$?
     if [ "$code" -gt 2 ] || grep -q "^error" "$out/training.txt"; then
       cat "$out/training.txt" >&2; echo "build.sh: the training run failed with $code" >&2; exit 1
     fi
+  }
+  rm -rf "$out/training"
+  python3 "$here/training/expand.py" "$out/training"
+  for single in true false; do
+    for _ in 1 2 3 4 5 6 7 8; do
+      train --singleThreaded $single -p "$out/training"
+      if [ "$code" != 0 ]; then cat "$out/training.txt" >&2; echo "build.sh: tools/port/training has errors" >&2; exit 1; fi
+    done
+    cd "$source/../packages/typescript"
+    train --singleThreaded $single --ignoreConfig \
+      --noEmit --strict --target esnext --module nodenext --allowImportingTsExtensions --types "" src/*/*.ts src/*/*/*.ts
+    cd - > /dev/null
   done
   compile -o "$out/tsc-plain" $map --block-counts "$out/blocks"
-  rm "$out/tsc-counting" "$out/training.txt"
+  rm -r "$out/tsc-counting" "$out/training.txt" "$out/training"
   if [ "${KEEP_BLOCKS:-0}" != 1 ]; then rm "$out/blocks"; fi
 else
   compile -o "$out/tsc-plain" $map

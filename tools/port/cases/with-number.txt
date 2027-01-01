@@ -1,0 +1,5 @@
+with-number.ts(1,70): error TS2322: Type 'number' is not assignable to type '0'.
+with-number.ts(4,1): error TS1101: 'with' statements are not allowed in strict mode.
+with-number.ts(4,1): error TS2410: The 'with' statement is not supported. All symbols in a 'with' block will have type 'any'.
+with-number.ts(6,5): error TS2304: Cannot find name 'id'.
+exit 2
