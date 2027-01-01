@@ -328,15 +328,107 @@ func (m *SymbolMap) findHashSlow(key string, hash uint32) int {
 		m.entries = m.entries[:0]
 		m.seen = 0""")
     symbols.text += '''
-// GetHash looks up key using a precomputed hash from HashKey.
+// GetHash looks up key using a precomputed hash from HashKey without reloading entries[i].
 func (m *SymbolMap) GetHash(key string, hash uint32) *Symbol {
-	if m == nil {
+	if m == nil || m.seen>>(hash>>26)&1 == 0 {
 		return nil
 	}
-	if i := m.findHash(key, hash); i >= 0 {
-		return m.SymbolAt(i)
+	n := len(m.index)
+	if n == 0 {
+		return m.getHashLinearSlow(key, hash)
+	}
+	mask := uint32(n - 1)
+	p := uint32(m.index[hash&mask])
+	if p == 0 {
+		return nil
+	}
+	if (p^hash)&^mask == 0 {
+		i := int(p&mask - 1)
+		if e := m.entries[i]; uint32(e>>32) == hash {
+			return m.getHashVerifySlow(key, hash, uint32(e))
+		}
+	}
+	return m.getHashSlow(key, hash)
+}
+
+func (m *SymbolMap) getHashVerifySlow(key string, hash uint32, sym uint32) *Symbol {
+	s := words.At[Symbol](sym)
+	eq := textscan.Equal16(s.name, key)
+	if eq > 0 {
+		if s.flags == SymbolFlagsNameProxy {
+			return s.data.parent
+		}
+		return s
+	}
+	if eq < 0 && textscan.Equal(s.name, key) {
+		if s.flags == SymbolFlagsNameProxy {
+			return s.data.parent
+		}
+		return s
+	}
+	return m.getHashSlow(key, hash)
+}
+
+func (m *SymbolMap) getHashLinearSlow(key string, hash uint32) *Symbol {
+	for i, e := range m.entries {
+		if uint32(e>>32) == hash {
+			return m.getHashLinearMatchSlow(key, hash, i, uint32(e))
+		}
 	}
 	return nil
+}
+
+func (m *SymbolMap) getHashLinearMatchSlow(key string, hash uint32, i int, sym uint32) *Symbol {
+	s := words.At[Symbol](sym)
+	eq := textscan.Equal16(s.name, key)
+	if eq > 0 {
+		if s.flags == SymbolFlagsNameProxy {
+			return s.data.parent
+		}
+		return s
+	}
+	if eq < 0 {
+		return m.getHashLinearLongSlow(key, hash, i)
+	}
+	return m.getHashLinearLongSlow(key, hash, i+1)
+}
+
+func (m *SymbolMap) getHashLinearLongSlow(key string, hash uint32, start int) *Symbol {
+	for j := start; j < len(m.entries); j++ {
+		ej := m.entries[j]
+		if uint32(ej>>32) == hash {
+			sj := words.At[Symbol](uint32(ej))
+			if textscan.Equal(sj.name, key) {
+				if sj.flags == SymbolFlagsNameProxy {
+					return sj.data.parent
+				}
+				return sj
+			}
+		}
+	}
+	return nil
+}
+
+func (m *SymbolMap) getHashSlow(key string, hash uint32) *Symbol {
+	mask := uint32(len(m.index) - 1)
+	for slot := (hash + 1) & mask; ; slot = (slot + 1) & mask {
+		p := uint32(m.index[slot])
+		if p == 0 {
+			return nil
+		}
+		if (p^hash)&^mask == 0 {
+			i := int(p&mask - 1)
+			if e := m.entries[i]; uint32(e>>32) == hash {
+				s := words.At[Symbol](uint32(e))
+				if textscan.Equal(s.name, key) {
+					if s.flags == SymbolFlagsNameProxy {
+						return s.data.parent
+					}
+					return s
+				}
+			}
+		}
+	}
 }
 
 // AddNew appends a symbol whose key is already known to be absent from the table.
@@ -1313,7 +1405,7 @@ func (m *TypeMapper) mapSlowLoop(t *Type) *Type {
 	var cacheScope *ast.Node
 	var startLoc *ast.Node = location
 	var startLast *ast.Node
-	if r.CheckSymbol != nil && !excludeGlobals && location != nil && name != "const" {
+	if r.CheckSymbol != nil && !excludeGlobals && location != nil && (len(name) != 5 || name[0] != 'c' || name != "const") {
 		cur := location
 		var prev *ast.Node
 		isTypeOnly := meaning&ast.SymbolFlagsValue == 0
@@ -1324,82 +1416,27 @@ func (m *TypeMapper) mapSlowLoop(t *Type) *Type {
 				cur = cur.Parent
 				continue
 			}
-			if k == ast.KindBlock && cur.Parent != nil && (!ast.IsFunctionLike(cur.Parent) || (cur.Parent.Kind == ast.KindArrowFunction && cur == cur.Parent.AsArrowFunction().Body)) ||
-				k == ast.KindForStatement || k == ast.KindForInStatement || k == ast.KindForOfStatement || k == ast.KindCatchClause {
-				if locals := cur.Locals(); locals != nil {
-					if sym := locals.GetHash(name, nameHash); sym != nil {
-						if meaning&ast.SymbolFlagsAll != 0 {
-							if res := r.CheckSymbol(sym, meaning); res != nil {
-								r.pendingNotFound = nameNotFoundMessage
-								var f uint32 = 4
-								if isUse {
-									f |= 1
-								}
-								return r.finishResolved(location, res, meaning, prev, f)
-							}
-						}
+			if k == ast.KindBlock || k == ast.KindForStatement || k == ast.KindForInStatement || k == ast.KindForOfStatement || k == ast.KindCatchClause {
+				if res := r.checkBlockLocalSlow(cur, k, name, nameHash, meaning); res != nil {
+					if res == blockLocalStopSentinel {
+						break
 					}
+					return r.finishBlockLocalSlow(location, res, meaning, prev, nameNotFoundMessage, isUse)
 				}
 				prev = cur
 				cur = cur.Parent
 				continue
 			}
-			if prev != nil {
-				if k == ast.KindParameter && prev == cur.AsParameterDeclaration().Type {
-					prev = cur
-					cur = cur.Parent
-					continue
-				}
-				if k == ast.KindTypeParameter && (prev == cur.AsTypeParameterDeclaration().Constraint || prev == cur.AsTypeParameterDeclaration().DefaultType) {
-					prev = cur
-					cur = cur.Parent
-					continue
-				}
-				if k == ast.KindExpressionWithTypeArguments && prev != cur.AsExpressionWithTypeArguments().Expression {
-					prev = cur
-					cur = cur.Parent
-					continue
-				}
-				if k == ast.KindAsExpression || k == ast.KindTypeAssertionExpression {
-					prev = cur
-					cur = cur.Parent
-					continue
-				}
-				if k == ast.KindConditionalType && prev != cur.AsConditionalTypeNode().TrueType {
-					prev = cur
-					cur = cur.Parent
-					continue
-				}
-				if isTypeOnly && (k == ast.KindMethodSignature || k == ast.KindCallSignature || k == ast.KindConstructSignature || k == ast.KindFunctionType || k == ast.KindConstructorType) &&
-					cur.Locals() == nil && (prev == cur.Type() || prev.Kind == ast.KindParameter) {
-					prev = cur
-					cur = cur.Parent
-					continue
-				}
+			if prev != nil && canSkipNameParentSlow(cur, prev, isTypeOnly) {
+				prev = cur
+				cur = cur.Parent
+				continue
 			}
 			break
 		}
 		if cur != nil && prev != nil {
-			canCache := false
-			switch cur.Kind {
-			case ast.KindBlock, ast.KindSourceFile, ast.KindModuleBlock:
-				canCache = true
-			case ast.KindArrowFunction:
-				canCache = prev == cur.AsArrowFunction().Body
-			case ast.KindFunctionDeclaration, ast.KindMethodDeclaration:
-				canCache = isTypeOnly && (prev == cur.Type() || prev.Kind == ast.KindParameter)
-			case ast.KindTypeAliasDeclaration:
-				canCache = prev == cur.AsTypeAliasDeclaration().Type
-			case ast.KindInterfaceDeclaration:
-				canCache = prev != cur.Name() && prev.Kind != ast.KindTypeParameter && prev.Kind != ast.KindHeritageClause && !ast.IsStatic(prev)
-			case ast.KindMethodSignature, ast.KindCallSignature, ast.KindConstructSignature, ast.KindFunctionType, ast.KindConstructorType:
-				canCache = prev == cur.Type() || prev.Kind == ast.KindParameter
-			case ast.KindMappedType:
-				canCache = prev == cur.AsMappedTypeNode().Type
-			case ast.KindConditionalType:
-				canCache = prev == cur.AsConditionalTypeNode().TrueType
-			}
-			if canCache {
+			k := cur.Kind
+			if k == ast.KindBlock || k == ast.KindSourceFile || k == ast.KindModuleBlock || canCacheNameScopeSlow(cur, prev, isTypeOnly) {
 				if r.scopeCache == nil {
 					r.initScopeCacheSlow()
 				}
@@ -1409,18 +1446,7 @@ func (m *TypeMapper) mapSlowLoop(t *Type) *Type {
 					if (!isUse || !slot.canRef || r.SymbolReferenced == nil) && (nameNotFoundMessage == nil || r.OnSuccessfullyResolvedSymbol == nil) {
 						return res
 					}
-					r.pendingNotFound = nameNotFoundMessage
-					var f uint32
-					if isUse {
-						f |= 1
-					}
-					if slot.deferred {
-						f |= 2
-					}
-					if slot.canRef {
-						f |= 4
-					}
-					return r.finishResolved(location, res, meaning, slot.lastLocation, f)
+					return r.finishCacheHitSlow(location, slot, meaning, nameNotFoundMessage, isUse)
 				}
 				cacheSlot = slot
 				cacheScope = cur
@@ -1443,6 +1469,85 @@ func (m *TypeMapper) mapSlowLoop(t *Type) *Type {
 		f |= 2
 	}
 	return r.resolveSlow(location, name, meaning, f)
+}
+
+var blockLocalStopSentinel = &ast.Symbol{}
+
+func (r *NameResolver) checkBlockLocalSlow(cur *ast.Node, k ast.Kind, name string, nameHash uint32, meaning ast.SymbolFlags) *ast.Symbol {
+	if k == ast.KindBlock && (cur.Parent == nil || (ast.IsFunctionLike(cur.Parent) && !(cur.Parent.Kind == ast.KindArrowFunction && cur == cur.Parent.AsArrowFunction().Body))) {
+		return blockLocalStopSentinel
+	}
+	if locals := cur.Locals(); locals != nil {
+		if sym := locals.GetHash(name, nameHash); sym != nil && meaning&ast.SymbolFlagsAll != 0 {
+			if res := r.CheckSymbol(sym, meaning); res != nil {
+				return res
+			}
+		}
+	}
+	return nil
+}
+
+func (r *NameResolver) finishBlockLocalSlow(location *ast.Node, res *ast.Symbol, meaning ast.SymbolFlags, prev *ast.Node, nameNotFoundMessage *diagnostics.Message, isUse bool) *ast.Symbol {
+	r.pendingNotFound = nameNotFoundMessage
+	var f uint32 = 4
+	if isUse {
+		f |= 1
+	}
+	return r.finishResolved(location, res, meaning, prev, f)
+}
+
+func (r *NameResolver) finishCacheHitSlow(location *ast.Node, slot *nameScopeMemo, meaning ast.SymbolFlags, nameNotFoundMessage *diagnostics.Message, isUse bool) *ast.Symbol {
+	r.pendingNotFound = nameNotFoundMessage
+	var f uint32
+	if isUse {
+		f |= 1
+	}
+	if slot.deferred {
+		f |= 2
+	}
+	if slot.canRef {
+		f |= 4
+	}
+	return r.finishResolved(location, slot.result, meaning, slot.lastLocation, f)
+}
+
+func canSkipNameParentSlow(cur, prev *ast.Node, isTypeOnly bool) bool {
+	switch cur.Kind {
+	case ast.KindParameter:
+		return prev == cur.AsParameterDeclaration().Type
+	case ast.KindTypeParameter:
+		tp := cur.AsTypeParameterDeclaration()
+		return prev == tp.Constraint || prev == tp.DefaultType
+	case ast.KindExpressionWithTypeArguments:
+		return prev != cur.AsExpressionWithTypeArguments().Expression
+	case ast.KindAsExpression, ast.KindTypeAssertionExpression:
+		return true
+	case ast.KindConditionalType:
+		return prev != cur.AsConditionalTypeNode().TrueType
+	case ast.KindMethodSignature, ast.KindCallSignature, ast.KindConstructSignature, ast.KindFunctionType, ast.KindConstructorType:
+		return isTypeOnly && cur.Locals() == nil && (prev == cur.Type() || prev.Kind == ast.KindParameter)
+	}
+	return false
+}
+
+func canCacheNameScopeSlow(cur, prev *ast.Node, isTypeOnly bool) bool {
+	switch cur.Kind {
+	case ast.KindArrowFunction:
+		return prev == cur.AsArrowFunction().Body
+	case ast.KindFunctionDeclaration, ast.KindMethodDeclaration:
+		return isTypeOnly && (prev == cur.Type() || prev.Kind == ast.KindParameter)
+	case ast.KindTypeAliasDeclaration:
+		return prev == cur.AsTypeAliasDeclaration().Type
+	case ast.KindInterfaceDeclaration:
+		return prev != cur.Name() && prev.Kind != ast.KindTypeParameter && prev.Kind != ast.KindHeritageClause && !ast.IsStatic(prev)
+	case ast.KindMethodSignature, ast.KindCallSignature, ast.KindConstructSignature, ast.KindFunctionType, ast.KindConstructorType:
+		return prev == cur.Type() || prev.Kind == ast.KindParameter
+	case ast.KindMappedType:
+		return prev == cur.AsMappedTypeNode().Type
+	case ast.KindConditionalType:
+		return prev == cur.AsConditionalTypeNode().TrueType
+	}
+	return false
 }
 
 func (r *NameResolver) initScopeCacheSlow() {
@@ -1779,13 +1884,71 @@ func (c *Checker) someCouldContainTypeVariables(types []*Type) bool {
     symbols.sub("s.name = value", "s.name, s.hash = value, 0")
     symbols.sub("	s.name = other.name\n", "	s.name, s.hash = other.name, other.hash\n")
     symbols.text += '''
-// GetNamesake returns the symbol of the map with the same name.
+// GetNamesake returns the symbol of the map with the same name without reloading entries[i].
 func (m *SymbolMap) GetNamesake(symbol *Symbol) *Symbol {
 	if m == nil {
 		return nil
 	}
-	if i := m.FindNamesake(symbol); i >= 0 {
-		return m.SymbolAt(i)
+	hash := symbol.hash
+	if hash == 0 {
+		hash = hashKey(symbol.name)
+		symbol.hash = hash
+	}
+	if m.seen>>(hash>>26)&1 == 0 {
+		return nil
+	}
+	return m.getNamesakeHash(symbol.name, hash, words.Of(symbol))
+}
+
+func (m *SymbolMap) getNamesakeHash(key string, hash uint32, symWord uint32) *Symbol {
+	if len(m.index) != 0 {
+		mask := uint32(len(m.index) - 1)
+		for slot := hash & mask; ; slot = (slot + 1) & mask {
+			p := uint32(m.index[slot])
+			if p == 0 {
+				return nil
+			}
+			if (p^hash)&^mask == 0 {
+				i := int(p&mask - 1)
+				e := m.entries[i]
+				w := uint32(e)
+				if w == symWord {
+					s := words.At[Symbol](w)
+					if s.flags == SymbolFlagsNameProxy {
+						return s.data.parent
+					}
+					return s
+				}
+				if uint32(e>>32) == hash {
+					s := words.At[Symbol](w)
+					if textscan.Equal(s.name, key) {
+						if s.flags == SymbolFlagsNameProxy {
+							return s.data.parent
+						}
+						return s
+					}
+				}
+			}
+		}
+	}
+	for _, e := range m.entries {
+		if uint32(e>>32) == hash {
+			w := uint32(e)
+			if w == symWord {
+				s := words.At[Symbol](w)
+				if s.flags == SymbolFlagsNameProxy {
+					return s.data.parent
+				}
+				return s
+			}
+			s := words.At[Symbol](w)
+			if textscan.Equal(s.name, key) {
+				if s.flags == SymbolFlagsNameProxy {
+					return s.data.parent
+				}
+				return s
+			}
+		}
 	}
 	return nil
 }
@@ -2122,33 +2285,7 @@ func (s *FlowSkip) Before(hash uint32, flow *FlowNode) *FlowNode {
 		return false
 	}
 	if node.Kind <= ast.KindLastToken {
-		if node.Kind == ast.KindIdentifier {
-			node.AsIdentifier().FlowNode = b.currentFlow
-			if node.Flags&(ast.NodeFlagsAmbient|ast.NodeFlagsJSDoc) == 0 && len(b.file.Diagnostics()) == 0 {
-				text := node.Text()
-				n := len(text)
-				if n >= 3 && n <= 10 {
-					c0 := text[0]
-					if c0 == 'a' && text == "await" || c0 == 'y' && text == "yield" || c0 == 'l' && text == "let" ||
-						c0 == 's' && text == "static" ||
-						c0 == 'p' && (text == "public" || text == "private" || text == "package" || text == "protected") ||
-						c0 == 'i' && (text == "interface" || text == "implements") {
-						b.checkContextualIdentifier(node)
-					}
-				}
-			}
-		} else if node.Kind == ast.KindThisKeyword {
-			b.seenThisKeyword = true
-			node.AsKeywordExpression().FlowNode = b.currentFlow
-		} else if node.Kind == ast.KindSuperKeyword {
-			node.AsKeywordExpression().FlowNode = b.currentFlow
-		} else if node.Kind == ast.KindPrivateIdentifier {
-			b.checkPrivateIdentifier(node)
-		}
-		if node.Flags&ast.NodeFlagsThisNodeHasError != 0 {
-			node.Flags |= ast.NodeFlagsThisNodeOrAnySubNodesHasError
-			b.seenParseError = true
-		}
+		b.BindToken(node)
 		return false
 	}
 	if b.currentFlow == nil && !b.inAssignmentPattern && len(b.file.Diagnostics()) == 0 && len(b.file.JSDiagnostics()) == 0 && (b.file.IsDeclarationFile || node.Flags&ast.NodeFlagsAmbient != 0 && !ast.IsInJSFile(node)) {
@@ -2677,13 +2814,7 @@ func (m *SymbolMap) FindHashed(key string, hash uint32) int {
 }
 
 func (m *SymbolMap) GetHashed(key string, hash uint32) *Symbol {
-	if m == nil {
-		return nil
-	}
-	if i := m.findHash(key, hash); i >= 0 {
-		return m.SymbolAt(i)
-	}
-	return nil
+	return m.GetHash(key, hash)
 }
 """
     # Find the links of a symbol in the symbol itself. The first checker that asks owns them. See checker/links.go in the
@@ -3242,11 +3373,76 @@ func (c *Checker) getControlFlowContainerSlow(start *ast.Node, memo *containerMe
 			return s.scanFastStringSlow(pos)
 		}
 		if b == '/' {
+			if nextPos := s.skipCommentSlow(pos); nextPos >= 0 {
+				pos = nextPos
+				continue
+			}
 			return s.scanSlow(pos)
 		}
 		return s.scanPunct(pos)
 	}
 	return s.scanSlow(pos)
+}
+
+func (s *Scanner) skipCommentSlow(pos int) int {
+	text := s.text
+	end := s.end
+	if pos+1 >= end {
+		return -1
+	}
+	next := text[pos+1]
+	if next == '/' {
+		p := pos + 2 + textscan.Until3(text[pos+2:end], '\\n', '\\r', '\\r')
+		if p < end && text[p] != '\\n' && text[p] != '\\r' {
+			return -1
+		}
+		dp := pos + 2
+		for dp < p && text[dp] == '/' {
+			dp++
+		}
+		for dp < p && (text[dp] == ' ' || text[dp] == '\\t') {
+			dp++
+		}
+		if dp < p && text[dp] == '@' {
+			return -1
+		}
+		return p
+	}
+	if next == '*' {
+		bodyStart := pos + 2
+		if size := textscan.CommentEnd(text[bodyStart:end]); size >= 0 {
+			isJSDoc := bodyStart < end && text[bodyStart] == '*' && (bodyStart+1 >= end || text[bodyStart+1] != '/')
+			if isJSDoc && !s.skipJSDocTags {
+				return -1
+			}
+			lastLineStart := pos
+			if start := textscan.LastLineStart(text[bodyStart : bodyStart+size]); start > 0 {
+				lastLineStart = bodyStart + start
+			}
+			p := bodyStart + size + 2
+			dp := lastLineStart
+			for dp < p && (text[dp] == ' ' || text[dp] == '\\t') {
+				dp++
+			}
+			for dp < p && (text[dp] == '/' || text[dp] == '*') {
+				dp++
+			}
+			for dp < p && (text[dp] == ' ' || text[dp] == '\\t') {
+				dp++
+			}
+			if dp < p && text[dp] == '@' {
+				return -1
+			}
+			if lastLineStart != pos {
+				s.tokenFlags |= ast.TokenFlagsPrecedingLineBreak
+			}
+			if isJSDoc {
+				s.tokenFlags |= ast.TokenFlagsPrecedingJSDocComment
+			}
+			return p
+		}
+	}
+	return -1
 }
 
 func (s *Scanner) scanIdentLongAt(pos int) ast.Kind {
@@ -9346,16 +9542,15 @@ func (b *Binder) BindChild(node *ast.Node) {
 func (b *Binder) BindToken(node *ast.Node) {
 	switch node.Kind {
 	case ast.KindIdentifier:
-		node.AsIdentifier().FlowNode = b.currentFlow
+		id := node.AsIdentifier()
+		id.FlowNode = b.currentFlow
 		if node.Flags&(ast.NodeFlagsAmbient|ast.NodeFlagsJSDoc) == 0 && len(b.file.Diagnostics()) == 0 {
-			text := node.Text()
-			n := len(text)
-			if n >= 3 && n <= 10 {
-				c0 := text[0]
-				if c0 == 'a' && text == "await" || c0 == 'y' && text == "yield" || c0 == 'l' && text == "let" ||
-					c0 == 's' && text == "static" ||
-					c0 == 'p' && (text == "public" || text == "private" || text == "package" || text == "protected") ||
-					c0 == 'i' && (text == "interface" || text == "implements") {
+			text := id.Text
+			n := uint(len(text))
+			if n <= 10 && (uint32(1)<<n)&0x6E8 != 0 {
+				c0 := uint(text[0] - 'a')
+				cl := uint(text[n-1] - 'a')
+				if c0 < 26 && (uint32(1)<<c0)&0x01048901 != 0 && cl < 26 && (uint32(1)<<cl)&0x000C001C != 0 {
 					b.checkContextualIdentifier(node)
 				}
 			}
@@ -16241,6 +16436,10 @@ func (f *NodeFactory) onCreateSlow(n *Node) *Node {
 	if s.CheckFlags()&ast.CheckFlagsHasInternalPrefix == 0 {
 		return false
 	}
+	return isStaticPrivateIdentifierPropertySlow(s)
+}
+
+func isStaticPrivateIdentifierPropertySlow(s *ast.Symbol) bool {
 	vd := s.ValueDeclaration()
 	return vd != nil && ast.IsPrivateIdentifierClassElementDeclaration(vd) && ast.IsStatic(vd)
 }""")
@@ -17062,7 +17261,7 @@ type idClearableMapEntry struct {
 	extra  uint32
 }
 
-func (m *idClearableMap) get(id TypeId) (*Type, bool) {
+func (m *idClearableMap) get(id TypeId) *Type {
 	entries := m.entries
 	gen := m.generation
 	want := uint64(gen)<<32 | uint64(id)
@@ -17071,10 +17270,10 @@ func (m *idClearableMap) get(id TypeId) (*Type, bool) {
 		e := &entries[i]
 		kg := e.keyGen
 		if kg == want {
-			return e.value, true
+			return e.value
 		}
 		if uint32(kg>>32) != gen {
-			return nil, false
+			return nil
 		}
 	}
 }
@@ -17463,11 +17662,11 @@ func (b *Binder) declareSymbolExistingSlow(symbolTable ast.SymbolTable, parent *
 	}
 	idLo := (uint64(s.id)<<32 | uint64(t.id)) * 0x9e3779b97f4a7c15
 	idLo = (idLo ^ idLo>>32) * 0xbf58476d1ce4e5b9
-	is := uint64(flags & 0xff)
-	if is != 0 {
+	idHi := uint64(s.id) ^ uint64(t.id)*0x85ebca6b
+	if is := uint64(flags & 0xff); is != 0 {
 		idLo ^= is * 0xff51afd7ed558ccd
+		idHi ^= is * 0xc2b2ae35
 	}
-	idHi := uint64(s.id) ^ uint64(t.id)*0x85ebca6b ^ is*0xc2b2ae35
 	entry := r.c.getRelatedPartsDirect(r.relation, idHi, idLo)
 	if entry == answerMiss {
 		return r.recursiveTypeRelatedToProbeSlow(source, target, flags, idHi, idLo)
@@ -19248,8 +19447,11 @@ func (c *Checker) _unusedCloneInferredPartOfContext(n *InferenceContext) *Infere
 """,
     )
 
-    # Wave 81B: Outline cold alias != nil path from instantiateTypeNowBody to cut spills and code size.
-    ch75.sub("""	index := c.findActiveMapper(m)
+    # Wave 81B + 82A: Outline cold alias != nil path and avoid redundant variablesOf/variablesOfMapper calls in instantiateTypeNowBody.
+    ch75.sub("""	if alias == nil && c.variablesOf(t)&variablesKept != 0 && t.variables&variablesOfMapper(m)&variableBits == 0 {
+		return t
+	}
+	index := c.findActiveMapper(m)
 	var key CacheHashKey
 	if index == -1 {
 		// A newly pushed mapper has an empty cache, and the result is not cached below.
@@ -19290,11 +19492,16 @@ func (c *Checker) _unusedCloneInferredPartOfContext(n *InferenceContext) *Infere
 	return result""", """	if alias != nil {
 		return c.instantiateTypeNowAliasSlow(t, m, alias)
 	}
+	if t.variables&variablesSeen == 0 || m.variables == 0 {
+		if c.variablesOf(t)&variablesKept != 0 && t.variables&variablesOfMapper(m)&variableBits == 0 {
+			return t
+		}
+	}
 	index := c.findActiveMapper(m)
 	if index == -1 {
 		c.pushActiveMapper(m)
 	} else if c.activeTypeIdCaches[index].count != 0 {
-		if cachedType, ok := c.activeTypeIdCaches[index].get(t.id); ok {
+		if cachedType := c.activeTypeIdCaches[index].get(t.id); cachedType != nil {
 			return cachedType
 		}
 	}
@@ -19557,8 +19764,58 @@ func (c *Checker) checkIdentifierFlowSlow(node *ast.Node, symbol *ast.Symbol, lo
 			}""", """			if lazyTarget != nil && stSrc.members == nil && stSrc.lazy != nil && stSrc.lazy.layout == lazyTarget.lazy.layout {
 				return r.propertiesRelatedToSameLayoutSlow(source, target, stSrc, lazyTarget, props, reportErrors, intersectionState)
 			}""")
+    rel81.sub("""					mapped := r.c.mappedStateOfType(target)
+					possible := r.c.possibleNames(apparentSource)
+					base := len(r.propPairs)
+					nearS := 0
+					for ti, targetProp := range props {
+						si := int32(-1)
+						var sourceProp *ast.Symbol
+						if possible.MayHave(targetProp) {
+							if idx := srcNames.FindNamesakeAt(targetProp, nearS); idx >= 0 {
+								nearS = idx + 1
+								if r.c.symbolIsValue(srcNames.SymbolAt(idx)) {
+									if stSrc.members != nil {
+										sourceProp = srcNames.SymbolAt(idx)
+									} else {
+										si = int32(idx)
+									}
+								} else {
+									sourceProp = r.c.getNamesakeOfGlobalFallback(apparentSource, stSrc, targetProp)
+								}
+							} else {
+								sourceProp = r.c.getNamesakeOfGlobalFallback(apparentSource, stSrc, targetProp)
+							}
+						}
+						if sourceProp == nil && si < 0 {
+							if !isStaticPrivateIdentifierProperty(targetProp) && (requireOptionalProperties || !mapped.isOptional(targetProp) && targetProp.CheckFlags()&ast.CheckFlagsPartial == 0) {""", """					optMode := r.c.mappedStateOfType(target).optionalMode()
+					possible := r.c.possibleNames(apparentSource)
+					base := len(r.propPairs)
+					nearS := 0
+					for ti, targetProp := range props {
+						si := int32(-1)
+						var sourceProp *ast.Symbol
+						if possible.MayHave(targetProp) {
+							if idx := srcNames.FindNamesakeAt(targetProp, nearS); idx >= 0 {
+								nearS = idx + 1
+								sym := srcNames.SymbolAt(idx)
+								if r.c.symbolIsValue(sym) {
+									if stSrc.members != nil {
+										sourceProp = sym
+									} else {
+										si = int32(idx)
+									}
+								} else {
+									sourceProp = r.c.getNamesakeOfGlobalFallback(apparentSource, stSrc, targetProp)
+								}
+							} else {
+								sourceProp = r.c.getNamesakeOfGlobalFallback(apparentSource, stSrc, targetProp)
+							}
+						}
+						if sourceProp == nil && si < 0 {
+							if !isStaticPrivateIdentifierProperty(targetProp) && (requireOptionalProperties || optMode != 1 && (optMode == 2 || targetProp.Flags()&ast.SymbolFlagsOptional == 0) && targetProp.CheckFlags()&ast.CheckFlagsPartial == 0) {""")
     rel81.sub("""						if sourceProp == nil && si < 0 {
-							if !isStaticPrivateIdentifierProperty(targetProp) && (requireOptionalProperties || !mapped.isOptional(targetProp) && targetProp.CheckFlags()&ast.CheckFlagsPartial == 0) {
+							if !isStaticPrivateIdentifierProperty(targetProp) && (requireOptionalProperties || optMode != 1 && (optMode == 2 || targetProp.Flags()&ast.SymbolFlagsOptional == 0) && targetProp.CheckFlags()&ast.CheckFlagsPartial == 0) {
 								r.propPairs = r.propPairs[:base]
 								if lazyTarget != nil {
 									targetProp = lazyTarget.getPropertyAt(ti)
@@ -19599,7 +19856,7 @@ func (c *Checker) checkIdentifierFlowSlow(node *ast.Node, symbol *ast.Symbol, lo
 					}
 					r.propPairs = r.propPairs[:base]
 					return result""", """						if sourceProp == nil && si < 0 {
-							if !isStaticPrivateIdentifierProperty(targetProp) && (requireOptionalProperties || !mapped.isOptional(targetProp) && targetProp.CheckFlags()&ast.CheckFlagsPartial == 0) {
+							if !isStaticPrivateIdentifierProperty(targetProp) && (requireOptionalProperties || optMode != 1 && (optMode == 2 || targetProp.Flags()&ast.SymbolFlagsOptional == 0) && targetProp.CheckFlags()&ast.CheckFlagsPartial == 0) {
 								r.propPairs = r.propPairs[:base]
 								if reportErrors {
 									r.propertiesRelatedToUnmatchedSlow(source, target, lazyTarget, targetProp, ti, requireOptionalProperties)

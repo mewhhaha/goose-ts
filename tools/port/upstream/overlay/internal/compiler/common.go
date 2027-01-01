@@ -238,10 +238,15 @@ func (p *checkerPool) newCommonSchedule() *commonSchedule {
 		// files finish early and any error-triggered early recheck overlaps with declaration checking.
 		if !p.skipped[i] && !p.program.files[i].IsDeclarationFile {
 			priority[i] += 1_000_000
-			// Gentle fan-in boost: stays below heavy source files (1.1M+) while unlocking high-fan-in
-			// barrels/scripts mid-run so error-triggered private early rechecks overlap with the pool.
+			// Prioritize high-fan-in leaf source files (entry points, tests, scripts) and their
+			// dependency chains so any error-triggered private early recheck starts in the first half
+			// of the run and overlaps completely with the checking pool.
 			if fan := initOpen[i]; fan >= 4 {
-				priority[i] += min(fan, 200) * 150
+				if len(importers[i]) == 0 {
+					priority[i] += 400_000 + min(fan, 200)*150
+				} else {
+					priority[i] += min(fan, 200) * 150
+				}
 			}
 		}
 	}

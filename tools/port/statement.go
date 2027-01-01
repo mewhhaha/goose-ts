@@ -372,11 +372,23 @@ func (f *function) assignOne(l ast.Expr, tok token.Token, e ast.Expr) {
 	value := f.convert(e, target)
 	if id, ok := ast.Unparen(l).(*ast.Ident); ok && tok == token.DEFINE {
 		if v, ok := f.info.Defs[id].(*types.Var); ok {
+			f.recordKindAlias(v, e)
 			f.declare(v, value)
 			return
 		}
 	}
 	f.store(l, value)
+}
+
+func (f *function) recordKindAlias(v *types.Var, e ast.Expr) {
+	if v == nil || f.t.facts(v).assigned > 0 || f.t.boxed[v] || f.t.taken[v] {
+		return
+	}
+	src, ok := kindSelectorVar(f.info, nil, e)
+	if !ok || src == nil || f.t.facts(src).assigned > 0 || f.t.boxed[src] || f.t.taken[src] || f.recv == src {
+		return
+	}
+	f.kindAliases[v] = src
 }
 
 func (f *function) store(l ast.Expr, value string) {
@@ -629,7 +641,7 @@ func (f *function) ifStatement(s *ast.IfStmt, prefix string) {
 		defer func() { f.depth--; f.line("}") }()
 	}
 	f.line("%sif %s {", prefix, f.condition(s.Cond))
-	f.nestWithKinds(s.Body.List, f.t.extractKindGuards(f.info, s.Cond))
+	f.nestWithKinds(s.Body.List, f.t.extractKindGuards(f.info, f.kindAliases, s.Cond))
 	switch e := s.Else.(type) {
 	case nil:
 		f.line("}")
@@ -1360,7 +1372,7 @@ func (f *function) switchStatement(s *ast.SwitchStmt, label string) {
 	}
 	var kindVar *types.Var
 	if s.Tag != nil {
-		if v, ok := kindSelectorVar(f.info, s.Tag); ok {
+		if v, ok := kindSelectorVar(f.info, f.kindAliases, s.Tag); ok {
 			kindVar = v
 		}
 	}

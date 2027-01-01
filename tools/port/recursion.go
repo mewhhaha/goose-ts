@@ -125,7 +125,7 @@ func (t *translator) inlined(cyclic map[string]bool) map[string]bool {
 func resolveMarks(text string, cyclic, inlined map[string]bool) string {
 	return markPattern.ReplaceAllStringFunc(text, func(m string) string {
 		switch name := m[1 : len(m)-1]; {
-		case cyclic[name]:
+		case cyclic[name] || !inlined[name] && (strings.HasSuffix(name, "Slow") || strings.HasSuffix(name, "Miss") || strings.HasSuffix(name, "Fallback")):
 			return "recursive "
 		case inlined[name]:
 			return "inline "

@@ -188,21 +188,38 @@ func (fs *osFS) probeDir(dir string, base string, wantDir bool) uint8 {
 			return matchEntryKind(k, wantDir)
 		}
 	}
-	if parent, dirBase, ok := splitDirBase(dir); ok {
+	// Walk up ancestors in memory to short-circuit missing subtrees (e.g. missing node_modules) with zero syscalls.
+	cur := dir
+	for {
+		parent, dirBase, ok := splitDirBase(cur)
+		if !ok {
+			break
+		}
 		pe := fs.lookupDir(parent)
 		if pe != nil {
 			if pe.state == dirStateMissing {
 				fs.setDir(dir, missingDirEntry)
+				if cur != dir {
+					fs.dirs[cur] = missingDirEntry
+				}
 				return 1
 			}
 			if pe.state == dirStateKnown {
 				pk, found := pe.entries[dirBase]
 				if !found || pk == 'f' || pk == 'F' || pk == 'X' {
 					fs.setDir(dir, missingDirEntry)
+					if cur != dir {
+						fs.dirs[cur] = missingDirEntry
+					}
 					return 1
 				}
+				break
+			}
+			if pe.state == dirStateExists || pe.state == dirStateSkipExists {
+				break
 			}
 		}
+		cur = parent
 	}
 	fs.setDir(dir, probed1DirEntry)
 	return 0
@@ -239,10 +256,31 @@ func swapCase(str string) string {
 var errNetworkPath = errors.New("network paths are not supported")
 
 func (fs *osFS) ReadFile(path tspath.RootedFilePath) (contents string, ok bool) {
-	if isNetworkPathFast(path.AsString()) {
+	s := path.AsString()
+	if isNetworkPathFast(s) {
 		return "", false
 	}
-	data, ok := checkcache.ReadFile(path.AsString())
+	if fs.canCacheDirs() {
+		if dir, base, hasDir := splitDirBase(s); hasDir {
+			if e := fs.lookupDir(dir); e != nil {
+				if e.state == dirStateMissing {
+					return "", false
+				}
+				if e.state == dirStateKnown {
+					k, found := e.entries[base]
+					if !found || k == 'd' || k == 'D' || k == 'X' {
+						return "", false
+					}
+				}
+			}
+		}
+		if fs.fileFallback != nil {
+			if v, exists := fs.fileFallback[s]; exists && !v {
+				return "", false
+			}
+		}
+	}
+	data, ok := checkcache.ReadFile(s)
 	if !ok {
 		return "", false
 	}
@@ -565,6 +603,11 @@ func (fs *osFS) Realpath(path tspath.RootedPath) tspath.RootedPath {
 		return path
 	}
 	if fs.canCacheDirs() {
+		if fs.realpathCache != nil {
+			if r, ok := fs.realpathCache[s]; ok {
+				return tspath.RootedPathFromAbsolute(r)
+			}
+		}
 		dir, base, hasDir := splitDirBase(s)
 		var baseKind byte
 		var dirEntry *osDirEntry
@@ -594,11 +637,6 @@ func (fs *osFS) Realpath(path tspath.RootedPath) tspath.RootedPath {
 				}
 			}
 		}
-		if fs.realpathCache != nil {
-			if r, ok := fs.realpathCache[s]; ok {
-				return tspath.RootedPathFromAbsolute(r)
-			}
-		}
 		resolved, ok := host.Realpath(s)
 		if !ok || isNetworkPathFast(resolved) {
 			return path
@@ -609,6 +647,11 @@ func (fs *osFS) Realpath(path tspath.RootedPath) tspath.RootedPath {
 		fs.realpathCache[s] = resolved
 		if hasDir {
 			if resolved == s {
+				if fs.dirs != nil {
+					if se := fs.dirs[s]; se != nil && se.state == dirStateKnown {
+						se.realpath = s
+					}
+				}
 				if dirEntry != nil {
 					dirEntry.realpath = dir
 				}

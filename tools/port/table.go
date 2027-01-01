@@ -333,22 +333,31 @@ func isKindSelectorOf(info *types.Info, e ast.Expr, v *types.Var) bool {
 	return isVarIdent(info, sel.X, v)
 }
 
-// kindSelectorVar returns the variable v when e is `v.Kind` (a direct field selection).
-func kindSelectorVar(info *types.Info, e ast.Expr) (*types.Var, bool) {
-	sel, ok := ast.Unparen(e).(*ast.SelectorExpr)
-	if !ok || sel.Sel.Name != "Kind" {
-		return nil, false
+// kindSelectorVar returns the variable v when e is `v.Kind` or an immutable local alias `k` initialized from `v.Kind`.
+func kindSelectorVar(info *types.Info, aliases map[*types.Var]*types.Var, e ast.Expr) (*types.Var, bool) {
+	e = ast.Unparen(e)
+	if sel, ok := e.(*ast.SelectorExpr); ok && sel.Sel.Name == "Kind" {
+		s := info.Selections[sel]
+		if s == nil || s.Kind() != types.FieldVal {
+			return nil, false
+		}
+		id, ok := ast.Unparen(sel.X).(*ast.Ident)
+		if !ok {
+			return nil, false
+		}
+		v, ok := info.Uses[id].(*types.Var)
+		return v, ok
 	}
-	s := info.Selections[sel]
-	if s == nil || s.Kind() != types.FieldVal {
-		return nil, false
+	if len(aliases) > 0 {
+		if id, ok := e.(*ast.Ident); ok {
+			if v, ok := info.Uses[id].(*types.Var); ok {
+				if src := aliases[v]; src != nil {
+					return src, true
+				}
+			}
+		}
 	}
-	id, ok := ast.Unparen(sel.X).(*ast.Ident)
-	if !ok {
-		return nil, false
-	}
-	v, ok := info.Uses[id].(*types.Var)
-	return v, ok
+	return nil, false
 }
 
 // kindPredicateOf inspects a 1-arg static bool function (such as ast.IsPropertyAccessExpression)
@@ -388,7 +397,7 @@ func (t *translator) kindPredicateOf(fn *types.Func) ([]int64, bool) {
 	switch stmt := decl.Body.List[0].(type) {
 	case *ast.ReturnStmt:
 		if len(stmt.Results) == 1 {
-			guards := t.extractKindGuardsDepth(info, stmt.Results[0], 1)
+			guards := t.extractKindGuardsDepth(info, nil, stmt.Results[0], 1)
 			if ks := guards[param]; len(ks) > 0 {
 				t.kindPredicates[origin] = ks
 				return ks, true
@@ -436,11 +445,11 @@ func (t *translator) kindPredicateOf(fn *types.Func) ([]int64, bool) {
 	return nil, false
 }
 
-func (t *translator) extractKindGuards(info *types.Info, cond ast.Expr) map[*types.Var][]int64 {
-	return t.extractKindGuardsDepth(info, cond, 0)
+func (t *translator) extractKindGuards(info *types.Info, aliases map[*types.Var]*types.Var, cond ast.Expr) map[*types.Var][]int64 {
+	return t.extractKindGuardsDepth(info, aliases, cond, 0)
 }
 
-func (t *translator) extractKindGuardsDepth(info *types.Info, cond ast.Expr, depth int) map[*types.Var][]int64 {
+func (t *translator) extractKindGuardsDepth(info *types.Info, aliases map[*types.Var]*types.Var, cond ast.Expr, depth int) map[*types.Var][]int64 {
 	if cond == nil || depth > 3 {
 		return nil
 	}
@@ -449,8 +458,8 @@ func (t *translator) extractKindGuardsDepth(info *types.Info, cond ast.Expr, dep
 	case *ast.BinaryExpr:
 		switch e.Op {
 		case token.LAND:
-			left := t.extractKindGuardsDepth(info, e.X, depth)
-			right := t.extractKindGuardsDepth(info, e.Y, depth)
+			left := t.extractKindGuardsDepth(info, aliases, e.X, depth)
+			right := t.extractKindGuardsDepth(info, aliases, e.Y, depth)
 			if len(left) == 0 {
 				return right
 			}
@@ -475,8 +484,8 @@ func (t *translator) extractKindGuardsDepth(info *types.Info, cond ast.Expr, dep
 			}
 			return out
 		case token.LOR:
-			left := t.extractKindGuardsDepth(info, e.X, depth)
-			right := t.extractKindGuardsDepth(info, e.Y, depth)
+			left := t.extractKindGuardsDepth(info, aliases, e.X, depth)
+			right := t.extractKindGuardsDepth(info, aliases, e.Y, depth)
 			if len(left) != 1 || len(right) != 1 {
 				return nil
 			}
@@ -487,10 +496,10 @@ func (t *translator) extractKindGuardsDepth(info *types.Info, cond ast.Expr, dep
 			}
 			return nil
 		case token.EQL:
-			if v, k, ok := kindEqPair(info, e.X, e.Y); ok {
+			if v, k, ok := kindEqPair(info, aliases, e.X, e.Y); ok {
 				return map[*types.Var][]int64{v: {k}}
 			}
-			if v, k, ok := kindEqPair(info, e.Y, e.X); ok {
+			if v, k, ok := kindEqPair(info, aliases, e.Y, e.X); ok {
 				return map[*types.Var][]int64{v: {k}}
 			}
 		}
@@ -523,8 +532,8 @@ func (t *translator) extractKindGuardsDepth(info *types.Info, cond ast.Expr, dep
 	return nil
 }
 
-func kindEqPair(info *types.Info, lhs, rhs ast.Expr) (*types.Var, int64, bool) {
-	v, ok := kindSelectorVar(info, lhs)
+func kindEqPair(info *types.Info, aliases map[*types.Var]*types.Var, lhs, rhs ast.Expr) (*types.Var, int64, bool) {
+	v, ok := kindSelectorVar(info, aliases, lhs)
 	if !ok {
 		return nil, 0, false
 	}
