@@ -8761,7 +8761,7 @@ func (c *Checker) instantiateTypeFast(t *Type, m *TypeMapper) *Type {
 		if ref.node == nil {
 			args := ref.resolvedTypeArguments
 			n := len(args)
-			if n >= 1 && n <= 3 {
+			if n >= 1 && n <= 4 {
 				target := ref.target
 				if target.objectFlags&ObjectFlagsTuple == 0 {
 					a0, k0 := c.mapSimpleTypeArg(args[0], m)
@@ -8801,20 +8801,39 @@ func (c *Checker) instantiateTypeFast(t *Type, m *TypeMapper) *Type {
 							}
 							a2, k2 := c.mapSimpleTypeArg(args[2], m)
 							if k2 != 0 {
-								if (k0|k1|k2)&2 != 0 {
-									nInst := 1 + (k0 >> 1) + (k1 >> 1) + (k2 >> 1)
-									c.TotalInstantiationCount += nInst
-									c.instantiationCount += nInst
+								if n == 3 {
+									if (k0|k1|k2)&2 != 0 {
+										nInst := 1 + (k0 >> 1) + (k1 >> 1) + (k2 >> 1)
+										c.TotalInstantiationCount += nInst
+										c.instantiationCount += nInst
+									}
+									if a0 == args[0] && a1 == args[1] && a2 == args[2] {
+										return t
+									}
+									keyHi, keyLo := typeListKey3Parts(a0, a1, a2)
+									intf := target.AsInterfaceType()
+									if res := c.getInstantiationParts(words.Of(intf), keyHi, keyLo); res != nil {
+										return res
+									}
+									return c.createTypeReferenceWithKey(target, intf, CacheHashKey{Hi: keyHi, Lo: keyLo}, []*Type{a0, a1, a2})
 								}
-								if a0 == args[0] && a1 == args[1] && a2 == args[2] {
-									return t
+								a3, k3 := c.mapSimpleTypeArg(args[3], m)
+								if k3 != 0 {
+									if (k0|k1|k2|k3)&2 != 0 {
+										nInst := 1 + (k0 >> 1) + (k1 >> 1) + (k2 >> 1) + (k3 >> 1)
+										c.TotalInstantiationCount += nInst
+										c.instantiationCount += nInst
+									}
+									if a0 == args[0] && a1 == args[1] && a2 == args[2] && a3 == args[3] {
+										return t
+									}
+									keyHi, keyLo := typeListKey4Parts(a0, a1, a2, a3)
+									intf := target.AsInterfaceType()
+									if res := c.getInstantiationParts(words.Of(intf), keyHi, keyLo); res != nil {
+										return res
+									}
+									return c.createTypeReferenceWithKey(target, intf, CacheHashKey{Hi: keyHi, Lo: keyLo}, []*Type{a0, a1, a2, a3})
 								}
-								keyHi, keyLo := typeListKey3Parts(a0, a1, a2)
-								intf := target.AsInterfaceType()
-								if res := c.getInstantiationParts(words.Of(intf), keyHi, keyLo); res != nil {
-									return res
-								}
-								return c.createTypeReferenceWithKey(target, intf, CacheHashKey{Hi: keyHi, Lo: keyLo}, []*Type{a0, a1, a2})
 							}
 						}
 					}
@@ -10108,6 +10127,11 @@ func (c *Checker) allNonGenericObjectTypes(types []*Type) bool {
 						ast.KindBigIntKeyword, ast.KindBooleanKeyword, ast.KindSymbolKeyword, ast.KindObjectKeyword,
 						ast.KindVoidKeyword, ast.KindUndefinedKeyword, ast.KindNeverKeyword, ast.KindLiteralType:
 						return symbol
+					case ast.KindParenthesizedType, ast.KindOptionalType, ast.KindArrayType,
+						ast.KindUnionType, ast.KindIntersectionType, ast.KindTupleType:
+						if isVariableFreeTypeNode(tn, 0) {
+							return symbol
+						}
 					}
 				}
 			}
@@ -13381,13 +13405,14 @@ func (r *Relater) propertiesRelatedToReverseErr(source, target, apparentSource *
 						context.returnMapper = nil
 					}
 				} else {
-					returnContext := c.newInferenceContext(signature.TypeParameters(), signature, context.flags, nil)
-					c.inferTypes(returnContext.inferences, returnSourceType, inferenceTargetType, InferencePriorityReturnType, false)
-					if core.Some(returnContext.inferences, hasInferenceCandidates) {
-						context.returnMapper = c.getMapperFromContext(c.cloneInferredPartOfContext(returnContext))
+					infs := c.getScratchCondInfs(signature.TypeParameters())
+					c.inferTypes(infs, returnSourceType, inferenceTargetType, InferencePriorityReturnType, false)
+					if core.Some(infs, hasInferenceCandidates) {
+						context.returnMapper = c.getMapperFromContext(c.cloneInferredPartOfInfos(infs, signature, context.flags, c.compareTypesAssignable))
 					} else {
 						context.returnMapper = nil
 					}
+					c.putScratchCondInfs(infs)
 				}""")
     inf.sub("""func (c *Checker) inferTypes(inferences []*InferenceInfo, originalSource *Type, originalTarget *Type, priority InferencePriority, contravariant bool) {
 	n := c.getInferenceState()
@@ -19108,5 +19133,614 @@ func (c *Checker) getTypeAtFlowNodeWorker(f *FlowState, flow *ast.FlowNode) Flow
         return text[:start] + "".join(reordered) + text[end:]
 
     ch75.text = reorder_checker_struct(ch75.text)
+
+    # Wave 79A: Avoid allocating structuredTypeExtra when all three slices are empty non-nil slices.
+    ch75.sub(
+        "if data.extra == nil && callSignatures == nil && constructSignatures == nil && indexInfos == nil {",
+        "if data.extra == nil && len(callSignatures) == 0 && len(constructSignatures) == 0 && len(indexInfos) == 0 {",
+    )
+
+    # Wave 79B: Syntactic variable-free type node helper for instantiateSymbol (catches string | undefined, etc.).
+    ch75.text += """
+func isVariableFreeTypeNode(tn *ast.Node, depth int) bool {
+	switch tn.Kind {
+	case ast.KindAnyKeyword, ast.KindUnknownKeyword, ast.KindStringKeyword, ast.KindNumberKeyword,
+		ast.KindBigIntKeyword, ast.KindBooleanKeyword, ast.KindSymbolKeyword, ast.KindObjectKeyword,
+		ast.KindVoidKeyword, ast.KindUndefinedKeyword, ast.KindNeverKeyword, ast.KindLiteralType:
+		return true
+	case ast.KindParenthesizedType, ast.KindOptionalType:
+		return depth < 2 && isVariableFreeTypeNode(tn.Type(), depth+1)
+	case ast.KindArrayType:
+		return depth < 2 && isVariableFreeTypeNode(tn.AsArrayTypeNode().ElementType, depth+1)
+	case ast.KindUnionType:
+		if depth >= 2 {
+			return false
+		}
+		nodes := tn.AsUnionTypeNode().Types.Nodes
+		if len(nodes) > 16 {
+			return false
+		}
+		for _, el := range nodes {
+			if !isVariableFreeTypeNode(el, depth+1) {
+				return false
+			}
+		}
+		return true
+	case ast.KindIntersectionType:
+		if depth >= 2 {
+			return false
+		}
+		nodes := tn.AsIntersectionTypeNode().Types.Nodes
+		if len(nodes) > 16 {
+			return false
+		}
+		for _, el := range nodes {
+			if !isVariableFreeTypeNode(el, depth+1) {
+				return false
+			}
+		}
+		return true
+	case ast.KindTupleType:
+		if depth >= 2 {
+			return false
+		}
+		nodes := tn.AsTupleTypeNode().Elements.Nodes
+		if len(nodes) > 8 {
+			return false
+		}
+		for _, el := range nodes {
+			if el.Kind == ast.KindNamedTupleMember {
+				el = el.Type()
+			}
+			if !isVariableFreeTypeNode(el, depth+1) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+"""
+
+    # Wave 79D: cloneInferredPartOfInfos helper for pooled returnContext inferences.
+    files["checker/inference.go"].sub(
+        "func (c *Checker) cloneInferredPartOfContext(n *InferenceContext) *InferenceContext {\n",
+        """func (c *Checker) cloneInferredPartOfContext(n *InferenceContext) *InferenceContext {
+	return c.cloneInferredPartOfInfos(n.inferences, n.signature, n.flags, n.compareTypes)
+}
+
+func (c *Checker) cloneInferredPartOfInfos(infs []*InferenceInfo, sig *Signature, flags InferenceFlags, compareTypes TypeComparer) *InferenceContext {
+	count := 0
+	for _, info := range infs {
+		if hasInferenceCandidates(info) {
+			count++
+		}
+	}
+	if count == 0 {
+		return nil
+	}
+	if count == len(infs) {
+		return c.cloneInferenceInfos(infs, sig, flags, compareTypes)
+	}
+	buf := make([]InferenceInfo, count)
+	ptrs := make([]*InferenceInfo, count)
+	j := 0
+	for _, info := range infs {
+		if hasInferenceCandidates(info) {
+			buf[j] = InferenceInfo{
+				typeParameter:    info.typeParameter,
+				candidates:       slices.Clone(info.candidates),
+				contraCandidates: slices.Clone(info.contraCandidates),
+				inferredType:     info.inferredType,
+				priority:         info.priority,
+				topLevel:         info.topLevel,
+				isFixed:          info.isFixed,
+				impliedArity:     info.impliedArity,
+			}
+			ptrs[j] = &buf[j]
+			j++
+		}
+	}
+	return c.newInferenceContextWorker(ptrs, sig, flags, compareTypes)
+}
+
+func (c *Checker) _unusedCloneInferredPartOfContext(n *InferenceContext) *InferenceContext {
+""",
+    )
+
+    # Wave 81B: Outline cold alias != nil path from instantiateTypeNowBody to cut spills and code size.
+    ch75.sub("""	index := c.findActiveMapper(m)
+	var key CacheHashKey
+	if index == -1 {
+		// A newly pushed mapper has an empty cache, and the result is not cached below.
+		c.pushActiveMapper(m)
+	} else if alias == nil {
+		if c.activeTypeIdCaches[index].count != 0 {
+			if cachedType, ok := c.activeTypeIdCaches[index].get(t.id); ok {
+				return cachedType
+			}
+		}
+	} else {
+		key = getActiveMapperCacheKey(t, alias)
+		if c.activeTypeMappersCaches[index].count != 0 {
+			if cachedType, ok := c.activeTypeMappersCaches[index].get(key); ok {
+				return cachedType
+			}
+		}
+	}
+	c.TotalInstantiationCount++
+	c.instantiationCount++
+	c.instantiationStack[c.instantiationDepth] = t
+	c.instantiationDepth++
+	if c.instantiationDepth > c.deepestInstantiation {
+		c.deepestInstantiation = c.instantiationDepth
+	}
+	result := c.instantiateTypeWorker(t, m, alias)
+	if alias == nil && result == t && c.variablesOf(t) != 0 && t.variables&variablesOfMapper(m)&variableBits == 0 {
+		t.variables |= variablesKept
+	}
+	if index == -1 {
+		c.popActiveMapper()
+	} else if alias == nil {
+		c.activeTypeIdCaches[index].set(t.id, result)
+	} else {
+		c.activeTypeMappersCaches[index].set(key, result)
+	}
+	c.instantiationDepth--
+	return result""", """	if alias != nil {
+		return c.instantiateTypeNowAliasSlow(t, m, alias)
+	}
+	index := c.findActiveMapper(m)
+	if index == -1 {
+		c.pushActiveMapper(m)
+	} else if c.activeTypeIdCaches[index].count != 0 {
+		if cachedType, ok := c.activeTypeIdCaches[index].get(t.id); ok {
+			return cachedType
+		}
+	}
+	c.TotalInstantiationCount++
+	c.instantiationCount++
+	c.instantiationStack[c.instantiationDepth] = t
+	c.instantiationDepth++
+	if c.instantiationDepth > c.deepestInstantiation {
+		c.deepestInstantiation = c.instantiationDepth
+	}
+	result := c.instantiateTypeWorker(t, m, nil)
+	if result == t && c.variablesOf(t) != 0 && t.variables&variablesOfMapper(m)&variableBits == 0 {
+		t.variables |= variablesKept
+	}
+	if index == -1 {
+		c.popActiveMapper()
+	} else {
+		c.activeTypeIdCaches[index].set(t.id, result)
+	}
+	c.instantiationDepth--
+	return result
+}
+
+func (c *Checker) instantiateTypeNowAliasSlow(t *Type, m *TypeMapper, alias *TypeAlias) *Type {
+	index := c.findActiveMapper(m)
+	var key CacheHashKey
+	if index == -1 {
+		c.pushActiveMapper(m)
+	} else {
+		key = getActiveMapperCacheKey(t, alias)
+		if c.activeTypeMappersCaches[index].count != 0 {
+			if cachedType, ok := c.activeTypeMappersCaches[index].get(key); ok {
+				return cachedType
+			}
+		}
+	}
+	c.TotalInstantiationCount++
+	c.instantiationCount++
+	c.instantiationStack[c.instantiationDepth] = t
+	c.instantiationDepth++
+	if c.instantiationDepth > c.deepestInstantiation {
+		c.deepestInstantiation = c.instantiationDepth
+	}
+	result := c.instantiateTypeWorker(t, m, alias)
+	if index == -1 {
+		c.popActiveMapper()
+	} else {
+		c.activeTypeMappersCaches[index].set(key, result)
+	}
+	c.instantiationDepth--
+	return result""")
+
+    # Wave 81E-1: De-spill Checker.checkIdentifierWorker (75sp -> ~10sp on hot non-flow path).
+    ch75.sub("""	if !typeIsAutomatic && !c.flowAnalysisDisabled && node.AsIdentifier().FlowNode == nil {
+		return t
+	}
+	isParameter := !isAlias && (declaration.Kind == ast.KindParameter || (declaration.Kind == ast.KindBindingElement && ast.GetRootDeclaration(declaration).Kind == ast.KindParameter))
+	flowContainer := c.getControlFlowContainer(node)
+	declarationContainer := flowContainer
+	if localOrExportSymbol.Flags()&ast.SymbolFlagsVariable != 0 {
+		if !(declaration.Kind == ast.KindParameter && declaration.Parent == flowContainer) &&
+			!(declaration.Kind == ast.KindVariableDeclaration && declaration.Parent != nil && declaration.Parent.Parent != nil && declaration.Parent.Parent.Parent == flowContainer) {
+			declarationContainer = c.getControlFlowContainer(declaration)
+		}
+	}
+	isOuterVariable := flowContainer != declarationContainer
+	isAutomaticTypeInNonNull := typeIsAutomatic && node.Parent.Kind == ast.KindNonNullExpression
+	for flowContainer != declarationContainer &&
+		(ast.IsFunctionExpressionOrArrowFunction(flowContainer) || ast.IsObjectLiteralOrClassExpressionMethodOrAccessor(flowContainer)) &&
+		(c.isConstantVariable(localOrExportSymbol) && t != c.autoArrayType || c.isParameterOrMutableLocalVariable(localOrExportSymbol) && c.isPastLastAssignment(localOrExportSymbol, node)) {
+		flowContainer = c.getControlFlowContainer(flowContainer)
+	}
+	assumeInitialized := isParameter || isAlias
+	if !assumeInitialized && isOuterVariable {
+		isNeverInitialized := immediateDeclaration != nil && ast.IsVariableDeclaration(immediateDeclaration) && !ast.IsForInOrOfStatement(immediateDeclaration.Parent.Parent) &&
+			immediateDeclaration.Initializer() == nil && immediateDeclaration.AsVariableDeclaration().ExclamationToken == nil &&
+			c.isMutableLocalVariableDeclaration(immediateDeclaration) && !c.isSymbolAssignedDefinitely(symbol)
+		assumeInitialized = !isNeverInitialized
+	}
+	if !assumeInitialized {
+		assumeInitialized = (node.Parent != nil && node.Parent.Parent != nil && ast.IsSpreadAssignment(node.Parent) && c.isDestructuringAssignmentTarget(node.Parent.Parent)) ||
+			symbol.Flags()&ast.SymbolFlagsModuleExports != 0 ||
+			c.isSameScopedBindingElement(node, declaration) ||
+			!typeIsAutomatic && (!c.strictNullChecks || t.flags&(TypeFlagsAnyOrUnknown|TypeFlagsVoid) != 0 || IsInTypeQuery(node) || c.isInAmbientOrTypeNode(node) || node.Parent.Kind == ast.KindExportSpecifier) ||
+			ast.IsNonNullExpression(node.Parent) ||
+			ast.IsVariableDeclaration(declaration) && declaration.AsVariableDeclaration().ExclamationToken != nil ||
+			declaration.Flags&ast.NodeFlagsAmbient != 0
+	}
+	var initialType *Type
+	switch {
+	case isAutomaticTypeInNonNull:
+		initialType = c.undefinedType
+	case assumeInitialized && isParameter:
+		initialType = c.removeOptionalityFromDeclaredType(t, declaration)
+	case assumeInitialized:
+		initialType = t
+	case typeIsAutomatic:
+		initialType = c.undefinedType
+	default:
+		initialType = c.getOptionalType(t, false /*isProperty*/)
+	}
+	var flowType *Type
+	if isAutomaticTypeInNonNull {
+		flowType = c.GetNonNullableType(c.getFlowTypeOfReferenceEx(node, t, initialType, flowContainer, nil))
+	} else {
+		flowType = c.getFlowTypeOfReferenceEx(node, t, initialType, flowContainer, nil)
+	}
+	// A variable is considered uninitialized when it is possible to analyze the entire control flow graph
+	// from declaration to use, and when the variable's declared type doesn't include undefined but the
+	// control flow based type does include undefined.
+	isEvolving := false
+	if typeIsAutomatic {
+		isEvolving = c.isEvolvingArrayOperationTarget(node)
+	} else if node.Parent != nil && (node.Parent.Kind == ast.KindElementAccessExpression || node.Parent.Kind == ast.KindParenthesizedExpression) {
+		c.isEvolvingArrayOperationTarget(node)
+	}
+	if !isEvolving && typeIsAutomatic {
+		if flowType == c.autoType || flowType == c.autoArrayType {
+			if c.noImplicitAny {
+				c.error(ast.GetNameOfDeclaration(declaration), diagnostics.Variable_0_implicitly_has_type_1_in_some_locations_where_its_type_cannot_be_determined, c.symbolToString(symbol), c.TypeToString(flowType))
+				c.error(node, diagnostics.Variable_0_implicitly_has_an_1_type, c.symbolToString(symbol), c.TypeToString(flowType))
+			}
+			return c.convertAutoToAny(flowType)
+		}
+	} else if !assumeInitialized && !c.containsUndefinedType(t) && c.containsUndefinedType(flowType) {
+		c.error(node, diagnostics.Variable_0_is_used_before_being_assigned, c.symbolToString(symbol))
+		// Return the declared type to reduce follow-on errors
+		return t
+	}
+	if assignmentKind != AssignmentKindNone {
+		// Identifier is target of a compound assignment
+		return c.getBaseTypeOfLiteralType(flowType)
+	}
+	return flowType
+}""", """	if !typeIsAutomatic && !c.flowAnalysisDisabled && node.AsIdentifier().FlowNode == nil {
+		return t
+	}
+	var flags uint32
+	if typeIsAutomatic {
+		flags |= 1
+	}
+	if isAlias {
+		flags |= 2
+	}
+	if assignmentKind != AssignmentKindNone {
+		flags |= 4
+	}
+	return c.checkIdentifierFlowSlow(node, symbol, localOrExportSymbol, declaration, immediateDeclaration, t, flags)
+}
+
+func (c *Checker) checkIdentifierFlowSlow(node *ast.Node, symbol *ast.Symbol, localOrExportSymbol *ast.Symbol, declaration *ast.Node, immediateDeclaration *ast.Node, t *Type, flags uint32) *Type {
+	typeIsAutomatic := flags&1 != 0
+	isAlias := flags&2 != 0
+	hasAssignment := flags&4 != 0
+	isParameter := !isAlias && (declaration.Kind == ast.KindParameter || (declaration.Kind == ast.KindBindingElement && ast.GetRootDeclaration(declaration).Kind == ast.KindParameter))
+	flowContainer := c.getControlFlowContainer(node)
+	declarationContainer := flowContainer
+	if localOrExportSymbol.Flags()&ast.SymbolFlagsVariable != 0 {
+		if !(declaration.Kind == ast.KindParameter && declaration.Parent == flowContainer) &&
+			!(declaration.Kind == ast.KindVariableDeclaration && declaration.Parent != nil && declaration.Parent.Parent != nil && declaration.Parent.Parent.Parent == flowContainer) {
+			declarationContainer = c.getControlFlowContainer(declaration)
+		}
+	}
+	isOuterVariable := flowContainer != declarationContainer
+	isAutomaticTypeInNonNull := typeIsAutomatic && node.Parent.Kind == ast.KindNonNullExpression
+	for flowContainer != declarationContainer &&
+		(ast.IsFunctionExpressionOrArrowFunction(flowContainer) || ast.IsObjectLiteralOrClassExpressionMethodOrAccessor(flowContainer)) &&
+		(c.isConstantVariable(localOrExportSymbol) && t != c.autoArrayType || c.isParameterOrMutableLocalVariable(localOrExportSymbol) && c.isPastLastAssignment(localOrExportSymbol, node)) {
+		flowContainer = c.getControlFlowContainer(flowContainer)
+	}
+	assumeInitialized := isParameter || isAlias
+	if !assumeInitialized && isOuterVariable {
+		isNeverInitialized := immediateDeclaration != nil && ast.IsVariableDeclaration(immediateDeclaration) && !ast.IsForInOrOfStatement(immediateDeclaration.Parent.Parent) &&
+			immediateDeclaration.Initializer() == nil && immediateDeclaration.AsVariableDeclaration().ExclamationToken == nil &&
+			c.isMutableLocalVariableDeclaration(immediateDeclaration) && !c.isSymbolAssignedDefinitely(symbol)
+		assumeInitialized = !isNeverInitialized
+	}
+	if !assumeInitialized {
+		assumeInitialized = (node.Parent != nil && node.Parent.Parent != nil && ast.IsSpreadAssignment(node.Parent) && c.isDestructuringAssignmentTarget(node.Parent.Parent)) ||
+			symbol.Flags()&ast.SymbolFlagsModuleExports != 0 ||
+			c.isSameScopedBindingElement(node, declaration) ||
+			!typeIsAutomatic && (!c.strictNullChecks || t.flags&(TypeFlagsAnyOrUnknown|TypeFlagsVoid) != 0 || IsInTypeQuery(node) || c.isInAmbientOrTypeNode(node) || node.Parent.Kind == ast.KindExportSpecifier) ||
+			ast.IsNonNullExpression(node.Parent) ||
+			ast.IsVariableDeclaration(declaration) && declaration.AsVariableDeclaration().ExclamationToken != nil ||
+			declaration.Flags&ast.NodeFlagsAmbient != 0
+	}
+	var initialType *Type
+	switch {
+	case isAutomaticTypeInNonNull:
+		initialType = c.undefinedType
+	case assumeInitialized && isParameter:
+		initialType = c.removeOptionalityFromDeclaredType(t, declaration)
+	case assumeInitialized:
+		initialType = t
+	case typeIsAutomatic:
+		initialType = c.undefinedType
+	default:
+		initialType = c.getOptionalType(t, false /*isProperty*/)
+	}
+	var flowType *Type
+	if isAutomaticTypeInNonNull {
+		flowType = c.GetNonNullableType(c.getFlowTypeOfReferenceEx(node, t, initialType, flowContainer, nil))
+	} else {
+		flowType = c.getFlowTypeOfReferenceEx(node, t, initialType, flowContainer, nil)
+	}
+	isEvolving := false
+	if typeIsAutomatic {
+		isEvolving = c.isEvolvingArrayOperationTarget(node)
+	} else if node.Parent != nil && (node.Parent.Kind == ast.KindElementAccessExpression || node.Parent.Kind == ast.KindParenthesizedExpression) {
+		c.isEvolvingArrayOperationTarget(node)
+	}
+	if !isEvolving && typeIsAutomatic {
+		if flowType == c.autoType || flowType == c.autoArrayType {
+			if c.noImplicitAny {
+				c.error(ast.GetNameOfDeclaration(declaration), diagnostics.Variable_0_implicitly_has_type_1_in_some_locations_where_its_type_cannot_be_determined, c.symbolToString(symbol), c.TypeToString(flowType))
+				c.error(node, diagnostics.Variable_0_implicitly_has_an_1_type, c.symbolToString(symbol), c.TypeToString(flowType))
+			}
+			return c.convertAutoToAny(flowType)
+		}
+	} else if !assumeInitialized && !c.containsUndefinedType(t) && c.containsUndefinedType(flowType) {
+		c.error(node, diagnostics.Variable_0_is_used_before_being_assigned, c.symbolToString(symbol))
+		return t
+	}
+	if hasAssignment {
+		return c.getBaseTypeOfLiteralType(flowType)
+	}
+	return flowType
+}""")
+
+    # Wave 81E-2: De-spill Relater.propertiesRelatedTo (214sp -> ~25sp) by outlining sameLayout, pairs compare, and error report.
+    rel81 = files["checker/relater.go"]
+    rel81.sub("""func (r *Relater) propertiesRelatedTo(source *Type, target *Type, reportErrors bool, excludedProperties collections.Set[string], optionalsOnly bool, intersectionState IntersectionState) Ternary {
+	if r.relation == r.c.identityRelation {
+		return r.propertiesIdenticalTo(source, target, excludedProperties)
+	}
+	result := TernaryTrue""", """func (r *Relater) propertiesRelatedTo(source *Type, target *Type, reportErrors bool, excludedProperties collections.Set[string], optionalsOnly bool, intersectionState IntersectionState) Ternary {
+	if r.relation == r.c.identityRelation {
+		return r.propertiesIdenticalTo(source, target, excludedProperties)
+	}""")
+    rel81.sub("""			if lazyTarget != nil && stSrc.members == nil && stSrc.lazy != nil && stSrc.lazy.layout == lazyTarget.lazy.layout {
+				for ti, tp := range props {
+					if tp.Flags()&ast.SymbolFlagsPrototype == 0 {
+						sp := stSrc.getPropertyAt(ti)
+						tp = lazyTarget.getPropertyAt(ti)
+						if sp != nil && sp != tp {
+							var related Ternary
+						if !reportErrors {
+							related = r.propertyRelatedToNoError(sp, tp, propRelFlags(intersectionState, r.relation == r.c.comparableRelation))
+						} else {
+							related = r.propertyRelatedTo(source, target, sp, tp, r.c.getNonMissingTypeOfSymbol, true, intersectionState, r.relation == r.c.comparableRelation)
+						}
+							if related == TernaryFalse {
+								return TernaryFalse
+							}
+							result &= related
+						}
+					}
+				}
+				return result
+			}""", """			if lazyTarget != nil && stSrc.members == nil && stSrc.lazy != nil && stSrc.lazy.layout == lazyTarget.lazy.layout {
+				return r.propertiesRelatedToSameLayoutSlow(source, target, stSrc, lazyTarget, props, reportErrors, intersectionState)
+			}""")
+    rel81.sub("""						if sourceProp == nil && si < 0 {
+							if !isStaticPrivateIdentifierProperty(targetProp) && (requireOptionalProperties || !mapped.isOptional(targetProp) && targetProp.CheckFlags()&ast.CheckFlagsPartial == 0) {
+								r.propPairs = r.propPairs[:base]
+								if lazyTarget != nil {
+									targetProp = lazyTarget.getPropertyAt(ti)
+								}
+								if reportErrors && r.c.shouldReportUnmatchedPropertyError(source, target) {
+									r.reportUnmatchedProperty(source, target, targetProp, requireOptionalProperties)
+								}
+								return TernaryFalse
+							}
+						} else if targetProp.Flags()&ast.SymbolFlagsPrototype == 0 {
+							r.propPairs = append(r.propPairs, relaterPropPair{ti: int32(ti), si: si, src: sourceProp, tgt: targetProp})
+						}
+					}
+					end := len(r.propPairs)
+					for k := base; k < end; k++ {
+						p := r.propPairs[k]
+						sp := p.src
+						if p.si >= 0 {
+							sp = stSrc.getPropertyAt(int(p.si))
+						}
+						tp := p.tgt
+						if lazyTarget != nil {
+							tp = lazyTarget.getPropertyAt(int(p.ti))
+						}
+						if sp != nil && sp != tp {
+							var related Ternary
+						if !reportErrors {
+							related = r.propertyRelatedToNoError(sp, tp, propRelFlags(intersectionState, r.relation == r.c.comparableRelation))
+						} else {
+							related = r.propertyRelatedTo(source, target, sp, tp, r.c.getNonMissingTypeOfSymbol, true, intersectionState, r.relation == r.c.comparableRelation)
+						}
+							if related == TernaryFalse {
+								r.propPairs = r.propPairs[:base]
+								return TernaryFalse
+							}
+							result &= related
+						}
+					}
+					r.propPairs = r.propPairs[:base]
+					return result""", """						if sourceProp == nil && si < 0 {
+							if !isStaticPrivateIdentifierProperty(targetProp) && (requireOptionalProperties || !mapped.isOptional(targetProp) && targetProp.CheckFlags()&ast.CheckFlagsPartial == 0) {
+								r.propPairs = r.propPairs[:base]
+								if reportErrors {
+									r.propertiesRelatedToUnmatchedSlow(source, target, lazyTarget, targetProp, ti, requireOptionalProperties)
+								}
+								return TernaryFalse
+							}
+						} else if targetProp.Flags()&ast.SymbolFlagsPrototype == 0 {
+							r.propPairs = append(r.propPairs, relaterPropPair{ti: int32(ti), si: si, src: sourceProp, tgt: targetProp})
+						}
+					}
+					return r.propertiesRelatedToPairsSlow(source, target, stSrc, lazyTarget, base, reportErrors, intersectionState)""")
+    rel81.text += """
+func (r *Relater) propertiesRelatedToSameLayoutSlow(source, target *Type, stSrc, lazyTarget *StructuredType, props []*ast.Symbol, reportErrors bool, intersectionState IntersectionState) Ternary {
+	result := TernaryTrue
+	comp := r.relation == r.c.comparableRelation
+	pflags := propRelFlags(intersectionState, comp)
+	for ti, tp := range props {
+		if tp.Flags()&ast.SymbolFlagsPrototype == 0 {
+			sp := stSrc.getPropertyAt(ti)
+			tp = lazyTarget.getPropertyAt(ti)
+			if sp != nil && sp != tp {
+				var related Ternary
+				if !reportErrors {
+					related = r.propertyRelatedToNoError(sp, tp, pflags)
+				} else {
+					related = r.propertyRelatedTo(source, target, sp, tp, r.c.getNonMissingTypeOfSymbol, true, intersectionState, comp)
+				}
+				if related == TernaryFalse {
+					return TernaryFalse
+				}
+				result &= related
+			}
+		}
+	}
+	return result
+}
+
+func (r *Relater) propertiesRelatedToUnmatchedSlow(source, target *Type, lazyTarget *StructuredType, targetProp *ast.Symbol, ti int, requireOptionalProperties bool) {
+	if lazyTarget != nil {
+		targetProp = lazyTarget.getPropertyAt(ti)
+	}
+	if r.c.shouldReportUnmatchedPropertyError(source, target) {
+		r.reportUnmatchedProperty(source, target, targetProp, requireOptionalProperties)
+	}
+}
+
+func (r *Relater) propertiesRelatedToPairsSlow(source, target *Type, stSrc, lazyTarget *StructuredType, base int, reportErrors bool, intersectionState IntersectionState) Ternary {
+	result := TernaryTrue
+	comp := r.relation == r.c.comparableRelation
+	pflags := propRelFlags(intersectionState, comp)
+	end := len(r.propPairs)
+	for k := base; k < end; k++ {
+		p := r.propPairs[k]
+		sp := p.src
+		if p.si >= 0 {
+			sp = stSrc.getPropertyAt(int(p.si))
+		}
+		tp := p.tgt
+		if lazyTarget != nil {
+			tp = lazyTarget.getPropertyAt(int(p.ti))
+		}
+		if sp != nil && sp != tp {
+			var related Ternary
+			if !reportErrors {
+				related = r.propertyRelatedToNoError(sp, tp, pflags)
+			} else {
+				related = r.propertyRelatedTo(source, target, sp, tp, r.c.getNonMissingTypeOfSymbol, true, intersectionState, comp)
+			}
+			if related == TernaryFalse {
+				r.propPairs = r.propPairs[:base]
+				return TernaryFalse
+			}
+			result &= related
+		}
+	}
+	r.propPairs = r.propPairs[:base]
+	return result
+}
+"""
+
+    # Wave 81E-3: De-spill Checker.getTypeAtFlowNodeWorker by outlining cold shared-flow lookup & rare flow kinds.
+    fl75.sub("""		if flags&ast.FlowFlagsShared != 0 {
+			if f.sharedMask&(uint64(1)<<((words.Of(flow)>>3)&63)) != 0 {
+				if f.sharedCount > 0 {
+					if ft, ok := f.findSharedFlow(flow); ok {
+						resT, resInc := ft.t, ft.incomplete
+						if sawBranch {
+							resT, resInc = c.finishFlowBranch(f, resT, resInc)
+						}
+						if sharedFlow != nil && sharedFlow != flow {
+							c.recordSharedFlowSlow(f, sharedFlow, resT, resInc)
+						}
+						f.depth--
+						return FlowType{t: resT, incomplete: resInc}
+					}
+				} else {
+					for i := f.sharedFlowStart; i < len(c.sharedFlows); i++ {
+						if c.sharedFlows[i].flow == flow {
+							ft := c.sharedFlows[i].flowType
+							resT, resInc := ft.t, ft.incomplete
+							if sawBranch {
+								resT, resInc = c.finishFlowBranch(f, resT, resInc)
+							}
+							if sharedFlow != nil && sharedFlow != flow {
+								c.recordSharedFlowSlow(f, sharedFlow, resT, resInc)
+							}
+							f.depth--
+							return FlowType{t: resT, incomplete: resInc}
+						}
+					}
+				}
+			}
+			sharedFlow = flow
+		}""", """		if flags&ast.FlowFlagsShared != 0 {
+			if f.sharedMask&(uint64(1)<<((words.Of(flow)>>3)&63)) != 0 {
+				if ft, ok := c.lookupSharedFlowSlow(f, flow); ok {
+					resT, resInc := ft.t, ft.incomplete
+					if sawBranch {
+						resT, resInc = c.finishFlowBranch(f, resT, resInc)
+					}
+					if sharedFlow != nil && sharedFlow != flow {
+						c.recordSharedFlowSlow(f, sharedFlow, resT, resInc)
+					}
+					f.depth--
+					return FlowType{t: resT, incomplete: resInc}
+				}
+			}
+			sharedFlow = flow
+		}""")
+    fl75.text += """
+func (c *Checker) lookupSharedFlowSlow(f *FlowState, flow *ast.FlowNode) (FlowType, bool) {
+	if f.sharedCount > 0 {
+		return f.findSharedFlow(flow)
+	}
+	for i := f.sharedFlowStart; i < len(c.sharedFlows); i++ {
+		if c.sharedFlows[i].flow == flow {
+			return c.sharedFlows[i].flowType, true
+		}
+	}
+	return FlowType{}, false
+}
+"""
 
 
