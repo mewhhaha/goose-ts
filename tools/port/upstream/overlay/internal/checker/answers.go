@@ -150,14 +150,14 @@ func (l *answers) at(q question, step uint32) *answer {
 
 // find returns the answer to a question, or 0.
 func (l *answers) find(q question) uint32 {
-	a := words.At[answer](l.base + (uint32(q.low>>32)&l.mask)*answerWords)
+	p := l.base + (uint32(q.low>>32)&l.mask)*answerWords
+	a := words.At[answer](p)
 	if tag := a.tag; tag == q.tag && a.low == q.low {
 		return a.value
 	} else if tag == 0 {
 		return 0
 	}
-	first := uint32(q.low>>32) & l.mask
-	a = words.At[answer](l.base + ((first&^3)|((first+1)&3))*answerWords)
+	a = words.At[answer]((p &^ 15) | ((p + 4) & 15))
 	if tag := a.tag; tag == q.tag && a.low == q.low {
 		return a.value
 	} else if tag == 0 {
@@ -239,9 +239,8 @@ func (l *answers) place(q question) (*answer, bool) {
 
 // intern adds an answer unless there is one, and returns the one that the table has then.
 func (l *answers) intern(q question, value uint32) uint32 {
-	base := l.base
-	first := uint32(q.low>>32) & l.mask
-	a := words.At[answer](base + first*answerWords)
+	p := l.base + (uint32(q.low>>32)&l.mask)*answerWords
+	a := words.At[answer](p)
 	tag := a.tag
 	if tag == 0 {
 		if !InCommon {
@@ -266,8 +265,7 @@ func (l *answers) intern(q question, value uint32) uint32 {
 			return cur
 		}
 	}
-	next := (first &^ 3) | ((first + 1) & 3)
-	a = words.At[answer](base + next*answerWords)
+	a = words.At[answer]((p &^ 15) | ((p + 4) & 15))
 	tag = a.tag
 	if tag == 0 {
 		if !InCommon {
@@ -311,9 +309,8 @@ func (l *answers) set(q question, value uint32) {
 	if value == 0 {
 		return
 	}
-	base := l.base
-	first := uint32(q.low>>32) & l.mask
-	a := words.At[answer](base + first*answerWords)
+	p := l.base + (uint32(q.low>>32)&l.mask)*answerWords
+	a := words.At[answer](p)
 	tag := a.tag
 	if tag == 0 {
 		if !InCommon {
@@ -343,8 +340,7 @@ func (l *answers) set(q question, value uint32) {
 			return
 		}
 	}
-	next := (first &^ 3) | ((first + 1) & 3)
-	a = words.At[answer](base + next*answerWords)
+	a = words.At[answer]((p &^ 15) | ((p + 4) & 15))
 	tag = a.tag
 	if tag == 0 {
 		if !InCommon {

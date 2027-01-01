@@ -3373,13 +3373,77 @@ func (c *Checker) getControlFlowContainerSlow(start *ast.Node, memo *containerMe
 			return s.scanFastStringSlow(pos)
 		}
 		if b == '/' {
-			if nextPos := s.skipCommentSlow(pos); nextPos >= 0 {
-				pos = nextPos
+			return s.skipCommentAndScanSlow(pos)
+		}
+		return s.scanPunct(pos)
+	}
+	return s.scanSlow(pos)
+}
+
+func (s *Scanner) skipCommentAndScanSlow(pos int) ast.Kind {
+	nextPos := s.skipCommentSlow(pos)
+	if nextPos < 0 {
+		return s.scanSlow(pos)
+	}
+	text := s.text
+	end := s.end
+	pos = nextPos
+	for pos < end {
+		b := text[pos]
+		if b <= ' ' {
+			if b == ' ' || b == '\\t' {
+				pos++
+				continue
+			}
+			if b == '\\n' || b == '\\r' {
+				s.tokenFlags |= ast.TokenFlagsPrecedingLineBreak
+				pos++
 				continue
 			}
 			return s.scanSlow(pos)
 		}
-		return s.scanPunct(pos)
+		if b == '/' {
+			if np := s.skipCommentSlow(pos); np >= 0 {
+				pos = np
+				continue
+			}
+			return s.scanSlow(pos)
+		}
+		if fast := scanFastToken[b]; fast != 0 {
+			if fast != ast.KindIdentifier {
+				s.tokenStart = pos
+				s.pos = pos + 1
+				s.token = fast
+				return fast
+			}
+			if pos+9 <= end {
+				w := textscan.WordAt(text, pos+1)
+				if k := textscan.IdentFastK(w); uint(k) < 8 {
+					p := pos + 1 + k
+					s.tokenStart = pos
+					s.pos = p
+					if k > 0 && b-'a' <= 'z'-'a' {
+						x := uint32(k+1) | uint32(b)<<8 | uint32(byte(w))<<16 | uint32(byte(w>>(uint((k-1)*8)&63)))<<24
+						entry := &keywordTable[uint8((x*keywordHashMultiplier)>>24)]
+						if entry.key == x && (k <= 2 || uint32(b)|uint32(w)<<8 == uint32(entry.w0) && (k == 3 || uint32(w>>(uint((k-4)*8)&63)) == entry.w1)) {
+							s.tokenValue = entry.text
+							kind := entry.kind
+							s.token = kind
+							return kind
+						}
+					}
+					s.tokenValue = text[pos:p]
+					s.token = ast.KindIdentifier
+					return ast.KindIdentifier
+				} else if k == 8 {
+					return s.scanIdentLongAt(pos)
+				} else if k < 0 {
+					return s.scanSlow(pos)
+				}
+			}
+			return s.scanIdentLongSlow(pos)
+		}
+		return s.scanSlow(pos)
 	}
 	return s.scanSlow(pos)
 }
@@ -5748,45 +5812,121 @@ func compareTypesSlow(t1, t2 *Type) int {
 	}""")
     # The types that are being compared are asked for their recursion identity again and again.
     relater = f["checker/relater.go"]
-    relater.sub("func (c *Checker) isDeeplyNestedType(t *Type, stack []*Type, maxDepth int) bool {",
-                "func (c *Checker) isDeeplyNestedType(t *Type, stack []*Type, maxDepth int, known *[]knownRecursionId) bool {")
-    relater.sub("				if c.isDeeplyNestedType(t, stack, maxDepth) {", "				if c.isDeeplyNestedType(t, stack, maxDepth, known) {")
-    relater.sub("""			for _, t := range stack {
+    relater.sub("""func (c *Checker) isDeeplyNestedType(t *Type, stack []*Type, maxDepth int) bool {
+	if len(stack) >= maxDepth {
+		target := getRecursionIdentityTarget(t)
+		if target.flags&TypeFlagsIntersection != 0 {
+			for _, t := range target.Types() {
+				if c.isDeeplyNestedType(t, stack, maxDepth) {
+					return true
+				}
+			}
+		} else {
+			identity := getRecursionIdentityFromTarget(target)
+			count := 0
+			lastTypeId := TypeId(0)
+			for _, t := range stack {
 				if hasMatchingRecursionIdentity(t, identity) {
-""", """			ids := *known
-			if len(ids) > len(stack) {
-				ids = ids[:len(stack)]
-			}
-			for i := len(ids); i < len(stack); i++ {
-				st := stack[i]
-				var prev1, prev2 uint64
-				if i > 0 {
-					prev1, prev2 = ids[i-1].seen1, ids[i-1].seen2
+					// We only count occurrences with a higher type id than the previous occurrence, since higher
+					// type ids are an indicator of newer instantiations caused by recursion.
+					if t.id >= lastTypeId {
+						count++
+						if count >= maxDepth {
+							return true
+						}
+					}
+					lastTypeId = t.id
 				}
-				var id RecursionId
-				var b uint64
-				if st == t {
-					id = identity
-					b = recursionBit(id)
-				} else if target := getRecursionIdentityTarget(st); target.flags&TypeFlagsIntersection == 0 {
-					id = getRecursionIdentityFromTarget(target)
-					b = recursionBit(id)
-				} else {
-					b = ^uint64(0)
+			}
+		}
+	}
+	return false
+}""", """func (c *Checker) isDeeplyNestedType(t *Type, stack []*Type, maxDepth int, known *[]knownRecursionId) bool {
+	if len(stack) < maxDepth {
+		return false
+	}
+	return c.isDeeplyNestedTypeWork(t, stack, maxDepth, known)
+}
+
+func (c *Checker) isDeeplyNestedTypeWork(t *Type, stack []*Type, maxDepth int, known *[]knownRecursionId) bool {
+	target := getRecursionIdentityTarget(t)
+	if target.flags&TypeFlagsIntersection != 0 {
+		return c.isDeeplyNestedIntersectionSlow(target, stack, maxDepth, known)
+	}
+	identity := getRecursionIdentityFromTarget(target)
+	ids := *known
+	if len(ids) > len(stack) {
+		ids = ids[:len(stack)]
+		*known = ids
+	} else if len(ids) < len(stack) {
+		ids = fillKnownRecursionIdsSlow(t, identity, stack, known)
+	}
+	if maxDepth >= 2 && ids[len(stack)-1].seen2&recursionBit(identity) == 0 {
+		return false
+	}
+	return c.countDeeplyNestedSlow(identity, stack, ids, maxDepth)
+}
+
+func (c *Checker) isDeeplyNestedIntersectionSlow(target *Type, stack []*Type, maxDepth int, known *[]knownRecursionId) bool {
+	for _, mt := range target.Types() {
+		if c.isDeeplyNestedTypeWork(mt, stack, maxDepth, known) {
+			return true
+		}
+	}
+	return false
+}
+
+func fillKnownRecursionIdsSlow(t *Type, identity RecursionId, stack []*Type, known *[]knownRecursionId) []knownRecursionId {
+	ids := *known
+	for i := len(ids); i < len(stack); i++ {
+		st := stack[i]
+		var prev1, prev2 uint64
+		if i > 0 {
+			prev1, prev2 = ids[i-1].seen1, ids[i-1].seen2
+		}
+		var id RecursionId
+		var b uint64
+		if st == t {
+			id = identity
+			b = recursionBit(id)
+		} else if target := getRecursionIdentityTarget(st); target.flags&TypeFlagsIntersection == 0 {
+			id = getRecursionIdentityFromTarget(target)
+			b = recursionBit(id)
+		} else {
+			b = ^uint64(0)
+		}
+		ids = append(ids, knownRecursionId{
+			identity: id,
+			seen1:    prev1 | b,
+			seen2:    prev2 | (prev1 & b),
+		})
+	}
+	*known = ids
+	return ids
+}
+
+func (c *Checker) countDeeplyNestedSlow(identity RecursionId, stack []*Type, ids []knownRecursionId, maxDepth int) bool {
+	count := 0
+	nested := 0
+	lastTypeId := TypeId(0)
+	for i, st := range stack {
+		if ids[i].identity == identity || ids[i].identity.value == 0 && hasMatchingRecursionIdentity(st, identity) {
+			if st.id >= lastTypeId {
+				count++
+				if count >= maxDepth {
+					c.memos.nested = true
+					return true
 				}
-				ids = append(ids, knownRecursionId{
-					identity: id,
-					seen1:    prev1 | b,
-					seen2:    prev2 | (prev1 & b),
-				})
 			}
-			*known = ids
-			if maxDepth >= 2 && ids[len(stack)-1].seen2&recursionBit(identity) == 0 {
-				return false
+			lastTypeId = st.id
+			nested++
+			if nested >= maxDepth {
+				c.memos.nested = true
 			}
-			for i, t := range stack {
-				if ids[i].identity == identity || ids[i].identity.value == 0 && hasMatchingRecursionIdentity(t, identity) {
-""")
+		}
+	}
+	return false
+}""")
     relater.sub("""type RecursionId struct {
 	value any
 }
@@ -6467,10 +6607,7 @@ func (c *Checker) compareStructuredWorker(source *Type, target *Type, relation *
     # A partial check cannot replay assumptions in the same order as a fresh one.
     relater.sub("if r.isMaybe(id) {", "if r.isMaybe(id) {\n		r.c.memos.recursive = true")
     relater.sub("if r.isMaybe(broadestEquivalentId) {", "if r.isMaybe(broadestEquivalentId) {\n			r.c.memos.recursive = true")
-    # Which types count as nested depends on the order in which they were made.
-    relater.sub("					lastTypeId = t.id\n", "					lastTypeId = t.id\n					nested++\n					if nested >= maxDepth {\n						c.memos.nested = true\n					}\n")
-    relater.sub("			lastTypeId := TypeId(0)\n", "			nested := 0\n			lastTypeId := TypeId(0)\n")
-    relater.sub("						if count >= maxDepth {\n", "						if count >= maxDepth {\n							c.memos.nested = true\n")
+    # Which types count as nested depends on the order in which they were made (already handled in countDeeplyNestedSlow).
     for side in ("source", "target"):
         relater.sub(f"r.c.isDeeplyNestedType({side}, r.{side}Stack, 3, &r.{side}Ids)", f"r.nests({side}, r.{side}Stack, &r.{side}Ids, &r.{side}Nested)")
     # Success is what a comparison that stops there assumes too. Only the outermost of these comparisons counts.
@@ -9142,27 +9279,65 @@ func (c *Checker) instantiateTypeNowBody(t *Type, m *TypeMapper, alias *TypeAlia
 def share_work(files):
     """Processes tell each other what they are working out: see checker/aside.go."""
     checker = files["checker/checker.go"]
-    for name, parameter, links, field in (
-            ("getTypeOfVariableOrParameterOrProperty", "symbol *ast.Symbol", "c.linksOf(symbol)", "resolvedType"),
-            ("getDeclaredTypeOfTypeAlias", "symbol *ast.Symbol", "c.typeAliasLinksOf(symbol)", "declaredType"),
-            ("getReturnTypeOfSignature", "sig *Signature", "sig", "resolvedReturnType")):
-        what = parameter.split()[0]
-        now = name + "Now"
-        checker.sub(f"func (c *Checker) {name}({parameter}) *Type {{\n", f"""func (c *Checker) {name}({parameter}) *Type {{
-	links := {links}
-	if links.{field} == nil {{
-		place := c.beginWork(words.Of({what}))
-		t := links.{field}
-		if t == nil {{
-			t = c.{now}({what})
-		}}
-		c.endWork(place, words.Of({what}))
-		return t
-	}}
-	return links.{field}
-}}
+    checker.sub("func (c *Checker) getTypeOfVariableOrParameterOrProperty(symbol *ast.Symbol) *Type {\n", """func (c *Checker) getTypeOfVariableOrParameterOrProperty(symbol *ast.Symbol) *Type {
+	if symbol.Links != 0 {
+		if links := words.At[ValueSymbolLinks](symbol.Links); links.owner == c && links.resolvedType != nil {
+			return links.resolvedType
+		}
+	}
+	return c.getTypeOfVariableOrParameterOrPropertySlow(symbol)
+}
 
-func (c *Checker) {now}({parameter}) *Type {{
+func (c *Checker) getTypeOfVariableOrParameterOrPropertySlow(symbol *ast.Symbol) *Type {
+	links := c.linksOf(symbol)
+	if links.resolvedType == nil {
+		place := c.beginWork(words.Of(symbol))
+		t := links.resolvedType
+		if t == nil {
+			t = c.getTypeOfVariableOrParameterOrPropertyNow(symbol)
+		}
+		c.endWork(place, words.Of(symbol))
+		return t
+	}
+	return links.resolvedType
+}
+
+func (c *Checker) getTypeOfVariableOrParameterOrPropertyNow(symbol *ast.Symbol) *Type {
+""")
+    checker.sub("func (c *Checker) getDeclaredTypeOfTypeAlias(symbol *ast.Symbol) *Type {\n", """func (c *Checker) getDeclaredTypeOfTypeAlias(symbol *ast.Symbol) *Type {
+	links := c.typeAliasLinksOf(symbol)
+	if links.declaredType == nil {
+		place := c.beginWork(words.Of(symbol))
+		t := links.declaredType
+		if t == nil {
+			t = c.getDeclaredTypeOfTypeAliasNow(symbol)
+		}
+		c.endWork(place, words.Of(symbol))
+		return t
+	}
+	return links.declaredType
+}
+
+func (c *Checker) getDeclaredTypeOfTypeAliasNow(symbol *ast.Symbol) *Type {
+""")
+    checker.sub("func (c *Checker) getReturnTypeOfSignature(sig *Signature) *Type {\n", """func (c *Checker) getReturnTypeOfSignature(sig *Signature) *Type {
+	if sig.resolvedReturnType != nil {
+		return sig.resolvedReturnType
+	}
+	return c.getReturnTypeOfSignatureSlow(sig)
+}
+
+func (c *Checker) getReturnTypeOfSignatureSlow(sig *Signature) *Type {
+	place := c.beginWork(words.Of(sig))
+	t := sig.resolvedReturnType
+	if t == nil {
+		t = c.getReturnTypeOfSignatureNow(sig)
+	}
+	c.endWork(place, words.Of(sig))
+	return t
+}
+
+func (c *Checker) getReturnTypeOfSignatureNow(sig *Signature) *Type {
 """)
     checker.sub("""func (c *Checker) getExportsOfModule(moduleSymbol *ast.Symbol) ast.SymbolTable {
 	links := c.moduleLinksOf(moduleSymbol)
@@ -9540,6 +9715,10 @@ func (b *Binder) BindChild(node *ast.Node) {
 }
 
 func (b *Binder) BindToken(node *ast.Node) {
+	if node.Flags&ast.NodeFlagsThisNodeHasError != 0 {
+		node.Flags |= ast.NodeFlagsThisNodeOrAnySubNodesHasError
+		b.seenParseError = true
+	}
 	switch node.Kind {
 	case ast.KindIdentifier:
 		id := node.AsIdentifier()
@@ -9562,10 +9741,6 @@ func (b *Binder) BindToken(node *ast.Node) {
 		node.AsKeywordExpression().FlowNode = b.currentFlow
 	case ast.KindPrivateIdentifier:
 		b.checkPrivateIdentifier(node)
-	}
-	if node.Flags&ast.NodeFlagsThisNodeHasError != 0 {
-		node.Flags |= ast.NodeFlagsThisNodeOrAnySubNodesHasError
-		b.seenParseError = true
 	}
 }
 """)
