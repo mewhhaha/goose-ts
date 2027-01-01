@@ -141,54 +141,109 @@ func (c *Checker) inferTypes(inferences []*InferenceInfo, originalSource *Type, 
 	th := words.Of(originalTarget) * 0x9e3779b1
 	tIdx := th >> 26
 	tBit := uint64(1) << ((th >> 20) & 63)
-	isLong := c.memos.longInferBits[tIdx]&tBit != 0
-	var key inferWalkKey
-	var haveKey bool
-	if isLong {
-		if c.memos.blindWalks != nil {
-			bKey := makeInferBlindKey(inferences, originalSource, originalTarget, priority, contravariant)
-			if bv := c.memos.blindWalks[bKey]; bv.valid {
-				if (c.instantiationDepth == 0 || bv.instDelta == 0) &&
-					c.instantiationDepth+int(bv.depth) < 100 &&
-					c.instantiationCount+bv.instDelta < 5_000_000 {
-					if bv.instDelta != 0 {
-						c.instantiationCount += bv.instDelta
-						c.TotalInstantiationCount += bv.instDelta
-						if d := c.instantiationDepth + int(bv.depth); d > c.deepestInstantiation {
-							c.deepestInstantiation = d
-						}
+	if c.memos.longInferBits[tIdx]&tBit != 0 {
+		c.inferTypesMemoSlow(inferences, originalSource, originalTarget, priority, contravariant)
+		return
+	}
+	reports0 := c.reports
+	circ0 := c.circularities
+	rel0 := c.reliabilityFlags
+	types0 := c.TypeCount
+	syms0 := c.SymbolCount
+	sigs0 := c.SignatureCount
+	inst0 := c.TotalInstantiationCount
+	instCount0 := c.instantiationCount
+	expr0 := c.checkedExprs
+	steps0 := c.inferSteps
+	depth0 := c.instantiationDepth
+	outerDeep := c.deepestInstantiation
+	c.deepestInstantiation = depth0
+
+	isBlind := c.inferTypesWorker(inferences, originalSource, originalTarget, priority, contravariant)
+
+	deepest := c.deepestInstantiation
+	if outerDeep > deepest {
+		c.deepestInstantiation = outerDeep
+	}
+	if c.inferSteps-steps0 < inferMemoMinSteps ||
+		c.reports != reports0 ||
+		c.circularities != circ0 ||
+		c.reliabilityFlags != rel0 ||
+		c.TypeCount != types0 ||
+		c.SymbolCount != syms0 ||
+		c.SignatureCount != sigs0 ||
+		c.checkedExprs != expr0 ||
+		deepest >= 100 {
+		return
+	}
+	instDelta := c.TotalInstantiationCount - inst0
+	if c.instantiationCount-instCount0 != instDelta || instDelta >= 100000 || (depth0 != 0 && instDelta != 0) {
+		return
+	}
+	c.memos.longInferBits[tIdx] |= tBit
+	if isBlind {
+		c.recordInferBlindSlow(inferences, originalSource, originalTarget, priority, contravariant, instDelta, int32(deepest-depth0))
+	}
+}
+
+func (c *Checker) recordInferBlindSlow(inferences []*InferenceInfo, originalSource *Type, originalTarget *Type, priority InferencePriority, contravariant bool, instDelta uint32, depth int32) {
+	if c.memos.blindWalks == nil {
+		c.memos.blindWalks = make(map[inferBlindKey]inferBlindVal, 128)
+		words.Own(c.memos.blindWalks)
+	} else if len(c.memos.blindWalks) >= inferMemoMaxEntries {
+		clear(c.memos.blindWalks)
+	}
+	bKey := makeInferBlindKey(inferences, originalSource, originalTarget, priority, contravariant)
+	c.memos.blindWalks[bKey] = inferBlindVal{
+		instDelta: instDelta,
+		depth:     depth,
+		valid:     true,
+	}
+}
+
+func (c *Checker) inferTypesMemoSlow(inferences []*InferenceInfo, originalSource *Type, originalTarget *Type, priority InferencePriority, contravariant bool) {
+	if c.memos.blindWalks != nil {
+		bKey := makeInferBlindKey(inferences, originalSource, originalTarget, priority, contravariant)
+		if bv := c.memos.blindWalks[bKey]; bv.valid {
+			if (c.instantiationDepth == 0 || bv.instDelta == 0) &&
+				c.instantiationDepth+int(bv.depth) < 100 &&
+				c.instantiationCount+bv.instDelta < 5_000_000 {
+				if bv.instDelta != 0 {
+					c.instantiationCount += bv.instDelta
+					c.TotalInstantiationCount += bv.instDelta
+					if d := c.instantiationDepth + int(bv.depth); d > c.deepestInstantiation {
+						c.deepestInstantiation = d
 					}
-					return
 				}
+				return
 			}
 		}
-		key = makeInferWalkKey(inferences, originalSource, originalTarget, priority, contravariant)
-		haveKey = true
-		if c.memos.inferWalks != nil {
-			if val := c.memos.inferWalks[key]; val != nil {
-				if (c.instantiationDepth == 0 || val.instDelta == 0) &&
-					c.instantiationDepth+val.depth < 100 &&
-					c.instantiationCount+val.instDelta < 5_000_000 {
-					if val.instDelta != 0 {
-						c.instantiationCount += val.instDelta
-						c.TotalInstantiationCount += val.instDelta
-						if d := c.instantiationDepth + val.depth; d > c.deepestInstantiation {
-							c.deepestInstantiation = d
-						}
+	}
+	key := makeInferWalkKey(inferences, originalSource, originalTarget, priority, contravariant)
+	if c.memos.inferWalks != nil {
+		if val := c.memos.inferWalks[key]; val != nil {
+			if (c.instantiationDepth == 0 || val.instDelta == 0) &&
+				c.instantiationDepth+val.depth < 100 &&
+				c.instantiationCount+val.instDelta < 5_000_000 {
+				if val.instDelta != 0 {
+					c.instantiationCount += val.instDelta
+					c.TotalInstantiationCount += val.instDelta
+					if d := c.instantiationDepth + val.depth; d > c.deepestInstantiation {
+						c.deepestInstantiation = d
 					}
-					if val.changed {
-						for i, info := range inferences {
-							sv := val.infs[i]
-							info.priority = sv.priority
-							info.topLevel = sv.topLevel
-							info.isFixed = sv.isFixed
-							info.candidates = sv.candidates
-							info.contraCandidates = sv.contraCandidates
-						}
-						clearCachedInferences(inferences)
-					}
-					return
 				}
+				if val.changed {
+					for i, info := range inferences {
+						sv := val.infs[i]
+						info.priority = sv.priority
+						info.topLevel = sv.topLevel
+						info.isFixed = sv.isFixed
+						info.candidates = sv.candidates
+						info.contraCandidates = sv.contraCandidates
+					}
+					clearCachedInferences(inferences)
+				}
+				return
 			}
 		}
 	}
@@ -213,8 +268,7 @@ func (c *Checker) inferTypes(inferences []*InferenceInfo, originalSource *Type, 
 	if outerDeep > deepest {
 		c.deepestInstantiation = outerDeep
 	}
-	steps := c.inferSteps - steps0
-	if steps < inferMemoMinSteps ||
+	if c.inferSteps-steps0 < inferMemoMinSteps ||
 		c.reports != reports0 ||
 		c.circularities != circ0 ||
 		c.reliabilityFlags != rel0 ||
@@ -226,30 +280,11 @@ func (c *Checker) inferTypes(inferences []*InferenceInfo, originalSource *Type, 
 		return
 	}
 	instDelta := c.TotalInstantiationCount - inst0
-	if c.instantiationCount-instCount0 != instDelta || instDelta >= 100000 {
+	if c.instantiationCount-instCount0 != instDelta || instDelta >= 100000 || (depth0 != 0 && instDelta != 0) {
 		return
 	}
-	if depth0 != 0 && instDelta != 0 {
-		return
-	}
-	c.memos.longInferBits[tIdx] |= tBit
 	if isBlind {
-		if c.memos.blindWalks == nil {
-			c.memos.blindWalks = make(map[inferBlindKey]inferBlindVal, 128)
-			words.Own(c.memos.blindWalks)
-		} else if len(c.memos.blindWalks) >= inferMemoMaxEntries {
-			clear(c.memos.blindWalks)
-		}
-		bKey := makeInferBlindKey(inferences, originalSource, originalTarget, priority, contravariant)
-		c.memos.blindWalks[bKey] = inferBlindVal{
-			instDelta: instDelta,
-			depth:     int32(deepest - depth0),
-			valid:     true,
-		}
-		return
-	}
-	if !haveKey {
-		// First time seeing this long target: mark bit so the next call hashes & caches it.
+		c.recordInferBlindSlow(inferences, originalSource, originalTarget, priority, contravariant, instDelta, int32(deepest-depth0))
 		return
 	}
 	afterKey := makeInferWalkKey(inferences, originalSource, originalTarget, priority, contravariant)
@@ -260,7 +295,7 @@ func (c *Checker) inferTypes(inferences []*InferenceInfo, originalSource *Type, 
 		changed:   changed,
 	}
 	if changed {
-		saved := make([]savedInf, nInf)
+		saved := make([]savedInf, len(inferences))
 		for i, info := range inferences {
 			var cands, contra []*Type
 			if len(info.candidates) != 0 {

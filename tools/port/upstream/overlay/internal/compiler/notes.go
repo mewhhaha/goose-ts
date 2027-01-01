@@ -161,6 +161,9 @@ func (p *Program) skipsFile(index int) bool {
 
 // importEdges returns the imports of files by files as pairs of indices. One of a pair can be negative.
 func (p *Program) importEdges() []int32 {
+	if n := p.notes; n != nil && n.usable && len(n.others) == 0 {
+		return n.edges
+	}
 	fileIndices := make(map[*ast.SourceFile]int, len(p.files))
 	add := func(edges []int32, from int, resolved *module.ResolvedModule) []int32 {
 		if len(fileIndices) == 0 {

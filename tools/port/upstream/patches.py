@@ -1280,7 +1280,13 @@ func (m *TypeMapper) mapSlowLoop(t *Type) *Type {
     nr.sub("	Lookup                           func(symbols ast.SymbolTable, name string, meaning ast.SymbolFlags) *ast.Symbol\n",
            "	Lookup                           func(symbols ast.SymbolTable, name string, meaning ast.SymbolFlags) *ast.Symbol\n"
            "	CheckSymbol                      func(symbol *ast.Symbol, meaning ast.SymbolFlags) *ast.Symbol\n"
-           "	scopeCache                       []nameScopeMemo\n")
+           "	scopeCache                       []nameScopeMemo\n"
+           "	pendingLoc                       *ast.Node\n"
+           "	pendingLast                      *ast.Node\n"
+           "	pendingSlot                      *nameScopeMemo\n"
+           "	pendingScope                     *ast.Node\n"
+           "	pendingNotFound                  *diagnostics.Message\n"
+           "	pendingHash                      uint32\n")
     nr.sub("""func (r *NameResolver) Resolve(location *ast.Node, name string, meaning ast.SymbolFlags, nameNotFoundMessage *diagnostics.Message, isUse bool, excludeGlobals bool) *ast.Symbol {
 	var result *ast.Symbol
 	var lastLocation *ast.Node
@@ -1297,7 +1303,6 @@ func (m *TypeMapper) mapSlowLoop(t *Type) *Type {
 	var cacheScope *ast.Node
 	var startLoc *ast.Node = location
 	var startLast *ast.Node
-	arrowDeferred := false
 	if r.CheckSymbol != nil && !excludeGlobals && location != nil && name != "const" {
 		cur := location
 		var prev *ast.Node
@@ -1315,7 +1320,12 @@ func (m *TypeMapper) mapSlowLoop(t *Type) *Type {
 					if sym := locals.GetHash(name, nameHash); sym != nil {
 						if meaning&ast.SymbolFlagsAll != 0 {
 							if res := r.CheckSymbol(sym, meaning); res != nil {
-								return r.finishResolved(location, res, meaning, nameNotFoundMessage, isUse, prev, arrowDeferred, true)
+								r.pendingNotFound = nameNotFoundMessage
+								var f uint32 = 4
+								if isUse {
+									f |= 1
+								}
+								return r.finishResolved(location, res, meaning, prev, f)
 							}
 						}
 					}
@@ -1389,7 +1399,18 @@ func (m *TypeMapper) mapSlowLoop(t *Type) *Type {
 					if (!isUse || !slot.canRef || r.SymbolReferenced == nil) && (nameNotFoundMessage == nil || r.OnSuccessfullyResolvedSymbol == nil) {
 						return res
 					}
-					return r.finishResolved(location, res, meaning, nameNotFoundMessage, isUse, slot.lastLocation, slot.deferred || arrowDeferred, slot.canRef)
+					r.pendingNotFound = nameNotFoundMessage
+					var f uint32
+					if isUse {
+						f |= 1
+					}
+					if slot.deferred {
+						f |= 2
+					}
+					if slot.canRef {
+						f |= 4
+					}
+					return r.finishResolved(location, res, meaning, slot.lastLocation, f)
 				}
 				cacheSlot = slot
 				cacheScope = cur
@@ -1398,24 +1419,47 @@ func (m *TypeMapper) mapSlowLoop(t *Type) *Type {
 			}
 		}
 	}
-	return r.resolveSlow(location, startLoc, startLast, name, nameHash, meaning, nameNotFoundMessage, isUse, excludeGlobals, cacheSlot, cacheScope, arrowDeferred)
+	r.pendingLoc = startLoc
+	r.pendingLast = startLast
+	r.pendingSlot = cacheSlot
+	r.pendingScope = cacheScope
+	r.pendingNotFound = nameNotFoundMessage
+	r.pendingHash = nameHash
+	var f uint32
+	if isUse {
+		f |= 1
+	}
+	if excludeGlobals {
+		f |= 2
+	}
+	return r.resolveSlow(location, name, meaning, f)
 }
 
 func (r *NameResolver) initScopeCacheSlow() {
 	r.scopeCache = make([]nameScopeMemo, 4096)
 }
 
-func (r *NameResolver) finishResolved(location *ast.Node, res *ast.Symbol, meaning ast.SymbolFlags, nameNotFoundMessage *diagnostics.Message, isUse bool, lastLocation *ast.Node, deferred bool, canRef bool) *ast.Symbol {
-	if isUse && canRef && r.SymbolReferenced != nil {
+func (r *NameResolver) finishResolved(location *ast.Node, res *ast.Symbol, meaning ast.SymbolFlags, lastLocation *ast.Node, flags uint32) *ast.Symbol {
+	nameNotFoundMessage := r.pendingNotFound
+	if flags&1 != 0 && flags&4 != 0 && r.SymbolReferenced != nil {
 		r.SymbolReferenced(res, meaning)
 	}
 	if nameNotFoundMessage != nil && r.OnSuccessfullyResolvedSymbol != nil {
-		r.OnSuccessfullyResolvedSymbol(location, res, meaning, lastLocation, nil, deferred)
+		r.OnSuccessfullyResolvedSymbol(location, res, meaning, lastLocation, nil, flags&2 != 0)
 	}
 	return res
 }
 
-func (r *NameResolver) resolveSlow(originalLocation *ast.Node, location *ast.Node, lastLocation *ast.Node, name string, nameHash uint32, meaning ast.SymbolFlags, nameNotFoundMessage *diagnostics.Message, isUse bool, excludeGlobals bool, cacheSlot *nameScopeMemo, cacheScope *ast.Node, initialDeferred bool) *ast.Symbol {
+func (r *NameResolver) resolveSlow(originalLocation *ast.Node, name string, meaning ast.SymbolFlags, flags uint32) *ast.Symbol {
+	location := r.pendingLoc
+	lastLocation := r.pendingLast
+	nameHash := r.pendingHash
+	nameNotFoundMessage := r.pendingNotFound
+	cacheSlot := r.pendingSlot
+	cacheScope := r.pendingScope
+	isUse := flags&1 != 0
+	excludeGlobals := flags&2 != 0
+	initialDeferred := flags&4 != 0
 	var result *ast.Symbol
 	var lastSelfReferenceLocation *ast.Node
 	var propertyWithInvalidInitializer *ast.Node
@@ -13671,7 +13715,11 @@ func (c *Checker) getOptionalDiscriminantsForUnion(contextualType *Type, props [
 }
 
 func (r *Relater) compareRelatedNone(source *Type, target *Type, reportErrors bool) Ternary {
-	return r.isRelatedToEx(source, target, RecursionFlagsBoth, reportErrors, nil /*headMessage*/, IntersectionStateNone)
+	flags := uint32(RecursionFlagsBoth) << 8
+	if reportErrors {
+		flags |= 1 << 16
+	}
+	return r.isRelatedToFlags(source, target, flags)
 }
 
 func (r *Relater) compareSignaturesRelatedDirect(source *Signature, target *Signature, checkMode SignatureCheckMode, reportErrors bool, intersectionState IntersectionState) Ternary {
@@ -13707,7 +13755,11 @@ func (r *Relater) compareSignaturesRelatedDirect(source *Signature, target *Sign
 			cmp = r.compareRelatedNone
 		} else {
 			cmp = func(s *Type, t *Type, rep bool) Ternary {
-				return r.isRelatedToEx(s, t, RecursionFlagsBoth, rep, nil /*headMessage*/, intersectionState)
+				flags := uint32(intersectionState) | uint32(RecursionFlagsBoth)<<8
+				if rep {
+					flags |= 1 << 16
+				}
+				return r.isRelatedToFlags(s, t, flags)
 			}
 		}
 		source = c.instantiateSignatureInContextOf(source, target /*inferenceContext*/, nil, cmp)
@@ -13729,11 +13781,16 @@ func (r *Relater) compareSignaturesRelatedDirect(source *Signature, target *Sign
 		targetThisType := c.getThisTypeOfSignature(target)
 		if targetThisType != nil {
 			var related Ternary
+			baseFlags := uint32(intersectionState) | uint32(RecursionFlagsBoth)<<8
 			if !strictVariance {
-				related = r.isRelatedToEx(sourceThisType, targetThisType, RecursionFlagsBoth, false, nil, intersectionState)
+				related = r.isRelatedToFlags(sourceThisType, targetThisType, baseFlags)
 			}
 			if related == TernaryFalse {
-				related = r.isRelatedToEx(targetThisType, sourceThisType, RecursionFlagsBoth, reportErrors, nil, intersectionState)
+				f := baseFlags
+				if reportErrors {
+					f |= 1 << 16
+				}
+				related = r.isRelatedToFlags(targetThisType, sourceThisType, f)
 			}
 			if related == TernaryFalse {
 				if reportErrors {
@@ -13782,14 +13839,19 @@ func (r *Relater) compareSignaturesRelatedDirect(source *Signature, target *Sign
 			if callbacks {
 				related = r.compareSignaturesRelatedDirect(targetSig, sourceSig, checkMode&SignatureCheckModeStrictArity|core.IfElse(strictVariance, SignatureCheckModeStrictCallback, SignatureCheckModeBivariantCallback), reportErrors, intersectionState)
 			} else {
+				baseFlags := uint32(intersectionState) | uint32(RecursionFlagsBoth)<<8
 				if checkMode&SignatureCheckModeCallback == 0 && !strictVariance {
-					related = r.isRelatedToEx(sourceType, targetType, RecursionFlagsBoth, false, nil, intersectionState)
+					related = r.isRelatedToFlags(sourceType, targetType, baseFlags)
 				}
 				if related == TernaryFalse {
-					related = r.isRelatedToEx(targetType, sourceType, RecursionFlagsBoth, reportErrors, nil, intersectionState)
+					f := baseFlags
+					if reportErrors {
+						f |= 1 << 16
+					}
+					related = r.isRelatedToFlags(targetType, sourceType, f)
 				}
 			}
-			if related != TernaryFalse && checkMode&SignatureCheckModeStrictArity != 0 && i >= c.getMinArgumentCount(source) && i < c.getMinArgumentCount(target) && r.isRelatedToEx(sourceType, targetType, RecursionFlagsBoth, false, nil, intersectionState) != TernaryFalse {
+			if related != TernaryFalse && checkMode&SignatureCheckModeStrictArity != 0 && i >= c.getMinArgumentCount(source) && i < c.getMinArgumentCount(target) && r.isRelatedToFlags(sourceType, targetType, uint32(intersectionState)|uint32(RecursionFlagsBoth)<<8) != TernaryFalse {
 				related = TernaryFalse
 			}
 			if related == TernaryFalse {
@@ -13828,11 +13890,16 @@ func (r *Relater) compareSignaturesRelatedDirect(source *Signature, target *Sign
 			}
 		} else {
 			var related Ternary
+			baseFlags := uint32(intersectionState) | uint32(RecursionFlagsBoth)<<8
 			if checkMode&SignatureCheckModeBivariantCallback != 0 {
-				related = r.isRelatedToEx(targetReturnType, sourceReturnType, RecursionFlagsBoth, false, nil, intersectionState)
+				related = r.isRelatedToFlags(targetReturnType, sourceReturnType, baseFlags)
 			}
 			if related == TernaryFalse {
-				related = r.isRelatedToEx(sourceReturnType, targetReturnType, RecursionFlagsBoth, reportErrors, nil, intersectionState)
+				f := baseFlags
+				if reportErrors {
+					f |= 1 << 16
+				}
+				related = r.isRelatedToFlags(sourceReturnType, targetReturnType, f)
 			}
 			result &= related
 			if result == TernaryFalse && reportErrors {
@@ -14205,23 +14272,29 @@ func (r *Relater) tryGenericTargetRelatedTo(source *Type, target *Type) Ternary 
 type CallState struct {
 	reuseGen uint32
 	argReuse [8]argReuseEntry""")
-    ch.sub("""	for candidateIndex, candidate := range s.candidates {""", """	reuse := &s.argReuse
-	reuseGen := s.reuseGen
-	for candidateIndex, candidate := range s.candidates {""")
+    ch.sub("""		if !c.isSignatureApplicable(s.node, s.args, candidate, relation, CheckModeNormal, false /*reportErrors*/, nil /*diagnosticOutput*/) {""",
+           """		if !c.isSignatureApplicableCall(s, candidate, relation, CheckModeNormal) {""")
     ch.sub("""				typeArgumentTypes = c.inferTypeArguments(s.node, candidate, s.args, s.argCheckMode|CheckModeSkipGenericFunctions, inferenceContext)""",
-           """				typeArgumentTypes = c.inferTypeArgumentsReuse(s.node, candidate, s.args, s.argCheckMode|CheckModeSkipGenericFunctions, inferenceContext, reuse, reuseGen)""")
+           """				typeArgumentTypes = c.inferTypeArgumentsCall(s, candidate, s.argCheckMode|CheckModeSkipGenericFunctions, inferenceContext)""")
     ch.sub("""\n\t\tif !c.isSignatureApplicable(s.node, s.args, checkCandidate, relation, s.argCheckMode, false /*reportErrors*/, nil /*diagnosticOutput*/) {""",
-           """\n\t\tif !c.isSignatureApplicableReuse(s.node, s.args, checkCandidate, relation, s.argCheckMode, false /*reportErrors*/, nil /*diagnosticOutput*/, reuse, reuseGen) {""")
+           """\n\t\tif !c.isSignatureApplicableCall(s, checkCandidate, relation, s.argCheckMode) {""")
     ch.sub("""				typeArgumentTypes := c.inferTypeArguments(s.node, candidate, s.args, s.argCheckMode, inferenceContext)""",
-           """				typeArgumentTypes := c.inferTypeArgumentsReuse(s.node, candidate, s.args, s.argCheckMode, inferenceContext, reuse, reuseGen)""")
+           """				typeArgumentTypes := c.inferTypeArgumentsCall(s, candidate, s.argCheckMode, inferenceContext)""")
     ch.sub("""\n\t\t\tif !c.isSignatureApplicable(s.node, s.args, checkCandidate, relation, s.argCheckMode, false /*reportErrors*/, nil /*diagnosticOutput*/) {""",
-           """\n\t\t\tif !c.isSignatureApplicableReuse(s.node, s.args, checkCandidate, relation, s.argCheckMode, false /*reportErrors*/, nil /*diagnosticOutput*/, reuse, reuseGen) {""")
+           """\n\t\t\tif !c.isSignatureApplicableCall(s, checkCandidate, relation, s.argCheckMode) {""")
     ch.sub("""func (c *Checker) inferTypeArguments(node *ast.Node, signature *Signature, args []*ast.Node, checkMode CheckMode, context *InferenceContext) []*Type {""",
            """func (c *Checker) inferTypeArguments(node *ast.Node, signature *Signature, args []*ast.Node, checkMode CheckMode, context *InferenceContext) []*Type {
-	return c.inferTypeArgumentsReuse(node, signature, args, checkMode, context, nil, 0)
+	var s CallState
+	s.node = node
+	s.args = args
+	return c.inferTypeArgumentsCall(&s, signature, checkMode, context)
 }
 
-func (c *Checker) inferTypeArgumentsReuse(node *ast.Node, signature *Signature, args []*ast.Node, checkMode CheckMode, context *InferenceContext, reuse *[8]argReuseEntry, reuseGen uint32) []*Type {""")
+func (c *Checker) inferTypeArgumentsCall(s *CallState, signature *Signature, checkMode CheckMode, context *InferenceContext) []*Type {
+	node := s.node
+	args := s.args
+	reuse := &s.argReuse
+	reuseGen := s.reuseGen""")
     ch.sub("""	for i := range argCount {
 		arg := args[i]
 		if arg.Kind != ast.KindOmittedExpression {
@@ -14237,7 +14310,7 @@ func (c *Checker) inferTypeArgumentsReuse(node *ast.Node, signature *Signature, 
 			paramType := c.getTypeAtPosition(signature, i)
 			if c.couldContainTypeVariablesWorker(paramType) {
 				var argType *Type
-				if reuse != nil && i < 8 {
+				if reuseGen != 0 && i < 8 {
 					e := &reuse[i]
 					if e.gen == reuseGen && e.fromInfer && e.checkMode == checkMode && (e.ctxFree || e.paramType == paramType) {
 						argType = e.t
@@ -14246,7 +14319,7 @@ func (c *Checker) inferTypeArgumentsReuse(node *ast.Node, signature *Signature, 
 				if argType == nil {
 					r0, c0, cr0, is0, rd0, dd0 := c.reports, c.circularities, c.contextualReferences, c.inferentialSkipped, c.contextualReads, len(c.deferredDiagnosticCallbacks)
 					argType = c.checkExpressionWithContextualType(arg, paramType, context, checkMode)
-					if reuse != nil && i < 8 &&
+					if reuseGen != 0 && i < 8 &&
 						c.reports == r0 && c.circularities == c0 && c.contextualReferences == cr0 &&
 						c.inferentialSkipped == is0 && len(c.deferredDiagnosticCallbacks) == dd0 &&
 						len(c.flowLoopStack) == 0 && len(c.contextualBindingPatterns) == 0 {
@@ -14258,38 +14331,36 @@ func (c *Checker) inferTypeArgumentsReuse(node *ast.Node, signature *Signature, 
 			}
 		}
 	}""")
-    ch.sub("""func (c *Checker) isSignatureApplicable(node *ast.Node, args []*ast.Node, signature *Signature, relation *Relation, checkMode CheckMode, reportErrors bool, diagnosticOutput *[]*ast.Diagnostic) bool {""",
-           """func (c *Checker) isSignatureApplicable(node *ast.Node, args []*ast.Node, signature *Signature, relation *Relation, checkMode CheckMode, reportErrors bool, diagnosticOutput *[]*ast.Diagnostic) bool {
-	return c.isSignatureApplicableReuse(node, args, signature, relation, checkMode, reportErrors, diagnosticOutput, nil, 0)
-}
-
-func (c *Checker) isSignatureApplicableReuse(node *ast.Node, args []*ast.Node, signature *Signature, relation *Relation, checkMode CheckMode, reportErrors bool, diagnosticOutput *[]*ast.Diagnostic, reuse *[8]argReuseEntry, reuseGen uint32) bool {""")
-    ch.sub("""	for i := range argCount {
-		arg := args[i]
-		if !ast.IsOmittedExpression(arg) {
-			paramType := c.getTypeAtPosition(signature, i)
-			argType := c.checkExpressionWithContextualType(arg, paramType, nil /*inferenceContext*/, checkMode)
-			// If one or more arguments are still excluded (as indicated by CheckMode.SkipContextSensitive),
-			// we obtain the regular type of any object literal arguments because we may not have inferred complete
-			// parameter types yet and therefore excess property checks may yield false positives (see #17041).
-			var checkArgType *Type
-			if checkMode&CheckModeSkipContextSensitive != 0 {
-				checkArgType = c.getRegularTypeOfObjectLiteral(argType)
-			} else {
-				checkArgType = argType
-			}
-			effectiveCheckArgumentNode := c.getEffectiveCheckNode(arg)
-			if !c.checkTypeRelatedToAndOptionallyElaborate(checkArgType, paramType, relation, core.IfElse(reportErrors, effectiveCheckArgumentNode, nil), effectiveCheckArgumentNode, headMessage, diagnosticOutput) {
-				c.maybeAddMissingAwaitInfo(arg, checkArgType, paramType, relation, reportErrors, diagnosticOutput)
-				return false
-			}
+    ch.text += """
+func (c *Checker) isSignatureApplicableCall(s *CallState, signature *Signature, relation *Relation, checkMode CheckMode) bool {
+	node := s.node
+	if ast.IsJsxCallLike(node) {
+		return c.checkApplicableSignatureForJsxCallLikeElement(node, signature, relation, checkMode, false, nil)
+	}
+	thisType := c.getThisTypeOfSignature(signature)
+	if thisType != nil && thisType != c.voidType && !(ast.IsNewExpression(node) || ast.IsCallExpression(node) && ast.IsSuperProperty(node.Expression())) {
+		thisArgumentNode := c.getThisArgumentOfCall(node)
+		thisArgumentType := c.getThisArgumentType(thisArgumentNode)
+		if !c.isTypeRelatedTo(thisArgumentType, thisType, relation) {
+			return false
 		}
-	}""", """	for i := range argCount {
+	}
+	args := s.args
+	restType := c.getNonArrayRestType(signature)
+	var argCount int
+	if restType != nil {
+		argCount = min(c.getParameterCount(signature)-1, len(args))
+	} else {
+		argCount = len(args)
+	}
+	reuse := &s.argReuse
+	reuseGen := s.reuseGen
+	for i := range argCount {
 		arg := args[i]
 		if !ast.IsOmittedExpression(arg) {
 			paramType := c.getTypeAtPosition(signature, i)
 			var argType *Type
-			if reuse != nil && !reportErrors && i < 8 {
+			if reuseGen != 0 && i < 8 {
 				e := &reuse[i]
 				if e.gen == reuseGen && ((!e.fromInfer && e.checkMode == checkMode) || (e.fromInfer && e.checkMode&^CheckModeSkipGenericFunctions == checkMode&^CheckModeSkipGenericFunctions)) {
 					if e.ctxFree || e.paramType == paramType {
@@ -14302,7 +14373,7 @@ func (c *Checker) isSignatureApplicableReuse(node *ast.Node, args []*ast.Node, s
 			if argType == nil {
 				r0, c0, cr0, is0, rd0, dd0 := c.reports, c.circularities, c.contextualReferences, c.inferentialSkipped, c.contextualReads, len(c.deferredDiagnosticCallbacks)
 				argType = c.checkExpressionWithContextualType(arg, paramType, nil /*inferenceContext*/, checkMode)
-				if reuse != nil && !reportErrors && i < 8 && (reuse[i].gen != reuseGen || (!reuse[i].fromInfer && reuse[i].checkMode != checkMode)) &&
+				if reuseGen != 0 && i < 8 && (reuse[i].gen != reuseGen || (!reuse[i].fromInfer && reuse[i].checkMode != checkMode)) &&
 					c.reports == r0 && c.circularities == c0 && c.contextualReferences == cr0 &&
 					c.inferentialSkipped == is0 && len(c.deferredDiagnosticCallbacks) == dd0 &&
 					len(c.flowLoopStack) == 0 && len(c.contextualBindingPatterns) == 0 {
@@ -14319,13 +14390,62 @@ func (c *Checker) isSignatureApplicableReuse(node *ast.Node, args []*ast.Node, s
 			if checkArgType == paramType {
 				continue
 			}
-			effectiveCheckArgumentNode := c.getEffectiveCheckNode(arg)
-			if !c.checkTypeRelatedToAndOptionallyElaborate(checkArgType, paramType, relation, core.IfElse(reportErrors, effectiveCheckArgumentNode, nil), effectiveCheckArgumentNode, headMessage, diagnosticOutput) {
-				c.maybeAddMissingAwaitInfo(arg, checkArgType, paramType, relation, reportErrors, diagnosticOutput)
+			if !c.isTypeRelatedTo(checkArgType, paramType, relation) {
 				return false
 			}
 		}
-	}""")
+	}
+	if restType != nil {
+		spreadType := c.getSpreadArgumentType(args, argCount, len(args), restType, nil /*context*/, checkMode)
+		if !c.isTypeRelatedTo(spreadType, restType, relation) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *Checker) isSignatureApplicableSimple(node *ast.Node, args []*ast.Node, signature *Signature) bool {
+	relation := c.assignableRelation
+	if ast.IsJsxCallLike(node) {
+		return c.checkApplicableSignatureForJsxCallLikeElement(node, signature, relation, CheckModeNormal, false, nil)
+	}
+	thisType := c.getThisTypeOfSignature(signature)
+	if thisType != nil && thisType != c.voidType && !(ast.IsNewExpression(node) || ast.IsCallExpression(node) && ast.IsSuperProperty(node.Expression())) {
+		thisArgumentNode := c.getThisArgumentOfCall(node)
+		thisArgumentType := c.getThisArgumentType(thisArgumentNode)
+		if !c.isTypeRelatedTo(thisArgumentType, thisType, relation) {
+			return false
+		}
+	}
+	restType := c.getNonArrayRestType(signature)
+	var argCount int
+	if restType != nil {
+		argCount = min(c.getParameterCount(signature)-1, len(args))
+	} else {
+		argCount = len(args)
+	}
+	for i := range argCount {
+		arg := args[i]
+		if !ast.IsOmittedExpression(arg) {
+			paramType := c.getTypeAtPosition(signature, i)
+			argType := c.checkExpressionWithContextualType(arg, paramType, nil /*inferenceContext*/, CheckModeNormal)
+			if argType == paramType {
+				continue
+			}
+			if !c.isTypeRelatedTo(argType, paramType, relation) {
+				return false
+			}
+		}
+	}
+	if restType != nil {
+		spreadType := c.getSpreadArgumentType(args, argCount, len(args), restType, nil /*context*/, CheckModeNormal)
+		if !c.isTypeRelatedTo(spreadType, restType, relation) {
+			return false
+		}
+	}
+	return true
+}
+"""
 
     # Wave 40: getTypeOfSymbol leaf fast-path, getNarrowableTypeForReference fast-skip,
     # checkIdentifierWorker inline checks, and Binder.declareSymbolEx single-shot new-symbol fast-path.
@@ -17911,7 +18031,7 @@ func (c *Checker) isReachableFlowNode(flow *ast.FlowNode) bool {
 		trailingComma := checkMode&CheckModeIsForSignatureHelp != 0 && ast.IsCallExpression(node) && node.ArgumentList().HasTrailingComma()
 		if c.hasCorrectArity(node, args, candidate, trailingComma) {
 			c.callResolutionStack = append(c.callResolutionStack, node)
-			ok := c.isSignatureApplicableReuse(node, args, candidate, c.assignableRelation, CheckModeNormal, false, nil, nil, 0)
+			ok := c.isSignatureApplicableSimple(node, args, candidate)
 			c.callResolutionStack = c.callResolutionStack[:len(c.callResolutionStack)-1]
 			if ok {
 				return candidate
@@ -17948,6 +18068,8 @@ func (c *Checker) isReachableFlowNode(flow *ast.FlowNode) bool {
 			s.argReuse = [8]argReuseEntry{}
 		}
 		s.reuseGen = c.argReuseGen
+	} else {
+		s.reuseGen = 0
 	}
 	if len(s.candidates) > 1 {
 		result = c.chooseOverload(s, c.subtypeRelation)
@@ -18467,5 +18589,416 @@ func (c *Checker) finishObjectLiteralType(node *ast.Node, propertiesTable ast.Sy
 	}
 	return result
 }""")
+
+    # Wave 75C: Relater.isRelatedToFlags (4 regs, tail-calls recursiveTypeRelatedTo & unionOrIntersectionRelatedTo)
+    # + Relater.propertyRelatedToNoError (4 regs, direct getNonMissingTypeOfSymbol, zero error-path bloat).
+    rel75 = files["checker/relater.go"]
+    rel75.sub(
+        "\tresult := r.isRelatedToEx(source, target, RecursionFlagsBoth, errorNode != nil /*reportErrors*/, headMessage, IntersectionStateNone)\n",
+        "\tvar result Ternary\n\tif errorNode == nil {\n\t\tresult = r.isRelatedToFlags(source, target, uint32(RecursionFlagsBoth)<<8)\n\t} else {\n\t\tresult = r.isRelatedToEx(source, target, RecursionFlagsBoth, true, headMessage, IntersectionStateNone)\n\t}\n",
+    )
+    rel75.body("Relater.isRelatedToSimple", "\treturn r.isRelatedToFlags(source, target, uint32(RecursionFlagsBoth)<<8)")
+    rel75.body("Relater.isRelatedToWorker", """\tflags := uint32(RecursionFlagsBoth) << 8
+\tif reportErrors {
+\t\tflags |= 1 << 16
+\t}
+\treturn r.isRelatedToFlags(source, target, flags)""")
+    rel75.body("Relater.isRelatedTo", """\tflags := uint32(recursionFlags) << 8
+\tif reportErrors {
+\t\tflags |= 1 << 16
+\t}
+\treturn r.isRelatedToFlags(source, target, flags)""")
+    rel75.sub(
+        "related := r.isRelatedToEx(t, target, RecursionFlagsSource, reportErrors && i == len(sourceTypes)-1, nil /*headMessage*/, intersectionState)",
+        "related := r.isRelatedToFlags(t, target, relPackFlags(RecursionFlagsSource, intersectionState, reportErrors && i == len(sourceTypes)-1))",
+    )
+    rel75.sub(
+        "related := r.isRelatedToEx(sourceType, strippedTypes[i%len(strippedTypes)], RecursionFlagsBoth, false /*reportErrors*/, nil /*headMessage*/, intersectionState)",
+        "related := r.isRelatedToFlags(sourceType, strippedTypes[i%len(strippedTypes)], uint32(intersectionState)|uint32(RecursionFlagsBoth)<<8)",
+    )
+    rel75.sub(
+        "related := r.isRelatedToEx(sourceType, target, RecursionFlagsSource, reportErrors, nil /*headMessage*/, intersectionState)",
+        "related := r.isRelatedToFlags(sourceType, target, relPackFlags(RecursionFlagsSource, intersectionState, reportErrors))",
+    )
+    rel75.sub(
+        "related := r.isRelatedToEx(source, match, RecursionFlagsTarget, false /*reportErrors*/, nil /*headMessage*/, intersectionState)",
+        "related := r.isRelatedToFlags(source, match, uint32(intersectionState)|uint32(RecursionFlagsTarget)<<8)",
+    )
+    rel75.sub(
+        "related := r.isRelatedToEx(source, t, RecursionFlagsTarget, false /*reportErrors*/, nil /*headMessage*/, intersectionState)",
+        "related := r.isRelatedToFlags(source, t, uint32(intersectionState)|uint32(RecursionFlagsTarget)<<8)",
+    )
+    rel75.sub(
+        "related := r.isRelatedToEx(source, targetType, RecursionFlagsTarget, reportErrors /*headMessage*/, nil, intersectionState)",
+        "related := r.isRelatedToFlags(source, targetType, relPackFlags(RecursionFlagsTarget, intersectionState, reportErrors))",
+    )
+    rel75.sub(
+        "result = r.isRelatedToEx(constraint, target, RecursionFlagsSource, false /*reportErrors*/, nil /*headMessage*/, intersectionState)",
+        "result = r.isRelatedToFlags(constraint, target, uint32(intersectionState)|uint32(RecursionFlagsSource)<<8)",
+        2,
+    )
+    rel75.sub(
+        "result = r.isRelatedToEx(source, constraint, RecursionFlagsTarget, reportErrors, nil /*headMessage*/, intersectionState)",
+        "result = r.isRelatedToFlags(source, constraint, relPackFlags(RecursionFlagsTarget, intersectionState, reportErrors))",
+    )
+    rel75.sub(
+        "result = r.isRelatedToEx(source, r.c.getTrueTypeFromConditionalType(target), RecursionFlagsTarget, false /*reportErrors*/, nil /*headMessage*/, intersectionState)",
+        "result = r.isRelatedToFlags(source, r.c.getTrueTypeFromConditionalType(target), uint32(intersectionState)|uint32(RecursionFlagsTarget)<<8)",
+    )
+    rel75.sub(
+        "result &= r.isRelatedToEx(source, r.c.getFalseTypeFromConditionalType(target), RecursionFlagsTarget, false /*reportErrors*/, nil /*headMessage*/, intersectionState)",
+        "result &= r.isRelatedToFlags(source, r.c.getFalseTypeFromConditionalType(target), uint32(intersectionState)|uint32(RecursionFlagsTarget)<<8)",
+    )
+    rel75.sub(
+        "result = r.isRelatedToEx(constraintWithThis, target, RecursionFlagsSource, reportErrors && constraint != r.c.unknownType && target.flags&source.flags&TypeFlagsTypeParameter == 0, nil /*headMessage*/, intersectionState)",
+        "result = r.isRelatedToFlags(constraintWithThis, target, relPackFlags(RecursionFlagsSource, intersectionState, reportErrors && constraint != r.c.unknownType && target.flags&source.flags&TypeFlagsTypeParameter == 0))",
+    )
+    rel75.sub(
+        "related = r.isRelatedToEx(s, t, RecursionFlagsBoth, reportErrors, nil /*headMessage*/, intersectionState)",
+        "related = r.isRelatedToFlags(s, t, relPackFlags(RecursionFlagsBoth, intersectionState, reportErrors))",
+        3,
+    )
+    rel75.sub(
+        "related = r.isRelatedToEx(t, s, RecursionFlagsBoth, reportErrors, nil /*headMessage*/, intersectionState)",
+        "related = r.isRelatedToFlags(t, s, relPackFlags(RecursionFlagsBoth, intersectionState, reportErrors))",
+    )
+    rel75.sub(
+        "related &= r.isRelatedToEx(t, s, RecursionFlagsBoth, reportErrors, nil /*headMessage*/, intersectionState)",
+        "related &= r.isRelatedToFlags(t, s, relPackFlags(RecursionFlagsBoth, intersectionState, reportErrors))",
+    )
+    rel75.sub(
+        "related := r.isRelatedToEx(sourceType, targetCheckType, RecursionFlagsBoth, reportErrors, nil /*headMessage*/, intersectionState)",
+        "related := r.isRelatedToFlags(sourceType, targetCheckType, relPackFlags(RecursionFlagsBoth, intersectionState, reportErrors))",
+    )
+    rel75.sub(
+        "return r.isRelatedToEx(effectiveSource, effectiveTarget, RecursionFlagsBoth, reportErrors, nil /*headMessage*/, intersectionState)",
+        "return r.isRelatedToFlags(effectiveSource, effectiveTarget, relPackFlags(RecursionFlagsBoth, intersectionState, reportErrors))",
+    )
+    rel75.sub(
+        "related := r.isRelatedToEx(t, targetInfo.valueType, RecursionFlagsBoth, reportErrors, nil /*headMessage*/, intersectionState)",
+        "related := r.isRelatedToFlags(t, targetInfo.valueType, relPackFlags(RecursionFlagsBoth, intersectionState, reportErrors))",
+    )
+    rel75.sub(
+        "related := r.isRelatedToEx(sourceInfo.valueType, targetInfo.valueType, RecursionFlagsBoth, reportErrors, nil /*headMessage*/, intersectionState)",
+        "related := r.isRelatedToFlags(sourceInfo.valueType, targetInfo.valueType, relPackFlags(RecursionFlagsBoth, intersectionState, reportErrors))",
+    )
+    rel75.sub(
+        "related := r.propertyRelatedTo(source, target, sourceProp, tp, r.c.getNonMissingTypeOfSymbol, false, intersectionState, r.relation == r.c.comparableRelation)",
+        "related := r.propertyRelatedToNoError(sourceProp, tp, propRelFlags(intersectionState, r.relation == r.c.comparableRelation))",
+        2,
+    )
+    rel75.sub(
+        "related := r.propertyRelatedTo(source, target, sp, tp, r.c.getNonMissingTypeOfSymbol, reportErrors, intersectionState, r.relation == r.c.comparableRelation)",
+        "var related Ternary\n\t\t\t\t\t\tif !reportErrors {\n\t\t\t\t\t\t\trelated = r.propertyRelatedToNoError(sp, tp, propRelFlags(intersectionState, r.relation == r.c.comparableRelation))\n\t\t\t\t\t\t} else {\n\t\t\t\t\t\t\trelated = r.propertyRelatedTo(source, target, sp, tp, r.c.getNonMissingTypeOfSymbol, true, intersectionState, r.relation == r.c.comparableRelation)\n\t\t\t\t\t\t}",
+        2,
+    )
+    rel75.sub(
+        "related := r.propertyRelatedTo(source, target, sourceProp, targetProp, r.c.getNonMissingTypeOfSymbol, reportErrors, intersectionState, r.relation == r.c.comparableRelation)",
+        "var related Ternary\n\t\t\t\tif !reportErrors {\n\t\t\t\t\trelated = r.propertyRelatedToNoError(sourceProp, targetProp, propRelFlags(intersectionState, r.relation == r.c.comparableRelation))\n\t\t\t\t} else {\n\t\t\t\t\trelated = r.propertyRelatedTo(source, target, sourceProp, targetProp, r.c.getNonMissingTypeOfSymbol, true, intersectionState, r.relation == r.c.comparableRelation)\n\t\t\t\t}",
+    )
+    rel75.text += """
+func relPackFlags(rec RecursionFlags, is IntersectionState, rep bool) uint32 {
+	f := uint32(is) | uint32(rec)<<8
+	if rep {
+		f |= 1 << 16
+	}
+	return f
+}
+
+func propRelFlags(is IntersectionState, skipOpt bool) uint32 {
+	f := uint32(is)
+	if skipOpt {
+		f |= 1 << 8
+	}
+	return f
+}
+
+func (r *Relater) isRelatedToFlags(source *Type, target *Type, flags uint32) Ternary {
+	if flags&(1<<16) != 0 {
+		return r.isRelatedToEx(source, target, RecursionFlags((flags>>8)&0xff), true, nil, IntersectionState(flags&0xff))
+	}
+	if source == target {
+		return TernaryTrue
+	}
+	if source.flags&TypeFlagsObject != 0 && target.flags&TypeFlagsPrimitive != 0 {
+		if r.relation == r.c.comparableRelation && target.flags&TypeFlagsNever == 0 && r.c.isSimpleTypeRelatedTo(target, source, r.relation, nil) ||
+			r.c.isSimpleTypeRelatedTo(source, target, r.relation, nil) {
+			return TernaryTrue
+		}
+		return TernaryFalse
+	}
+	if target.flags&TypeFlagsTemplateLiteral != 0 && r.relation != r.c.identityRelation &&
+		r.c.isDefinitelyNotRelatedToTemplateLiteral(source, target.AsTemplateLiteralType(), r.relation) {
+		return TernaryFalse
+	}
+	if source.flags&(TypeFlagsFreshable|TypeFlagsUnionOrIntersection|TypeFlagsSubstitution|TypeFlagsSimplifiable) != 0 ||
+		(source.objectFlags&ObjectFlagsReference != 0 &&
+			(source.AsTypeReference().node != nil ||
+				source.objectFlags&(ObjectFlagsIdenticalBaseTypeCalculated|ObjectFlagsHasIdenticalBaseType|ObjectFlagsTuple) != ObjectFlagsIdenticalBaseTypeCalculated)) {
+		source = r.c.getNormalizedType(source, false /*writing*/)
+	}
+	if target.flags&(TypeFlagsFreshable|TypeFlagsUnionOrIntersection|TypeFlagsSubstitution|TypeFlagsSimplifiable) != 0 ||
+		(target.objectFlags&ObjectFlagsReference != 0 &&
+			(target.AsTypeReference().node != nil ||
+				target.objectFlags&(ObjectFlagsIdenticalBaseTypeCalculated|ObjectFlagsHasIdenticalBaseType|ObjectFlagsTuple) != ObjectFlagsIdenticalBaseTypeCalculated)) {
+		target = r.c.getNormalizedType(target, true /*writing*/)
+	}
+	if source == target {
+		return TernaryTrue
+	}
+	if r.relation == r.c.identityRelation {
+		if source.flags != target.flags {
+			return TernaryFalse
+		}
+		if source.flags&TypeFlagsSingleton != 0 {
+			return TernaryTrue
+		}
+		return r.recursiveTypeRelatedTo(source, target, flags&^0xff)
+	}
+	if source.flags&TypeFlagsTypeParameter != 0 && r.c.getConstraintOfType(source) == target {
+		return TernaryTrue
+	}
+	if source.flags&TypeFlagsDefinitelyNonNullable != 0 && target.flags&TypeFlagsUnion != 0 {
+		types := target.Types()
+		var candidate *Type
+		switch {
+		case len(types) == 2 && types[0].flags&TypeFlagsNullable != 0:
+			candidate = types[1]
+		case len(types) == 3 && types[0].flags&TypeFlagsNullable != 0 && types[1].flags&TypeFlagsNullable != 0:
+			candidate = types[2]
+		}
+		if candidate != nil && candidate.flags&TypeFlagsNullable == 0 {
+			target = r.c.getNormalizedType(candidate, true /*writing*/)
+			if source == target {
+				return TernaryTrue
+			}
+		}
+	}
+	if r.relation == r.c.comparableRelation && target.flags&TypeFlagsNever == 0 && r.c.isSimpleTypeRelatedTo(target, source, r.relation, nil) {
+		return TernaryTrue
+	}
+	if source.flags&^TypeFlagsStructuredOrInstantiable|target.flags&^(TypeFlagsStructuredOrInstantiable&^TypeFlagsUnion) != 0 {
+		if r.c.isSimpleTypeRelatedToWorker(source, target, r.relation, nil) {
+			return TernaryTrue
+		}
+	}
+	if source.flags&TypeFlagsStructuredOrInstantiable != 0 || target.flags&TypeFlagsStructuredOrInstantiable != 0 {
+		if flags&uint32(IntersectionStateTarget) == 0 && source.objectFlags&ObjectFlagsFreshLiteral != 0 && isObjectLiteralType(source) {
+			if r.hasExcessProperties(source, target, false) {
+				return TernaryFalse
+			}
+		}
+		if target.weakState != 1 && flags&uint32(IntersectionStateTarget) == 0 &&
+			target.flags&(TypeFlagsObject|TypeFlagsIntersection) != 0 &&
+			source.flags&(TypeFlagsPrimitive|TypeFlagsObject|TypeFlagsIntersection) != 0 && source != r.c.globalObjectType &&
+			(r.relation != r.c.comparableRelation || isUnitType(source)) &&
+			r.c.isWeakType(target) && (len(r.c.getPropertiesOfType(source)) > 0 || r.c.typeHasCallOrConstructSignatures(source)) {
+			if !r.c.hasCommonProperties(source, target, source.objectFlags&ObjectFlagsJsxAttributes != 0) {
+				return TernaryFalse
+			}
+		}
+		if source.flags&TypeFlagsUnion != 0 && len(source.Types()) < 4 && target.flags&TypeFlagsUnion == 0 ||
+			target.flags&TypeFlagsUnion != 0 && len(target.Types()) < 4 && source.flags&TypeFlagsStructuredOrInstantiable == 0 {
+			return r.unionOrIntersectionRelatedTo(source, target, false, IntersectionState(flags&0xff))
+		}
+		return r.recursiveTypeRelatedTo(source, target, flags)
+	}
+	return TernaryFalse
+}
+
+func (r *Relater) checkPropertyAccessibilityNoError(sourceProp *ast.Symbol, targetProp *ast.Symbol, sourcePropFlags ast.ModifierFlags, targetPropFlags ast.ModifierFlags) bool {
+	if sourcePropFlags&ast.ModifierFlagsPrivate != 0 || targetPropFlags&ast.ModifierFlagsPrivate != 0 {
+		return sourceProp.ValueDeclaration() == targetProp.ValueDeclaration()
+	}
+	if targetPropFlags&ast.ModifierFlagsProtected != 0 {
+		return r.c.isValidOverrideOf(sourceProp, targetProp)
+	}
+	return sourcePropFlags&ast.ModifierFlagsProtected == 0
+}
+
+func (r *Relater) propertyRelatedToNoError(sourceProp *ast.Symbol, targetProp *ast.Symbol, flags uint32) Ternary {
+	sourcePropFlags := accessibilityOf(sourceProp)
+	targetPropFlags := accessibilityOf(targetProp)
+	if (sourcePropFlags|targetPropFlags)&(ast.ModifierFlagsPrivate|ast.ModifierFlagsProtected) != 0 {
+		if !r.checkPropertyAccessibilityNoError(sourceProp, targetProp, sourcePropFlags, targetPropFlags) {
+			return TernaryFalse
+		}
+	}
+	if r.relation == r.c.strictSubtypeRelation && r.c.isReadonlySymbol(sourceProp) && !r.c.isReadonlySymbol(targetProp) {
+		return TernaryFalse
+	}
+	effectiveTarget := r.c.getNonMissingTypeOfSymbol(targetProp)
+	if r.c.strictNullChecks && targetProp.CheckFlags()&ast.CheckFlagsPartial != 0 {
+		effectiveTarget = r.c.getOptionalType(effectiveTarget, false)
+	}
+	var related Ternary
+	if effectiveTarget.flags&core.IfElse(r.relation == r.c.strictSubtypeRelation, TypeFlagsAny, TypeFlagsAnyOrUnknown) != 0 {
+		related = TernaryTrue
+	} else {
+		effectiveSource := r.c.getNonMissingTypeOfSymbol(sourceProp)
+		related = r.isRelatedToFlags(effectiveSource, effectiveTarget, uint32(flags&0xff)|uint32(RecursionFlagsBoth)<<8)
+		if related == TernaryFalse {
+			return TernaryFalse
+		}
+	}
+	if flags&(1<<8) == 0 && sourceProp.Flags()&ast.SymbolFlagsOptional != 0 && targetProp.Flags()&ast.SymbolFlagsClassMember != 0 && targetProp.Flags()&ast.SymbolFlagsOptional == 0 {
+		return TernaryFalse
+	}
+	return related
+}
+"""
+
+    # Wave 75D: Bare fast-return getRegularTypeOfObjectLiteral + lazy SymbolTable reuse (zero ObjectType struct bloat).
+    ch75 = files["checker/checker.go"]
+    ch75.body("Checker.getRegularTypeOfObjectLiteral", """\tif t.objectFlags&ObjectFlagsFreshLiteral == 0 || !isObjectLiteralType(t) {
+\t\treturn t
+\t}
+\treturn c.getRegularTypeOfObjectLiteralSlow(t)""")
+    ch75.text += """
+func (c *Checker) getRegularTypeOfObjectLiteralSlow(t *Type) *Type {
+	key := CachedTypeKey{kind: CachedTypeKindRegularObjectLiteral, typeId: t.id}
+	if cached := c.getCachedType(key); cached != nil {
+		return cached
+	}
+	resolved := c.resolveStructuredTypeMembers(t)
+	props := resolved.getProperties()
+	var members ast.SymbolTable
+	for i, property := range props {
+		original := c.getTypeOfSymbol(property)
+		updated := original
+		if original.objectFlags&ObjectFlagsFreshLiteral != 0 && isObjectLiteralType(original) {
+			updated = c.getRegularTypeOfObjectLiteralSlow(original)
+		}
+		if updated != original {
+			if members == nil {
+				members = ast.NewSymbolTableWithCapacity(len(props))
+				for j := range i {
+					p := props[j]
+					members.Set(p.Name(), p)
+				}
+			}
+			property = c.createSymbolWithType(property, updated)
+			members.Set(property.Name(), property)
+		} else if members != nil {
+			members.Set(property.Name(), property)
+		}
+	}
+	if members == nil {
+		if m := resolved.members; m != nil && m.Len() == len(props) {
+			members = m
+		} else {
+			members = ast.NewSymbolTableWithCapacity(len(props))
+			for _, p := range props {
+				members.Set(p.Name(), p)
+			}
+		}
+	}
+	regular := c.newAnonymousType(t.symbol, members, resolved.CallSignatures(), resolved.ConstructSignatures(), resolved.getIndexInfos())
+	regular.flags = resolved.flags
+	regular.objectFlags |= resolved.objectFlags & ^ObjectFlagsFreshLiteral
+	c.setCachedType(key, regular)
+	return regular
+}
+"""
+
+    # Wave 75E: checkObjectLiteral single pre-pass (hasSpread + hasComputed), pre-sized propertiesTable,
+    # and skip propertiesArray slice allocations on non-spread, non-computed object literals (~95%).
+    ch75.sub("""\tvar allPropertiesTable ast.SymbolTable
+\tif c.strictNullChecks && slices.ContainsFunc(node.Properties(), ast.IsSpreadAssignment) {
+\t\tallPropertiesTable = ast.NewSymbolTable()
+\t}
+\tpropertiesTable := ast.NewSymbolTable()""", """\tnodeProps := node.Properties()
+\thasSpread := false
+\thasComputed := false
+\tfor _, elem := range nodeProps {
+\t\tif elem.Kind == ast.KindSpreadAssignment {
+\t\t\thasSpread = true
+\t\t} else if elem.Name() != nil && elem.Name().Kind == ast.KindComputedPropertyName {
+\t\t\thasComputed = true
+\t\t}
+\t}
+\tvar allPropertiesTable ast.SymbolTable
+\tif c.strictNullChecks && hasSpread {
+\t\tallPropertiesTable = ast.NewSymbolTable()
+\t}
+\tvar propertiesTable ast.SymbolTable
+\tif !hasSpread && len(nodeProps) > 2 {
+\t\tpropertiesTable = ast.NewSymbolTableWithCapacity(len(nodeProps))
+\t} else {
+\t\tpropertiesTable = ast.NewSymbolTable()
+\t}""")
+    ch75.sub("""\tfor _, elem := range node.Properties() {
+\t\tif elem.Name() != nil && ast.IsComputedPropertyName(elem.Name()) {
+\t\t\tc.checkComputedPropertyName(elem.Name())
+\t\t}
+\t}""", """\tif hasComputed {
+\t\tfor _, elem := range nodeProps {
+\t\t\tif elem.Name() != nil && elem.Name().Kind == ast.KindComputedPropertyName {
+\t\t\t\tc.checkComputedPropertyName(elem.Name())
+\t\t\t}
+\t\t}
+\t}""")
+    ch75.sub(
+        "\t\tpropertiesArray = append(propertiesArray, member)\n",
+        "\t\tif hasSpread || hasComputed {\n\t\t\tpropertiesArray = append(propertiesArray, member)\n\t\t}\n",
+    )
+
+    # Wave 75F: Bare zero-push Checker.getTypeAtFlowNode entry loop -> tail-call getTypeAtFlowNodeWorker.
+    fl75 = files["checker/flow.go"]
+    fl75.sub(
+        "func (c *Checker) getTypeAtFlowNode(f *FlowState, flow *ast.FlowNode) FlowType {\n",
+        """func (c *Checker) getTypeAtFlowNode(f *FlowState, flow *ast.FlowNode) FlowType {
+	if f.depth == 2000 {
+		return c.getTypeAtFlowNodeDepthLimitSlow(f)
+	}
+	nonAuto := f.declaredType != c.autoType && f.declaredType != c.autoArrayType
+	for {
+		flags := flow.Flags
+		if flags&ast.FlowFlagsShared != 0 {
+			return c.getTypeAtFlowNodeWorker(f, flow)
+		}
+		if f.refBlockMask != 0 && flow.Reach&f.refBlockMask == 0 && flow.Start != nil && flow != flow.Start {
+			flow = flow.Start
+			flags = flow.Flags
+		}
+		if flags&ast.FlowFlagsStart != 0 {
+			if flow.Node == nil || flow.Node == f.flowContainer {
+				return FlowType{t: f.initialType}
+			}
+			return c.getTypeAtFlowNodeWorker(f, flow)
+		}
+		if flags&ast.FlowFlagsArrayMutation != 0 && nonAuto {
+			flow = flow.Antecedent
+			continue
+		}
+		if flags&ast.FlowFlagsBranchLabel != 0 && len(f.reduceLabels) == 0 && flow.Antecedents.Next == nil {
+			flow = flow.Antecedents.Flow
+			continue
+		}
+		if flags&ast.FlowFlagsLoopLabel != 0 && flow.Antecedents.Next == nil {
+			flow = flow.Antecedents.Flow
+			continue
+		}
+		return c.getTypeAtFlowNodeWorker(f, flow)
+	}
+}
+
+func (c *Checker) getTypeAtFlowNodeWorker(f *FlowState, flow *ast.FlowNode) FlowType {
+""",
+    )
+
+    # Wave 75G: Pack checkPropertyAccessExpressionOrQualifiedName to 6 regs (bare tail-call checkMemberMiss).
+    ch75.sub(
+        "\treturn c.checkPropertyAccessExpressionOrQualifiedName(node, left, leftType, node.AsQualifiedName().Right, checkMode, false)\n",
+        "\treturn c.checkPropertyAccessExpressionOrQualifiedName(node, left, leftType, node.AsQualifiedName().Right, uint32(checkMode))\n",
+    )
+    ch75.sub(
+        "\treturn c.checkPropertyAccessExpressionOrQualifiedName(node, expr, c.checkNonNullExpression(expr), node.AsPropertyAccessExpression().Name(), checkMode, writeOnly)\n",
+        "\tmodeFlags := uint32(checkMode)\n\tif writeOnly {\n\t\tmodeFlags |= 1 << 16\n\t}\n\treturn c.checkPropertyAccessExpressionOrQualifiedName(node, expr, c.checkNonNullExpression(expr), node.AsPropertyAccessExpression().Name(), modeFlags)\n",
+    )
+    ch75.sub(
+        "\treturn c.propagateOptionalTypeMarker(c.checkPropertyAccessExpressionOrQualifiedName(node, node.Expression(), c.checkNonNullType(nonOptionalType, node.Expression()), node.Name(), checkMode, false), node, nonOptionalType != leftType)\n",
+        "\treturn c.propagateOptionalTypeMarker(c.checkPropertyAccessExpressionOrQualifiedName(node, node.Expression(), c.checkNonNullType(nonOptionalType, node.Expression()), node.Name(), uint32(checkMode)), node, nonOptionalType != leftType)\n",
+    )
 
 

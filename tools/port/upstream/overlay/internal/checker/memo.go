@@ -469,10 +469,11 @@ func (c *Checker) getFlowTypeOnce(reference *ast.Node, declaredType *Type, initi
 	if memo.reference == reference && memo.flowNode == flowNode && memo.container == flowContainer && memo.declaredType == declaredType && memo.initialType == initialType {
 		return memo.t
 	}
-	return c.getFlowTypeOnceSlow(memo, reference, declaredType, initialType, flowContainer, flowNode)
+	return c.getFlowTypeOnceSlow(reference, declaredType, initialType, flowContainer, flowNode)
 }
 
-func (c *Checker) getFlowTypeOnceSlow(memo *flowMemo, reference *ast.Node, declaredType *Type, initialType *Type, flowContainer *ast.Node, flowNode *ast.FlowNode) *Type {
+func (c *Checker) getFlowTypeOnceSlow(reference *ast.Node, declaredType *Type, initialType *Type, flowContainer *ast.Node, flowNode *ast.FlowNode) *Type {
+	memo := &c.memos.flows[words.Of(reference)*0x9e3779b1>>(32-flowMemoBits)]
 	reports, circularities, loops := c.reports, c.circularities, len(c.flowLoopCache)
 	t := c.getFlowTypeOfReferenceWorker(reference, declaredType, initialType, flowContainer, flowNode)
 	if len(c.flowLoopStack) == 0 && loops == len(c.flowLoopCache) && reports == c.reports && circularities == c.circularities {
@@ -520,7 +521,8 @@ func (c *Checker) checkIdentifierMiss(node *ast.Node, checkMode CheckMode, memo 
 }
 
 // checkPropertyAccessExpressionOrQualifiedName does the same for a property once the type on its left is known.
-func (c *Checker) checkPropertyAccessExpressionOrQualifiedName(node *ast.Node, left *ast.Node, leftType *Type, right *ast.Node, checkMode CheckMode, writeOnly bool) *Type {
+func (c *Checker) checkPropertyAccessExpressionOrQualifiedName(node *ast.Node, left *ast.Node, leftType *Type, right *ast.Node, modeFlags uint32) *Type {
+	writeOnly := modeFlags&(1<<16) != 0
 	memo := &c.memos.members[words.Of(node)*0x9e3779b1>>(32-memberMemoBits)]
 	if memo.node == node && memo.leftType == leftType && memo.writeOnly == writeOnly && len(c.contextualBindingPatterns) == 0 {
 		if sym := memo.symbol; sym.Links != 0 {
@@ -528,14 +530,17 @@ func (c *Checker) checkPropertyAccessExpressionOrQualifiedName(node *ast.Node, l
 				if links.resolvedType == memo.resolvedType {
 					return memo.t
 				}
-				return c.checkMemberMiss(node, left, leftType, right, checkMode, writeOnly, memo)
+				return c.checkMemberMiss(node, left, leftType, right, modeFlags)
 			}
 		}
 	}
-	return c.checkMemberMiss(node, left, leftType, right, checkMode, writeOnly, memo)
+	return c.checkMemberMiss(node, left, leftType, right, modeFlags)
 }
 
-func (c *Checker) checkMemberMiss(node *ast.Node, left *ast.Node, leftType *Type, right *ast.Node, checkMode CheckMode, writeOnly bool, memo *memberMemo) *Type {
+func (c *Checker) checkMemberMiss(node *ast.Node, left *ast.Node, leftType *Type, right *ast.Node, modeFlags uint32) *Type {
+	checkMode := CheckMode(modeFlags & 0xffff)
+	writeOnly := modeFlags&(1<<16) != 0
+	memo := &c.memos.members[words.Of(node)*0x9e3779b1>>(32-memberMemoBits)]
 	if memo.node == node && memo.leftType == leftType && memo.writeOnly == writeOnly && len(c.contextualBindingPatterns) == 0 {
 		if kl := c.knownLinksOf(memo.symbol); (kl == nil && memo.resolvedType == nil) || (kl != nil && kl.resolvedType == memo.resolvedType) {
 			return memo.t
@@ -559,6 +564,9 @@ func (c *Checker) checkMemberMiss(node *ast.Node, left *ast.Node, leftType *Type
 // dependsOnContext reports whether a reference of a type can have another one where the constraint of it is wanted, and
 // tells checkIdentifier so.
 func (c *Checker) dependsOnContext(t *Type, checkMode CheckMode) bool {
+	if t.flags&(TypeFlagsUnion|TypeFlagsInstantiable|TypeFlagsIntersection) == 0 {
+		return false
+	}
 	if checkMode&CheckModeInferential != 0 {
 		if someType(t, func(t *Type) bool { return t.flags&(TypeFlagsInstantiable|TypeFlagsIntersection) != 0 }) {
 			c.contextualReferences++
