@@ -2220,6 +2220,113 @@ func (s *FlowSkip) Before(hash uint32, flow *FlowNode) *FlowNode {
 }
 
 func (b *Binder) bindNode(node *ast.Node) bool {
+	if !b.file.IsDeclarationFile && b.currentFlow != b.unreachableFlow && !b.inAssignmentPattern &&
+		len(b.file.Diagnostics()) == 0 && len(b.file.JSDiagnostics()) == 0 &&
+		node.Flags&ast.NodeFlagsThisNodeHasError == 0 && !ast.IsInJSFile(node) {
+		switch node.Kind {
+		case ast.KindCallExpression:
+			if !ast.IsOptionalChain(node) {
+				call := node.AsCallExpression()
+				expr := call.Expression
+				if expr.Kind != ast.KindFunctionExpression && expr.Kind != ast.KindArrowFunction && expr.Kind != ast.KindParenthesizedExpression && expr.Kind != ast.KindSuperKeyword {
+					b.bind(expr)
+					if call.TypeArguments != nil {
+						ast.BindTreeAll(call.TypeArguments.Nodes, b, 0)
+					}
+					if call.Arguments != nil {
+						ast.BindTreeAll(call.Arguments.Nodes, b, 0)
+					}
+					if expr.Kind == ast.KindPropertyAccessExpression {
+						access := expr.AsPropertyAccessExpression()
+						name := access.Name()
+						if name.Kind == ast.KindIdentifier && ast.IsPushOrUnshiftIdentifier(name) && isNarrowableOperand(access.Expression) {
+							b.currentFlow = b.createFlowMutation(ast.FlowFlagsArrayMutation, b.currentFlow, node)
+						}
+					}
+					return false
+				}
+			}
+		case ast.KindPropertyAccessExpression:
+			if !ast.IsOptionalChain(node) {
+				pa := node.AsPropertyAccessExpression()
+				if b.currentFlow != nil && isNarrowableReference(node) {
+					pa.FlowNode = b.currentFlow
+				}
+				b.bind(pa.Expression)
+				name := pa.Name()
+				if name.Kind == ast.KindIdentifier {
+					b.BindToken(name)
+				} else {
+					b.bind(name)
+				}
+				return false
+			}
+		case ast.KindPropertyAssignment:
+			pa := node.AsPropertyAssignment()
+			if pa.Modifiers() == nil && pa.Type == nil {
+				b.bindPropertyOrMethodOrAccessor(node, ast.SymbolFlagsProperty, ast.SymbolFlagsPropertyExcludes)
+				name := pa.Name()
+				if name.Kind > ast.KindLastToken {
+					b.bind(name)
+				} else if name.Kind == ast.KindIdentifier || name.Kind == ast.KindPrivateIdentifier {
+					b.BindToken(name)
+				}
+				init := pa.Initializer
+				if init != nil {
+					if init.Kind > ast.KindLastToken {
+						b.bind(init)
+					} else if init.Kind == ast.KindIdentifier || init.Kind == ast.KindThisKeyword || init.Kind == ast.KindSuperKeyword || init.Kind == ast.KindPrivateIdentifier {
+						b.BindToken(init)
+					}
+				}
+				return false
+			}
+		case ast.KindObjectLiteralExpression:
+			ol := node.AsObjectLiteralExpression()
+			b.bindAnonymousDeclaration(node, ast.SymbolFlagsObjectLiteral, ast.InternalSymbolNameObject)
+			saveContainer := b.container
+			saveBlock := b.blockScopeContainer
+			b.container = node
+			b.blockScopeContainer = node
+			if ol.Properties != nil {
+				ast.BindTreeAll(ol.Properties.Nodes, b, 0)
+			}
+			b.container = saveContainer
+			b.blockScopeContainer = saveBlock
+			return false
+		case ast.KindArrayLiteralExpression:
+			if els := node.AsArrayLiteralExpression().Elements; els != nil {
+				ast.BindTreeAll(els.Nodes, b, 0)
+			}
+			return false
+		case ast.KindParenthesizedExpression:
+			b.bind(node.AsParenthesizedExpression().Expression)
+			return false
+		case ast.KindAsExpression:
+			as := node.AsAsExpression()
+			b.bind(as.Expression)
+			b.bind(as.Type)
+			return false
+		case ast.KindSatisfiesExpression:
+			sat := node.AsSatisfiesExpression()
+			b.bind(sat.Expression)
+			b.bind(sat.Type)
+			return false
+		case ast.KindSpreadElement:
+			b.bind(node.AsSpreadElement().Expression)
+			return false
+		case ast.KindNewExpression:
+			ne := node.AsNewExpression()
+			b.bind(ne.Expression)
+			if ne.TypeArguments != nil {
+				ast.BindTreeAll(ne.TypeArguments.Nodes, b, 0)
+			}
+			if ne.Arguments != nil {
+				ast.BindTreeAll(ne.Arguments.Nodes, b, 0)
+			}
+			return false
+		}
+	}
 """)
     f["binder/binder.go"].sub("""		b.currentFlow = b.createFlowMutation(ast.FlowFlagsAssignment, b.currentFlow, node)
 	}
@@ -5458,11 +5565,11 @@ type RecursionId struct {
     f["checker/mapper.go"].sub("	m.kind = TypeMapperKindSimple //nolint:customlint\n",
                                "	m.kind = TypeMapperKindSimple //nolint:customlint\n	m.pure = true\n	m.variables = variablesSeen | variableBitOf(source)\n")
     f["checker/mapper.go"].sub("	m.kind = TypeMapperKindArray //nolint:customlint\n",
-                               "	m.kind = TypeMapperKindArray //nolint:customlint\n	m.pure = true\n	if len(sources) <= 6 {\n		v := variablesSeen\n		for _, s := range sources {\n			v |= variableBitOf(s)\n		}\n		m.variables = v\n	}\n")
+                               "	m.kind = TypeMapperKindArray //nolint:customlint\n	m.pure = true\n	if len(sources) <= 32 {\n		v := variablesSeen\n		for _, s := range sources {\n			v |= variableBitOf(s)\n		}\n		m.variables = v\n	}\n")
     f["checker/mapper.go"].sub("	m.kind = TypeMapperKindArrayToSingle //nolint:customlint\n",
-                               "	m.kind = TypeMapperKindArrayToSingle //nolint:customlint\n	m.pure = true\n	if len(sources) <= 6 {\n		v := variablesSeen\n		for _, s := range sources {\n			v |= variableBitOf(s)\n		}\n		m.variables = v\n	}\n")
+                               "	m.kind = TypeMapperKindArrayToSingle //nolint:customlint\n	m.pure = true\n	if len(sources) <= 32 {\n		v := variablesSeen\n		for _, s := range sources {\n			v |= variableBitOf(s)\n		}\n		m.variables = v\n	}\n")
     f["checker/mapper.go"].sub("	m.kind = TypeMapperKindDeferred //nolint:customlint\n",
-                               "	m.kind = TypeMapperKindDeferred //nolint:customlint\n")
+                               "	m.kind = TypeMapperKindDeferred //nolint:customlint\n	if len(sources) <= 32 {\n		v := variablesSeen\n		for _, s := range sources {\n			v |= variableBitOf(s)\n		}\n		m.variables = v\n	}\n")
     f["checker/mapper.go"].sub("	m.kind = TypeMapperKindMerged //nolint:customlint\n",
                                "	m.kind = TypeMapperKindMerged //nolint:customlint\n	m.pure = m1.pure && m2.pure\n	if m1.variables != 0 && m2.variables != 0 {\n		m.variables = m1.variables | m2.variables\n	}\n")
     f["checker/mapper.go"].sub("	m.kind = TypeMapperKindComposite //nolint:customlint\n",
@@ -8457,8 +8564,178 @@ func (c *Checker) isConstVariable(t *Type, depth int) bool {
 		if alias == nil && t.variables&variablesKept != 0 && m.variables != 0 && t.variables&m.variables&variableBits == 0 {
 			return t
 		}
+		if c.activeMapperCount == 0 && alias == nil && t.alias == nil && m.pure &&
+			((t.flags&TypeFlagsObject != 0 && t.objectFlags&ObjectFlagsReference != 0) ||
+				t.flags&(TypeFlagsUnion|TypeFlagsEnumLiteral) == TypeFlagsUnion) {
+			return c.instantiateTypeFast(t, m)
+		}
 	}
 	return c.instantiateTypeNow(t, m, alias)
+}
+
+func (c *Checker) mapSimpleTypeArg(arg *Type, m *TypeMapper) (*Type, uint32) {
+	if arg == nil {
+		return nil, 0
+	}
+	if arg.flags&TypeFlagsTypeParameter != 0 {
+		tp := arg.AsTypeParameter()
+		if tp.isDistributed {
+			arg = tp.constraint
+		}
+		switch m.kind {
+		case TypeMapperKindSimple:
+			s := castTypeMapper[SimpleTypeMapper](m, TypeMapperKindSimple)
+			if arg == s.source {
+				return s.target, 2
+			}
+			return arg, 2
+		case TypeMapperKindPair:
+			p := castTypeMapper[PairTypeMapper](m, TypeMapperKindPair)
+			if arg == p.s0 {
+				return p.t0, 2
+			}
+			if arg == p.s1 {
+				return p.t1, 2
+			}
+			return arg, 2
+		case TypeMapperKindTriple:
+			tr := castTypeMapper[TripleTypeMapper](m, TypeMapperKindTriple)
+			if arg == tr.s0 {
+				return tr.t0, 2
+			}
+			if arg == tr.s1 {
+				return tr.t1, 2
+			}
+			if arg == tr.s2 {
+				return tr.t2, 2
+			}
+			return arg, 2
+		case TypeMapperKindQuad:
+			q := castTypeMapper[QuadTypeMapper](m, TypeMapperKindQuad)
+			if arg == q.s0 {
+				return q.t0, 2
+			}
+			if arg == q.s1 {
+				return q.t1, 2
+			}
+			if arg == q.s2 {
+				return q.t2, 2
+			}
+			if arg == q.s3 {
+				return q.t3, 2
+			}
+			return arg, 2
+		case TypeMapperKindArray:
+			a := castTypeMapper[ArrayTypeMapper](m, TypeMapperKindArray)
+			for i, src := range a.sources {
+				if arg == src {
+					if i < len(a.targets) {
+						return a.targets[i], 2
+					}
+					return c.anyType, 2
+				}
+			}
+			return arg, 2
+		}
+		return getMappedType(arg, m), 2
+	}
+	if (arg.flags&TypeFlagsStructuredOrInstantiable == 0 && arg.alias == nil) ||
+		arg.variables == variablesSeen|variablesKept ||
+		(arg.flags&TypeFlagsObject != 0 && arg.objectFlags&ObjectFlagsNoOuterTypeParameters != 0) ||
+		(arg.objectFlags&(ObjectFlagsCouldContainTypeVariablesComputed|ObjectFlagsCouldContainTypeVariables) == ObjectFlagsCouldContainTypeVariablesComputed && (arg.alias == nil || len(arg.alias.typeArguments) == 0)) ||
+		(arg.variables&variablesKept != 0 && m.variables != 0 && arg.variables&m.variables&variableBits == 0) {
+		return arg, 1
+	}
+	return nil, 0
+}
+
+func (c *Checker) instantiateTypeFast(t *Type, m *TypeMapper) *Type {
+	if t.flags&TypeFlagsObject != 0 {
+		ref := t.AsTypeReference()
+		if ref.node == nil {
+			args := ref.resolvedTypeArguments
+			n := len(args)
+			if n >= 1 && n <= 3 {
+				target := ref.target
+				if target.objectFlags&ObjectFlagsTuple == 0 {
+					a0, k0 := c.mapSimpleTypeArg(args[0], m)
+					if k0 != 0 {
+						if n == 1 {
+							if k0 == 2 {
+								c.TotalInstantiationCount += 2
+								c.instantiationCount += 2
+							}
+							if a0 == args[0] {
+								return t
+							}
+							keyHi, keyLo := typeListKey1Parts(a0)
+							intf := target.AsInterfaceType()
+							if res := c.getInstantiationParts(words.Of(intf), keyHi, keyLo); res != nil {
+								return res
+							}
+							return c.createTypeReferenceWithKey(target, intf, CacheHashKey{Hi: keyHi, Lo: keyLo}, []*Type{a0})
+						}
+						a1, k1 := c.mapSimpleTypeArg(args[1], m)
+						if k1 != 0 {
+							if n == 2 {
+								if (k0|k1)&2 != 0 {
+									nInst := 1 + (k0 >> 1) + (k1 >> 1)
+									c.TotalInstantiationCount += nInst
+									c.instantiationCount += nInst
+								}
+								if a0 == args[0] && a1 == args[1] {
+									return t
+								}
+								keyHi, keyLo := typeListKey2Parts(a0, a1)
+								intf := target.AsInterfaceType()
+								if res := c.getInstantiationParts(words.Of(intf), keyHi, keyLo); res != nil {
+									return res
+								}
+								return c.createTypeReferenceWithKey(target, intf, CacheHashKey{Hi: keyHi, Lo: keyLo}, []*Type{a0, a1})
+							}
+							a2, k2 := c.mapSimpleTypeArg(args[2], m)
+							if k2 != 0 {
+								if (k0|k1|k2)&2 != 0 {
+									nInst := 1 + (k0 >> 1) + (k1 >> 1) + (k2 >> 1)
+									c.TotalInstantiationCount += nInst
+									c.instantiationCount += nInst
+								}
+								if a0 == args[0] && a1 == args[1] && a2 == args[2] {
+									return t
+								}
+								keyHi, keyLo := typeListKey3Parts(a0, a1, a2)
+								intf := target.AsInterfaceType()
+								if res := c.getInstantiationParts(words.Of(intf), keyHi, keyLo); res != nil {
+									return res
+								}
+								return c.createTypeReferenceWithKey(target, intf, CacheHashKey{Hi: keyHi, Lo: keyLo}, []*Type{a0, a1, a2})
+							}
+						}
+					}
+				}
+			}
+		}
+		return c.instantiateTypeNow(t, m, nil)
+	}
+	u := t.AsUnionType()
+	if u.origin == nil && len(u.types) == 2 {
+		a0, k0 := c.mapSimpleTypeArg(u.types[0], m)
+		if k0 != 0 {
+			a1, k1 := c.mapSimpleTypeArg(u.types[1], m)
+			if k1 != 0 {
+				if (k0|k1)&2 != 0 {
+					nInst := 1 + (k0 >> 1) + (k1 >> 1)
+					c.TotalInstantiationCount += nInst
+					c.instantiationCount += nInst
+				}
+				if a0 == u.types[0] && a1 == u.types[1] {
+					return t
+				}
+				return c.getUnionType2Ex(a0, a1, UnionReductionLiteral)
+			}
+		}
+	}
+	return c.instantiateTypeNow(t, m, nil)
 }
 
 func (c *Checker) instantiateTypeNow(t *Type, m *TypeMapper, alias *TypeAlias) *Type {
@@ -8474,18 +8751,35 @@ func (c *Checker) instantiateTypeNow(t *Type, m *TypeMapper, alias *TypeAlias) *
 		return t
 	}""", """	if t.flags&TypeFlagsTypeParameter == 0 {
 		of := t.objectFlags
-		if of&ObjectFlagsCouldContainTypeVariablesComputed != 0 {
-			if of&ObjectFlagsCouldContainTypeVariables == 0 {
-				if !c.someCouldContainTypeVariables(t.alias.typeArguments) {
-					t.variables = variablesSeen | variablesKept
-					return t
-				}
-			}
-		} else if !(c.couldContainTypeVariablesWorker(t) || (t.alias != nil && len(t.alias.typeArguments) > 0 && c.someCouldContainTypeVariables(t.alias.typeArguments))) {
-			t.variables = variablesSeen | variablesKept
-			return t
+		if of&ObjectFlagsCouldContainTypeVariablesComputed == 0 {
+			return c.instantiateTypeNowUncomputed(t, m, alias)
+		}
+		if of&ObjectFlagsCouldContainTypeVariables == 0 {
+			return c.instantiateTypeNowAliasCheck(t, m, alias)
 		}
 	}""")
+    split.text += """
+func (c *Checker) instantiateTypeNowUncomputed(t *Type, m *TypeMapper, alias *TypeAlias) *Type {
+	if !(c.couldContainTypeVariablesWorker(t) || (t.alias != nil && len(t.alias.typeArguments) > 0 && c.someCouldContainTypeVariables(t.alias.typeArguments))) {
+		t.variables = variablesSeen | variablesKept
+		return t
+	}
+	return c.instantiateTypeNowBody(t, m, alias)
+}
+
+func (c *Checker) instantiateTypeNowAliasCheck(t *Type, m *TypeMapper, alias *TypeAlias) *Type {
+	if t.alias == nil || len(t.alias.typeArguments) == 0 || !c.someCouldContainTypeVariables(t.alias.typeArguments) {
+		t.variables = variablesSeen | variablesKept
+		return t
+	}
+	return c.instantiateTypeNowBody(t, m, alias)
+}
+"""
+    split.sub("""	if c.instantiationDepth == 100 || c.instantiationCount >= 5_000_000 {""", """	return c.instantiateTypeNowBody(t, m, alias)
+}
+
+func (c *Checker) instantiateTypeNowBody(t *Type, m *TypeMapper, alias *TypeAlias) *Type {
+	if c.instantiationDepth == 100 || c.instantiationCount >= 5_000_000 {""")
     split.sub("""	if index == -1 {
 		// A newly pushed mapper has an empty cache, and the result is not cached below.
 		c.pushActiveMapper(m)
@@ -13903,29 +14197,31 @@ func (r *Relater) tryGenericTargetRelatedTo(source *Type, target *Type) Ternary 
 	t         *Type
 	paramType *Type
 	checkMode CheckMode
+	gen       uint32
 	ctxFree   bool
 	fromInfer bool
-	clean     bool
 }
 
 type CallState struct {
+	reuseGen uint32
 	argReuse [8]argReuseEntry""")
     ch.sub("""	for candidateIndex, candidate := range s.candidates {""", """	reuse := &s.argReuse
+	reuseGen := s.reuseGen
 	for candidateIndex, candidate := range s.candidates {""")
     ch.sub("""				typeArgumentTypes = c.inferTypeArguments(s.node, candidate, s.args, s.argCheckMode|CheckModeSkipGenericFunctions, inferenceContext)""",
-           """				typeArgumentTypes = c.inferTypeArgumentsReuse(s.node, candidate, s.args, s.argCheckMode|CheckModeSkipGenericFunctions, inferenceContext, reuse)""")
+           """				typeArgumentTypes = c.inferTypeArgumentsReuse(s.node, candidate, s.args, s.argCheckMode|CheckModeSkipGenericFunctions, inferenceContext, reuse, reuseGen)""")
     ch.sub("""\n\t\tif !c.isSignatureApplicable(s.node, s.args, checkCandidate, relation, s.argCheckMode, false /*reportErrors*/, nil /*diagnosticOutput*/) {""",
-           """\n\t\tif !c.isSignatureApplicableReuse(s.node, s.args, checkCandidate, relation, s.argCheckMode, false /*reportErrors*/, nil /*diagnosticOutput*/, reuse) {""")
+           """\n\t\tif !c.isSignatureApplicableReuse(s.node, s.args, checkCandidate, relation, s.argCheckMode, false /*reportErrors*/, nil /*diagnosticOutput*/, reuse, reuseGen) {""")
     ch.sub("""				typeArgumentTypes := c.inferTypeArguments(s.node, candidate, s.args, s.argCheckMode, inferenceContext)""",
-           """				typeArgumentTypes := c.inferTypeArgumentsReuse(s.node, candidate, s.args, s.argCheckMode, inferenceContext, reuse)""")
+           """				typeArgumentTypes := c.inferTypeArgumentsReuse(s.node, candidate, s.args, s.argCheckMode, inferenceContext, reuse, reuseGen)""")
     ch.sub("""\n\t\t\tif !c.isSignatureApplicable(s.node, s.args, checkCandidate, relation, s.argCheckMode, false /*reportErrors*/, nil /*diagnosticOutput*/) {""",
-           """\n\t\t\tif !c.isSignatureApplicableReuse(s.node, s.args, checkCandidate, relation, s.argCheckMode, false /*reportErrors*/, nil /*diagnosticOutput*/, reuse) {""")
+           """\n\t\t\tif !c.isSignatureApplicableReuse(s.node, s.args, checkCandidate, relation, s.argCheckMode, false /*reportErrors*/, nil /*diagnosticOutput*/, reuse, reuseGen) {""")
     ch.sub("""func (c *Checker) inferTypeArguments(node *ast.Node, signature *Signature, args []*ast.Node, checkMode CheckMode, context *InferenceContext) []*Type {""",
            """func (c *Checker) inferTypeArguments(node *ast.Node, signature *Signature, args []*ast.Node, checkMode CheckMode, context *InferenceContext) []*Type {
-	return c.inferTypeArgumentsReuse(node, signature, args, checkMode, context, nil)
+	return c.inferTypeArgumentsReuse(node, signature, args, checkMode, context, nil, 0)
 }
 
-func (c *Checker) inferTypeArgumentsReuse(node *ast.Node, signature *Signature, args []*ast.Node, checkMode CheckMode, context *InferenceContext, reuse *[8]argReuseEntry) []*Type {""")
+func (c *Checker) inferTypeArgumentsReuse(node *ast.Node, signature *Signature, args []*ast.Node, checkMode CheckMode, context *InferenceContext, reuse *[8]argReuseEntry, reuseGen uint32) []*Type {""")
     ch.sub("""	for i := range argCount {
 		arg := args[i]
 		if arg.Kind != ast.KindOmittedExpression {
@@ -13943,7 +14239,7 @@ func (c *Checker) inferTypeArgumentsReuse(node *ast.Node, signature *Signature, 
 				var argType *Type
 				if reuse != nil && i < 8 {
 					e := &reuse[i]
-					if e.clean && e.fromInfer && e.checkMode == checkMode && (e.ctxFree || e.paramType == paramType) {
+					if e.gen == reuseGen && e.fromInfer && e.checkMode == checkMode && (e.ctxFree || e.paramType == paramType) {
 						argType = e.t
 					}
 				}
@@ -13955,7 +14251,7 @@ func (c *Checker) inferTypeArgumentsReuse(node *ast.Node, signature *Signature, 
 						c.inferentialSkipped == is0 && len(c.deferredDiagnosticCallbacks) == dd0 &&
 						len(c.flowLoopStack) == 0 && len(c.contextualBindingPatterns) == 0 {
 						ctxFree := c.contextualReads == rd0 && !c.maybeTypeOfKind(argType, TypeFlagsLiteral)
-						reuse[i] = argReuseEntry{t: argType, paramType: paramType, checkMode: checkMode, ctxFree: ctxFree, fromInfer: true, clean: true}
+						reuse[i] = argReuseEntry{t: argType, paramType: paramType, checkMode: checkMode, gen: reuseGen, ctxFree: ctxFree, fromInfer: true}
 					}
 				}
 				c.inferTypes(context.inferences, argType, paramType, InferencePriorityNone, false)
@@ -13964,10 +14260,10 @@ func (c *Checker) inferTypeArgumentsReuse(node *ast.Node, signature *Signature, 
 	}""")
     ch.sub("""func (c *Checker) isSignatureApplicable(node *ast.Node, args []*ast.Node, signature *Signature, relation *Relation, checkMode CheckMode, reportErrors bool, diagnosticOutput *[]*ast.Diagnostic) bool {""",
            """func (c *Checker) isSignatureApplicable(node *ast.Node, args []*ast.Node, signature *Signature, relation *Relation, checkMode CheckMode, reportErrors bool, diagnosticOutput *[]*ast.Diagnostic) bool {
-	return c.isSignatureApplicableReuse(node, args, signature, relation, checkMode, reportErrors, diagnosticOutput, nil)
+	return c.isSignatureApplicableReuse(node, args, signature, relation, checkMode, reportErrors, diagnosticOutput, nil, 0)
 }
 
-func (c *Checker) isSignatureApplicableReuse(node *ast.Node, args []*ast.Node, signature *Signature, relation *Relation, checkMode CheckMode, reportErrors bool, diagnosticOutput *[]*ast.Diagnostic, reuse *[8]argReuseEntry) bool {""")
+func (c *Checker) isSignatureApplicableReuse(node *ast.Node, args []*ast.Node, signature *Signature, relation *Relation, checkMode CheckMode, reportErrors bool, diagnosticOutput *[]*ast.Diagnostic, reuse *[8]argReuseEntry, reuseGen uint32) bool {""")
     ch.sub("""	for i := range argCount {
 		arg := args[i]
 		if !ast.IsOmittedExpression(arg) {
@@ -13995,7 +14291,7 @@ func (c *Checker) isSignatureApplicableReuse(node *ast.Node, args []*ast.Node, s
 			var argType *Type
 			if reuse != nil && !reportErrors && i < 8 {
 				e := &reuse[i]
-				if e.clean && ((!e.fromInfer && e.checkMode == checkMode) || (e.fromInfer && e.checkMode&^CheckModeSkipGenericFunctions == checkMode&^CheckModeSkipGenericFunctions)) {
+				if e.gen == reuseGen && ((!e.fromInfer && e.checkMode == checkMode) || (e.fromInfer && e.checkMode&^CheckModeSkipGenericFunctions == checkMode&^CheckModeSkipGenericFunctions)) {
 					if e.ctxFree || e.paramType == paramType {
 						argType = e.t
 					} else if checkMode == CheckModeNormal && e.t == paramType && e.t.flags&TypeFlagsAny == 0 && !c.isContextSensitive(arg) {
@@ -14006,12 +14302,12 @@ func (c *Checker) isSignatureApplicableReuse(node *ast.Node, args []*ast.Node, s
 			if argType == nil {
 				r0, c0, cr0, is0, rd0, dd0 := c.reports, c.circularities, c.contextualReferences, c.inferentialSkipped, c.contextualReads, len(c.deferredDiagnosticCallbacks)
 				argType = c.checkExpressionWithContextualType(arg, paramType, nil /*inferenceContext*/, checkMode)
-				if reuse != nil && !reportErrors && i < 8 && (!reuse[i].clean || (!reuse[i].fromInfer && reuse[i].checkMode != checkMode)) &&
+				if reuse != nil && !reportErrors && i < 8 && (reuse[i].gen != reuseGen || (!reuse[i].fromInfer && reuse[i].checkMode != checkMode)) &&
 					c.reports == r0 && c.circularities == c0 && c.contextualReferences == cr0 &&
 					c.inferentialSkipped == is0 && len(c.deferredDiagnosticCallbacks) == dd0 &&
 					len(c.flowLoopStack) == 0 && len(c.contextualBindingPatterns) == 0 {
 					ctxFree := c.contextualReads == rd0 && !c.maybeTypeOfKind(argType, TypeFlagsLiteral)
-					reuse[i] = argReuseEntry{t: argType, paramType: paramType, checkMode: checkMode, ctxFree: ctxFree, fromInfer: false, clean: true}
+					reuse[i] = argReuseEntry{t: argType, paramType: paramType, checkMode: checkMode, gen: reuseGen, ctxFree: ctxFree, fromInfer: false}
 				}
 			}
 			var checkArgType *Type
@@ -14073,9 +14369,13 @@ func (c *Checker) getTypeOfSymbolSlow(symbol *ast.Symbol) *Type {
 
 	declaration := localOrExportSymbol.ValueDeclaration()
 	immediateDeclaration := declaration
-	if len(c.contextualBindingPatterns) != 0 && declaration != nil && declaration.Kind == ast.KindBindingElement && slices.Contains(c.contextualBindingPatterns, declaration.Parent) &&
-		ast.FindAncestor(node, func(parent *ast.Node) bool { return parent == declaration.Parent }) != nil {
-		return c.nonInferrableAnyType
+	if len(c.contextualBindingPatterns) != 0 && declaration != nil && declaration.Kind == ast.KindBindingElement && slices.Contains(c.contextualBindingPatterns, declaration.Parent) {
+		targetParent := declaration.Parent
+		for anc := node; anc != nil; anc = anc.Parent {
+			if anc == targetParent {
+				return c.nonInferrableAnyType
+			}
+		}
 	}
 	var t *Type
 	if declaration == nil || (declaration.Kind != ast.KindBindingElement && (declaration.Kind != ast.KindParameter || declaration.Type() != nil)) {
@@ -14917,11 +15217,17 @@ func (p *Parser) parseTypeReference() *ast.Node {
 	}
 	source := c.getTargetType(t)
 	if len(baseTypes) == 0 {
-		q := pairKey(answersLayout, words.Of(source), uint32(source.AsInterfaceType().declaredMembers.Len()))
-		layout := words.At[MemberLayout](c.answers.find(q))
-		if layout == nil {
-			layout = c.createMemberLayout(source, baseTypes)
-			c.answers.set(q, words.Of(layout))
+		intf := source.AsInterfaceType()
+		dc := int32(intf.declaredMembers.Len())
+		if layout := intf.defaultLayout; layout != nil && layout.declaredCount == dc {
+			return layout
+		}
+		layout := c.createMemberLayout(source, baseTypes)
+		layout.declaredCount = dc
+		if intf.defaultLayout == nil {
+			layout = words.Publish(&intf.defaultLayout, layout)
+		} else {
+			intf.defaultLayout = layout
 		}
 		return layout
 	}
@@ -17533,5 +17839,633 @@ func (c *Checker) isReachableFlowNode(flow *ast.FlowNode) bool {
 			return true
 		}
 		return p.lookAhead((*Parser).scanClassMemberStart)""")
+
+    # Wave 71B-1: ObjectFlagsConstEnum (bit 28, disjoint from ObjectFlagsReference/Union) eliminates t.symbol + symbol.Flags() LLC miss on every expression.
+    ch71 = files["checker/checker.go"]
+    files["checker/types.go"].sub(
+        "\tlayoutProperties []*ast.Symbol   // Lazily created list of layout properties (the symbols in members)\n",
+        "\tlayoutProperties []*ast.Symbol   // Lazily created list of layout properties (the symbols in members)\n"
+        "\tdeclaredCount    int32           // declaredMembers.Len() when cached on InterfaceType.defaultLayout\n",
+    )
+    files["checker/types.go"].sub(
+        "\tdeclaredIndexInfos          []*IndexInfo    // Declared index signatures\n",
+        "\tdeclaredIndexInfos          []*IndexInfo    // Declared index signatures\n"
+        "\tdefaultLayout               *MemberLayout   // Cached 0-base MemberLayout\n",
+    )
+    files["checker/types.go"].sub(
+        "\tObjectFlagsNoOuterTypeParameters       = 1 << 30 // Has no type parameters to instantiate\n",
+        "\tObjectFlagsNoOuterTypeParameters       = 1 << 30 // Has no type parameters to instantiate\n"
+        "\tObjectFlagsConstEnum                   = 1 << 28 // Anonymous object type for a const enum (disjoint from ObjectFlagsReference)\n",
+    )
+    ch71.sub("""func (c *Checker) newObjectType(objectFlags ObjectFlags, symbol *ast.Symbol) *Type {
+	var t *Type""", """func (c *Checker) newObjectType(objectFlags ObjectFlags, symbol *ast.Symbol) *Type {
+	if objectFlags&ObjectFlagsAnonymous != 0 && symbol != nil && symbol.Flags()&ast.SymbolFlagsConstEnum != 0 {
+		objectFlags |= ObjectFlagsConstEnum
+	}
+	var t *Type""")
+    ch71.sub("""func isConstEnumObjectType(t *Type) bool {
+	return t.objectFlags&ObjectFlagsAnonymous != 0 && t.symbol != nil && isConstEnumSymbol(t.symbol)
+}""", """func isConstEnumObjectType(t *Type) bool {
+	return t.flags&TypeFlagsObject != 0 && t.objectFlags&(ObjectFlagsAnonymous|ObjectFlagsConstEnum) == ObjectFlagsAnonymous|ObjectFlagsConstEnum
+}""")
+
+    # Wave 71B-2: Fast-path single non-generic resolveCall, 1-sig reorderCandidates, and zero-clearing generation-stamped CallState pool.
+    ch71.sub("\tfreeFlowState                               *FlowState\n",
+             "\tfreeFlowState                               *FlowState\n\tfreeCallState                               *CallState\n\targReuseGen                                 uint32\n")
+    ch71.sub("""type CallState struct {
+	reuseGen uint32
+	argReuse [8]argReuseEntry""", """type CallState struct {
+	next     *CallState
+	reuseGen uint32
+	argReuse [8]argReuseEntry""")
+    ch71.sub("""func (c *Checker) reorderCandidates(signatures []*Signature, callChainFlags SignatureFlags) []*Signature {
+	var lastParent *ast.Node""", """func (c *Checker) reorderCandidates(signatures []*Signature, callChainFlags SignatureFlags) []*Signature {
+	if len(signatures) == 1 {
+		sig := signatures[0]
+		if callChainFlags != 0 {
+			sig = c.getOptionalCallSignature(sig, callChainFlags)
+		}
+		return []*Signature{sig}
+	}
+	var lastParent *ast.Node""")
+    ch71.sub("""	var s CallState
+	s.node = node
+	if !isDecorator && !isInstanceof && !isSuperCall(node) && !ast.IsJsxOpeningFragment(node) {
+		s.typeArguments = node.TypeArguments()
+		// We already perform checking on the type arguments on the class declaration itself.
+		if isTaggedTemplate || isJsxOpeningOrSelfClosingElement || node.Expression().Kind != ast.KindSuperKeyword {
+			c.checkSourceElements(s.typeArguments)
+		}
+	}
+	s.candidates = c.reorderCandidates(signatures, callChainFlags)""", """	var typeArguments []*ast.Node
+	if !isDecorator && !isInstanceof && !isSuperCall(node) && !ast.IsJsxOpeningFragment(node) {
+		typeArguments = node.TypeArguments()
+		// We already perform checking on the type arguments on the class declaration itself.
+		if isTaggedTemplate || isJsxOpeningOrSelfClosingElement || node.Expression().Kind != ast.KindSuperKeyword {
+			c.checkSourceElements(typeArguments)
+		}
+	}
+	if len(signatures) == 1 && callChainFlags == 0 && candidatesOutArray == nil && len(signatures[0].TypeParameters()) == 0 && len(typeArguments) == 0 {
+		candidate := signatures[0]
+		args := c.getEffectiveCallArguments(node)
+		trailingComma := checkMode&CheckModeIsForSignatureHelp != 0 && ast.IsCallExpression(node) && node.ArgumentList().HasTrailingComma()
+		if c.hasCorrectArity(node, args, candidate, trailingComma) {
+			c.callResolutionStack = append(c.callResolutionStack, node)
+			ok := c.isSignatureApplicableReuse(node, args, candidate, c.assignableRelation, CheckModeNormal, false, nil, nil, 0)
+			c.callResolutionStack = c.callResolutionStack[:len(c.callResolutionStack)-1]
+			if ok {
+				return candidate
+			}
+			return c.resolveCallSingleFail(node, signatures, candidate, args, checkMode, trailingComma, reportErrors, isInstanceof, headMessage, true)
+		}
+		return c.resolveCallSingleFail(node, signatures, candidate, args, checkMode, trailingComma, reportErrors, isInstanceof, headMessage, false)
+	}
+	s := c.getCallState()
+	s.node = node
+	s.typeArguments = typeArguments
+	s.candidates = c.reorderCandidates(signatures, callChainFlags)""")
+    ch71.sub("""	if len(s.candidates) == 0 {
+		// In Strada we would error here, but no known repro doesn't have at least
+		// one other error in this codepath. Just return instead. See #54442
+		return c.unknownSignature
+	}""", """	if len(s.candidates) == 0 {
+		c.putCallState(s)
+		return c.unknownSignature
+	}""")
+    ch71.sub("""	if len(s.candidates) > 1 {
+		result = c.chooseOverload(&s, c.subtypeRelation)
+	}
+	if result == nil {
+		result = c.chooseOverload(&s, c.assignableRelation)
+	}
+	c.callResolutionStack = c.callResolutionStack[:len(c.callResolutionStack)-1]
+	if result != nil {
+		return result
+	}""", """	if !s.isSingleNonGenericCandidate {
+		c.argReuseGen++
+		if c.argReuseGen == 0 {
+			c.argReuseGen = 1
+			s.argReuse = [8]argReuseEntry{}
+		}
+		s.reuseGen = c.argReuseGen
+	}
+	if len(s.candidates) > 1 {
+		result = c.chooseOverload(s, c.subtypeRelation)
+	}
+	if result == nil {
+		result = c.chooseOverload(s, c.assignableRelation)
+	}
+	c.callResolutionStack = c.callResolutionStack[:len(c.callResolutionStack)-1]
+	if result != nil {
+		c.putCallState(s)
+		return result
+	}""")
+    ch71.sub("""		c.reportCallResolutionErrors(node, &s, signatures, headMessage)
+	}
+	return result
+}""", """		c.reportCallResolutionErrors(node, s, signatures, headMessage)
+	}
+	c.putCallState(s)
+	return result
+}
+
+func (c *Checker) resolveCallSingleFail(node *ast.Node, signatures []*Signature, candidate *Signature, args []*ast.Node, checkMode CheckMode, trailingComma bool, reportErrors bool, isInstanceof bool, headMessage *diagnostics.Message, argErr bool) *Signature {
+	s := c.getCallState()
+	s.node = node
+	s.typeArguments = nil
+	s.args = args
+	s.candidates = []*Signature{candidate}
+	s.argCheckMode = CheckModeNormal
+	s.isSingleNonGenericCandidate = true
+	s.signatureHelpTrailingComma = trailingComma
+	s.recursiveResolution = false
+	s.candidateForArgumentArityError = nil
+	s.candidateForTypeArgumentError = nil
+	if argErr {
+		s.candidatesForArgumentError = []*Signature{candidate}
+	} else {
+		s.candidatesForArgumentError = nil
+	}
+	result := c.getCandidateForOverloadFailure(s.node, s.candidates, s.args, false, checkMode)
+	c.signatureLinks.Get(node).resolvedSignature = result
+	if reportErrors {
+		if headMessage == nil && isInstanceof {
+			headMessage = diagnostics.The_left_hand_side_of_an_instanceof_expression_must_be_assignable_to_the_first_argument_of_the_right_hand_side_s_Symbol_hasInstance_method
+		}
+		c.reportCallResolutionErrors(node, s, signatures, headMessage)
+	}
+	c.putCallState(s)
+	return result
+}
+
+func (c *Checker) getCallState() *CallState {
+	s := c.freeCallState
+	if s == nil {
+		return &CallState{}
+	}
+	c.freeCallState = s.next
+	return s
+}
+
+func (c *Checker) putCallState(s *CallState) {
+	s.next = c.freeCallState
+	c.freeCallState = s
+}""")
+
+    # Wave 73: Bare 3-instruction fast path in getGenericObjectFlags (95% of types are non-generic).
+    ch71.sub("""func (c *Checker) getGenericObjectFlags(t *Type) ObjectFlags {
+	var combinedFlags ObjectFlags""", """func (c *Checker) getGenericObjectFlags(t *Type) ObjectFlags {
+	if t.flags&(TypeFlagsUnionOrIntersection|TypeFlagsInstantiable|TypeFlagsTemplateLiteral|TypeFlagsStringMapping) == 0 &&
+		t.objectFlags&(ObjectFlagsMapped|ObjectFlagsTuple) == 0 {
+		return 0
+	}
+	var combinedFlags ObjectFlags""")
+
+    # Wave 73A: Specialize the 4 hottest delimited lists (arguments, type arguments, object/array literals)
+    # and fast-path plain identifier properties in parseObjectLiteralElement (skipping parseModifiersEx & doInContext).
+    p73 = files["parser/parser.go"]
+    p73.sub("""func (p *Parser) parseArgumentList() *ast.NodeList {
+	p.parseExpected(ast.KindOpenParenToken)
+	result := p.parseDelimitedList(PCArgumentExpressions, (*Parser).parseArgumentExpression)
+	p.parseExpected(ast.KindCloseParenToken)
+	return result
+}""", """func (p *Parser) parseArgumentList() *ast.NodeList {
+	p.parseExpected(ast.KindOpenParenToken)
+	result := p.parseArgumentExpressionsList()
+	p.parseExpected(ast.KindCloseParenToken)
+	return result
+}
+
+func (p *Parser) parseDelimitedListTail(kind ParsingContext, parseElement func(p *Parser) *ast.Node, pos int, savePC ParsingContexts, start int, afterElement bool, startPos int) *ast.NodeList {
+	for {
+		if afterElement {
+			afterElement = false
+			if p.isListTerminator(kind) {
+				break
+			}
+			if p.token != ast.KindCommaToken && kind == PCEnumMembers {
+				p.parseErrorAtCurrentToken(diagnostics.An_enum_member_name_must_be_followed_by_a_or)
+			} else {
+				p.parseExpected(ast.KindCommaToken)
+			}
+			if (kind == PCObjectLiteralMembers || kind == PCImportAttributes) && p.token == ast.KindSemicolonToken && !p.hasPrecedingLineBreak() {
+				p.nextToken()
+			}
+			if startPos == p.nodePos() {
+				p.nextToken()
+			}
+			continue
+		}
+		if p.isListElement(kind, false) {
+			startPos = p.nodePos()
+			var element *ast.Node
+			switch kind {
+			case PCTypeArguments:
+				element = p.parseType()
+			case PCArgumentExpressions:
+				element = p.parseArgumentExpression()
+			case PCObjectLiteralMembers:
+				element = p.parseObjectLiteralElement()
+			case PCArrayLiteralMembers:
+				element = p.parseArgumentOrArrayLiteralElement()
+			default:
+				element = parseElement(p)
+			}
+			if element == nil {
+				p.parsingContexts = savePC
+				p.listStack = p.listStack[:start]
+				return nil
+			}
+			p.listStack = append(p.listStack, element)
+			if p.parseOptional(ast.KindCommaToken) {
+				continue
+			}
+			afterElement = true
+			continue
+		}
+		if p.isListTerminator(kind) {
+			break
+		}
+		if p.abortParsingListOrMoveToNextToken(kind) {
+			break
+		}
+	}
+	p.parsingContexts = savePC
+	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.takeList(start))
+}
+
+func (p *Parser) parseArgumentExpressionsList() *ast.NodeList {
+	pos := p.nodePos()
+	if p.token == ast.KindCloseParenToken {
+		return p.newNodeList(core.NewTextRange(pos, pos), nil)
+	}
+	savePC := p.parsingContexts
+	p.parsingContexts |= 1 << PCArgumentExpressions
+	start := len(p.listStack)
+	for {
+		tok := p.token
+		if tok == ast.KindCloseParenToken {
+			break
+		}
+		if tok == ast.KindIdentifier || tok == ast.KindStringLiteral || tok == ast.KindNumericLiteral ||
+			tok == ast.KindOpenBraceToken || tok == ast.KindOpenBracketToken || tok == ast.KindOpenParenToken ||
+			tok == ast.KindTrueKeyword || tok == ast.KindFalseKeyword || tok == ast.KindNullKeyword ||
+			tok == ast.KindThisKeyword || tok == ast.KindNewKeyword || tok == ast.KindDotDotDotToken ||
+			tok == ast.KindNoSubstitutionTemplateLiteral || tok == ast.KindTemplateHead ||
+			tok == ast.KindAsyncKeyword || tok == ast.KindAwaitKeyword || tok == ast.KindMinusToken || tok == ast.KindExclamationToken {
+			startPos := p.nodePos()
+			saveCtx := p.contextFlags
+			p.contextFlags &^= ast.NodeFlagsDisallowInContext | ast.NodeFlagsDecoratorContext
+			var element *ast.Node
+			if tok == ast.KindDotDotDotToken {
+				element = p.parseSpreadElement()
+			} else {
+				element = p.parseAssignmentExpressionOrHigher()
+			}
+			p.contextFlags = saveCtx
+			p.listStack = append(p.listStack, element)
+			if p.token == ast.KindCommaToken {
+				p.nextToken()
+				continue
+			}
+			if p.token == ast.KindCloseParenToken {
+				break
+			}
+			return p.parseDelimitedListTail(PCArgumentExpressions, (*Parser).parseArgumentExpression, pos, savePC, start, true, startPos)
+		}
+		return p.parseDelimitedListTail(PCArgumentExpressions, (*Parser).parseArgumentExpression, pos, savePC, start, false, 0)
+	}
+	p.parsingContexts = savePC
+	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.takeList(start))
+}
+
+func (p *Parser) parseTypeArgumentsList() *ast.NodeList {
+	pos := p.nodePos()
+	savePC := p.parsingContexts
+	p.parsingContexts |= 1 << PCTypeArguments
+	start := len(p.listStack)
+	for {
+		tok := p.token
+		if tok == ast.KindGreaterThanToken || tok == ast.KindGreaterThanGreaterThanToken ||
+			tok == ast.KindGreaterThanGreaterThanGreaterThanToken || tok == ast.KindGreaterThanEqualsToken {
+			break
+		}
+		if tok == ast.KindIdentifier || tok == ast.KindStringKeyword || tok == ast.KindNumberKeyword ||
+			tok == ast.KindBooleanKeyword || tok == ast.KindVoidKeyword || tok == ast.KindAnyKeyword ||
+			tok == ast.KindUnknownKeyword || tok == ast.KindNeverKeyword || tok == ast.KindUndefinedKeyword ||
+			tok == ast.KindNullKeyword || tok == ast.KindObjectKeyword || tok == ast.KindOpenBraceToken ||
+			tok == ast.KindOpenBracketToken || tok == ast.KindOpenParenToken || tok == ast.KindStringLiteral ||
+			tok == ast.KindNumericLiteral || tok == ast.KindTrueKeyword || tok == ast.KindFalseKeyword ||
+			tok == ast.KindReadonlyKeyword || tok == ast.KindTypeOfKeyword || tok == ast.KindKeyOfKeyword ||
+			tok == ast.KindNoSubstitutionTemplateLiteral || tok == ast.KindTemplateHead {
+			element := p.parseType()
+			p.listStack = append(p.listStack, element)
+			if p.token == ast.KindCommaToken {
+				p.nextToken()
+				continue
+			}
+			break
+		}
+		return p.parseDelimitedListTail(PCTypeArguments, (*Parser).parseType, pos, savePC, start, false, 0)
+	}
+	p.parsingContexts = savePC
+	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.takeList(start))
+}
+
+func (p *Parser) parseObjectLiteralMembersList() *ast.NodeList {
+	pos := p.nodePos()
+	if p.token == ast.KindCloseBraceToken {
+		return p.newNodeList(core.NewTextRange(pos, pos), nil)
+	}
+	savePC := p.parsingContexts
+	p.parsingContexts |= 1 << PCObjectLiteralMembers
+	start := len(p.listStack)
+	for {
+		tok := p.token
+		if tok == ast.KindCloseBraceToken {
+			break
+		}
+		if tok == ast.KindIdentifier || tok == ast.KindStringLiteral || tok == ast.KindNumericLiteral ||
+			tok == ast.KindDotDotDotToken || tok == ast.KindOpenBracketToken ||
+			tok >= ast.KindFirstKeyword && tok <= ast.KindLastKeyword {
+			startPos := p.nodePos()
+			element := p.parseObjectLiteralElement()
+			p.listStack = append(p.listStack, element)
+			if p.token == ast.KindCommaToken {
+				p.nextToken()
+				continue
+			}
+			if p.token == ast.KindCloseBraceToken {
+				break
+			}
+			return p.parseDelimitedListTail(PCObjectLiteralMembers, (*Parser).parseObjectLiteralElement, pos, savePC, start, true, startPos)
+		}
+		return p.parseDelimitedListTail(PCObjectLiteralMembers, (*Parser).parseObjectLiteralElement, pos, savePC, start, false, 0)
+	}
+	p.parsingContexts = savePC
+	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.takeList(start))
+}
+
+func (p *Parser) parseArrayLiteralMembersList() *ast.NodeList {
+	pos := p.nodePos()
+	if p.token == ast.KindCloseBracketToken {
+		return p.newNodeList(core.NewTextRange(pos, pos), nil)
+	}
+	savePC := p.parsingContexts
+	p.parsingContexts |= 1 << PCArrayLiteralMembers
+	start := len(p.listStack)
+	for {
+		tok := p.token
+		if tok == ast.KindCloseBracketToken {
+			break
+		}
+		if tok == ast.KindIdentifier || tok == ast.KindStringLiteral || tok == ast.KindNumericLiteral ||
+			tok == ast.KindOpenBraceToken || tok == ast.KindOpenBracketToken || tok == ast.KindOpenParenToken ||
+			tok == ast.KindTrueKeyword || tok == ast.KindFalseKeyword || tok == ast.KindNullKeyword ||
+			tok == ast.KindThisKeyword || tok == ast.KindNewKeyword || tok == ast.KindDotDotDotToken ||
+			tok == ast.KindNoSubstitutionTemplateLiteral || tok == ast.KindTemplateHead ||
+			tok == ast.KindAsyncKeyword || tok == ast.KindAwaitKeyword || tok == ast.KindMinusToken || tok == ast.KindExclamationToken {
+			startPos := p.nodePos()
+			var element *ast.Node
+			if tok == ast.KindDotDotDotToken {
+				element = p.parseSpreadElement()
+			} else {
+				element = p.parseAssignmentExpressionOrHigher()
+			}
+			p.listStack = append(p.listStack, element)
+			if p.token == ast.KindCommaToken {
+				p.nextToken()
+				continue
+			}
+			if p.token == ast.KindCloseBracketToken {
+				break
+			}
+			return p.parseDelimitedListTail(PCArrayLiteralMembers, (*Parser).parseArgumentOrArrayLiteralElement, pos, savePC, start, true, startPos)
+		}
+		return p.parseDelimitedListTail(PCArrayLiteralMembers, (*Parser).parseArgumentOrArrayLiteralElement, pos, savePC, start, false, 0)
+	}
+	p.parsingContexts = savePC
+	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.takeList(start))
+}""")
+    p73.sub(
+        "\t\treturn p.parseBracketedList(PCTypeArguments, (*Parser).parseType, ast.KindLessThanToken, ast.KindGreaterThanToken)\n",
+        "\t\tif p.parseExpected(ast.KindLessThanToken) {\n\t\t\tresult := p.parseTypeArgumentsList()\n\t\t\tp.parseExpected(ast.KindGreaterThanToken)\n\t\t\treturn result\n\t\t}\n\t\treturn p.createMissingList()\n",
+    )
+    p73.sub(
+        "\t\ttypeArguments := p.parseDelimitedList(PCTypeArguments, (*Parser).parseType)\n",
+        "\t\ttypeArguments := p.parseTypeArgumentsList()\n",
+    )
+    p73.sub(
+        "\telements := p.parseDelimitedList(PCArrayLiteralMembers, (*Parser).parseArgumentOrArrayLiteralElement)\n",
+        "\telements := p.parseArrayLiteralMembersList()\n",
+    )
+    p73.sub(
+        "\tproperties := p.parseDelimitedList(PCObjectLiteralMembers, (*Parser).parseObjectLiteralElement)\n",
+        "\tproperties := p.parseObjectLiteralMembersList()\n",
+    )
+    p73.sub("""func (p *Parser) parseObjectLiteralElement() *ast.Node {
+	pos := p.nodePos()
+	jsdoc := p.jsdocScannerInfo()
+	if p.parseOptional(ast.KindDotDotDotToken) {""", """func (p *Parser) parseObjectLiteralElement() *ast.Node {
+	pos := p.nodePos()
+	jsdoc := p.jsdocScannerInfo()
+	if p.token == ast.KindIdentifier {
+		name := p.parseIdentifierName()
+		if p.token == ast.KindColonToken {
+			p.nextToken()
+			saveCtx := p.contextFlags
+			p.contextFlags &^= ast.NodeFlagsDisallowInContext
+			initializer := p.parseAssignmentExpressionOrHigher()
+			p.contextFlags = saveCtx
+			node := p.factory.NewPropertyAssignment(nil, name, nil, nil, initializer)
+			name.Parent = node
+			if initializer != nil {
+				initializer.Parent = node
+			}
+			p.finishNodeNoAdopt(node, pos)
+			p.withJSDoc(node, jsdoc)
+			return node
+		}
+		if p.token == ast.KindCommaToken || p.token == ast.KindCloseBraceToken {
+			node := p.factory.NewShorthandPropertyAssignment(nil, name, nil, nil, nil, nil)
+			name.Parent = node
+			p.finishNodeNoAdopt(node, pos)
+			p.withJSDoc(node, jsdoc)
+			return node
+		}
+		postfixToken := p.parseOptionalToken(ast.KindQuestionToken)
+		if postfixToken == nil {
+			postfixToken = p.parseOptionalToken(ast.KindExclamationToken)
+		}
+		if p.token == ast.KindOpenParenToken || p.token == ast.KindLessThanToken {
+			return p.parseMethodDeclaration(pos, jsdoc, nil, nil, name, postfixToken, nil)
+		}
+		var node *ast.Node
+		if p.token != ast.KindColonToken {
+			equalsToken := p.parseOptionalToken(ast.KindEqualsToken)
+			var initializer *ast.Expression
+			if equalsToken != nil {
+				initializer = p.doInContext(ast.NodeFlagsDisallowInContext, false, (*Parser).parseAssignmentExpressionOrHigher)
+			}
+			node = p.factory.NewShorthandPropertyAssignment(nil, name, postfixToken, nil, equalsToken, initializer)
+			name.Parent = node
+			if postfixToken != nil {
+				postfixToken.Parent = node
+			}
+			if equalsToken != nil {
+				equalsToken.Parent = node
+			}
+			if initializer != nil {
+				initializer.Parent = node
+			}
+		} else {
+			p.nextToken()
+			initializer := p.doInContext(ast.NodeFlagsDisallowInContext, false, (*Parser).parseAssignmentExpressionOrHigher)
+			node = p.factory.NewPropertyAssignment(nil, name, postfixToken, nil, initializer)
+			name.Parent = node
+			if postfixToken != nil {
+				postfixToken.Parent = node
+			}
+			if initializer != nil {
+				initializer.Parent = node
+			}
+		}
+		p.finishNodeNoAdopt(node, pos)
+		p.withJSDoc(node, jsdoc)
+		return node
+	}
+	if p.parseOptional(ast.KindDotDotDotToken) {""")
+
+    # Wave 71B-3: Eliminate 5 heap allocations (closure env + 4 boxed locals) on every checkObjectLiteral,
+    # folding all 6 booleans into a single uint32 litFlags (no extra call or spilled flag locals).
+    ch71.sub("""	patternWithComputedProperties := false
+	hasComputedStringProperty := false
+	hasComputedNumberProperty := false
+	hasComputedSymbolProperty := false""", """	var litFlags uint32
+	if contextualType == nil {
+		litFlags |= 8
+	}
+	if inDestructuringPattern {
+		litFlags |= 32
+	}""")
+    ch71.sub("""	offset := 0
+	createObjectLiteralType := func() *Type {
+		var indexInfos []*IndexInfo
+		isReadonly := (hasComputedStringProperty || hasComputedNumberProperty || hasComputedSymbolProperty) && c.isConstContext(node)
+		if hasComputedStringProperty {
+			indexInfos = append(indexInfos, c.getObjectLiteralIndexInfo(isReadonly, propertiesArray[offset:], c.stringType))
+		}
+		if hasComputedNumberProperty {
+			indexInfos = append(indexInfos, c.getObjectLiteralIndexInfo(isReadonly, propertiesArray[offset:], c.numberType))
+		}
+		if hasComputedSymbolProperty {
+			indexInfos = append(indexInfos, c.getObjectLiteralIndexInfo(isReadonly, propertiesArray[offset:], c.esSymbolType))
+		}
+		result := c.newAnonymousType(node.Symbol(), propertiesTable, nil, nil, indexInfos)
+		result.objectFlags |= objectFlags | ObjectFlagsObjectLiteral | ObjectFlagsContainsObjectOrArrayLiteral
+		if contextualType == nil && ast.IsInJSFile(node) && !ast.IsInJsonFile(node) {
+			result.objectFlags |= ObjectFlagsJSLiteral
+		}
+		if patternWithComputedProperties {
+			result.objectFlags |= ObjectFlagsObjectLiteralPatternWithComputedProperties
+		}
+		if inDestructuringPattern {
+			c.patternForType[result] = node
+		}
+		return result
+	}""", "\toffset := 0")
+    ch71.sub("""				spread = c.getSpreadType(spread, createObjectLiteralType(), node.Symbol(), objectFlags, inConstContext)
+				propertiesArray = nil
+				propertiesTable = ast.NewSymbolTable()
+				hasComputedStringProperty = false
+				hasComputedNumberProperty = false
+				hasComputedSymbolProperty = false""", """				spread = c.getSpreadType(spread, c.finishObjectLiteralType(node, propertiesTable, propertiesArray[offset:], objectFlags, litFlags), node.Symbol(), objectFlags, inConstContext)
+				propertiesArray = nil
+				propertiesTable = ast.NewSymbolTable()
+				litFlags &^= 7""")
+    ch71.sub("""				if c.isTypeAssignableTo(computedNameType, c.numberType) {
+					hasComputedNumberProperty = true
+				} else if c.isTypeAssignableTo(computedNameType, c.esSymbolType) {
+					hasComputedSymbolProperty = true
+				} else {
+					hasComputedStringProperty = true
+				}
+				if inDestructuringPattern {
+					patternWithComputedProperties = true
+				}""", """				if c.isTypeAssignableTo(computedNameType, c.numberType) {
+					litFlags |= 2
+				} else if c.isTypeAssignableTo(computedNameType, c.esSymbolType) {
+					litFlags |= 4
+				} else {
+					litFlags |= 1
+				}
+				if inDestructuringPattern {
+					litFlags |= 16
+				}""")
+    ch71.sub("""	if spread != c.emptyObjectType {
+		if len(propertiesArray) > 0 {
+			spread = c.getSpreadType(spread, createObjectLiteralType(), node.Symbol(), objectFlags, inConstContext)
+			propertiesArray = nil
+			propertiesTable = ast.NewSymbolTable()
+			hasComputedStringProperty = false
+			hasComputedNumberProperty = false
+		}
+		// remap the raw emptyObjectType fed in at the top into a fresh empty object literal type, unique to this use site
+		return c.mapType(spread, func(t *Type) *Type {
+			if t == c.emptyObjectType {
+				return createObjectLiteralType()
+			}
+			return t
+		})
+	}
+	return createObjectLiteralType()
+}""", """	if spread != c.emptyObjectType {
+		if len(propertiesArray) > 0 {
+			spread = c.getSpreadType(spread, c.finishObjectLiteralType(node, propertiesTable, propertiesArray[offset:], objectFlags, litFlags), node.Symbol(), objectFlags, inConstContext)
+			propertiesArray = nil
+			propertiesTable = ast.NewSymbolTable()
+			litFlags &^= 3
+		}
+		return c.mapType(spread, func(t *Type) *Type {
+			if t == c.emptyObjectType {
+				var tail []*ast.Symbol
+				if offset < len(propertiesArray) {
+					tail = propertiesArray[offset:]
+				}
+				return c.finishObjectLiteralType(node, propertiesTable, tail, objectFlags, litFlags)
+			}
+			return t
+		})
+	}
+	return c.finishObjectLiteralType(node, propertiesTable, propertiesArray[offset:], objectFlags, litFlags)
+}
+
+func (c *Checker) finishObjectLiteralType(node *ast.Node, propertiesTable ast.SymbolTable, props []*ast.Symbol, objectFlags ObjectFlags, litFlags uint32) *Type {
+	var indexInfos []*IndexInfo
+	if litFlags&7 != 0 {
+		isReadonly := c.isConstContext(node)
+		if litFlags&1 != 0 {
+			indexInfos = append(indexInfos, c.getObjectLiteralIndexInfo(isReadonly, props, c.stringType))
+		}
+		if litFlags&2 != 0 {
+			indexInfos = append(indexInfos, c.getObjectLiteralIndexInfo(isReadonly, props, c.numberType))
+		}
+		if litFlags&4 != 0 {
+			indexInfos = append(indexInfos, c.getObjectLiteralIndexInfo(isReadonly, props, c.esSymbolType))
+		}
+	}
+	result := c.newAnonymousType(node.Symbol(), propertiesTable, nil, nil, indexInfos)
+	result.objectFlags |= objectFlags | ObjectFlagsObjectLiteral | ObjectFlagsContainsObjectOrArrayLiteral
+	if litFlags&8 != 0 && ast.IsInJSFile(node) && !ast.IsInJsonFile(node) {
+		result.objectFlags |= ObjectFlagsJSLiteral
+	}
+	if litFlags&16 != 0 {
+		result.objectFlags |= ObjectFlagsObjectLiteralPatternWithComputedProperties
+	}
+	if litFlags&32 != 0 {
+		c.patternForType[result] = node
+	}
+	return result
+}""")
 
 

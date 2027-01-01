@@ -278,6 +278,8 @@ func (c *Checker) EnterCommon(rank int, count int) {
 	c.freePropertyCounts = nil
 	c.freeinferenceState = nil
 	c.freeFlowState = nil
+	c.freeCallState = nil
+	c.argReuseGen = 0
 	c.freeRelater = nil
 	c.partialStack = nil
 	c.freePartials = nil

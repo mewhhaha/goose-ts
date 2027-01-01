@@ -668,15 +668,7 @@ inline fn text_identifier_end_at(s: Str, pos: i64, end: i64) -> i64 {
             if kind == 0 { return pos + i + k; }
             if kind == 2 { return -1; }
             i += k + 1;
-            while i < size {
-                let kind2 = IDENT_PART[HEAP[p + i]];
-                if kind2 != 1 {
-                    if kind2 == 0 { return pos + i; }
-                    return -1;
-                }
-                i += 1;
-            }
-            return pos + i;
+            continue;
         }
         i += 8;
     }
