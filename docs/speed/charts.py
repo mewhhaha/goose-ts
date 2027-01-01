@@ -53,6 +53,8 @@ def from_reports(settings):
     results = {}
     for key, report in reports.items():
         labels = LABELS[key]
+        if key == "checks" and "rattle" not in report["commands"]:
+            labels = {name: label for name, label in labels.items() if name != "rattle"}
         if (report["workload"] != "t3code" or list(report["projects"]) != bench.PROJECTS
                 or report["preflight"] != "--listFiles" or not report["require_order"]
                 or report["output_hashes"] != "sha256" or report["order_scheme"] != "seeded-reverse"
@@ -60,7 +62,8 @@ def from_reports(settings):
                 or set(report["commands"]) != set(labels) | {"aa", "reference"}):
             raise ValueError(f"expected a complete {key} chart run")
         analyze.check_order(report)
-        analyze.control_labels(report, "goose", "rattle" if key == "checks" else "tsrs", "aa")
+        baseline = ("rattle" if "rattle" in labels else "rusty") if key == "checks" else "tsrs"
+        analyze.control_labels(report, "goose", baseline, "aa")
         projects = {}
         for project, data in report["projects"].items():
             if data["flags"] != FLAGS or not data.get("project_error"):

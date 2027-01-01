@@ -3203,7 +3203,7 @@ func (c *Checker) getControlFlowContainerSlow(start *ast.Node, memo *containerMe
 			}
 			if pos+9 <= end {
 				w := textscan.WordAt(text, pos+1)
-				if k := textscan.IdentFastK(w); k < 8 {
+				if k := textscan.IdentFastK(w); uint(k) < 8 {
 					p := pos + 1 + k
 					s.tokenStart = pos
 					s.pos = p
@@ -3220,6 +3220,10 @@ func (c *Checker) getControlFlowContainerSlow(start *ast.Node, memo *containerMe
 					s.tokenValue = text[pos:p]
 					s.token = ast.KindIdentifier
 					return ast.KindIdentifier
+				} else if k == 8 {
+					return s.scanIdentLongAt(pos)
+				} else if k < 0 {
+					return s.scanSlow(pos)
 				}
 			}
 			return s.scanIdentLongSlow(pos)
@@ -3233,6 +3237,53 @@ func (c *Checker) getControlFlowContainerSlow(start *ast.Node, memo *containerMe
 		return s.scanPunct(pos)
 	}
 	return s.scanSlow(pos)
+}
+
+func (s *Scanner) scanIdentLongAt(pos int) ast.Kind {
+	text := s.text
+	end := s.end
+	var p int
+	if pos+17 <= end {
+		k2 := textscan.IdentFastK(textscan.WordAt(text, pos+9))
+		if uint(k2) < 8 {
+			p = pos + 9 + k2
+		} else if k2 < 0 {
+			return s.scanSlow(pos)
+		} else if k2 == 8 {
+			p = textscan.IdentifierEndAt(text, pos+17, end)
+			if p < 0 {
+				return s.scanSlow(pos)
+			}
+		} else {
+			p = textscan.IdentifierEndAt(text, pos+9, end)
+			if p < 0 {
+				return s.scanSlow(pos)
+			}
+		}
+	} else {
+		p = textscan.IdentifierEndAt(text, pos+9, end)
+		if p < 0 {
+			return s.scanSlow(pos)
+		}
+	}
+	s.tokenStart = pos
+	s.pos = p
+	size := p - pos
+	if size <= 11 {
+		b := text[pos]
+		if b-'a' <= 'z'-'a' {
+			x := uint32(size) | uint32(b)<<8 | uint32(text[pos+1])<<16 | uint32(text[p-1])<<24
+			entry := &keywordTable[uint8((x*keywordHashMultiplier)>>24)]
+			if entry.key == x && textscan.WordAt(text, pos) == entry.w0 && textscan.HalfAt(text, p-4) == entry.w1 {
+				s.tokenValue = entry.text
+				s.token = entry.kind
+				return entry.kind
+			}
+		}
+	}
+	s.tokenValue = text[pos:p]
+	s.token = ast.KindIdentifier
+	return ast.KindIdentifier
 }
 
 func (s *Scanner) scanIdentLongSlow(pos int) ast.Kind {

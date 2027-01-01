@@ -238,6 +238,11 @@ func (p *checkerPool) newCommonSchedule() *commonSchedule {
 		// files finish early and any error-triggered early recheck overlaps with declaration checking.
 		if !p.skipped[i] && !p.program.files[i].IsDeclarationFile {
 			priority[i] += 1_000_000
+			// Gentle fan-in boost: stays below heavy source files (1.1M+) while unlocking high-fan-in
+			// barrels/scripts mid-run so error-triggered private early rechecks overlap with the pool.
+			if fan := initOpen[i]; fan >= 4 {
+				priority[i] += min(fan, 200) * 150
+			}
 		}
 	}
 	// Critical-path propagation: boost dependencies of the heaviest files so giant files unlock early.

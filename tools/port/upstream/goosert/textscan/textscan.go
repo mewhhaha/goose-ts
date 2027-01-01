@@ -135,16 +135,19 @@ func Equal16(a, b string) int {
 // SkipSpacesAt returns how many leading space bytes start text[pos:end].
 func SkipSpacesAt(text string, pos, end int) int { return SkipSpaces(text[pos:end]) }
 
-// IdentFastK returns k in 0..7 if bytes 0..k-1 of w are ASCII letters and byte k is a clean ASCII terminator
-// (not letter, digit, '_', '$', '\\', or >= 0x80), otherwise 8.
+// IdentFastK returns k in 0..7 if bytes 0..k-1 of w are ASCII letters and byte k is a clean ASCII terminator,
+// 8 if all 8 bytes are ASCII letters, 9 if terminated by [0-9_$], or -1 if terminated by '\\' or >= 0x80.
 func IdentFastK(w uint64) int {
 	for k := range 8 {
 		c := byte(w >> (k * 8))
 		if c|0x20 >= 'a' && c|0x20 <= 'z' {
 			continue
 		}
-		if c >= 0x80 || c == '\\' || c >= '0' && c <= '9' || c == '_' || c == '$' {
-			return 8
+		if c >= 0x80 || c == '\\' {
+			return -1
+		}
+		if c >= '0' && c <= '9' || c == '_' || c == '$' {
+			return 9
 		}
 		return k
 	}

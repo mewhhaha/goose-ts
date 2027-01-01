@@ -142,6 +142,10 @@ function execute(module, programArguments, relocate, trace, setup) {
       }
     },
     wt_stat: (pointer, length, target) => attempt(() => storeStat(text(pointer, length), Number(target))),
+    wt_path_kind: (pointer, length) => {
+      const info = stat(pointer, length);
+      return info?.isFile() ? 102 : info?.isDirectory() ? 100 : 0;
+    },
     wt_list_kinds: (pointer, length, target, size) => {
       try {
         const kind = (entry) => (entry.isFile() ? "f" : entry.isDirectory() ? "d" : "?");

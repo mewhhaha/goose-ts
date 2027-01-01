@@ -609,7 +609,7 @@ inline fn text_identifier_end(s: Str) -> i64 {
         let letters = (small + 0x1f * EACH_BYTE) & ~(small + 0x05 * EACH_BYTE);
         let digits = (low + 0x50 * EACH_BYTE) & ~(low + 0x46 * EACH_BYTE);
         let others = ((low ^ 0x5f * EACH_BYTE) + 0x7f * EACH_BYTE) & ((low ^ 0x24 * EACH_BYTE) + 0x7f * EACH_BYTE);
-        let marks = (w | others & ~(letters | digits)) & HIGH_BITS;
+        let marks = (w | (others & ~(letters | digits))) & HIGH_BITS;
         if marks != 0 { return i + (trailing_zeros(marks) >> 3); }
         i += 8;
     }
@@ -648,7 +648,10 @@ inline fn text_ident_fast_k(w: u64) -> i64 {
     if marks != 0 {
         let k = trailing_zeros(marks) >> 3;
         let c = ((w >> ((k << 3) as! u64)) & 0xff) as! u8;
-        if IDENT_PART[c] == 0 { return k; }
+        let kind = IDENT_PART[c];
+        if kind == 0 { return k; }
+        if kind == 2 { return -1; }
+        return 9;
     }
     return 8;
 }
@@ -659,16 +662,17 @@ inline fn text_identifier_end_at(s: Str, pos: i64, end: i64) -> i64 {
     var i: i64 = 0;
     while i + 8 <= size {
         let w = word_at(p + i);
-        let small = (w & ~HIGH_BITS) | 0x2020202020202020;
-        let marks = (w | ~((small + 0x1f * EACH_BYTE) & ~(small + 0x05 * EACH_BYTE))) & HIGH_BITS;
+        let low = w & ~HIGH_BITS;
+        let small = low | 0x2020202020202020;
+        let letters = (small + 0x1f * EACH_BYTE) & ~(small + 0x05 * EACH_BYTE);
+        let digits = (low + 0x50 * EACH_BYTE) & ~(low + 0x46 * EACH_BYTE);
+        let others = ((low ^ 0x5f * EACH_BYTE) + 0x7f * EACH_BYTE) & ((low ^ 0x24 * EACH_BYTE) + 0x7f * EACH_BYTE);
+        let marks = (w | (others & ~(letters | digits))) & HIGH_BITS;
         if marks != 0 {
             let k = trailing_zeros(marks) >> 3;
             let c = ((w >> ((k << 3) as! u64)) & 0xff) as! u8;
-            let kind = IDENT_PART[c];
-            if kind == 0 { return pos + i + k; }
-            if kind == 2 { return -1; }
-            i += k + 1;
-            continue;
+            if c != '\\' && c < 0x80 { return pos + i + k; }
+            return -1;
         }
         i += 8;
     }
