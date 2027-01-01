@@ -1,0 +1,4305 @@
+diff --git a/tools/port/build.sh b/tools/port/build.sh
+index 6ef4690..73a3618 100755
+--- a/tools/port/build.sh
++++ b/tools/port/build.sh
+@@ -92,19 +92,31 @@ if [ -n "${BLOCK_COUNTS:-}" ]; then
+   # wtime-aot checks the module hash and instruction count before use.
+   compile -o "$out/tsc-plain" $map --block-counts "$BLOCK_COUNTS"
+ elif [ -n "$optimize" ]; then
+-  # A run over TypeScript's own sources shows which code is worth optimizing. Errors in them do not matter, crashes do.
++  # These runs show which code is worth optimizing. TypeScript's own sources use much of the compiler, a little of it in
++  # the way of today's projects. training/ has that, and is small, so it is checked several times. Errors in TypeScript's
++  # sources do not matter, because their imports are missing. Crashes do.
+   compile -o "$out/tsc-counting" --count-blocks "$out/blocks"
+-  for single in true false; do
++  train() {
+     code=0
+-    (cd "$source/../packages/typescript" && "$out/tsc-counting" --allow-files / --allow-fork -- --pretty false --singleThreaded $single --ignoreConfig \
+-      --noEmit --strict --target esnext --module nodenext --allowImportingTsExtensions --types "" src/*/*.ts src/*/*/*.ts) \
+-      > "$out/training.txt" || code=$?
++    "$out/tsc-counting" --allow-files / --allow-fork -- --pretty false "$@" > "$out/training.txt" || code=$?
+     if [ "$code" -gt 2 ] || grep -q "^error" "$out/training.txt"; then
+       cat "$out/training.txt" >&2; echo "build.sh: the training run failed with $code" >&2; exit 1
+     fi
++  }
++  rm -rf "$out/training"
++  python3 "$here/training/expand.py" "$out/training"
++  for single in true false; do
++    for _ in 1 2 3 4 5 6 7 8; do
++      train --singleThreaded $single -p "$out/training"
++      if [ "$code" != 0 ]; then cat "$out/training.txt" >&2; echo "build.sh: tools/port/training has errors" >&2; exit 1; fi
++    done
++    cd "$source/../packages/typescript"
++    train --singleThreaded $single --ignoreConfig \
++      --noEmit --strict --target esnext --module nodenext --allowImportingTsExtensions --types "" src/*/*.ts src/*/*/*.ts
++    cd - > /dev/null
+   done
+   compile -o "$out/tsc-plain" $map --block-counts "$out/blocks"
+-  rm "$out/tsc-counting" "$out/training.txt"
++  rm -r "$out/tsc-counting" "$out/training.txt" "$out/training"
+   if [ "${KEEP_BLOCKS:-0}" != 1 ]; then rm "$out/blocks"; fi
+ else
+   compile -o "$out/tsc-plain" $map
+diff --git a/tools/port/check_kept.py b/tools/port/check_kept.py
+index 4550950..97bfd55 100644
+--- a/tools/port/check_kept.py
++++ b/tools/port/check_kept.py
+@@ -51,6 +51,10 @@ CASES = [
+     ("the factory of a pragma", {"tsconfig.json": JSX, "h.ts": "export function h(): any {}\nexport namespace h { export namespace JSX { export interface Element { a: 1 } export interface IntrinsicElements { div: {} } } }\n",
+       "f.tsx": "/** @jsx h */\nimport { h } from './h';\nexport const el = <div />;\n", "g.ts": "import { el } from './f';\nexport const one: 1 = el.a;\n"},
+      {"h.ts": "export function h(): any {}\nexport namespace h { export namespace JSX { export interface Element { a: 2 } export interface IntrinsicElements { div: {} } } }\n"}),
++    ("a fragment without its factory", {"tsconfig.json": JSX, "r.d.ts": "declare global { namespace JSX { interface IntrinsicElements { [e: string]: any } } }\nexport function dom(): void;\n",
++      "f.tsx": "/** @jsx dom */\nimport { dom } from './r';\n<><h></h></>;\n"}, {"r.d.ts": "declare global { namespace JSX { interface IntrinsicElements { p: any } } }\nexport function dom(): void;\n"}),
++    ("a fragment whose factory goes", {"tsconfig.json": JSX, "r.ts": "export const createElement: any = 1, Fragment: any = 2;\ndeclare global { namespace JSX { interface IntrinsicElements { [e: string]: any } } }\n",
++      "f.tsx": "import * as React from './r';\nexport const x = <><p /></>;\n"}, {"f.tsx": "import * as Other from './r';\nexport const x = <><p /></>;\n"}),
+     ("an unused name", {"tsconfig.json": UNUSED, "a.ts": "const a = 1;\nexport const b = a;\n"}, {"a.ts": "const a = 1;\nexport const b = 1;\n"}),
+     ("a suggestion in another file's error", {"a.ts": "export const value = 1;\n", "b.ts": "import { valeu } from './a';\nvaleu;\n"}, {"a.ts": "export const other = 1;\n"}),
+     ("a name that was not exported", {"a.ts": "export const value = 1;\n", "b.ts": "import { local } from './a';\nlocal;\n"}, {"a.ts": "export const value = 1;\nconst local = 1;\n"}),
+diff --git a/tools/port/training/app/core.ts b/tools/port/training/app/core.ts
+new file mode 100644
+index 0000000..555fa87
+--- /dev/null
++++ b/tools/port/training/app/core.ts
+@@ -0,0 +1,118 @@
++import * as Fx from "../lib/fx.ts";
++import * as Schema from "../lib/schema.ts";
++
++export class DatabaseError extends Fx.TaggedError("DatabaseError")<{ readonly operation: string; readonly cause: unknown }> {}
++export class HttpError extends Fx.TaggedError("HttpError")<{ readonly status: number; readonly url: string; readonly body?: string }> {}
++export class NotAllowed extends Fx.TaggedError("NotAllowed")<{ readonly actor: string; readonly action: string }> {}
++
++export interface Statement<Row> {
++  all(...values: ReadonlyArray<unknown>): Fx.Fx<ReadonlyArray<Row>, DatabaseError>;
++  first(...values: ReadonlyArray<unknown>): Fx.Fx<Fx.Option<Row>, DatabaseError>;
++  run(...values: ReadonlyArray<unknown>): Fx.Fx<{ readonly changes: number }, DatabaseError>;
++}
++export class Database extends Fx.Service<
++  Database,
++  {
++    readonly prepare: <Row extends object>(sql: string) => Statement<Row>;
++    readonly transaction: <A, E, R>(body: Fx.Fx<A, E, R>) => Fx.Fx<A, E | DatabaseError, R>;
++  }
++>()("app/Database") {}
++export class Clock extends Fx.Service<Clock, { readonly now: Fx.Fx<number>; readonly zone: string }>()("app/Clock") {}
++export class Ids extends Fx.Service<Ids, { readonly next: <B extends string>(prefix: B) => Fx.Fx<`${B}_${string}`> }>()("app/Ids") {}
++export class Settings extends Fx.Service<
++  Settings,
++  {
++    readonly baseUrl: URL;
++    readonly limits: { readonly page: number; readonly concurrency: number };
++    readonly flags: ReadonlyMap<string, boolean>;
++  }
++>()("app/Settings") {}
++export class Http extends Fx.Service<
++  Http,
++  {
++    readonly get: <S extends Schema.Top>(
++      path: string,
++      schema: S,
++    ) => Fx.Fx<S["Type"], HttpError | Schema.SchemaError | Fx.TimeoutError, S["Needs"]>;
++    readonly post: <In extends Schema.Top, Out extends Schema.Top>(
++      path: string,
++      body: In["Type"],
++      schemas: { readonly request: In; readonly response: Out },
++    ) => Fx.Fx<Out["Type"], HttpError | Schema.SchemaError, In["Needs"] | Out["Needs"]>;
++  }
++>()("app/Http") {}
++
++export const DatabaseLive = Fx.layer(
++  Database,
++  Fx.gen(function* () {
++    const settings = yield* Settings;
++    yield* Fx.logInfo("opening", settings.baseUrl.pathname);
++    const statements = new Map<string, Statement<any>>();
++    return {
++      prepare: (sql) => {
++        const known = statements.get(sql);
++        if (known) return known;
++        const run = (operation: string) =>
++          Fx.tryPromise({ try: async () => [] as ReadonlyArray<never>, catch: (cause) => new DatabaseError({ operation, cause }) });
++        const made: Statement<any> = {
++          all: () => run("all"),
++          first: () => run("first").pipe(Fx.map((rows) => Fx.Arr.head(rows))),
++          run: () => run("run").pipe(Fx.as({ changes: 0 })),
++        };
++        statements.set(sql, made);
++        return made;
++      },
++      transaction: (body) => body.pipe(Fx.withSpan("transaction")),
++    };
++  }),
++);
++export const HttpLive = Fx.layer(
++  Http,
++  Fx.gen(function* () {
++    const { baseUrl } = yield* Settings;
++    const send = (path: string, init: RequestInit) => {
++      const url = new URL(path, baseUrl);
++      return Fx.tryPromise({
++        try: async (signal) => {
++          const response = await fetch(url, { ...init, signal, headers: { "content-type": "application/json", ...init.headers } });
++          if (!response.ok) throw new Error(`${response.status} ${await response.text()}`);
++          return (await response.json()) as unknown;
++        },
++        catch: (error) => new HttpError({ status: 500, url: url.href, ...(error instanceof Error ? { body: error.message } : {}) }),
++      });
++    };
++    return {
++      get: (path, schema) => send(path, { method: "GET" }).pipe(Fx.timeout(5_000), Fx.flatMap(Schema.decodeUnknown(schema))),
++      post: (path, body, { request, response }) =>
++        Fx.succeed(body).pipe(
++          Fx.flatMap((value) => send(path, { method: "POST", body: JSON.stringify({ value, tag: typeof request }) })),
++          Fx.flatMap(Schema.decodeUnknown(response)),
++        ),
++    };
++  }),
++);
++export const SettingsLive = Fx.layerSucceed(Settings, {
++  baseUrl: new URL("http://localhost:4000"),
++  limits: { page: 50, concurrency: 4 },
++  flags: new Map([["archive", true]]),
++});
++export const CoreLive = Fx.merge(DatabaseLive, HttpLive).pipe(Fx.provideTo(SettingsLive));
++
++export const Timestamp = Schema.Number.check(Schema.between(0, 8.64e15)).brand("Timestamp");
++export type Timestamp = typeof Timestamp.Type;
++export const Actor = Schema.TaggedUnion([
++  Schema.TaggedStruct("User", { userId: Schema.NonEmpty.brand("UserId"), name: Schema.Trimmed, email: Schema.String.optional() }),
++  Schema.TaggedStruct("Agent", { agentId: Schema.NonEmpty.brand("AgentId"), model: Schema.String, tools: Schema.Array(Schema.String) }),
++  Schema.TaggedStruct("System", { reason: Schema.Literals(["schedule", "migration", "webhook"]) }),
++]);
++export type Actor = typeof Actor.Type;
++export const describeActor = Actor.match({
++  User: (user) => `${user.name} <${user.email ?? "unknown"}>`,
++  Agent: (agent) => `${agent.model} with ${agent.tools.length} tools`,
++  System: (system) => `system (${system.reason})` as const,
++});
++
++export type Brandless<T> = T extends string & Schema.Branded<any> ? string : T extends number & Schema.Branded<any> ? number : T extends object ? { [K in keyof T]: Brandless<T[K]> } : T;
++export const assertNever = (value: never): never => {
++  throw new Error(`Unexpected: ${JSON.stringify(value)}`);
++};
+diff --git a/tools/port/training/app/order.contracts.ts b/tools/port/training/app/order.contracts.ts
+new file mode 100644
+index 0000000..7c4bbac
+--- /dev/null
++++ b/tools/port/training/app/order.contracts.ts
+@@ -0,0 +1,94 @@
++import * as Schema from "../lib/schema.ts";
++import { TaggedError } from "../lib/fx.ts";
++import { Actor, Timestamp } from "./core.ts";
++
++export const OrderId = Schema.NonEmpty.check(Schema.pattern(/^order_/)).brand("OrderId");
++export type OrderId = typeof OrderId.Type;
++export const OrderLineId = Schema.NonEmpty.brand("OrderLineId");
++export type OrderLineId = typeof OrderLineId.Type;
++export const OrderStatus = Schema.Literals(["draft", "placed", "paid", "shipped", "done", "cancelled"]);
++export type OrderStatus = typeof OrderStatus.Type;
++export const OrderMoney = Schema.Struct({
++  amount: Schema.Int.check(Schema.between(0, 1_000_000_00)),
++  currency: Schema.Literals(["EUR", "USD", "SEK"]).withDefault(() => "EUR"),
++});
++export type OrderMoney = typeof OrderMoney.Type;
++export const OrderLine = Schema.Struct({
++  id: OrderLineId,
++  sku: Schema.Trimmed,
++  title: Schema.Trimmed.check(Schema.minLength(1), Schema.maxLength(200)),
++  quantity: Schema.Int.check(Schema.between(1, 999)).withDefault(() => 1),
++  price: OrderMoney,
++  discount: Schema.Number.optional(),
++  attributes: Schema.Record(Schema.String, Schema.NullOr(Schema.String)).optional(),
++});
++export type OrderLine = typeof OrderLine.Type;
++export const OrderAddress = Schema.Struct({
++  name: Schema.Trimmed,
++  street: Schema.Array(Schema.Trimmed),
++  postalCode: Schema.String,
++  city: Schema.Trimmed,
++  country: Schema.String.check(Schema.pattern(/^[A-Z]{2}$/)),
++  phone: Schema.String.optional(),
++});
++export const Order = Schema.Struct({
++  id: OrderId,
++  number: Schema.Int,
++  status: OrderStatus,
++  customer: Actor,
++  lines: Schema.Array(OrderLine),
++  shipping: OrderAddress,
++  billing: OrderAddress.optional(),
++  total: OrderMoney,
++  note: Schema.NullOr(Schema.String),
++  tags: Schema.Array(Schema.String).withDefault(() => []),
++  createdAt: Timestamp,
++  updatedAt: Timestamp,
++  archivedAt: Schema.NullOr(Timestamp),
++});
++export type Order = typeof Order.Type;
++export type OrderEncoded = typeof Order.Encoded;
++export const OrderSummary = Order.pick(["id", "number", "status", "total", "updatedAt"]).extend({
++  lineCount: Schema.Int,
++  customerName: Schema.String,
++});
++export type OrderSummary = typeof OrderSummary.Type;
++
++const meta = { orderId: OrderId, at: Timestamp, actor: Actor, sequence: Schema.Int };
++export const OrderEvent = Schema.TaggedUnion([
++  Schema.TaggedStruct("OrderCreated", { ...meta, order: Order }),
++  Schema.TaggedStruct("OrderLineAdded", { ...meta, line: OrderLine, index: Schema.Int.optional() }),
++  Schema.TaggedStruct("OrderLineRemoved", { ...meta, lineId: OrderLineId }),
++  Schema.TaggedStruct("OrderLineChanged", { ...meta, lineId: OrderLineId, quantity: Schema.Int, price: OrderMoney.optional() }),
++  Schema.TaggedStruct("OrderStatusChanged", { ...meta, from: OrderStatus, to: OrderStatus, reason: Schema.String.optional() }),
++  Schema.TaggedStruct("OrderNoteChanged", { ...meta, note: Schema.NullOr(Schema.String) }),
++  Schema.TaggedStruct("OrderArchived", meta),
++]);
++export type OrderEvent = typeof OrderEvent.Type;
++export type OrderEventOf<K extends OrderEvent["_tag"]> = Extract<OrderEvent, { readonly _tag: K }>;
++export const OrderCommand = Schema.TaggedUnion([
++  Schema.TaggedStruct("CreateOrder", { lines: Schema.Array(OrderLine.omit(["id"])), shipping: OrderAddress, note: Schema.String.optional() }),
++  Schema.TaggedStruct("AddOrderLine", { orderId: OrderId, line: OrderLine.omit(["id"]) }),
++  Schema.TaggedStruct("RemoveOrderLine", { orderId: OrderId, lineId: OrderLineId }),
++  Schema.TaggedStruct("SetOrderStatus", { orderId: OrderId, status: OrderStatus, reason: Schema.String.optional() }),
++  Schema.TaggedStruct("ArchiveOrder", { orderId: OrderId }),
++]);
++export type OrderCommand = typeof OrderCommand.Type;
++export const OrderQuery = Schema.Struct({
++  status: Schema.Array(OrderStatus).optional(),
++  search: Schema.Trimmed.optional(),
++  sort: Schema.Literals(["number", "updatedAt", "total"]).withDefault(() => "updatedAt"),
++  descending: Schema.Boolean.withDefault(() => true),
++  cursor: Schema.NullOr(Schema.String).withDefault(() => null),
++  limit: Schema.Int.check(Schema.between(1, 100)).withDefault(() => 25),
++});
++export type OrderQuery = typeof OrderQuery.Type;
++export const OrderPage = Schema.Struct({ items: Schema.Array(OrderSummary), next: Schema.NullOr(Schema.String), total: Schema.Int });
++
++export class OrderNotFound extends TaggedError("OrderNotFound")<{ readonly orderId: OrderId }> {}
++export class OrderConflict extends TaggedError("OrderConflict")<{
++  readonly orderId: OrderId;
++  readonly expected: ReadonlyArray<OrderStatus>;
++  readonly actual: OrderStatus;
++}> {}
++export class OrderEmpty extends TaggedError("OrderEmpty") {}
+diff --git a/tools/port/training/app/order.service.ts b/tools/port/training/app/order.service.ts
+new file mode 100644
+index 0000000..3d1cfee
+--- /dev/null
++++ b/tools/port/training/app/order.service.ts
+@@ -0,0 +1,235 @@
++import * as Fx from "../lib/fx.ts";
++import * as Schema from "../lib/schema.ts";
++import { assertNever, Clock, Database, describeActor, Http, Ids, NotAllowed, Settings, Timestamp, type Actor } from "./core.ts";
++import {
++  Order,
++  OrderConflict,
++  OrderEmpty,
++  OrderEvent,
++  OrderId,
++  OrderLineId,
++  OrderNotFound,
++  OrderPage,
++  type OrderCommand,
++  type OrderEventOf,
++  type OrderLine,
++  type OrderMoney,
++  type OrderQuery,
++  type OrderStatus,
++  type OrderSummary,
++} from "./order.contracts.ts";
++
++const transitions = {
++  draft: ["placed", "cancelled"],
++  placed: ["paid", "cancelled"],
++  paid: ["shipped", "cancelled"],
++  shipped: ["done"],
++  done: [],
++  cancelled: [],
++} as const satisfies Record<OrderStatus, ReadonlyArray<OrderStatus>>;
++const canMove = (from: OrderStatus, to: OrderStatus): boolean => (transitions[from] as ReadonlyArray<OrderStatus>).includes(to);
++
++export const totalOfOrder = (lines: ReadonlyArray<Pick<OrderLine, "price" | "quantity" | "discount">>): OrderMoney =>
++  Fx.pipe(
++    lines,
++    Fx.Arr.map((line) => ({ ...line.price, amount: Math.round(line.price.amount * line.quantity * (1 - (line.discount ?? 0))) })),
++    Fx.Arr.reduce({ amount: 0, currency: lines[0]?.price.currency ?? "EUR" } as OrderMoney, (sum, next) =>
++      next.currency === sum.currency ? { ...sum, amount: sum.amount + next.amount } : sum,
++    ),
++  );
++
++export function applyOrderEvent(order: Order | undefined, event: OrderEvent): Order | undefined {
++  if (event._tag === "OrderCreated") return event.order;
++  if (!order || order.id !== event.orderId) return order;
++  const base = { ...order, updatedAt: event.at };
++  switch (event._tag) {
++    case "OrderLineAdded": {
++      const lines = [...order.lines];
++      lines.splice(event.index ?? lines.length, 0, event.line);
++      return { ...base, lines, total: totalOfOrder(lines) };
++    }
++    case "OrderLineRemoved": {
++      const lines = order.lines.filter((line) => line.id !== event.lineId);
++      return { ...base, lines, total: totalOfOrder(lines) };
++    }
++    case "OrderLineChanged": {
++      const lines = order.lines.map((line) =>
++        line.id === event.lineId ? { ...line, quantity: event.quantity, ...(event.price ? { price: event.price } : {}) } : line,
++      );
++      return { ...base, lines, total: totalOfOrder(lines) };
++    }
++    case "OrderStatusChanged":
++      return { ...base, status: event.to };
++    case "OrderNoteChanged":
++      return { ...base, note: event.note };
++    case "OrderArchived":
++      return { ...base, archivedAt: event.at };
++    default:
++      return assertNever(event);
++  }
++}
++
++interface OrderRow {
++  readonly id: string;
++  readonly sequence: number;
++  readonly payload: string;
++  readonly created_at: number;
++}
++
++const makeOrders = Fx.gen(function* () {
++  const database = yield* Database;
++  const clock = yield* Clock;
++  const ids = yield* Ids;
++  const http = yield* Http;
++  const { limits } = yield* Settings;
++  const decodeEvent = Schema.decodeUnknown(OrderEvent);
++  const select = database.prepare<OrderRow>("select * from order_events where id = ? order by sequence");
++  const insert = database.prepare<never>("insert into order_events values (?, ?, ?, ?)");
++
++  const events = Fx.fn("Orders.events")(function* (orderId: OrderId) {
++    const rows = yield* select.all(orderId);
++    return yield* Fx.forEach(rows, (row) => decodeEvent(JSON.parse(row.payload)), { concurrency: limits.concurrency });
++  });
++  const get = Fx.fn("Orders.get")(function* (orderId: OrderId) {
++    const order = (yield* events(orderId)).reduce<Order | undefined>(applyOrderEvent, undefined);
++    if (order === undefined) return yield* new OrderNotFound({ orderId });
++    return order;
++  });
++  const append = <K extends OrderEvent["_tag"]>(
++    tag: K,
++    orderId: OrderId,
++    actor: Actor,
++    payload: Omit<OrderEventOf<K>, "_tag" | "orderId" | "at" | "actor" | "sequence">,
++  ) =>
++    Fx.gen(function* () {
++      const at = Timestamp.makeUnsafe(yield* clock.now);
++      const sequence = (yield* events(orderId)).length + 1;
++      const event = { _tag: tag, orderId, at, actor, sequence, ...payload } as unknown as OrderEventOf<K>;
++      yield* insert.run(orderId, sequence, JSON.stringify(event), at);
++      return event;
++    }).pipe(Fx.withSpan("Orders.append", { attributes: { tag, orderId } }));
++
++  const handle = (command: OrderCommand, actor: Actor) => {
++    switch (command._tag) {
++      case "CreateOrder":
++        return Fx.gen(function* () {
++          if (command.lines.length === 0) return yield* new OrderEmpty();
++          const id = OrderId.makeUnsafe(yield* ids.next("order"));
++          const at = Timestamp.makeUnsafe(yield* clock.now);
++          const lines = yield* Fx.forEach(command.lines, (line) =>
++            ids.next("line").pipe(Fx.map((lineId) => ({ ...line, id: OrderLineId.makeUnsafe(lineId) }))),
++          );
++          const order: Order = {
++            id,
++            number: at % 100_000,
++            status: "draft",
++            customer: actor,
++            lines,
++            shipping: command.shipping,
++            total: totalOfOrder(lines),
++            note: command.note ?? null,
++            tags: [],
++            createdAt: at,
++            updatedAt: at,
++            archivedAt: null,
++          };
++          return yield* append("OrderCreated", id, actor, { order });
++        });
++      case "AddOrderLine":
++        return Fx.gen(function* () {
++          const order = yield* get(command.orderId);
++          if (order.status !== "draft") {
++            return yield* new OrderConflict({ orderId: order.id, expected: ["draft"], actual: order.status });
++          }
++          const lineId = OrderLineId.makeUnsafe(yield* ids.next("line"));
++          return yield* append("OrderLineAdded", order.id, actor, { line: { ...command.line, id: lineId } });
++        });
++      case "RemoveOrderLine":
++        return get(command.orderId).pipe(
++          Fx.filterOrFail(
++            (order) => order.lines.some((line) => line.id === command.lineId),
++            (order) => new OrderConflict({ orderId: order.id, expected: ["draft"], actual: order.status }),
++          ),
++          Fx.flatMap((order) => append("OrderLineRemoved", order.id, actor, { lineId: command.lineId })),
++        );
++      case "SetOrderStatus":
++        return get(command.orderId).pipe(
++          Fx.tap((order) => Fx.logInfo("status", order.status, "to", command.status, "by", describeActor(actor))),
++          Fx.filterOrFail(
++            (order) => canMove(order.status, command.status),
++            (order) => new OrderConflict({ orderId: order.id, expected: transitions[order.status], actual: order.status }),
++          ),
++          Fx.flatMap((order) =>
++            append("OrderStatusChanged", order.id, actor, {
++              from: order.status,
++              to: command.status,
++              ...(command.reason !== undefined ? { reason: command.reason } : {}),
++            }),
++          ),
++        );
++      case "ArchiveOrder":
++        return Fx.gen(function* () {
++          if (actor._tag === "Agent") return yield* new NotAllowed({ actor: actor.agentId, action: command._tag });
++          const order = yield* get(command.orderId);
++          return yield* append("OrderArchived", order.id, actor, {});
++        });
++    }
++  };
++
++  const list = Fx.fn(
++    function* (query: OrderQuery) {
++      const where = Object.entries({ status: query.status?.join(","), search: query.search }).flatMap(([name, value]) =>
++        value === undefined ? [] : [`${name}=${encodeURIComponent(value)}`],
++      );
++      const page = yield* http.get(`/orders?${where.join("&")}&limit=${Math.min(query.limit, limits.page)}`, OrderPage);
++      const compare: Record<OrderQuery["sort"], (a: OrderSummary, b: OrderSummary) => number> = {
++        number: (a, b) => a.number - b.number,
++        updatedAt: (a, b) => a.updatedAt - b.updatedAt,
++        total: (a, b) => a.total.amount - b.total.amount,
++      };
++      const items = page.items.toSorted((a, b) => (query.descending ? -1 : 1) * compare[query.sort](a, b));
++      return { ...page, items };
++    },
++    (effect, query) =>
++      effect.pipe(
++        Fx.retry({ times: 3, while: (error) => error._tag === "HttpError" && error.status >= 500 }),
++        Fx.annotateLogs({ cursor: query.cursor, sort: query.sort }),
++      ),
++  );
++  const statistics = (orders: ReadonlyArray<Order>) =>
++    Fx.pipe(
++      orders,
++      Fx.Arr.filter((order) => order.archivedAt === null),
++      Fx.Arr.groupBy((order) => order.status),
++      (groups) =>
++        Object.entries(groups).map(([status, members]) => ({
++          status,
++          count: members.length,
++          revenue: members.reduce((sum, { total }) => sum + total.amount, 0),
++          newest: members.reduce((a, b) => (a.createdAt > b.createdAt ? a : b)).id,
++        })),
++    );
++  return { events, get, handle, list, statistics };
++});
++
++export class Orders extends Fx.Service<Orders, Fx.Success<typeof makeOrders>>()("app/Orders") {}
++export const OrdersLive = Fx.layer(Orders, makeOrders);
++
++export const placeOrder = Fx.fn("placeOrder")(function* (orderId: OrderId, actor: Actor) {
++  const orders = yield* Orders;
++  const before = yield* orders.get(orderId);
++  if (before.lines.length === 0) return yield* new OrderEmpty();
++  yield* orders.handle({ _tag: "SetOrderStatus", orderId, status: "placed" }, actor);
++  const [after, log] = yield* Fx.all([orders.get(orderId), orders.events(orderId)], { concurrency: 2 });
++  return { before, after, changes: log.length } as const;
++});
++export const placeOrderSafely = (orderId: OrderId, actor: Actor) =>
++  placeOrder(orderId, actor).pipe(
++    Fx.map(({ after, changes }) => ({ ok: true as const, order: after, changes })),
++    Fx.catchTags({
++      OrderNotFound: (error) => Fx.succeed({ ok: false as const, message: `No order ${error.orderId}` }),
++      OrderConflict: (error) => Fx.succeed({ ok: false as const, message: `Is ${error.actual}, not ${error.expected.join(" or ")}` }),
++      OrderEmpty: () => Fx.succeed({ ok: false as const, message: "Nothing to order" }),
++    }),
++    Fx.mapError((error) => new Error(`Failed: ${error._tag}`, { cause: error })),
++  );
+diff --git a/tools/port/training/app/order.test.ts b/tools/port/training/app/order.test.ts
+new file mode 100644
+index 0000000..ded61dd
+--- /dev/null
++++ b/tools/port/training/app/order.test.ts
+@@ -0,0 +1,95 @@
++import * as Fx from "../lib/fx.ts";
++import * as Schema from "../lib/schema.ts";
++import { beforeEach, describe, expect, it, mock } from "../lib/testing.ts";
++import { Clock, CoreLive, Ids, SettingsLive, Timestamp, type Actor } from "./core.ts";
++import { Order, OrderId, OrderLineId, OrderNotFound, type OrderEvent, type OrderLine } from "./order.contracts.ts";
++import { applyOrderEvent, Orders, OrdersLive, placeOrderSafely, totalOfOrder } from "./order.service.ts";
++
++const user: Actor = { _tag: "User", userId: "u1" as Extract<Actor, { _tag: "User" }>["userId"], name: "Ada" };
++const at = Timestamp.makeUnsafe(1_700_000_000_000);
++const line = (overrides: Partial<OrderLine> = {}): OrderLine => ({
++  id: OrderLineId.makeUnsafe("line_1"),
++  sku: "A-1",
++  title: "Lamp",
++  quantity: 2,
++  price: { amount: 1_250, currency: "EUR" },
++  ...overrides,
++});
++const makeOrder = (overrides: Partial<Order> = {}): Order => ({
++  id: OrderId.makeUnsafe("order_1"),
++  number: 1,
++  status: "draft",
++  customer: user,
++  lines: [line()],
++  shipping: { name: "Ada", street: ["Main 1"], postalCode: "12345", city: "Lund", country: "SE" },
++  total: { amount: 2_500, currency: "EUR" },
++  note: null,
++  tags: [],
++  createdAt: at,
++  updatedAt: at,
++  archivedAt: null,
++  ...overrides,
++});
++const TestLive = OrdersLive.pipe(
++  Fx.provideTo(
++    Fx.merge(
++      CoreLive,
++      SettingsLive,
++      Fx.layerSucceed(Clock, { now: Fx.succeed(at), zone: "UTC" }),
++      Fx.layerSucceed(Ids, { next: (prefix) => Fx.succeed(`${prefix}_test` as const) }),
++    ),
++  ),
++);
++
++describe("orders", () => {
++  const publish = mock<(event: OrderEvent) => Promise<number>>();
++  beforeEach(() => void publish.mockClear().mockResolvedValue(1));
++
++  it("adds up the lines", () => {
++    expect(totalOfOrder([line(), line({ quantity: 1, discount: 0.5 })])).toEqual({ amount: 3_125, currency: "EUR" });
++    expect(totalOfOrder([])).toMatchObject({ amount: 0 });
++  });
++  it.each([
++    ["OrderNoteChanged", "hello"],
++    ["OrderNoteChanged", null],
++  ] as const)("applies %s", async (_tag, note) => {
++    const event: OrderEvent = { _tag, note, orderId: makeOrder().id, at, actor: user, sequence: 2 };
++    const order = applyOrderEvent(makeOrder(), event);
++    await publish(event);
++    expect(order?.note).toBe(note);
++    expect(publish).toHaveBeenCalledWith(expect.objectContaining<OrderEvent>({ _tag: "OrderNoteChanged" }));
++  });
++  it("changes lines", () => {
++    const meta = { orderId: makeOrder().id, at, actor: user, sequence: 3 };
++    const events: ReadonlyArray<OrderEvent> = [
++      { _tag: "OrderLineAdded", ...meta, line: line({ id: OrderLineId.makeUnsafe("line_2") }) },
++      { _tag: "OrderLineChanged", ...meta, lineId: line().id, quantity: 5 },
++      { _tag: "OrderLineRemoved", ...meta, lineId: line().id },
++      { _tag: "OrderStatusChanged", ...meta, from: "draft", to: "placed" },
++    ];
++    const order = events.reduce<Order | undefined>(applyOrderEvent, makeOrder());
++    expect(order?.lines.map(({ id }) => id)).toStrictEqual(["line_2"]);
++    expect(order).toMatchObject({ status: "placed", lines: [{ quantity: 2 }], shipping: { country: "SE" } });
++  });
++  it("reads what it writes", async () => {
++    const program = Fx.gen(function* () {
++      const encoded = yield* Schema.encode(Order)(makeOrder());
++      const decoded = yield* Schema.decodeUnknown(Order)(JSON.parse(JSON.stringify(encoded)));
++      const orders = yield* Orders;
++      const missing = yield* orders.get(decoded.id).pipe(
++        Fx.map(() => false),
++        Fx.catchTag("OrderNotFound", (error) => Fx.succeed(error instanceof OrderNotFound && error.orderId === decoded.id)),
++      );
++      return { decoded, missing, statistics: orders.statistics([decoded]) };
++    });
++    const { decoded, missing, statistics } = await Fx.runPromise(program.pipe(Fx.provide(TestLive)));
++    expect(decoded).toEqual(makeOrder());
++    expect(missing).toBe(true);
++    expect(statistics[0]?.count).toBe(1);
++  });
++  it("explains why it cannot place an order", async () => {
++    const result = await Fx.runResult(placeOrderSafely(makeOrder().id, user).pipe(Fx.provide(TestLive)));
++    if (result._tag === "Ok" && !result.value.ok) expect(result.value.message).toContain("No order");
++    else expect(result).toHaveProperty("error.message");
++  });
++});
+diff --git a/tools/port/training/app/order.view.tsx b/tools/port/training/app/order.view.tsx
+new file mode 100644
+index 0000000..ee72788
+--- /dev/null
++++ b/tools/port/training/app/order.view.tsx
+@@ -0,0 +1,311 @@
++import * as Fx from "../lib/fx.ts";
++import { columnsOf, create, persist, queryOptions, useMutation, useQuery, useQueryClient } from "../lib/data.ts";
++import {
++  cn,
++  createContext,
++  memo,
++  useCallback,
++  useContext,
++  useEffect,
++  useMemo,
++  useReducer,
++  useRef,
++  useState,
++  variants,
++  type ComponentProps,
++  type KeyboardEvent,
++  type PropsWithChildren,
++  type VariantProps,
++} from "../lib/ui.ts";
++import type { Order, OrderCommand, OrderId, OrderLine, OrderMoney, OrderStatus, OrderSummary } from "./order.contracts.ts";
++
++// ---- State ----
++
++interface OrderDraft {
++  readonly lines: ReadonlyArray<Omit<OrderLine, "id">>;
++  readonly note: string;
++  readonly dirty: boolean;
++}
++interface OrderState {
++  readonly drafts: Readonly<Record<string, OrderDraft>>;
++  readonly selected: ReadonlySet<OrderId>;
++  readonly filter: { readonly status: OrderStatus | "all"; readonly search: string };
++  select(id: OrderId, options?: { readonly toggle?: boolean }): void;
++  edit(key: string, change: Partial<OrderDraft> | ((draft: OrderDraft) => Partial<OrderDraft>)): void;
++  setFilter<K extends keyof OrderState["filter"]>(name: K, value: OrderState["filter"][K]): void;
++  reset(): void;
++}
++const emptyDraft: OrderDraft = { lines: [], note: "", dirty: false };
++export const useOrderStore = create<OrderState>()(
++  persist(
++    (set, get) => ({
++      drafts: {},
++      selected: new Set<OrderId>(),
++      filter: { status: "all", search: "" },
++      select: (id, options) =>
++        set((state) => {
++          const selected = new Set(options?.toggle ? state.selected : []);
++          if (options?.toggle && state.selected.has(id)) selected.delete(id);
++          else selected.add(id);
++          return { selected };
++        }),
++      edit: (key, change) => {
++        const draft = get().drafts[key] ?? emptyDraft;
++        const next = typeof change === "function" ? change(draft) : change;
++        set((state) => ({ drafts: { ...state.drafts, [key]: { ...draft, ...next, dirty: true } } }));
++      },
++      setFilter: (name, value) => set((state) => ({ filter: { ...state.filter, [name]: value } })),
++      reset: () => set({ drafts: {}, selected: new Set() }),
++    }),
++    { name: "orders", version: 2, keep: ({ drafts, filter }) => ({ drafts, filter }) },
++  ),
++);
++
++// ---- Data ----
++
++const orderKeys = {
++  all: ["orders"] as const,
++  list: (filter: OrderState["filter"]) => [...orderKeys.all, "list", filter] as const,
++  detail: (id: OrderId) => [...orderKeys.all, "detail", id] as const,
++};
++async function request<T>(path: string, init?: RequestInit): Promise<T> {
++  const response = await fetch(path, init);
++  if (!response.ok) throw new Error(response.statusText);
++  return (await response.json()) as T;
++}
++const orderQuery = (id: OrderId) =>
++  queryOptions({
++    queryKey: orderKeys.detail(id),
++    queryFn: ({ signal }) => request<Order>(`/orders/${id}`, { signal }),
++    staleTime: 30_000,
++  });
++const ordersQuery = (filter: OrderState["filter"]) =>
++  queryOptions({
++    queryKey: orderKeys.list(filter),
++    queryFn: ({ queryKey: [, , { status, search }], signal }) =>
++      request<ReadonlyArray<OrderSummary>>(`/orders?status=${status}&search=${encodeURIComponent(search)}`, { signal }),
++    select: (orders) => orders.filter((order) => filter.status === "all" || order.status === filter.status),
++  });
++function useOrderCommand(id: OrderId) {
++  const client = useQueryClient();
++  return useMutation({
++    mutationFn: (command: OrderCommand) => request<Order>(`/orders/${id}/commands`, { method: "POST", body: JSON.stringify(command) }),
++    onMutate: async (command) => {
++      const { queryKey } = orderQuery(id);
++      await client.cancelQueries({ queryKey });
++      const previous = client.getQueryData(queryKey);
++      if (previous && command._tag === "SetOrderStatus") client.setQueryData(queryKey, { ...previous, status: command.status });
++      return { previous };
++    },
++    onError: (_error, _command, context) => {
++      if (context?.previous) client.setQueryData(orderQuery(id).queryKey, context.previous);
++    },
++    onSettled: () => client.invalidateQueries({ queryKey: orderKeys.all }),
++  });
++}
++
++// ---- Components ----
++
++const orderBadge = variants("inline-flex items-center rounded px-2 text-xs", {
++  variants: {
++    tone: { neutral: "bg-gray-100", good: "bg-green-100", bad: "bg-red-100", busy: ["bg-blue-100", "animate-pulse"] },
++    size: { small: "h-4", large: "h-6 font-medium" },
++    outlined: { true: "border", false: "border-0" },
++  },
++  defaults: { tone: "neutral", size: "small" },
++  compound: [{ tone: "bad", outlined: true, className: "border-red-500" }],
++});
++type OrderBadgeProps = Omit<ComponentProps<"span">, "ref"> & VariantProps<typeof orderBadge>;
++export function OrderBadge({ tone, size, outlined, className, ...rest }: OrderBadgeProps) {
++  return <span className={orderBadge({ tone, size, outlined, className })} {...rest} />;
++}
++const toneOf: Record<OrderStatus, NonNullable<OrderBadgeProps["tone"]>> = {
++  draft: "neutral",
++  placed: "busy",
++  paid: "busy",
++  shipped: "good",
++  done: "good",
++  cancelled: "bad",
++};
++const formatMoney = ({ amount, currency }: OrderMoney, locale = "en") =>
++  new Intl.NumberFormat(locale, { style: "currency", currency }).format(amount / 100);
++
++const OrderContext = createContext<{ readonly id: OrderId; readonly send: (command: OrderCommand) => void } | null>(null);
++function useOrder() {
++  const context = useContext(OrderContext);
++  if (!context) throw new Error("useOrder needs an OrderProvider");
++  return context;
++}
++export function OrderProvider({ id, children }: PropsWithChildren<{ readonly id: OrderId }>) {
++  const { mutate } = useOrderCommand(id);
++  const value = useMemo(() => ({ id, send: mutate }), [id, mutate]);
++  return <OrderContext value={value}>{children}</OrderContext>;
++}
++
++interface OrderLineRowProps {
++  readonly line: OrderLine;
++  readonly editable?: boolean;
++  readonly onRemove?: (id: OrderLine["id"]) => void;
++}
++const OrderLineRow = memo(function OrderLineRow({ line, editable = false, onRemove }: OrderLineRowProps) {
++  const [open, setOpen] = useState(false);
++  const attributes = Object.entries(line.attributes ?? {}).filter((entry): entry is [string, string] => entry[1] !== null);
++  return (
++    <>
++      <tr className={cn("border-b", open && "bg-gray-50")} onClick={() => setOpen((value) => !value)}>
++        <td>{line.title}</td>
++        <td>{line.quantity}</td>
++        <td>{formatMoney(line.price)}</td>
++        <td>
++          {editable && onRemove ? (
++            <button
++              type="button"
++              aria-label={`Remove ${line.title}`}
++              onClick={(event) => {
++                event.stopPropagation();
++                onRemove(line.id);
++              }}
++            >
++              ×
++            </button>
++          ) : null}
++        </td>
++      </tr>
++      {open && attributes.length > 0 && (
++        <tr>
++          <td colSpan={4}>
++            <ul>
++              {attributes.map(([name, value]) => (
++                <li key={name} style={{ paddingLeft: 8, "--accent": value.length }}>
++                  {name}: {value}
++                </li>
++              ))}
++            </ul>
++          </td>
++        </tr>
++      )}
++    </>
++  );
++});
++
++export function OrderDetails({ id }: { readonly id: OrderId }) {
++  const query = useQuery(orderQuery(id));
++  const draft = useOrderStore((state) => state.drafts[id]);
++  const edit = useOrderStore((state) => state.edit);
++  const { send } = useOrder();
++  const input = useRef<HTMLInputElement>(null);
++  useEffect(() => {
++    if (draft?.dirty) input.current?.focus();
++    return () => input.current?.blur();
++  }, [draft?.dirty]);
++  const remove = useCallback((lineId: OrderLine["id"]) => send({ _tag: "RemoveOrderLine", orderId: id, lineId }), [id, send]);
++  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
++    if (event.key !== "Enter" || event.shiftKey) return;
++    event.preventDefault();
++    edit(id, ({ note }) => ({ note: note.trim() }));
++  };
++  if (query.isPending) return <p aria-busy>Loading…</p>;
++  if (query.isError) return <p role="alert">{query.error.message}</p>;
++  const order = query.data;
++  const actions = ({ draft: "placed", placed: "paid", paid: "shipped", shipped: "done" } as const satisfies Partial<Record<OrderStatus, OrderStatus>>)[
++    order.status as "draft" | "placed" | "paid" | "shipped"
++  ];
++  return (
++    <article className="flex flex-col gap-2">
++      <header>
++        <h2>Order {order.number}</h2>
++        <OrderBadge tone={toneOf[order.status]} size="large" outlined={order.status === "cancelled"}>
++          {order.status}
++        </OrderBadge>
++      </header>
++      <table>
++        <tbody>
++          {order.lines.map((line) => (
++            <OrderLineRow key={line.id} line={line} editable={order.status === "draft"} onRemove={remove} />
++          ))}
++        </tbody>
++      </table>
++      <label>
++        Note
++        <input
++          ref={input}
++          value={draft?.note ?? order.note ?? ""}
++          onChange={(event) => edit(id, { note: event.target.value })}
++          onKeyDown={onKeyDown}
++        />
++      </label>
++      <footer>
++        {formatMoney(order.total)}
++        {actions ? <button onClick={() => send({ _tag: "SetOrderStatus", orderId: id, status: actions })}>{actions}</button> : null}
++      </footer>
++    </article>
++  );
++}
++
++const column = columnsOf<OrderSummary>();
++export const orderColumns = [
++  column.accessor("number", { header: "#", sort: (a, b) => a - b }),
++  column.accessor("customerName", { header: "Customer", cell: ({ value }) => value.toUpperCase() }),
++  column.accessor("total.amount", { header: "Total", cell: ({ value, row }) => formatMoney({ amount: value, currency: row.total.currency }) }),
++  column.accessor((row) => toneOf[row.status], { id: "tone", header: "Status", cell: ({ value, row }) => <OrderBadge tone={value}>{row.status}</OrderBadge> }),
++] as const;
++
++type SortAction = { readonly type: "toggle"; readonly by: string } | { readonly type: "clear" };
++const sortOrders = (state: { readonly by: string | null; readonly down: boolean }, action: SortAction) => {
++  switch (action.type) {
++    case "toggle":
++      return state.by === action.by ? { ...state, down: !state.down } : { by: action.by, down: false };
++    case "clear":
++      return { by: null, down: false };
++  }
++};
++export function OrderList({ onOpen }: { readonly onOpen?: (order: OrderSummary) => void }) {
++  const filter = useOrderStore((state) => state.filter);
++  const selected = useOrderStore((state) => state.selected);
++  const { select, setFilter } = useOrderStore.getState();
++  const { data: orders = [], status } = useQuery(ordersQuery(filter));
++  const [sort, dispatch] = useReducer(sortOrders, { by: null, down: false });
++  const groups = useMemo(
++    () =>
++      Fx.pipe(
++        orders,
++        Fx.Arr.filter((order) => order.customerName.includes(filter.search)),
++        Fx.Arr.map((order) => ({ ...order, chosen: selected.has(order.id) })),
++        Fx.Arr.groupBy((order) => order.status),
++      ),
++    [orders, filter.search, selected],
++  );
++  return (
++    <section aria-busy={status === "pending"}>
++      <form onSubmit={(event) => event.preventDefault()}>
++        <input type="search" placeholder="Search" value={filter.search} onChange={({ target }) => setFilter("search", target.value)} />
++        <select value={filter.status} onChange={({ target }) => setFilter("status", target.value as OrderStatus | "all")}>
++          {(["all", ...Object.keys(toneOf)] as const).map((name) => (
++            <option key={name} value={name}>
++              {name}
++            </option>
++          ))}
++        </select>
++        {orderColumns.map(({ header, id }) => (
++          <button key={id} type="button" aria-selected={sort.by === id} onClick={() => dispatch({ type: "toggle", by: id })}>
++            {header}
++          </button>
++        ))}
++      </form>
++      {Object.entries(groups).map(([name, members]) => (
++        <ul key={name} aria-label={name}>
++          {members.map((order) => (
++            <li
++              key={order.id}
++              className={cn({ "font-bold": order.chosen }, "cursor-pointer")}
++              onClick={(event) => select(order.id, { toggle: event.metaKey })}
++              onDoubleClick={() => onOpen?.(order)}
++            >
++              {order.number} {order.customerName} {formatMoney(order.total)}
++            </li>
++          ))}
++        </ul>
++      ))}
++    </section>
++  );
++}
+diff --git a/tools/port/training/app/thread.ts b/tools/port/training/app/thread.ts
+new file mode 100644
+index 0000000..d5c37b0
+--- /dev/null
++++ b/tools/port/training/app/thread.ts
+@@ -0,0 +1,233 @@
++import * as Fx from "../lib/fx.ts";
++import * as Schema from "../lib/schema.ts";
++import { Emitter, type DeepKeys, type DeepValue } from "../lib/data.ts";
++import { Clock, Database, DatabaseError, Http, Ids, Timestamp, assertNever } from "./core.ts";
++
++// A conversation that a program writes to while others read it.
++
++export const ThreadId = Schema.NonEmpty.brand("ThreadId");
++export type ThreadId = typeof ThreadId.Type;
++export const ThreadModel = Schema.Union([
++  Schema.Struct({ provider: Schema.Literal("local"), path: Schema.String, threads: Schema.Int.withDefault(() => 4) }),
++  Schema.Struct({ provider: Schema.Literal("hosted"), url: Schema.Url, key: Schema.String.optional(), region: Schema.Literals(["eu", "us"]) }),
++]);
++export type ThreadModel = typeof ThreadModel.Type;
++export const ThreadPart = Schema.TaggedUnion([
++  Schema.TaggedStruct("Text", { text: Schema.String, streaming: Schema.Boolean.withDefault(() => false) }),
++  Schema.TaggedStruct("Image", { url: Schema.Url, width: Schema.Int, height: Schema.Int, alt: Schema.String.optional() }),
++  Schema.TaggedStruct("ToolCall", {
++    callId: Schema.String,
++    name: Schema.Literals(["read", "write", "search", "run"]),
++    input: Schema.Record(Schema.String, Schema.Unknown),
++    output: Schema.NullOr(Schema.String),
++    state: Schema.Literals(["pending", "running", "done", "failed"]),
++  }),
++]);
++export type ThreadPart = typeof ThreadPart.Type;
++export const ThreadMessage = Schema.Struct({
++  id: Schema.NonEmpty.brand("ThreadMessageId"),
++  role: Schema.Literals(["user", "assistant", "system"]),
++  parts: Schema.Array(ThreadPart),
++  parent: Schema.NullOr(Schema.NonEmpty.brand("ThreadMessageId")),
++  createdAt: Timestamp,
++  usage: Schema.Struct({ input: Schema.Int, output: Schema.Int, cached: Schema.Int.optional() }).optional(),
++});
++export type ThreadMessage = typeof ThreadMessage.Type;
++export const Thread = Schema.Struct({
++  id: ThreadId,
++  title: Schema.Trimmed,
++  model: ThreadModel,
++  messages: Schema.Array(ThreadMessage),
++  settings: Schema.Struct({
++    temperature: Schema.Number.check(Schema.between(0, 2)).withDefault(() => 1),
++    tools: Schema.Record(Schema.String, Schema.Boolean),
++    limits: Schema.Struct({ turns: Schema.Int, seconds: Schema.Int, tokens: Schema.NullOr(Schema.Int) }),
++  }),
++});
++export type Thread = typeof Thread.Type;
++export class ThreadClosed extends Fx.TaggedError("ThreadClosed")<{ readonly threadId: ThreadId; readonly at: Timestamp }> {}
++export class ThreadBusy extends Fx.TaggedError("ThreadBusy")<{ readonly threadId: ThreadId; readonly running: number }> {}
++
++type ThreadState =
++  | { readonly kind: "idle"; readonly thread: Thread }
++  | { readonly kind: "running"; readonly thread: Thread; readonly since: Timestamp; readonly calls: ReadonlyMap<string, Extract<ThreadPart, { _tag: "ToolCall" }>> }
++  | { readonly kind: "waiting"; readonly thread: Thread; readonly question: string; readonly choices: readonly [string, ...Array<string>] }
++  | { readonly kind: "closed"; readonly thread: Thread; readonly at: Timestamp; readonly error?: Error };
++type ThreadStateOf<K extends ThreadState["kind"]> = Extract<ThreadState, { readonly kind: K }>;
++interface ThreadEvents {
++  state: [next: ThreadState, previous: ThreadState];
++  part: [messageId: ThreadMessage["id"], index: number, part: ThreadPart];
++  usage: [total: { readonly input: number; readonly output: number }];
++  closed: [];
++}
++type ThreadTransitions = {
++  readonly [K in ThreadState["kind"]]: {
++    readonly [Next in ThreadState["kind"]]?: (from: ThreadStateOf<K>, at: Timestamp) => Omit<ThreadStateOf<Next>, "thread" | "kind">;
++  };
++};
++const threadTransitions = {
++  idle: { running: (_from, since) => ({ since, calls: new Map() }), closed: (_from, at) => ({ at }) },
++  running: {
++    idle: () => ({}),
++    waiting: ({ calls }) => ({ question: `Allow ${[...calls.values()].map((call) => call.name).join(", ")}?`, choices: ["yes", "no"] }),
++    closed: (_from, at) => ({ at }),
++  },
++  waiting: { running: (_from, since) => ({ since, calls: new Map() }), closed: (_from, at) => ({ at }) },
++  closed: {},
++} as const satisfies ThreadTransitions;
++
++export const textOfThreadPart = ThreadPart.match({
++  Text: ({ text, streaming }) => (streaming ? `${text}…` : text),
++  Image: ({ alt, width, height }) => alt ?? `${width}×${height}`,
++  ToolCall: ({ name, input, output }) => `${name}(${Object.keys(input).join(", ")})${output === null ? "" : ` → ${output.slice(0, 80)}`}`,
++});
++
++export class ThreadSession extends Emitter<ThreadEvents> {
++  #state: ThreadState;
++  readonly #queue: Array<{ readonly part: ThreadPart; readonly resolve: (accepted: boolean) => void }> = [];
++  constructor(thread: Thread) {
++    super();
++    this.#state = { kind: "idle", thread };
++  }
++  get thread(): Thread {
++    return this.#state.thread;
++  }
++  is<K extends ThreadState["kind"]>(kind: K): this is this & { readonly current: ThreadStateOf<K> } {
++    return this.#state.kind === kind;
++  }
++  get current(): ThreadState {
++    return this.#state;
++  }
++  move(kind: ThreadState["kind"], at: Timestamp): Fx.Result<ThreadState, ThreadClosed | ThreadBusy> {
++    const from = this.#state;
++    if (from.kind === "closed") return { _tag: "Err", error: new ThreadClosed({ threadId: from.thread.id, at: from.at }) };
++    const step = (threadTransitions as ThreadTransitions)[from.kind][kind] as ((from: ThreadState, at: Timestamp) => object) | undefined;
++    if (!step) return { _tag: "Err", error: new ThreadBusy({ threadId: from.thread.id, running: from.kind === "running" ? from.calls.size : 0 }) };
++    const next = { ...step(from, at), kind, thread: from.thread } as ThreadState;
++    this.#state = next;
++    this.emit("state", next, from);
++    if (next.kind === "closed") this.emit("closed");
++    return { _tag: "Ok", value: next };
++  }
++  append(messageId: ThreadMessage["id"], part: ThreadPart): void {
++    const { thread } = this.#state;
++    const messages = thread.messages.map((message) => {
++      if (message.id !== messageId) return message;
++      const last = message.parts.at(-1);
++      if (last?._tag === "Text" && part._tag === "Text" && last.streaming) {
++        return { ...message, parts: [...message.parts.slice(0, -1), { ...part, text: last.text + part.text }] };
++      }
++      return { ...message, parts: [...message.parts, part] };
++    });
++    this.#state = { ...this.#state, thread: { ...thread, messages } };
++    this.emit("part", messageId, (messages.find(({ id }) => id === messageId)?.parts.length ?? 1) - 1, part);
++  }
++  async *parts(signal?: AbortSignal): AsyncGenerator<readonly [ThreadMessage["id"], ThreadPart], number, undefined> {
++    let count = 0;
++    while (!signal?.aborted && !this.is("closed")) {
++      const [id, , part] = await this.once("part", signal);
++      count += 1;
++      yield [id, part] as const;
++    }
++    return count;
++  }
++  usage() {
++    return this.thread.messages.reduce(
++      (sum, { usage }) => ({ input: sum.input + (usage?.input ?? 0), output: sum.output + (usage?.output ?? 0), cached: sum.cached + (usage?.cached ?? 0) }),
++      { input: 0, output: 0, cached: 0 },
++    );
++  }
++}
++
++// ---- Settings by path ----
++
++export function readThreadSetting<const P extends DeepKeys<Thread["settings"]>>(thread: Thread, path: P): DeepValue<Thread["settings"], P> {
++  return path.split(".").reduce<unknown>((value, key) => (value as Record<string, unknown> | undefined)?.[key], thread.settings) as DeepValue<Thread["settings"], P>;
++}
++const defaultsOfThread = {
++  temperature: 1,
++  tools: { read: true, write: false },
++  limits: { turns: 20, seconds: 600, tokens: null },
++} satisfies Thread["settings"];
++export const threadLimits = (thread: Thread) =>
++  [readThreadSetting(thread, "limits.turns"), readThreadSetting(thread, "limits.seconds"), readThreadSetting(thread, "limits.tokens") ?? Infinity] as const;
++
++// ---- Service ----
++
++const makeThreads = Fx.gen(function* () {
++  const database = yield* Database;
++  const ids = yield* Ids;
++  const clock = yield* Clock;
++  const http = yield* Http;
++  const sessions = new Map<ThreadId, ThreadSession>();
++  const save = database.prepare<{ readonly id: string }>("insert or replace into threads values (?, ?)");
++  const load = database.prepare<{ readonly id: string; readonly json: string }>("select * from threads where id = ?");
++
++  const open = Fx.fn("Threads.open")(function* (id: ThreadId) {
++    const known = sessions.get(id);
++    if (known) return known;
++    const row = yield* load.first(id);
++    if (!Fx.isSome(row)) return yield* new DatabaseError({ operation: "open", cause: id });
++    const session = new ThreadSession(yield* Schema.decodeUnknown(Thread, { errors: "all" })(JSON.parse(row.value.json)));
++    sessions.set(id, session);
++    return session;
++  });
++  const reply = Fx.fn("Threads.reply")(function* (id: ThreadId, text: string, options: { readonly model?: ThreadModel; readonly retry?: number } = {}) {
++    const session = yield* open(id);
++    const at = Timestamp.makeUnsafe(yield* clock.now);
++    const moved = session.move("running", at);
++    if (moved._tag === "Err") return yield* moved.error;
++    const model = options.model ?? session.thread.model;
++    const target = model.provider === "hosted" ? model.url.href : `file://${model.path}?threads=${model.threads}`;
++    const answer = yield* http
++      .post(target, { text, history: session.thread.messages.length }, { request: Schema.Struct({ text: Schema.String, history: Schema.Int }), response: Schema.Array(ThreadPart) })
++      .pipe(
++        Fx.retry({ times: options.retry ?? 2, schedule: Fx.exponential(100) }),
++        Fx.catchTag("HttpError", (error) =>
++          error.status === 429 ? Fx.succeed([{ _tag: "Text", text: "Too many requests", streaming: false } satisfies ThreadPart]) : Fx.fail(error),
++        ),
++      );
++    const messageId = ThreadMessage.fields.id.makeUnsafe(yield* ids.next("message"));
++    for (const part of answer) {
++      switch (part._tag) {
++        case "Text":
++        case "Image":
++          session.append(messageId, part);
++          break;
++        case "ToolCall":
++          if (part.state === "failed") yield* Fx.logWarning(part.callId, textOfThreadPart(part));
++          session.append(messageId, { ...part, state: part.output === null ? "pending" : "done" });
++          break;
++        default:
++          assertNever(part);
++      }
++    }
++    session.move("idle", at);
++    yield* save.run(id, JSON.stringify(yield* Schema.encode(Thread)(session.thread)));
++    return { parts: answer.length, usage: session.usage() };
++  });
++  const remove = (selected: Iterable<ThreadId>) =>
++    Fx.forEach(
++      selected,
++      (id) =>
++        open(id).pipe(
++          Fx.tap((session) => session.move("closed", Timestamp.makeUnsafe(0))),
++          Fx.match({ onFailure: ({ _tag, message }) => ({ id, error: `${_tag}: ${message}` }), onSuccess: () => ({ id, error: null }) }),
++        ),
++      { concurrency: "unbounded" },
++    ).pipe(Fx.map((results) => results.filter((result) => result.error !== null)));
++  const create = (title: string, settings: Partial<Thread["settings"]> = {}) =>
++    Fx.all({ id: ids.next("thread"), now: clock.now }).pipe(
++      Fx.map(({ id }) => ({
++        id: ThreadId.makeUnsafe(id),
++        title,
++        model: { provider: "local", path: "/models/small", threads: 4 } as const,
++        messages: [],
++        settings: { ...defaultsOfThread, ...settings },
++      })),
++      Fx.tap((thread) => save.run(thread.id, JSON.stringify(thread))),
++    );
++  return { open, reply, remove, create };
++});
++export class Threads extends Fx.Service<Threads, Fx.Success<typeof makeThreads>>()("app/Threads") {}
++export const ThreadsLive = Fx.layer(Threads, makeThreads);
+diff --git a/tools/port/training/expand.py b/tools/port/training/expand.py
+new file mode 100644
+index 0000000..dc9cbad
+--- /dev/null
++++ b/tools/port/training/expand.py
+@@ -0,0 +1,33 @@
++"""Write the training program to a directory: the library and each feature under several names.
++
++A large project repeats its patterns with other types. One copy of a feature would mostly measure the library."""
++import pathlib
++import re
++import sys
++
++NAMES = {
++    "order": ["order", "invoice", "ticket", "shipment", "refund", "booking"],
++    "thread": ["thread", "channel", "review", "notebook"],
++}
++
++
++def expand(target: pathlib.Path) -> None:
++    source = pathlib.Path(__file__).parent
++    for path in sorted(source.rglob("*")):
++        if path.suffix not in (".ts", ".tsx", ".json"):
++            continue
++        inside = path.relative_to(source)
++        feature = path.name.split(".")[0]
++        text = path.read_text()
++        for name in NAMES.get(feature, [feature]):
++            copy = text
++            if feature in NAMES:
++                copy = re.sub(rf"(?<![a-zA-Z]){feature}", name, copy)
++                copy = copy.replace(feature.capitalize(), name.capitalize())
++            file = target / inside.with_name(path.name.replace(feature, name, 1))
++            file.parent.mkdir(parents=True, exist_ok=True)
++            file.write_text(copy)
++
++
++if __name__ == "__main__":
++    expand(pathlib.Path(sys.argv[1]))
+diff --git a/tools/port/training/lib/data.ts b/tools/port/training/lib/data.ts
+new file mode 100644
+index 0000000..7c4b4a0
+--- /dev/null
++++ b/tools/port/training/lib/data.ts
+@@ -0,0 +1,233 @@
++// State, queries, routes and tables, each with types that follow from their description.
++import type { Component } from "./ui.ts";
++
++// ---- Stores ----
++
++export interface StoreApi<T> {
++  getState(): T;
++  setState(partial: T | Partial<T> | ((state: T) => T | Partial<T>), replace?: boolean): void;
++  subscribe(listener: (state: T, previous: T) => void): () => void;
++}
++type Write<T, U> = Omit<T, keyof U> & U;
++export interface StoreMutators<S, A> {
++  persist: Write<S, { readonly persist: { clear(): void; hydrate(): Promise<void>; readonly options: A } }>;
++  selectors: Write<S, { subscribe: { <U>(selector: (state: StateOf<S>) => U, listener: (value: U, previous: U) => void): () => void } }>;
++}
++export type MutatorId = keyof StoreMutators<unknown, unknown>;
++export type Mutate<S, Ms> = number extends Ms["length" & keyof Ms]
++  ? S
++  : Ms extends []
++    ? S
++    : Ms extends [[infer Mi, infer Ma], ...infer Mrs]
++      ? Mutate<StoreMutators<S, Ma>[Mi & MutatorId], Mrs>
++      : never;
++export type StateOf<S> = S extends { getState(): infer T } ? T : never;
++export type Creator<T, Mis extends [MutatorId, unknown][] = [], Mos extends [MutatorId, unknown][] = [], U = T> = ((
++  set: Mutate<StoreApi<T>, Mis> extends { setState: infer F } ? F : never,
++  get: () => T,
++  store: Mutate<StoreApi<T>, Mis>,
++) => U) & { readonly $$mutators?: Mos };
++export type UseStore<S extends StoreApi<any>> = { (): StateOf<S>; <U>(selector: (state: StateOf<S>) => U): U } & S;
++export declare function create<T>(): <Mos extends [MutatorId, unknown][] = []>(
++  creator: Creator<T, [], Mos>,
++) => UseStore<Mutate<StoreApi<T>, Mos> & StoreApi<T>>;
++export declare function persist<T, Mcs extends [MutatorId, unknown][] = [], U = T>(
++  creator: Creator<T, [...Mcs, ["persist", unknown]], []>,
++  options: { readonly name: string; readonly version?: number; readonly keep?: (state: T) => U },
++): Creator<T, Mcs, [["persist", U]]>;
++
++// ---- Queries ----
++
++export type QueryKey = ReadonlyArray<unknown>;
++declare const dataTag: unique symbol;
++export type Tagged<K, T> = K & { readonly [dataTag]: T };
++export interface QueryContext<K extends QueryKey> {
++  readonly queryKey: K;
++  readonly signal: AbortSignal;
++}
++export interface QueryOptions<T = unknown, E = Error, D = T, K extends QueryKey = QueryKey> {
++  queryKey: K;
++  queryFn?: (context: QueryContext<K>) => T | Promise<T>;
++  select?: (data: T) => D;
++  enabled?: boolean | ((query: { readonly state: { readonly data: T | undefined } }) => boolean);
++  staleTime?: number | "static";
++  retry?: boolean | number | ((failures: number, error: E) => boolean);
++  initialData?: T | (() => T | undefined);
++  placeholderData?: NoInfer<T> | ((previous: NoInfer<T> | undefined) => NoInfer<T> | undefined);
++}
++interface ResultBase<D, E> {
++  readonly data: D | undefined;
++  readonly error: E | null;
++  readonly isPending: boolean;
++  readonly isError: boolean;
++  readonly isSuccess: boolean;
++  readonly status: "pending" | "error" | "success";
++  refetch(): Promise<QueryResult<D, E>>;
++}
++export interface PendingResult<D, E> extends ResultBase<D, E> {
++  readonly data: undefined;
++  readonly error: null;
++  readonly isPending: true;
++  readonly isError: false;
++  readonly isSuccess: false;
++  readonly status: "pending";
++}
++export interface ErrorResult<D, E> extends ResultBase<D, E> {
++  readonly error: E;
++  readonly isPending: false;
++  readonly isError: true;
++  readonly isSuccess: false;
++  readonly status: "error";
++}
++export interface SuccessResult<D, E> extends ResultBase<D, E> {
++  readonly data: D;
++  readonly error: null;
++  readonly isPending: false;
++  readonly isError: false;
++  readonly isSuccess: true;
++  readonly status: "success";
++}
++export type QueryResult<D, E = Error> = PendingResult<D, E> | ErrorResult<D, E> | SuccessResult<D, E>;
++export declare function queryOptions<T = unknown, E = Error, D = T, const K extends QueryKey = QueryKey>(
++  options: QueryOptions<T, E, D, K>,
++): QueryOptions<T, E, D, K> & { queryKey: Tagged<K, T> };
++export declare function useQuery<T = unknown, E = Error, D = T, const K extends QueryKey = QueryKey>(
++  options: QueryOptions<T, E, D, K>,
++): QueryResult<NoInfer<D>, E>;
++export interface MutationOptions<T, E, V, C> {
++  mutationKey?: QueryKey;
++  mutationFn: (variables: V) => Promise<T>;
++  onMutate?: (variables: V) => Promise<C | undefined> | C | undefined;
++  onSuccess?: (data: T, variables: V, context: C | undefined) => unknown;
++  onError?: (error: E, variables: V, context: C | undefined) => unknown;
++  onSettled?: (data: T | undefined, error: E | null, variables: V, context: C | undefined) => unknown;
++}
++export declare function useMutation<T = unknown, E = Error, V = void, C = unknown>(
++  options: MutationOptions<T, E, V, C>,
++): { mutate(variables: V): void; mutateAsync(variables: V): Promise<T>; readonly isPending: boolean; readonly error: E | null };
++export interface QueryClient {
++  getQueryData<K extends QueryKey>(key: K): (K extends Tagged<unknown, infer T> ? T : unknown) | undefined;
++  setQueryData<K extends QueryKey, T = K extends Tagged<unknown, infer U> ? U : unknown>(
++    key: K,
++    update: NoInfer<T> | undefined | ((previous: NoInfer<T> | undefined) => NoInfer<T> | undefined),
++  ): void;
++  invalidateQueries(filter: { queryKey: QueryKey; exact?: boolean }): Promise<void>;
++  cancelQueries(filter: { queryKey: QueryKey }): Promise<void>;
++}
++export declare function useQueryClient(): QueryClient;
++
++// ---- Routes ----
++
++type Segments<P extends string> = P extends `${infer A}/${infer B}` ? Segments<A> | Segments<B> : P;
++type ParamName<S extends string> = S extends `$${infer N}` ? (N extends "" ? "_splat" : N) : never;
++export type ParamsOf<P extends string> = { [K in ParamName<Segments<P>>]: string };
++type Join<A extends string, B extends string> = B extends "/" ? A : A extends "/" ? B : `${A}${B}`;
++type Expand<T> = T extends object ? (T extends infer O ? (O extends Function ? O : { [K in keyof O]: O[K] }) : never) : T;
++export interface Route<Path extends string, Full extends string, Search, Data, Parent, Children = unknown> {
++  readonly path: Path;
++  readonly fullPath: Full;
++  readonly types: { readonly search: Search; readonly data: Data; readonly parent: Parent; readonly children: Children };
++  useParams(): Expand<ParamsOf<Full>>;
++  useSearch<S = Search>(options?: { readonly select?: (search: Search) => S }): S;
++  useLoaderData<S = Data>(options?: { readonly select?: (data: Data) => S }): S;
++  addChildren<const C extends ReadonlyArray<AnyRoute>>(children: C): Route<Path, Full, Search, Data, Parent, C>;
++}
++export type AnyRoute = Route<any, any, any, any, any, any>;
++export declare function createRootRoute<Search = {}>(options: {
++  readonly component?: Component<{}>;
++  readonly validateSearch?: (input: Record<string, unknown>) => Search;
++}): Route<"/", "/", Search, undefined, undefined>;
++export declare function createRoute<
++  Parent extends AnyRoute,
++  const Path extends string,
++  Search extends object = {},
++  Data = undefined,
++  Full extends string = Join<Parent["fullPath"], Path>,
++>(options: {
++  readonly getParentRoute: () => Parent;
++  readonly path: Path;
++  readonly validateSearch?: (input: Record<string, unknown>) => Search;
++  readonly loader?: (context: {
++    readonly params: Expand<ParamsOf<Full>>;
++    readonly search: Expand<Omit<Parent["types"]["search"], keyof Search> & Search>;
++    readonly abort: AbortController;
++  }) => Data | Promise<Data>;
++  readonly component?: Component<{}>;
++}): Route<Path, Full, Expand<Omit<Parent["types"]["search"], keyof Search> & Search>, Data, Parent>;
++type RoutesIn<R extends AnyRoute> =
++  | R
++  | (R["types"]["children"] extends ReadonlyArray<infer C> ? (C extends AnyRoute ? RoutesIn<C> : never) : never);
++export type PathsOf<R extends AnyRoute> = RoutesIn<R>["fullPath"];
++export type RouteAt<R extends AnyRoute, P> = Extract<RoutesIn<R>, { readonly fullPath: P }>;
++export type LinkTo<R extends AnyRoute, P extends PathsOf<R>> = { readonly to: P } & ({} extends ParamsOf<P>
++  ? { readonly params?: undefined }
++  : { readonly params: Expand<ParamsOf<P>> }) & { readonly search?: Partial<RouteAt<R, P>["types"]["search"]> };
++export interface Router<R extends AnyRoute> {
++  readonly tree: R;
++  navigate<const P extends PathsOf<R>>(link: LinkTo<R, P>): Promise<void>;
++  href<const P extends PathsOf<R>>(link: LinkTo<R, P>): string;
++}
++export declare function createRouter<R extends AnyRoute>(options: { readonly routeTree: R }): Router<R>;
++
++// ---- Tables ----
++
++type Primitive = string | number | boolean | bigint | symbol | null | undefined | Date;
++export type DeepKeys<T, Depth extends ReadonlyArray<unknown> = []> = Depth["length"] extends 4
++  ? never
++  : T extends Primitive
++    ? never
++    : T extends ReadonlyArray<infer U>
++      ? `${number}` | `${number}.${DeepKeys<U, [...Depth, unknown]>}`
++      : { [K in keyof T & string]: K | `${K}.${DeepKeys<T[K], [...Depth, unknown]>}` }[keyof T & string];
++export type DeepValue<T, P> = P extends `${infer K}.${infer Rest}`
++  ? K extends keyof T
++    ? DeepValue<NonNullable<T[K]>, Rest>
++    : T extends ReadonlyArray<infer U>
++      ? DeepValue<U, Rest>
++      : never
++  : P extends keyof T
++    ? T[P]
++    : T extends ReadonlyArray<infer U>
++      ? U
++      : never;
++export interface Column<T, V> {
++  readonly id: string;
++  readonly header: string;
++  readonly cell?: (context: { readonly value: V; readonly row: T }) => unknown;
++  readonly sort?: (a: V, b: V) => number;
++}
++export interface ColumnHelper<T> {
++  accessor<const P extends DeepKeys<T>>(path: P, column: Omit<Column<T, DeepValue<T, P>>, "id">): Column<T, DeepValue<T, P>>;
++  accessor<V>(get: (row: T) => V, column: Column<T, V>): Column<T, V>;
++}
++export declare function columnsOf<T>(): ColumnHelper<T>;
++
++// ---- Events ----
++
++export type EventMap = Record<string, ReadonlyArray<unknown>>;
++export class Emitter<Events extends { [K in keyof Events]: ReadonlyArray<unknown> }> {
++  #listeners: { [K in keyof Events]?: Set<(...args: Events[K]) => void> } = {};
++  on<K extends keyof Events>(event: K, listener: (...args: Events[K]) => void): () => void {
++    const set = (this.#listeners[event] ??= new Set());
++    set.add(listener);
++    return () => void set.delete(listener);
++  }
++  emit<K extends keyof Events>(event: K, ...args: Events[K]): boolean {
++    const set = this.#listeners[event];
++    if (!set) return false;
++    for (const listener of [...set]) listener(...args);
++    return set.size > 0;
++  }
++  async once<K extends keyof Events>(event: K, signal?: AbortSignal): Promise<Events[K]> {
++    return await new Promise<Events[K]>((resolve, reject) => {
++      const off = this.on(event, (...args) => {
++        off();
++        resolve(args);
++      });
++      signal?.addEventListener("abort", () => {
++        off();
++        reject(signal.reason);
++      });
++    });
++  }
++}
+diff --git a/tools/port/training/lib/fx.ts b/tools/port/training/lib/fx.ts
+new file mode 100644
+index 0000000..371cb42
+--- /dev/null
++++ b/tools/port/training/lib/fx.ts
+@@ -0,0 +1,386 @@
++// Typed effects: a value that says what it gives, how it fails and which services it needs.
++
++export interface Lambda {
++  readonly in: unknown;
++  readonly out: unknown;
++}
++export type Apply<F extends Lambda, A> = (F & { readonly in: A })["out"];
++
++declare const Types: unique symbol;
++type Covariant<A> = (_: never) => A;
++type Contravariant<A> = (_: A) => void;
++
++export interface Pipeable {
++  pipe<A>(this: A): A;
++  pipe<A, B>(this: A, ab: (_: A) => B): B;
++  pipe<A, B, C>(this: A, ab: (_: A) => B, bc: (_: B) => C): C;
++  pipe<A, B, C, D>(this: A, ab: (_: A) => B, bc: (_: B) => C, cd: (_: C) => D): D;
++  pipe<A, B, C, D, E>(this: A, ab: (_: A) => B, bc: (_: B) => C, cd: (_: C) => D, de: (_: D) => E): E;
++  pipe<A, B, C, D, E, F>(
++    this: A,
++    ab: (_: A) => B,
++    bc: (_: B) => C,
++    cd: (_: C) => D,
++    de: (_: D) => E,
++    ef: (_: E) => F,
++  ): F;
++  pipe<A, B, C, D, E, F, G>(
++    this: A,
++    ab: (_: A) => B,
++    bc: (_: B) => C,
++    cd: (_: C) => D,
++    de: (_: D) => E,
++    ef: (_: E) => F,
++    fg: (_: F) => G,
++  ): G;
++  pipe<A, B, C, D, E, F, G, H>(
++    this: A,
++    ab: (_: A) => B,
++    bc: (_: B) => C,
++    cd: (_: C) => D,
++    de: (_: D) => E,
++    ef: (_: E) => F,
++    fg: (_: F) => G,
++    gh: (_: G) => H,
++  ): H;
++}
++
++export interface Fx<out A, out E = never, out R = never> extends Pipeable {
++  readonly [Types]: {
++    readonly _A: Covariant<A>;
++    readonly _E: Covariant<E>;
++    readonly _R: Covariant<R>;
++  };
++  [Symbol.iterator](): FxIterator<Fx<A, E, R>>;
++}
++
++export interface FxIterator<T extends Fx<any, any, any>> {
++  next(...args: ReadonlyArray<any>): IteratorResult<T, Success<T>>;
++}
++
++export type Success<T> = [T] extends [Fx<infer A, infer _E, infer _R>] ? A : never;
++export type Failure<T> = [T] extends [Fx<infer _A, infer E, infer _R>] ? E : never;
++export type Needs<T> = [T] extends [Fx<infer _A, infer _E, infer R>] ? R : never;
++
++export type Result<A, E> = Ok<A> | Err<E>;
++export interface Ok<out A> {
++  readonly _tag: "Ok";
++  readonly value: A;
++}
++export interface Err<out E> {
++  readonly _tag: "Err";
++  readonly error: E;
++}
++export type Option<A> = Some<A> | None;
++export interface Some<out A> extends Pipeable {
++  readonly _tag: "Some";
++  readonly value: A;
++}
++export interface None extends Pipeable {
++  readonly _tag: "None";
++}
++
++export declare const succeed: <A>(value: A) => Fx<A>;
++export declare const fail: <E>(error: E) => Fx<never, E>;
++export declare const sync: <A>(evaluate: () => A) => Fx<A>;
++export declare const suspend: <A, E, R>(evaluate: () => Fx<A, E, R>) => Fx<A, E, R>;
++export declare const none: Fx<Option<never>>;
++export { void_ as void };
++declare const void_: Fx<void>;
++
++export declare const tryPromise: {
++  <A, E>(options: { readonly try: (signal: AbortSignal) => PromiseLike<A>; readonly catch: (error: unknown) => E }): Fx<A, E>;
++  <A>(evaluate: (signal: AbortSignal) => PromiseLike<A>): Fx<A, UnknownError>;
++};
++
++export declare const map: {
++  <A, B>(f: (a: A) => B): <E, R>(self: Fx<A, E, R>) => Fx<B, E, R>;
++  <A, E, R, B>(self: Fx<A, E, R>, f: (a: A) => B): Fx<B, E, R>;
++};
++export declare const as: {
++  <B>(value: B): <A, E, R>(self: Fx<A, E, R>) => Fx<B, E, R>;
++  <A, E, R, B>(self: Fx<A, E, R>, value: B): Fx<B, E, R>;
++};
++export declare const flatMap: {
++  <A, B, E1, R1>(f: (a: A) => Fx<B, E1, R1>): <E, R>(self: Fx<A, E, R>) => Fx<B, E1 | E, R1 | R>;
++  <A, E, R, B, E1, R1>(self: Fx<A, E, R>, f: (a: A) => Fx<B, E1, R1>): Fx<B, E | E1, R | R1>;
++};
++export declare const tap: {
++  <A, X>(f: (a: NoInfer<A>) => X): <E, R>(
++    self: Fx<A, E, R>,
++  ) => [X] extends [Fx<infer _A1, infer E1, infer R1>] ? Fx<A, E | E1, R | R1> : Fx<A, E, R>;
++  <A, E, R, X>(
++    self: Fx<A, E, R>,
++    f: (a: NoInfer<A>) => X,
++  ): [X] extends [Fx<infer _A1, infer E1, infer R1>] ? Fx<A, E | E1, R | R1> : Fx<A, E, R>;
++};
++export declare const mapError: {
++  <E, E2>(f: (e: E) => E2): <A, R>(self: Fx<A, E, R>) => Fx<A, E2, R>;
++  <A, E, R, E2>(self: Fx<A, E, R>, f: (e: E) => E2): Fx<A, E2, R>;
++};
++export declare const orElse: {
++  <E, A2, E2, R2>(f: (e: E) => Fx<A2, E2, R2>): <A, R>(self: Fx<A, E, R>) => Fx<A | A2, E2, R | R2>;
++  <A, E, R, A2, E2, R2>(self: Fx<A, E, R>, f: (e: E) => Fx<A2, E2, R2>): Fx<A | A2, E2, R | R2>;
++};
++export type TagsOf<E> = E extends { readonly _tag: string } ? E["_tag"] : never;
++export type WithTag<E, K extends string> = Extract<E, { readonly _tag: K }>;
++export type WithoutTag<E, K extends string> = Exclude<E, { readonly _tag: K }>;
++export declare const catchTag: {
++  <const K extends TagsOf<E>, E, A1, E1, R1>(
++    tag: K,
++    f: (e: NoInfer<WithTag<E, K>>) => Fx<A1, E1, R1>,
++  ): <A, R>(self: Fx<A, E, R>) => Fx<A | A1, WithoutTag<E, K> | E1, R | R1>;
++  <A, E, R, const K extends TagsOf<E>, A1, E1, R1>(
++    self: Fx<A, E, R>,
++    tag: K,
++    f: (e: WithTag<E, K>) => Fx<A1, E1, R1>,
++  ): Fx<A | A1, WithoutTag<E, K> | E1, R | R1>;
++};
++export declare const catchTags: <
++  E,
++  Cases extends E extends { readonly _tag: string } ? { [K in E["_tag"]]+?: (error: Extract<E, { _tag: K }>) => Fx<any, any, any> } : {},
++>(
++  cases: Cases,
++) => <A, R>(
++  self: Fx<A, E, R>,
++) => Fx<
++  A | { [K in keyof Cases]: Cases[K] extends (...args: Array<any>) => Fx<infer A, any, any> ? A : never }[keyof Cases],
++  | Exclude<E, { _tag: keyof Cases }>
++  | { [K in keyof Cases]: Cases[K] extends (...args: Array<any>) => Fx<any, infer E, any> ? E : never }[keyof Cases],
++  R | { [K in keyof Cases]: Cases[K] extends (...args: Array<any>) => Fx<any, any, infer R> ? R : never }[keyof Cases]
++>;
++
++export declare const gen: {
++  <Eff extends Fx<any, any, any>, A>(
++    body: () => Generator<Eff, A, never>,
++  ): Fx<
++    A,
++    [Eff] extends [never] ? never : [Eff] extends [Fx<infer _A, infer E, infer _R>] ? E : never,
++    [Eff] extends [never] ? never : [Eff] extends [Fx<infer _A, infer _E, infer R>] ? R : never
++  >;
++};
++export declare const fn: {
++  (name: string): <Eff extends Fx<any, any, any>, A, Args extends Array<any>>(
++    body: (...args: Args) => Generator<Eff, A, never>,
++  ) => (...args: Args) => Fx<A, Failure<Eff>, Needs<Eff>>;
++  <Eff extends Fx<any, any, any>, A, Args extends Array<any>, B extends Fx<any, any, any>>(
++    body: (...args: Args) => Generator<Eff, A, never>,
++    then: (_: Fx<A, Failure<Eff>, Needs<Eff>>, ...args: NoInfer<Args>) => B,
++  ): (...args: Args) => B;
++};
++
++type AllOf<T, Mode> = Mode extends { readonly mode: "result" }
++  ? { -readonly [K in keyof T]: T[K] extends Fx<infer A, infer E, any> ? Result<A, E> : never }
++  : { -readonly [K in keyof T]: T[K] extends Fx<infer A, any, any> ? A : never };
++export declare const all: {
++  <
++    const T extends ReadonlyArray<Fx<any, any, any>> | Record<string, Fx<any, any, any>>,
++    const O extends { readonly concurrency?: number | "unbounded"; readonly mode?: "fail" | "result"; readonly discard?: false },
++  >(
++    effects: T,
++    options?: O,
++  ): Fx<
++    AllOf<T, O>,
++    O extends { readonly mode: "result" } ? never : T[keyof T] extends infer X ? (X extends Fx<any, infer E, any> ? E : never) : never,
++    T[keyof T] extends infer X ? (X extends Fx<any, any, infer R> ? R : never) : never
++  >;
++};
++export declare const forEach: {
++  <B, E, R, S extends Iterable<any>>(
++    f: (a: S extends Iterable<infer A> ? A : never, i: number) => Fx<B, E, R>,
++    options?: { readonly concurrency?: number | "unbounded" | undefined },
++  ): (self: S) => Fx<Array<B>, E, R>;
++  <A, B, E, R>(
++    self: Iterable<A>,
++    f: (a: A, i: number) => Fx<B, E, R>,
++    options?: { readonly concurrency?: number | "unbounded" | undefined },
++  ): Fx<Array<B>, E, R>;
++};
++export declare const match: {
++  <E, A2, A, A3>(options: { readonly onFailure: (error: E) => A2; readonly onSuccess: (value: A) => A3 }): <R>(
++    self: Fx<A, E, R>,
++  ) => Fx<A2 | A3, never, R>;
++  <A, E, R, A2, A3>(
++    self: Fx<A, E, R>,
++    options: { readonly onFailure: (error: E) => A2; readonly onSuccess: (value: A) => A3 },
++  ): Fx<A2 | A3, never, R>;
++};
++export declare const filterOrFail: {
++  <A, B extends A, E2>(is: (a: A) => a is B, orFail: (a: A) => E2): <E, R>(self: Fx<A, E, R>) => Fx<B, E | E2, R>;
++  <A, E2>(is: (a: A) => boolean, orFail: (a: A) => E2): <E, R>(self: Fx<A, E, R>) => Fx<A, E | E2, R>;
++};
++export interface Schedule<out Output, in Input = unknown, out R = never> extends Pipeable {
++  readonly _Output: Covariant<Output>;
++  readonly _Input: Contravariant<Input>;
++  readonly _R: Covariant<R>;
++}
++export declare const exponential: (base: number, factor?: number) => Schedule<number>;
++export declare const recurs: (times: number) => Schedule<number>;
++export declare const retry: {
++  <B, E, R1>(policy: Schedule<B, NoInfer<E>, R1>): <A, R>(self: Fx<A, E, R>) => Fx<A, E, R1 | R>;
++  <E, O extends { readonly times?: number; readonly while?: (error: E) => boolean; readonly schedule?: Schedule<any, E, any> }>(
++    options: O,
++  ): <A, R>(self: Fx<A, E, R>) => Fx<A, E, R | (O["schedule"] extends Schedule<any, any, infer X> ? X : never)>;
++};
++export declare const timeout: (ms: number) => <A, E, R>(self: Fx<A, E, R>) => Fx<A, E | TimeoutError, R>;
++export declare const withSpan: (
++  name: string,
++  options?: { readonly attributes?: Record<string, unknown> },
++) => <A, E, R>(self: Fx<A, E, R>) => Fx<A, E, R>;
++export declare const annotateLogs: {
++  (values: Record<string, unknown>): <A, E, R>(self: Fx<A, E, R>) => Fx<A, E, R>;
++  (key: string, value: unknown): <A, E, R>(self: Fx<A, E, R>) => Fx<A, E, R>;
++};
++export declare const logInfo: (...message: ReadonlyArray<unknown>) => Fx<void>;
++export declare const logWarning: (...message: ReadonlyArray<unknown>) => Fx<void>;
++
++// ---- Services ----
++
++export interface Key<in out Id, in out Service> extends Fx<Service, never, Id> {
++  readonly Service: Service;
++  readonly Id: Id;
++  readonly key: string;
++  of(self: Service): Service;
++  use<A, E, R>(f: (service: Service) => Fx<A, E, R>): Fx<A, E, R | Id>;
++}
++export interface ServiceClass<Self, Name extends string, Shape> extends Key<Self, Shape> {
++  new (_: never): { readonly _name: Name; readonly _shape: Shape };
++}
++export declare const Service: <Self, Shape>() => <const Name extends string>(name: Name) => ServiceClass<Self, Name, Shape>;
++
++export interface Layer<in Out, out E = never, out R = never> extends Pipeable {
++  readonly _Out: Contravariant<Out>;
++  readonly _E: Covariant<E>;
++  readonly _R: Covariant<R>;
++}
++export declare namespace Layer {
++  type Any = Layer<never, any, any>;
++  type OutOf<T extends Any> = [T] extends [Layer<infer Out, infer _E, infer _R>] ? Out : never;
++  type ErrorOf<T extends Any> = T extends Layer<infer _Out, infer E, infer _R> ? E : never;
++  type NeedsOf<T extends Any> = T extends Layer<infer _Out, infer _E, infer R> ? R : never;
++}
++export declare const layer: {
++  <I, S, E, R>(key: Key<I, S>, build: Fx<NoInfer<S>, E, R>): Layer<I, E, R>;
++};
++export declare const layerSucceed: <I, S>(key: Key<I, S>, service: NoInfer<S>) => Layer<I>;
++export declare const merge: <const Layers extends readonly [Layer.Any, ...Array<Layer.Any>]>(
++  ...layers: Layers
++) => Layer<
++  { [K in keyof Layers]: Layer.OutOf<Layers[K]> }[number],
++  { [K in keyof Layers]: Layer.ErrorOf<Layers[K]> }[number],
++  { [K in keyof Layers]: Layer.NeedsOf<Layers[K]> }[number]
++>;
++export declare const provideTo: {
++  <Out2, E2, R2>(that: Layer<Out2, E2, R2>): <Out, E, R>(self: Layer<Out, E, R>) => Layer<Out, E | E2, R2 | Exclude<R, Out2>>;
++};
++export declare const provide: {
++  <Out, E2, R2>(layer: Layer<Out, E2, R2>): <A, E, R>(self: Fx<A, E, R>) => Fx<A, E | E2, R2 | Exclude<R, Out>>;
++};
++export declare const provideService: {
++  <I, S>(key: Key<I, S>, service: NoInfer<S>): <A, E, R>(self: Fx<A, E, R>) => Fx<A, E, Exclude<R, I>>;
++};
++export declare const runPromise: <A, E>(effect: Fx<A, E>, options?: { readonly signal?: AbortSignal }) => Promise<A>;
++export declare const runResult: <A, E>(effect: Fx<A, E>) => Promise<Result<A, E>>;
++
++// ---- Errors ----
++
++export type Equals<X, Y> = (<T>() => T extends X ? 1 : 2) extends <T>() => T extends Y ? 1 : 2 ? true : false;
++export declare const TaggedError: <const Tag extends string>(
++  tag: Tag,
++) => new <A extends Record<string, any> = {}>(
++  args: Equals<A, {}> extends true ? void : { readonly [P in keyof A as P extends "_tag" ? never : P]: A[P] },
++) => Error & { readonly _tag: Tag } & Readonly<A> & Fx<never, Error & { readonly _tag: Tag } & Readonly<A>>;
++export class UnknownError extends TaggedError("UnknownError")<{ readonly cause: unknown }> {}
++export class TimeoutError extends TaggedError("TimeoutError")<{ readonly after: number }> {}
++
++// ---- Functions ----
++
++export declare function pipe<A>(a: A): A;
++export declare function pipe<A, B>(a: A, ab: (a: A) => B): B;
++export declare function pipe<A, B, C>(a: A, ab: (a: A) => B, bc: (b: B) => C): C;
++export declare function pipe<A, B, C, D>(a: A, ab: (a: A) => B, bc: (b: B) => C, cd: (c: C) => D): D;
++export declare function pipe<A, B, C, D, E>(a: A, ab: (a: A) => B, bc: (b: B) => C, cd: (c: C) => D, de: (d: D) => E): E;
++export declare function pipe<A, B, C, D, E, F>(
++  a: A,
++  ab: (a: A) => B,
++  bc: (b: B) => C,
++  cd: (c: C) => D,
++  de: (d: D) => E,
++  ef: (e: E) => F,
++): F;
++export declare function pipe<A, B, C, D, E, F, G>(
++  a: A,
++  ab: (a: A) => B,
++  bc: (b: B) => C,
++  cd: (c: C) => D,
++  de: (d: D) => E,
++  ef: (e: E) => F,
++  fg: (f: F) => G,
++): G;
++
++export const identity = <A>(a: A): A => a;
++export const constant =
++  <A>(a: A) =>
++  (): A =>
++    a;
++export function dual<Last extends (...args: Array<any>) => any, First extends (...args: Array<any>) => any>(
++  arity: Parameters<First>["length"],
++  body: First,
++): Last & First {
++  return function (this: unknown, ...args: Array<any>) {
++    return args.length >= arity ? body.apply(this, args) : (self: any) => body(self, ...args);
++  } as unknown as Last & First;
++}
++
++export const Arr = {
++  map: dual<
++    <S extends ReadonlyArray<any>, B>(f: (a: S[number], i: number) => B) => (self: S) => Array<B>,
++    <S extends ReadonlyArray<any>, B>(self: S, f: (a: S[number], i: number) => B) => Array<B>
++  >(2, (self, f) => self.map((a, i) => f(a, i))),
++  filter: dual<
++    {
++      <A, B extends A>(is: (a: NoInfer<A>, i: number) => a is B): (self: Iterable<A>) => Array<B>;
++      <A>(is: (a: NoInfer<A>, i: number) => boolean): (self: Iterable<A>) => Array<A>;
++    },
++    {
++      <A, B extends A>(self: Iterable<A>, is: (a: A, i: number) => a is B): Array<B>;
++      <A>(self: Iterable<A>, is: (a: A, i: number) => boolean): Array<A>;
++    }
++  >(2, <A>(self: Iterable<A>, is: (a: A, i: number) => boolean) => Array.from(self).filter(is)),
++  groupBy: dual<
++    <A, K extends string | symbol>(f: (a: A) => K) => (self: Iterable<A>) => Record<K, [A, ...Array<A>]>,
++    <A, K extends string | symbol>(self: Iterable<A>, f: (a: A) => K) => Record<K, [A, ...Array<A>]>
++  >(2, (self, f) => {
++    const out: Record<string | symbol, [any, ...Array<any>]> = {};
++    for (const a of self) {
++      const key = f(a);
++      const group = out[key];
++      if (group === undefined) out[key] = [a];
++      else group.push(a);
++    }
++    return out as never;
++  }),
++  reduce: dual<
++    <B, A>(zero: B, f: (b: B, a: A, i: number) => B) => (self: Iterable<A>) => B,
++    <A, B>(self: Iterable<A>, zero: B, f: (b: B, a: A, i: number) => B) => B
++  >(3, (self, zero, f) => {
++    let out = zero;
++    let i = 0;
++    for (const a of self) out = f(out, a, i++);
++    return out;
++  }),
++  head: <A>(self: ReadonlyArray<A>): Option<A> => (self.length > 0 ? some(self[0]!) : nothing),
++};
++
++declare const proto: Pipeable;
++export const some = <A>(value: A): Option<A> => Object.assign(Object.create(proto), { _tag: "Some" as const, value });
++export const nothing: Option<never> = Object.assign(Object.create(proto), { _tag: "None" as const });
++export const isSome = <A>(self: Option<A>): self is Some<A> => self._tag === "Some";
++export const getOrElse = dual<
++  <B>(orElse: () => B) => <A>(self: Option<A>) => A | B,
++  <A, B>(self: Option<A>, orElse: () => B) => A | B
++>(2, (self, orElse) => (isSome(self) ? self.value : orElse()));
++export const mapOption = dual<
++  <A, B>(f: (a: A) => B) => (self: Option<A>) => Option<B>,
++  <A, B>(self: Option<A>, f: (a: A) => B) => Option<B>
++>(2, (self, f) => (isSome(self) ? some(f(self.value)) : nothing));
+diff --git a/tools/port/training/lib/schema.ts b/tools/port/training/lib/schema.ts
+new file mode 100644
+index 0000000..e3adfaf
+--- /dev/null
++++ b/tools/port/training/lib/schema.ts
+@@ -0,0 +1,190 @@
++// Descriptions of data that give its type, its encoded form and a decoder.
++import type { Fx } from "./fx.ts";
++import { TaggedError } from "./fx.ts";
++
++type Simplify<T> = { [K in keyof T]: T[K] } & {};
++type Mutable<T> = { -readonly [K in keyof T]: T[K] };
++
++export interface Top {
++  readonly Type: unknown;
++  readonly Encoded: unknown;
++  readonly Needs: unknown;
++  readonly "~optional": "required" | "optional";
++  readonly "~mutable": "readonly" | "mutable";
++  readonly "~default": "none" | "default";
++  readonly make: unknown;
++}
++
++export interface Schema<in out T, in out E = T, out R = never> extends Top {
++  readonly Type: T;
++  readonly Encoded: E;
++  readonly Needs: R;
++  annotate(annotations: Annotations<T>): this;
++  check(...checks: readonly [Check<T>, ...Array<Check<T>>]): this;
++  brand<const B extends string>(brand: B): Brand<this, B>;
++  optional(): Optional<this>;
++  withDefault(value: () => T): WithDefault<this>;
++}
++export interface Annotations<T> {
++  readonly title?: string;
++  readonly description?: string;
++  readonly examples?: ReadonlyArray<T>;
++  readonly message?: (value: unknown) => string;
++}
++export interface Check<in T> {
++  readonly _tag: "Check";
++  readonly run: (value: T) => string | undefined;
++}
++
++export interface Plain<T, E = T> extends Schema<T, E> {
++  readonly "~optional": "required";
++  readonly "~mutable": "readonly";
++  readonly "~default": "none";
++  readonly make: T;
++}
++export interface String extends Plain<string> {}
++export interface Number extends Plain<number> {}
++export interface Boolean extends Plain<boolean> {}
++export interface Unknown extends Plain<unknown> {}
++export interface Date extends Plain<globalThis.Date, string> {}
++export declare const String: String;
++export declare const Number: Number;
++export declare const Boolean: Boolean;
++export declare const Unknown: Unknown;
++export declare const Date: Date;
++export declare const Trimmed: String;
++export declare const NonEmpty: String;
++export declare const Int: Number;
++export declare const Url: Plain<URL, string>;
++
++export type LiteralValue = string | number | boolean | null | bigint;
++export interface Literal<L extends LiteralValue> extends Plain<L> {
++  readonly literal: L;
++}
++export declare const Literal: <const L extends LiteralValue>(literal: L) => Literal<L>;
++export interface Literals<L extends ReadonlyArray<LiteralValue>> extends Plain<L[number]> {
++  readonly literals: L;
++  pick<const P extends ReadonlyArray<L[number]>>(literals: P): Literals<P>;
++}
++export declare const Literals: <const L extends ReadonlyArray<LiteralValue>>(literals: L) => Literals<L>;
++
++declare const BrandKey: unique symbol;
++export type Branded<B extends string> = { readonly [BrandKey]: { readonly [K in B]: B } };
++export interface Brand<S extends Top, B extends string> extends Schema<S["Type"] & Branded<B>, S["Encoded"], S["Needs"]> {
++  readonly "~optional": S["~optional"];
++  readonly "~mutable": S["~mutable"];
++  readonly "~default": S["~default"];
++  readonly make: S["Type"] & Branded<B>;
++  makeUnsafe(value: S["Type"]): S["Type"] & Branded<B>;
++}
++export interface Optional<S extends Top> extends Schema<S["Type"] | undefined, S["Encoded"] | undefined, S["Needs"]> {
++  readonly "~optional": "optional";
++  readonly "~mutable": S["~mutable"];
++  readonly "~default": S["~default"];
++  readonly make: S["make"] | undefined;
++}
++export interface WithDefault<S extends Top> extends Schema<S["Type"], S["Encoded"], S["Needs"]> {
++  readonly "~optional": S["~optional"];
++  readonly "~mutable": S["~mutable"];
++  readonly "~default": "default";
++  readonly make: S["make"];
++}
++export interface ArrayOf<S extends Top> extends Schema<ReadonlyArray<S["Type"]>, ReadonlyArray<S["Encoded"]>, S["Needs"]> {
++  readonly "~optional": "required";
++  readonly "~mutable": "readonly";
++  readonly "~default": "none";
++  readonly make: ReadonlyArray<S["make"]>;
++  readonly item: S;
++}
++export declare const Array: <S extends Top>(item: S) => ArrayOf<S>;
++export interface NullOr<S extends Top> extends Schema<S["Type"] | null, S["Encoded"] | null, S["Needs"]> {
++  readonly "~optional": "required";
++  readonly "~mutable": "readonly";
++  readonly "~default": "none";
++  readonly make: S["make"] | null;
++}
++export declare const NullOr: <S extends Top>(item: S) => NullOr<S>;
++
++export type Fields = { readonly [x: PropertyKey]: Top };
++type OptionalKeys<F extends Fields> = { [K in keyof F]: F[K] extends { readonly "~optional": "optional" } ? K : never }[keyof F];
++type DefaultKeys<F extends Fields> = { [K in keyof F]: F[K] extends { readonly "~default": "default" } ? K : never }[keyof F];
++type MutableKeys<F extends Fields> = { [K in keyof F]: F[K] extends { readonly "~mutable": "mutable" } ? K : never }[keyof F];
++export type TypeOf<F extends Fields, O extends keyof F = OptionalKeys<F>, M extends keyof F = MutableKeys<F>> = Simplify<
++  { readonly [K in Exclude<keyof F, O | M>]: F[K]["Type"] } & { readonly [K in Exclude<O, M>]?: F[K]["Type"] } & {
++    -readonly [K in Exclude<M, O>]: F[K]["Type"];
++  } & { -readonly [K in O & M]?: F[K]["Type"] }
++>;
++export type EncodedOf<F extends Fields, O extends keyof F = OptionalKeys<F>> = Simplify<
++  { readonly [K in Exclude<keyof F, O>]: F[K]["Encoded"] } & { readonly [K in O]?: F[K]["Encoded"] }
++>;
++export type MakeOf<F extends Fields, O extends keyof F = OptionalKeys<F> | DefaultKeys<F>> = Simplify<
++  { readonly [K in Exclude<keyof F, O>]: F[K]["make"] } & { readonly [K in O]?: F[K]["make"] }
++>;
++export interface Struct<F extends Fields> extends Schema<TypeOf<F>, EncodedOf<F>, F[keyof F]["Needs"]> {
++  readonly "~optional": "required";
++  readonly "~mutable": "readonly";
++  readonly "~default": "none";
++  readonly make: TypeOf<F>;
++  readonly fields: F;
++  makeUnsafe(input: MakeOf<F>): TypeOf<F>;
++  extend<const G extends Fields>(fields: G): Struct<Simplify<Omit<F, keyof G> & G>>;
++  pick<const K extends ReadonlyArray<keyof F>>(keys: K): Struct<Simplify<Pick<F, K[number]>>>;
++  omit<const K extends ReadonlyArray<keyof F>>(keys: K): Struct<Simplify<Omit<F, K[number]>>>;
++}
++export declare const Struct: <const F extends Fields>(fields: F) => Struct<F>;
++export declare const TaggedStruct: <const Tag extends LiteralValue, const F extends Fields>(
++  tag: Tag,
++  fields: F,
++) => Struct<Simplify<{ readonly _tag: WithDefault<Literal<Tag>> } & F>>;
++
++export interface Union<M extends ReadonlyArray<Top>>
++  extends Schema<{ [K in keyof M]: M[K]["Type"] }[number], { [K in keyof M]: M[K]["Encoded"] }[number], M[number]["Needs"]> {
++  readonly "~optional": "required";
++  readonly "~mutable": "readonly";
++  readonly "~default": "none";
++  readonly make: { [K in keyof M]: M[K]["make"] }[number];
++  readonly members: M;
++}
++export declare const Union: <const M extends ReadonlyArray<Top>>(members: M) => Union<M>;
++type TagOfMember<S extends Top> = S["Type"] extends { readonly _tag: infer T extends string } ? T : never;
++export interface TaggedUnion<M extends ReadonlyArray<Top>> extends Union<M> {
++  readonly cases: { [S in M[number] as TagOfMember<S>]: S };
++  match<Cases extends { [S in M[number] as TagOfMember<S>]: (value: S["Type"]) => any }>(
++    cases: Cases,
++  ): (value: this["Type"]) => { [K in keyof Cases]: Cases[K] extends (...args: any) => infer A ? A : never }[keyof Cases];
++  readonly guards: { [S in M[number] as TagOfMember<S>]: (value: unknown) => value is S["Type"] };
++}
++export declare const TaggedUnion: <const M extends ReadonlyArray<Top>>(members: M) => TaggedUnion<M>;
++export interface RecordOf<K extends Top, V extends Top>
++  extends Schema<
++    { readonly [P in K["Type"] & string]: V["Type"] },
++    { readonly [P in K["Encoded"] & string]: V["Encoded"] },
++    K["Needs"] | V["Needs"]
++  > {
++  readonly "~optional": "required";
++  readonly "~mutable": "readonly";
++  readonly "~default": "none";
++  readonly make: { readonly [P in K["Type"] & string]: V["Type"] };
++}
++export declare const Record: <K extends Top, V extends Top>(key: K, value: V) => RecordOf<K, V>;
++
++export class SchemaError extends TaggedError("SchemaError")<{
++  readonly issues: ReadonlyArray<{ readonly path: ReadonlyArray<PropertyKey>; readonly message: string }>;
++}> {}
++export declare const decodeUnknown: <S extends Top>(
++  schema: S,
++  options?: { readonly errors?: "first" | "all"; readonly onExcess?: "ignore" | "error" },
++) => (input: unknown) => Fx<S["Type"], SchemaError, S["Needs"]>;
++export declare const decode: <T, E, R>(schema: Schema<T, E, R>) => (input: E) => Fx<T, SchemaError, R>;
++export declare const encode: <T, E, R>(schema: Schema<T, E, R>) => (value: T) => Fx<E, SchemaError, R>;
++export declare const is: <T>(schema: Schema<T, any, any>) => (value: unknown) => value is T;
++export declare const transform: <From extends Top, To extends Top>(
++  from: From,
++  to: To,
++  through: { readonly decode: (value: From["Type"]) => To["Encoded"]; readonly encode: (value: To["Encoded"]) => From["Type"] },
++) => Schema<To["Type"], From["Encoded"], From["Needs"] | To["Needs"]> & { readonly "~optional": "required" };
++export declare const minLength: (n: number) => Check<string | ReadonlyArray<unknown>>;
++export declare const maxLength: (n: number) => Check<string | ReadonlyArray<unknown>>;
++export declare const between: (min: number, max: number) => Check<number>;
++export declare const pattern: (regex: RegExp) => Check<string>;
++export type { Mutable };
+diff --git a/tools/port/training/lib/testing.ts b/tools/port/training/lib/testing.ts
+new file mode 100644
+index 0000000..76e6158
+--- /dev/null
++++ b/tools/port/training/lib/testing.ts
+@@ -0,0 +1,56 @@
++// Tests in the manner of Jest.
++type Procedure = (...args: Array<any>) => any;
++export interface Mock<T extends Procedure = Procedure> {
++  (...args: Parameters<T>): ReturnType<T>;
++  readonly mock: { readonly calls: Array<Parameters<T>>; readonly results: Array<{ readonly type: "return" | "throw"; readonly value: ReturnType<T> }> };
++  mockReturnValue(value: ReturnType<T>): this;
++  mockResolvedValue(value: Awaited<ReturnType<T>>): this;
++  mockImplementation(implementation: NoInfer<T>): this;
++  mockClear(): this;
++}
++export declare function mock<T extends Procedure = Procedure>(implementation?: T): Mock<T>;
++type DeepPartial<T> = T extends Procedure ? T : T extends object ? { [K in keyof T]?: DeepPartial<T[K]> } : T;
++interface Matchers<R, T> {
++  toBe<E>(expected: E): R;
++  toEqual<E>(expected: E): R;
++  toStrictEqual<E>(expected: E): R;
++  toMatchObject(expected: DeepPartial<T> | ReadonlyArray<DeepPartial<T>>): R;
++  toBeNull(): R;
++  toBeDefined(): R;
++  toBeUndefined(): R;
++  toBeGreaterThan(expected: number | bigint): R;
++  toHaveLength(expected: number): R;
++  toContain<E>(item: E): R;
++  toContainEqual<E>(item: E): R;
++  toHaveProperty<E>(path: string | ReadonlyArray<string | number>, value?: E): R;
++  toHaveBeenCalledTimes(times: number): R;
++  toHaveBeenCalledWith<E extends Array<unknown>>(...args: E): R;
++  toThrow(expected?: string | RegExp | (new (...args: Array<any>) => Error)): R;
++}
++export interface Assertion<T = unknown> extends Matchers<void, T> {
++  readonly not: Assertion<T>;
++  readonly resolves: Matchers<Promise<void>, Awaited<T>>;
++  readonly rejects: Matchers<Promise<void>, unknown>;
++}
++export declare const expect: {
++  <T>(actual: T, message?: string): Assertion<T>;
++  any(type: unknown): any;
++  objectContaining<T = unknown>(expected: DeepPartial<T>): any;
++  arrayContaining<T = unknown>(expected: ReadonlyArray<T>): any;
++};
++interface TestContext {
++  readonly signal: AbortSignal;
++  onFinished(run: () => void | Promise<void>): void;
++}
++type TestBody = (context: TestContext) => void | Promise<void>;
++export declare const it: {
++  (name: string, body: TestBody, timeout?: number): void;
++  each<const T extends ReadonlyArray<unknown>>(
++    cases: ReadonlyArray<T>,
++  ): (name: string, body: (...args: { -readonly [K in keyof T]: T[K] }) => void | Promise<void>) => void;
++  each<const T>(cases: ReadonlyArray<T>): (name: string, body: (value: T) => void | Promise<void>) => void;
++  skip: (name: string, body: TestBody) => void;
++};
++export declare const describe: { (name: string, body: () => void): void; skip: (name: string, body: () => void) => void };
++export declare const beforeEach: (body: () => void | Promise<void>) => void;
++export declare const afterEach: (body: () => void | Promise<void>) => void;
+diff --git a/tools/port/training/lib/ui.ts b/tools/port/training/lib/ui.ts
+new file mode 100644
+index 0000000..34abc81
+--- /dev/null
++++ b/tools/port/training/lib/ui.ts
+@@ -0,0 +1,231 @@
++// Components in the manner of React, with the types of elements, props and hooks.
++
++export type Key = string | number | bigint;
++export type Node = Element | string | number | bigint | Iterable<Node> | boolean | null | undefined;
++export interface Element<P = unknown, T extends string | Component<any> = string | Component<any>> {
++  readonly type: T;
++  readonly props: P;
++  readonly key: string | null;
++}
++export type Component<P = {}> = (props: P) => Node;
++export type Ref<T> = ((instance: T | null) => void | (() => void)) | { current: T | null } | null;
++export interface Attributes {
++  key?: Key | null | undefined;
++}
++export type PropsWithChildren<P = unknown> = P & { children?: Node | undefined };
++
++interface SyntheticEvent<T = globalThis.Element, E = Event> {
++  readonly nativeEvent: E;
++  readonly currentTarget: EventTarget & T;
++  readonly target: EventTarget;
++  preventDefault(): void;
++  stopPropagation(): void;
++  isDefaultPrevented(): boolean;
++}
++export interface MouseEvent<T = globalThis.Element> extends SyntheticEvent<T, globalThis.MouseEvent> {
++  readonly button: number;
++  readonly clientX: number;
++  readonly clientY: number;
++  readonly metaKey: boolean;
++  readonly shiftKey: boolean;
++}
++export interface KeyboardEvent<T = globalThis.Element> extends SyntheticEvent<T, globalThis.KeyboardEvent> {
++  readonly key: string;
++  readonly code: string;
++  readonly altKey: boolean;
++  readonly ctrlKey: boolean;
++  readonly metaKey: boolean;
++  readonly shiftKey: boolean;
++}
++export interface ChangeEvent<T = globalThis.Element> extends SyntheticEvent<T> {
++  readonly target: EventTarget & T;
++}
++export interface FormEvent<T = globalThis.Element> extends SyntheticEvent<T> {}
++type Handler<E extends SyntheticEvent<any>> = { bivarianceHack(event: E): void }["bivarianceHack"];
++
++export interface DOMAttributes<T> {
++  children?: Node | undefined;
++  onClick?: Handler<MouseEvent<T>> | undefined;
++  onDoubleClick?: Handler<MouseEvent<T>> | undefined;
++  onMouseEnter?: Handler<MouseEvent<T>> | undefined;
++  onMouseLeave?: Handler<MouseEvent<T>> | undefined;
++  onKeyDown?: Handler<KeyboardEvent<T>> | undefined;
++  onKeyUp?: Handler<KeyboardEvent<T>> | undefined;
++  onChange?: Handler<ChangeEvent<T>> | undefined;
++  onInput?: Handler<FormEvent<T>> | undefined;
++  onSubmit?: Handler<FormEvent<T>> | undefined;
++  onFocus?: Handler<SyntheticEvent<T, FocusEvent>> | undefined;
++  onBlur?: Handler<SyntheticEvent<T, FocusEvent>> | undefined;
++  onScroll?: Handler<SyntheticEvent<T, UIEvent>> | undefined;
++}
++export interface AriaAttributes {
++  "aria-label"?: string | undefined;
++  "aria-labelledby"?: string | undefined;
++  "aria-describedby"?: string | undefined;
++  "aria-hidden"?: boolean | "true" | "false" | undefined;
++  "aria-expanded"?: boolean | undefined;
++  "aria-selected"?: boolean | undefined;
++  "aria-disabled"?: boolean | undefined;
++  "aria-busy"?: boolean | undefined;
++  "aria-live"?: "off" | "assertive" | "polite" | undefined;
++  "aria-current"?: boolean | "page" | "step" | "date" | undefined;
++}
++export type CSSProperties = {
++  [K in keyof CSSStyleDeclaration as CSSStyleDeclaration[K] extends string ? K : never]?: string | number | undefined;
++} & { [K in `--${string}`]?: string | number };
++export interface HTMLAttributes<T> extends AriaAttributes, DOMAttributes<T> {
++  className?: string | undefined;
++  id?: string | undefined;
++  role?: string | undefined;
++  title?: string | undefined;
++  tabIndex?: number | undefined;
++  hidden?: boolean | undefined;
++  draggable?: boolean | undefined;
++  style?: CSSProperties | undefined;
++  lang?: string | undefined;
++  dir?: "ltr" | "rtl" | "auto" | undefined;
++}
++export interface ButtonAttributes<T> extends HTMLAttributes<T> {
++  disabled?: boolean | undefined;
++  type?: "submit" | "reset" | "button" | undefined;
++  name?: string | undefined;
++  value?: string | ReadonlyArray<string> | number | undefined;
++}
++export interface InputAttributes<T> extends HTMLAttributes<T> {
++  accept?: string | undefined;
++  autoComplete?: string | undefined;
++  autoFocus?: boolean | undefined;
++  checked?: boolean | undefined;
++  disabled?: boolean | undefined;
++  max?: number | string | undefined;
++  min?: number | string | undefined;
++  multiple?: boolean | undefined;
++  name?: string | undefined;
++  placeholder?: string | undefined;
++  readOnly?: boolean | undefined;
++  required?: boolean | undefined;
++  type?: "text" | "number" | "checkbox" | "search" | "email" | "password" | "date" | (string & {}) | undefined;
++  value?: string | ReadonlyArray<string> | number | undefined;
++}
++export interface AnchorAttributes<T> extends HTMLAttributes<T> {
++  href?: string | undefined;
++  rel?: string | undefined;
++  target?: "_self" | "_blank" | "_parent" | "_top" | (string & {}) | undefined;
++}
++export interface SelectAttributes<T> extends HTMLAttributes<T> {
++  disabled?: boolean | undefined;
++  multiple?: boolean | undefined;
++  name?: string | undefined;
++  value?: string | ReadonlyArray<string> | number | undefined;
++}
++type Detailed<E extends HTMLAttributes<T>, T> = Attributes & { ref?: Ref<T> | undefined } & E;
++
++export interface IntrinsicElements {
++  a: Detailed<AnchorAttributes<HTMLAnchorElement>, HTMLAnchorElement>;
++  article: Detailed<HTMLAttributes<HTMLElement>, HTMLElement>;
++  button: Detailed<ButtonAttributes<HTMLButtonElement>, HTMLButtonElement>;
++  div: Detailed<HTMLAttributes<HTMLDivElement>, HTMLDivElement>;
++  footer: Detailed<HTMLAttributes<HTMLElement>, HTMLElement>;
++  form: Detailed<HTMLAttributes<HTMLFormElement>, HTMLFormElement>;
++  h1: Detailed<HTMLAttributes<HTMLHeadingElement>, HTMLHeadingElement>;
++  h2: Detailed<HTMLAttributes<HTMLHeadingElement>, HTMLHeadingElement>;
++  header: Detailed<HTMLAttributes<HTMLElement>, HTMLElement>;
++  input: Detailed<InputAttributes<HTMLInputElement>, HTMLInputElement>;
++  label: Detailed<HTMLAttributes<HTMLLabelElement> & { htmlFor?: string | undefined }, HTMLLabelElement>;
++  li: Detailed<HTMLAttributes<HTMLLIElement>, HTMLLIElement>;
++  option: Detailed<HTMLAttributes<HTMLOptionElement> & { value?: string | number | undefined }, HTMLOptionElement>;
++  p: Detailed<HTMLAttributes<HTMLParagraphElement>, HTMLParagraphElement>;
++  section: Detailed<HTMLAttributes<HTMLElement>, HTMLElement>;
++  select: Detailed<SelectAttributes<HTMLSelectElement>, HTMLSelectElement>;
++  span: Detailed<HTMLAttributes<HTMLSpanElement>, HTMLSpanElement>;
++  table: Detailed<HTMLAttributes<HTMLTableElement>, HTMLTableElement>;
++  tbody: Detailed<HTMLAttributes<HTMLTableSectionElement>, HTMLTableSectionElement>;
++  td: Detailed<HTMLAttributes<HTMLTableCellElement> & { colSpan?: number | undefined }, HTMLTableCellElement>;
++  tr: Detailed<HTMLAttributes<HTMLTableRowElement>, HTMLTableRowElement>;
++  ul: Detailed<HTMLAttributes<HTMLUListElement>, HTMLUListElement>;
++}
++export type ComponentProps<T extends keyof IntrinsicElements | Component<any>> =
++  T extends Component<infer P> ? P : T extends keyof IntrinsicElements ? IntrinsicElements[T] : {};
++export type ComponentPropsWithoutRef<T extends keyof IntrinsicElements | Component<any>> = Omit<ComponentProps<T>, "ref">;
++
++declare global {
++  namespace JSX {
++    type Element = import("./ui.ts").Element<any, any>;
++    type ElementType = keyof IntrinsicElements | ((props: any) => Node);
++    interface ElementChildrenAttribute {
++      children: {};
++    }
++    interface IntrinsicAttributes extends Attributes {}
++    interface IntrinsicElements extends UiElements {}
++  }
++}
++interface UiElements extends IntrinsicElements {}
++
++// ---- Hooks ----
++
++export type Dispatch<A> = (value: A) => void;
++export type SetStateAction<S> = S | ((previous: S) => S);
++export type DependencyList = ReadonlyArray<unknown>;
++export declare function useState<S>(initial: S | (() => S)): [S, Dispatch<SetStateAction<S>>];
++export declare function useState<S = undefined>(): [S | undefined, Dispatch<SetStateAction<S | undefined>>];
++export declare function useReducer<S, A extends ReadonlyArray<any>>(
++  reducer: (state: S, ...args: A) => S,
++  initial: S,
++): [S, (...args: A) => void];
++export declare function useMemo<T>(factory: () => T, deps: DependencyList): T;
++export declare function useCallback<T extends Function>(callback: T, deps: DependencyList): T;
++export declare function useEffect(effect: () => void | (() => void), deps?: DependencyList): void;
++export declare function useRef<T>(initial: T): { current: T };
++export declare function useRef<T>(initial: T | null): { current: T | null };
++export declare function useRef<T>(initial: T | undefined): { current: T | undefined };
++export interface Context<T> extends Component<{ value: T; children?: Node | undefined }> {
++  readonly displayName?: string;
++}
++export declare function createContext<T>(value: T): Context<T>;
++export declare function useContext<T>(context: Context<T>): T;
++export declare function memo<P extends object>(
++  component: Component<P>,
++  equal?: (previous: Readonly<P>, next: Readonly<P>) => boolean,
++): Component<P>;
++export declare function lazy<T extends Component<any>>(load: () => Promise<{ default: T }>): T;
++
++// ---- Variants of class names ----
++
++export type ClassValue = string | number | null | boolean | undefined | ReadonlyArray<ClassValue> | { [name: string]: unknown };
++export function cn(...values: ReadonlyArray<ClassValue>): string {
++  const out: Array<string> = [];
++  for (const value of values) {
++    if (!value || value === true) continue;
++    if (typeof value === "string" || typeof value === "number") out.push(String(value));
++    else if (Array.isArray(value)) out.push(cn(...value));
++    else for (const [name, on] of Object.entries(value)) if (on) out.push(name);
++  }
++  return out.join(" ");
++}
++type StringToBoolean<T> = T extends "true" | "false" ? boolean : T;
++type VariantShape = Record<string, Record<string, ClassValue>>;
++type VariantChoice<V extends VariantShape> = { [K in keyof V]?: StringToBoolean<keyof V[K]> | null | undefined };
++export type VariantProps<F extends (...args: any) => any> = Omit<
++  Exclude<Parameters<F>[0], undefined>,
++  "className"
++>;
++export function variants<const V extends VariantShape>(
++  base: ClassValue,
++  config: {
++    readonly variants: V;
++    readonly defaults?: VariantChoice<V>;
++    readonly compound?: ReadonlyArray<VariantChoice<V> & { readonly className: ClassValue }>;
++  },
++): (props?: VariantChoice<V> & { className?: string | undefined }) => string {
++  return (props) => {
++    const classes: Array<ClassValue> = [base];
++    for (const name in config.variants) {
++      const choice = props?.[name] ?? config.defaults?.[name];
++      if (choice !== null && choice !== undefined) classes.push(config.variants[name]?.[String(choice)]);
++    }
++    for (const { className, ...when } of config.compound ?? []) {
++      if (Object.entries(when).every(([name, value]) => (props as Record<string, unknown> | undefined)?.[name] === value)) classes.push(className);
++    }
++    return cn(...classes, props?.className);
++  };
++}
+diff --git a/tools/port/training/package.json b/tools/port/training/package.json
+new file mode 100644
+index 0000000..560c195
+--- /dev/null
++++ b/tools/port/training/package.json
+@@ -0,0 +1 @@
++{ "private": true, "type": "module" }
+diff --git a/tools/port/training/tsconfig.json b/tools/port/training/tsconfig.json
+new file mode 100644
+index 0000000..be57332
+--- /dev/null
++++ b/tools/port/training/tsconfig.json
+@@ -0,0 +1,17 @@
++{
++  "compilerOptions": {
++    "target": "esnext",
++    "module": "nodenext",
++    "lib": ["esnext", "dom", "dom.iterable"],
++    "types": [],
++    "jsx": "preserve",
++    "strict": true,
++    "noUncheckedIndexedAccess": true,
++    "exactOptionalPropertyTypes": true,
++    "noImplicitOverride": true,
++    "verbatimModuleSyntax": true,
++    "allowImportingTsExtensions": true,
++    "skipLibCheck": true,
++    "noEmit": true
++  }
++}
+diff --git a/tools/port/upstream/common.patch b/tools/port/upstream/common.patch
+index f6af37f..1360733 100644
+--- a/tools/port/upstream/common.patch
++++ b/tools/port/upstream/common.patch
+@@ -2,7 +2,7 @@ Changes for a checker that several processes use at the same time: see overlay/i
+ them after patches.py.
+ --- a/checker/checker.go
+ +++ b/checker/checker.go
+-@@ -725,5 +727,16 @@
++@@ -725,5 +727,17 @@
+  	initialTypes                                []*Type      // by id, until StartSharing
+  	sharing                                     *typeSharing // nil without other processes
+ +	callLinks                                   nodeLinkStore[SignatureLinks] // of calls, which other processes must not see: common.go
+@@ -11,15 +11,16 @@ them after patches.py.
+ +	earlyTypes                                  map[*Type]*StructuredType // with members from before all base types were known
+ +	partialMembers                              map[*MembersAndExportsLinks]*MembersAndExportsLinks
+ +	partialDeclared                             map[*Type]*InterfaceType
+-+	partialBases                                map[*Type]*[]*Type
+++	partialBases                                map[*Type]*partialBaseTypes
+ +	partialDefaults                             map[*Type]*Type // nil, or circularConstraintType after a circle
+++	partialEnums                                map[*DeclaredTypeLinks]*Type // the types so far of an enum and its members
+ +	partialVariances                            map[*VarianceLinks]bool
+ +	declaring                                   map[*DeclaredTypeLinks]*Type
+ +	idBase, idRank, idStep                      uint32 // for ids that no other process gives
+  	circularities                               int                     // failures of pushTypeResolution
+  	reports                                     int                     // of errors
+  	circles                                     map[string]bool         // see Circles
+-@@ -952,6 +965,10 @@
++@@ -952,6 +966,10 @@
+  	program.BindSourceFiles()
+  
+  	c := &Checker{initialTypes: []*Type{nil}}
+@@ -30,7 +31,7 @@ them after patches.py.
+  	c.id = nextCheckerID.Add(1)
+  	c.program = program
+  	c.compilerOptions = program.Options()
+-@@ -4611,6 +4628,7 @@
++@@ -4611,6 +4629,7 @@
+  		if len(resolved.getSignatures()) != 0 {
+  			result := c.newObjectType(ObjectFlagsAnonymous, t.symbol)
+  			result.objectFlags |= ObjectFlagsMembersResolved
+@@ -38,7 +39,7 @@ them after patches.py.
+  			result.AsObjectType().members = resolved.getMembers()
+  			result.AsObjectType().properties = resolved.getProperties()
+  			return result
+-@@ -7744,7 +7762,7 @@
++@@ -7744,7 +7763,7 @@
+  	if checkMode != CheckModeNormal {
+  		return c.checkExpressionEx(node, checkMode)
+  	}
+@@ -47,7 +48,7 @@ them after patches.py.
+  	if links.resolvedType == nil {
+  		// When computing a type that we're going to cache, we need to ignore any ongoing control flow
+  		// analysis because variables may have transient types in indeterminable states. Moving flowLoopStart
+-@@ -8647,7 +8665,7 @@
++@@ -8647,7 +8666,7 @@
+   * @return a signature of the call-like expression or undefined if one can't be found
+   */
+  func (c *Checker) getResolvedSignature(node *ast.Node, candidatesOutArray *[]*Signature, checkMode CheckMode) *Signature {
+@@ -56,7 +57,7 @@ them after patches.py.
+  	// If getResolvedSignature has already been called, we will have cached the resolvedSignature.
+  	// However, it is possible that either candidatesOutArray was not passed in the first time,
+  	// or that a different candidatesOutArray was passed in. Therefore, we need to redo the work
+-@@ -8677,8 +8695,8 @@
++@@ -8677,8 +8696,8 @@
+  		// since resolving such signature leads to resolving the potential outer signature, its arguments and thus the very same signature
+  		// it's possible that this inner resolution sets the resolvedSignature first.
+  		// In such a case we ignore the local result and reuse the correct one that was cached.
+@@ -67,7 +68,7 @@ them after patches.py.
+  		}
+  		// If signature resolution originated in control flow type analysis (for example to compute the
+  		// assigned type in a flow assignment) we don't cache the result as it may be based on temporary
+-@@ -9193,7 +9211,7 @@
++@@ -9193,7 +9212,7 @@
+  	// don't hit this issue because they only observe this result after it's had a chance to
+  	// be cached, but the error reporting code below executes before getResolvedSignature sets
+  	// resolvedSignature.
+@@ -76,7 +77,7 @@ them after patches.py.
+  	// No signatures were applicable. Now report errors based on the last applicable signature with
+  	// no arguments excluded from assignability checks.
+  	// If candidate is undefined, it means that no candidates had a suitable arity. In that case,
+-@@ -14745,6 +14763,12 @@
++@@ -14745,6 +14764,12 @@
+  			c.getMembersOfSymbol(parent)
+  		}
+  	}
+@@ -89,7 +90,7 @@ them after patches.py.
+  	if links.lateSymbol == nil {
+  		links.lateSymbol = symbol
+  	}
+-@@ -16452,6 +16476,17 @@
++@@ -16452,6 +16477,17 @@
+  func (c *Checker) getResolvedMembersOrExportsOfSymbol(symbol *ast.Symbol, resolutionKind MembersOrExportsResolutionKind) ast.SymbolTable {
+  	links := c.membersAndExportsLinksOf(symbol)
+  	if links[resolutionKind] == nil {
+@@ -107,7 +108,7 @@ them after patches.py.
+  		isStatic := resolutionKind == MembersOrExportsResolutionKindResolvedExports
+  		earlySymbols := symbol.Exports()
+  		switch {
+-@@ -16460,7 +16495,7 @@
++@@ -16460,7 +16496,7 @@
+  		case symbol.Flags()&ast.SymbolFlagsModule != 0:
+  			earlySymbols, _ = c.getExportsOfModuleWorker(symbol)
+  		}
+@@ -116,7 +117,7 @@ them after patches.py.
+  		// fill in any as-yet-unresolved late-bound members.
+  		var lateSymbols ast.SymbolTable
+  		for _, decl := range symbol.Declarations() {
+-@@ -16493,7 +16528,19 @@
++@@ -16493,7 +16529,19 @@
+  				}
+  			}
+  		}
+@@ -137,7 +138,7 @@ them after patches.py.
+  	}
+  	return links[resolutionKind]
+  }
+-@@ -16654,8 +16701,8 @@
++@@ -16654,8 +16702,8 @@
+  	links := c.moduleLinksOf(moduleSymbol)
+  	if links.resolvedExports == nil {
+  		exports, typeOnlyExportStarMap := c.getExportsOfModuleWorker(moduleSymbol)
+@@ -147,7 +148,7 @@ them after patches.py.
+  	}
+  	return links.resolvedExports
+  }
+-@@ -17495,7 +17542,7 @@
++@@ -17495,7 +17543,7 @@
+  	}
+  	baseTypeNode := getBaseTypeNodeOfClass(t)
+  	if baseTypeNode == nil {
+@@ -156,7 +157,7 @@ them after patches.py.
+  		return data.resolvedBaseConstructorType
+  	}
+  	if !c.pushTypeResolution(t, TypeSystemPropertyNameResolvedBaseConstructorType) {
+-@@ -17510,7 +17557,7 @@
++@@ -17510,7 +17558,7 @@
+  	if !c.popTypeResolution() {
+  		c.error(t.symbol.ValueDeclaration(), diagnostics.X_0_is_referenced_directly_or_indirectly_in_its_own_base_expression, c.symbolToString(t.symbol))
+  		if data.resolvedBaseConstructorType == nil {
+@@ -165,7 +166,7 @@ them after patches.py.
+  		}
+  		return data.resolvedBaseConstructorType
+  	}
+-@@ -17530,12 +17577,12 @@
++@@ -17530,12 +17578,12 @@
+  			}
+  		}
+  		if data.resolvedBaseConstructorType == nil {
+@@ -180,7 +181,7 @@ them after patches.py.
+  	}
+  	return data.resolvedBaseConstructorType
+  }
+-@@ -17866,9 +17913,15 @@
++@@ -17866,9 +17914,15 @@
+  func (c *Checker) getDeclaredTypeOfClassOrInterface(symbol *ast.Symbol) *Type {
+  	links := c.declaredTypeLinksOf(symbol)
+  	if links.declaredType == nil {
+@@ -197,7 +198,7 @@ them after patches.py.
+  		outerTypeParameters := c.getOuterTypeParametersOfClassOrInterface(symbol)
+  		typeParameters := c.appendLocalTypeParametersOfClassOrInterfaceOrTypeAlias(outerTypeParameters, symbol)
+  		// A class or interface is generic if it has type parameters or a "this" type. We always give classes a "this" type
+-@@ -17889,6 +17942,8 @@
++@@ -17889,6 +17943,8 @@
+  			d.instantiations[getTypeListKey(d.resolvedTypeArguments)] = t
+  			d.target = t
+  		}
+@@ -206,16 +207,16 @@ them after patches.py.
+  	}
+  	return links.declaredType
+  }
+-@@ -19345,7 +19400,7 @@
++@@ -19345,7 +19401,7 @@
+  	case TypeSystemPropertyNameResolvedTypeArguments:
+  		return r.target.(*Type).AsTypeReference().resolvedTypeArguments != nil
+  	case TypeSystemPropertyNameResolvedBaseTypes:
+ -		return r.target.(*Type).AsInterfaceType().baseTypesResolved
+-+		return r.target.(*Type).AsInterfaceType().baseTypesDone == 2
+++		return r.target.(*Type).AsInterfaceType().baseTypesDone == 2 || c.partialBases[r.target.(*Type)].isDone()
+  	case TypeSystemPropertyNameResolvedBaseConstructorType:
+  		return r.target.(*Type).AsInterfaceType().resolvedBaseConstructorType != nil
+  	case TypeSystemPropertyNameResolvedReturnType:
+-@@ -19413,7 +19468,7 @@
++@@ -19413,7 +19469,7 @@
+  	}
+  	layout := lazy.layout
+  	if layout.layoutProperties == nil {
+@@ -224,7 +225,7 @@ them after patches.py.
+  	}
+  	return layout.layoutProperties
+  }
+-@@ -19470,7 +19525,7 @@
++@@ -19470,7 +19526,7 @@
+  				}
+  			}
+  		}
+@@ -233,7 +234,7 @@ them after patches.py.
+  	}
+  	return d.resolvedProperties
+  }
+-@@ -19720,7 +19775,22 @@
++@@ -19720,7 +19776,22 @@
+  }
+  
+  func (c *Checker) resolveStructuredTypeMembers(t *Type) *StructuredType {
+@@ -257,7 +258,7 @@ them after patches.py.
+  		switch {
+  		case t.flags&TypeFlagsObject != 0:
+  			switch {
+-@@ -19742,6 +19812,20 @@
++@@ -19742,6 +19813,20 @@
+  		default:
+  			panic("Unhandled case in resolveStructuredTypeMembers")
+  		}
+@@ -278,7 +279,7 @@ them after patches.py.
+  	}
+  	return t.AsStructuredType()
+  }
+-@@ -19805,7 +19889,7 @@
++@@ -19805,7 +19890,7 @@
+  	lazyState.layout = layout
+  	lazyState.mapper = mapper
+  	lazyState.baseTypes = instantiatedBaseTypes
+@@ -287,7 +288,7 @@ them after patches.py.
+  	c.propagateResolvedDeclaredMembers()
+  	c.resolvingObjectTypeStack = c.resolvingObjectTypeStack[:len(c.resolvingObjectTypeStack)-1]
+  }
+-@@ -19813,13 +19897,14 @@
++@@ -19813,13 +19898,14 @@
+  // Propagate members resolved by getDeclaredPropertyOfResolvingType
+  func (c *Checker) propagateResolvedDeclaredMembers() {
+  	r := &c.resolvingObjectTypeStack[len(c.resolvingObjectTypeStack)-1]
+@@ -306,7 +307,7 @@ them after patches.py.
+  		}
+  	}
+  	r.resolvedMembers = nil
+-@@ -19850,9 +19935,9 @@
++@@ -19850,9 +19936,9 @@
+  	b.writeInt(len(baseTypes))
+  	for _, baseType := range baseTypes {
+  		if baseType.objectFlags&ObjectFlagsReference != 0 {
+@@ -318,7 +319,7 @@ them after patches.py.
+  		} else {
+  			b.writeByte('-')
+  			b.writeType(baseType)
+-@@ -19882,8 +19967,7 @@
++@@ -19882,8 +19968,7 @@
+  	// Add inherited members
+  	for baseIndex, baseType := range baseTypes {
+  		if baseType.objectFlags&(ObjectFlagsReference|ObjectFlagsClassOrInterface) != 0 {
+@@ -328,7 +329,7 @@ them after patches.py.
+  				if !isStaticPrivateIdentifierProperty(symbol) {
+  					addMember(symbol, baseIndex)
+  				}
+-@@ -19897,7 +19981,7 @@
++@@ -19897,7 +19982,7 @@
+  		}
+  	}
+  	layout := c.memberLayoutArena.New()
+@@ -337,35 +338,39 @@ them after patches.py.
+  	layout.members = layoutMembers.Clone()
+  	layout.baseIndices = slices.Clone(layoutBaseIndices)
+  	c.memberLayoutCount++
+-@@ -19921,13 +20005,24 @@
++@@ -19921,13 +20006,28 @@
+  		return nil
+  	}
+  	data := t.AsInterfaceType()
+ -	if !data.baseTypesResolved {
+ +	if data.baseTypesDone != 2 {
+++		partial := c.partialBases[t]
+++		if partial.isDone() {
+++			return partial.types
+++		}
+  		if !c.pushTypeResolution(t, TypeSystemPropertyNameResolvedBaseTypes) {
+ -			return data.resolvedBaseTypes
+-+			if partial := c.partialBases[t]; partial != nil {
+-+				return *partial
+++			if partial != nil {
+++				return partial.types
+ +			}
+ +			return nil
+ +		}
+-+		partial := c.partialBases[t]
+-+		if partial == nil {
+-+			partial = new([]*Type)
+++		nested := partial != nil
+++		if !nested {
+++			partial = &partialBaseTypes{}
+ +			if c.partialBases == nil {
+-+				c.partialBases = make(map[*Type]*[]*Type)
+++				c.partialBases = make(map[*Type]*partialBaseTypes)
+ +			}
+ +			c.partialBases[t] = partial
+  		}
+  		switch {
+  		case t.objectFlags&ObjectFlagsTuple != 0:
+ -			data.resolvedBaseTypes = []*Type{c.getTupleBaseType(t)}
+-+			*partial = []*Type{c.getTupleBaseType(t)}
+++			partial.types = []*Type{c.getTupleBaseType(t)}
+  		case t.symbol.Flags()&(ast.SymbolFlagsClass|ast.SymbolFlagsInterface) != 0:
+  			if t.symbol.Flags()&ast.SymbolFlagsClass != 0 {
+  				c.resolveBaseTypesOfClass(t)
+-@@ -19949,8 +20044,20 @@
++@@ -19949,8 +20049,24 @@
+  		// for resolution of type parameter defaults to cause circularity errors, possibly leaving
+  		// members partially resolved. Here we ensure any such partial resolution is reset.
+  		// See https://github.com/microsoft/TypeScript/issues/16861 for an example.
+@@ -378,9 +383,13 @@ them after patches.py.
+ +				unfinished.AsType().AsTypeReference().lazy = nil
+ +			}
+ +		}
+++		if nested {
+++			partial.done = true
+++			return partial.types
+++		}
+ +		delete(c.partialBases, t)
+ +		if words.Claim(&data.baseTypesDone) {
+-+			data.resolvedBaseTypes = *partial
+++			data.resolvedBaseTypes = partial.types
+ +			words.Finish(&data.baseTypesDone)
+ +		} else {
+ +			words.Await(&data.baseTypesDone)
+@@ -388,16 +397,16 @@ them after patches.py.
+  	}
+  	return data.resolvedBaseTypes
+  }
+-@@ -20013,7 +20120,7 @@
++@@ -20013,7 +20129,7 @@
+  		c.error(t.symbol.ValueDeclaration(), diagnostics.Type_0_recursively_references_itself_as_a_base_type, c.TypeToString(t))
+  		return
+  	}
+ -	t.AsInterfaceType().resolvedBaseTypes = []*Type{reducedBaseType}
+-+	*c.partialBases[t] = []*Type{reducedBaseType}
+++	c.partialBases[t].types = []*Type{reducedBaseType}
+  }
+  
+  func getBaseTypeNodeOfClass(t *Type) *ast.Node {
+-@@ -20248,7 +20355,7 @@
++@@ -20248,7 +20364,7 @@
+  }
+  
+  func (c *Checker) resolveBaseTypesOfInterface(t *Type) {
+@@ -406,16 +415,16 @@ them after patches.py.
+  	for _, declaration := range t.symbol.Declarations() {
+  		if ast.IsInterfaceDeclaration(declaration) {
+  			for _, node := range ast.GetExtendsHeritageClauseElements(declaration) {
+-@@ -20256,7 +20363,7 @@
++@@ -20256,7 +20372,7 @@
+  				if !c.isErrorType(baseType) {
+  					if c.isValidBaseType(baseType) {
+  						if t != baseType && !c.hasBaseType(baseType, t) {
+ -							data.resolvedBaseTypes = append(data.resolvedBaseTypes, baseType)
+-+							*bases = append(*bases, baseType)
+++							bases.types = append(bases.types, baseType)
+  						} else {
+  							c.reportCircularBaseType(declaration, t)
+  						}
+-@@ -20378,13 +20485,33 @@
++@@ -20378,13 +20494,33 @@
+  
+  func (c *Checker) resolveDeclaredMembers(t *Type) *InterfaceType {
+  	d := t.AsInterfaceType()
+@@ -455,7 +464,7 @@ them after patches.py.
+  	}
+  	return d
+  }
+-@@ -21429,6 +21556,7 @@
++@@ -21429,6 +21565,7 @@
+  
+  func (c *Checker) resolveAnonymousTypeMembers(t *Type) {
+  	d := t.AsObjectType()
+@@ -463,7 +472,7 @@ them after patches.py.
+  	if d.target != nil {
+  		c.setStructuredTypeMembers(t, nil, nil, nil, nil)
+  		members := c.createInstantiatedSymbolTable(c.getPropertiesOfObjectType(d.target), d.mapper)
+-@@ -21483,14 +21611,14 @@
++@@ -21483,14 +21620,14 @@
+  		if baseConstructorIndexInfo != nil {
+  			indexInfos = append(indexInfos, baseConstructorIndexInfo)
+  		}
+@@ -480,7 +489,7 @@ them after patches.py.
+  	}
+  	// We resolve the members before computing the signatures because a signature may use
+  	// typeof with a qualified name expression that circularly references the type we are
+-@@ -21499,7 +21627,7 @@
++@@ -21499,7 +21636,7 @@
+  	if symbol.Flags()&(ast.SymbolFlagsFunction|ast.SymbolFlagsMethod) != 0 {
+  		signatures := c.getSignaturesOfSymbol(symbol)
+  		if len(signatures) != 0 {
+@@ -489,7 +498,7 @@ them after patches.py.
+  			extra.signatures = signatures
+  			extra.callSignatureCount = len(signatures)
+  		}
+-@@ -21512,7 +21640,7 @@
++@@ -21512,7 +21649,7 @@
+  			constructSignatures = c.getDefaultConstructSignatures(classType)
+  		}
+  		if len(constructSignatures) != 0 {
+@@ -498,7 +507,7 @@ them after patches.py.
+  			extra.signatures = append(extra.signatures, constructSignatures...)
+  		}
+  	}
+-@@ -22202,34 +22330,30 @@
++@@ -22202,34 +22339,30 @@
+  // and do not appear to be present in the union type.
+  func (c *Checker) getUnionOrIntersectionProperty(t *Type, name string, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
+  	data := t.AsUnionOrIntersectionType()
+@@ -542,7 +551,7 @@ them after patches.py.
+  	}
+  	return prop
+  }
+-@@ -22813,11 +22937,11 @@
++@@ -22813,11 +22946,11 @@
+  		}
+  		if c.popTypeResolution() {
+  			if d.resolvedTypeArguments == nil {
+@@ -556,7 +565,7 @@ them after patches.py.
+  			}
+  			errorNode := core.IfElse(node != nil, node, c.currentNode)
+  			if d.target.symbol != nil {
+-@@ -22907,16 +23031,26 @@
++@@ -22907,16 +23040,26 @@
+  func (c *Checker) getResolvedTypeParameterDefault(t *Type) *Type {
+  	d := t.AsTypeParameter()
+  	if d.resolvedDefaultType == nil {
+@@ -586,7 +595,7 @@ them after patches.py.
+  			defaultType := c.noConstraintType
+  			if t.symbol != nil {
+  				defaultDeclaration := core.FirstNonNil(t.symbol.Declarations(), func(decl *ast.Node) *ast.Node {
+-@@ -22929,14 +23063,12 @@
++@@ -22929,14 +23072,12 @@
+  					defaultType = c.getTypeFromTypeNode(defaultDeclaration)
+  				}
+  			}
+@@ -605,7 +614,7 @@ them after patches.py.
+  	}
+  	return d.resolvedDefaultType
+  }
+-@@ -23290,13 +23422,14 @@
++@@ -23290,13 +23431,14 @@
+  	data := target.AsObjectType()
+  	key := getTypeInstantiationKey(typeArguments, newAlias, t.objectFlags&ObjectFlagsSingleSignatureType != 0)
+  	if data.instantiations == nil {
+@@ -622,7 +631,7 @@ them after patches.py.
+  	}
+  	result := data.instantiations[key]
+  	if result == nil {
+-@@ -23953,7 +24086,7 @@
++@@ -23953,7 +24095,7 @@
+  				b.WriteByte('@')
+  				b.WriteString(strconv.FormatUint(uint64(ast.GetSymbolId(symbol)), 10))
+  				uniqueType = c.newUniqueESSymbolType(symbol, b.String())
+@@ -631,7 +640,7 @@ them after patches.py.
+  			}
+  			return uniqueType
+  		}
+-@@ -24007,7 +24140,8 @@
++@@ -24007,7 +24149,8 @@
+  func (c *Checker) getDistributedTypeFromTypeParameter(t *Type) *Type {
+  	tp := t.AsTypeParameter()
+  	if tp.distributedType == nil {
+@@ -643,7 +652,7 @@ them after patches.py.
+ +		distributed.AsTypeParameter().constraint = t
+ +		words.Publish(&tp.distributedType, distributed)
+  	}
+-@@ -24879,7 +25013,7 @@
++@@ -24879,7 +25022,7 @@
+  func (c *Checker) getDeclaredTypeOfTypeParameter(symbol *ast.Symbol) *Type {
+  	links := c.declaredTypeLinksOf(symbol)
+  	if links.declaredType == nil {
+@@ -652,7 +661,7 @@ them after patches.py.
+  	}
+  	return links.declaredType
+  }
+-@@ -24900,9 +25034,10 @@
++@@ -24900,9 +25043,10 @@
+  			if len(typeParameters) != 0 {
+  				// Initialize the instantiation cache for generic type aliases. The declared type corresponds to
+  				// an instantiation of the type alias with the type parameters supplied as type arguments.
+@@ -666,7 +675,7 @@ them after patches.py.
+  			}
+  			if t == c.intrinsicMarkerType && symbol.Name() == "BuiltinIteratorReturn" {
+  				t = c.getBuiltinIteratorReturnType()
+-@@ -24916,7 +25051,7 @@
++@@ -24916,7 +25060,7 @@
+  			t = c.errorType
+  		}
+  		if links.declaredType == nil {
+@@ -675,28 +684,71 @@ them after patches.py.
+  		}
+  	}
+  	return links.declaredType
+-@@ -24938,7 +25073,10 @@
++@@ -24925,6 +25069,17 @@
++ func (c *Checker) getDeclaredTypeOfEnum(symbol *ast.Symbol) *Type {
++ 	links := c.declaredTypeLinksOf(symbol)
++ 	if !(links.declaredType != nil) {
+++		partial, nested := c.partialEnums[links]
+++		if partial != nil {
+++			return partial
+++		}
+++		if !nested {
+++			if c.partialEnums == nil {
+++				c.partialEnums = make(map[*DeclaredTypeLinks]*Type)
+++				words.Own(c.partialEnums)
+++			}
+++			c.partialEnums[links] = nil
+++		}
++ 		var memberTypeList []*Type
++ 		for _, declaration := range symbol.Declarations() {
++ 			if declaration.Kind == ast.KindEnumDeclaration {
++@@ -24938,12 +25093,15 @@
+  						} else {
+  							memberType = c.createComputedEnumType(memberSymbol)
+  						}
+ -						c.declaredTypeLinksOf(memberSymbol).declaredType = c.getFreshTypeOfLiteralType(memberType)
+-+						fresh := words.Publish(&c.declaredTypeLinksOf(memberSymbol).declaredType, c.getFreshTypeOfLiteralType(memberType))
+-+						if fresh.flags&TypeFlagsEnum != 0 {
+-+							memberType = c.getRegularTypeOfLiteralType(fresh)
+-+						}
+++						c.partialEnums[c.declaredTypeLinksOf(memberSymbol)] = c.getFreshTypeOfLiteralType(memberType)
+  						memberTypeList = append(memberTypeList, memberType)
+  					}
+  				}
+-@@ -24954,7 +25092,7 @@
++ 			}
++ 		}
+++		if !nested {
+++			c.publishEnumMembers(symbol, memberTypeList)
+++		}
++ 		var enumType *Type
++ 		if len(memberTypeList) != 0 {
++ 			enumType = c.getUnionTypeEx(memberTypeList, UnionReductionLiteral, &TypeAlias{symbol: symbol}, nil /*origin*/)
++@@ -24954,7 +25112,12 @@
+  			enumType.flags |= TypeFlagsEnumLiteral
+  			enumType.symbol = symbol
+  		}
+ -		links.declaredType = enumType
+++		if nested {
+++			c.partialEnums[links] = enumType
+++			return enumType
+++		}
+++		delete(c.partialEnums, links)
+ +		words.Publish(&links.declaredType, enumType)
+  	}
+  	return links.declaredType
+  }
+-@@ -25338,16 +25476,18 @@
++@@ -24977,8 +25140,14 @@
++ func (c *Checker) getDeclaredTypeOfEnumMember(symbol *ast.Symbol) *Type {
++ 	links := c.declaredTypeLinksOf(symbol)
++ 	if !(links.declaredType != nil) {
+++		if partial := c.partialEnums[links]; partial != nil {
+++			return partial
+++		}
++ 		enumType := c.getDeclaredTypeOfEnum(c.getParentOfSymbol(symbol))
++ 		if links.declaredType == nil {
+++			if partial := c.partialEnums[links]; partial != nil {
+++				return partial
+++			}
++ 			links.declaredType = enumType
++ 		}
++ 	}
++@@ -25338,16 +25507,18 @@
+  			instantiations:      nil,
+  			alias:               alias,
+  		}
+@@ -718,7 +770,7 @@ them after patches.py.
+  	}
+  	return links.resolvedType
+  }
+-@@ -25815,7 +25955,7 @@
++@@ -25815,7 +25986,7 @@
+  	t := c.tupleTypes[key]
+  	if t == nil {
+  		t = c.createTupleTargetType(elementInfos, readonly)
+@@ -727,7 +779,7 @@ them after patches.py.
+  	}
+  	return t
+  }
+-@@ -25872,7 +26012,7 @@
++@@ -25872,7 +26043,7 @@
+  	d.instantiations[getTypeListKey(d.TypeParameters())] = t
+  	d.target = t
+  	d.resolvedTypeArguments = d.TypeParameters()
+@@ -736,7 +788,7 @@ them after patches.py.
+  	d.declaredMembers = members
+  	d.elementInfos = elementInfos
+  	d.minLength = minLength
+-@@ -26060,6 +26200,9 @@
++@@ -26060,6 +26231,9 @@
+  	t.flags = flags
+  	t.objectFlags = objectFlags &^ (ObjectFlagsCouldContainTypeVariablesComputed | ObjectFlagsCouldContainTypeVariables | ObjectFlagsMembersResolved)
+  	t.id = TypeId(c.TypeCount)
+@@ -746,7 +798,7 @@ them after patches.py.
+  	if c.initialTypes != nil {
+  		c.initialTypes = append(c.initialTypes, t)
+  	}
+-@@ -26177,7 +26320,7 @@
++@@ -26177,7 +26351,7 @@
+  	d := t.AsTypeReference()
+  	d.target = target
+  	d.resolvedTypeArguments = typeArguments
+@@ -755,7 +807,7 @@ them after patches.py.
+  	return t
+  }
+  
+-@@ -26206,8 +26349,14 @@
++@@ -26206,8 +26380,14 @@
+  }
+  
+  func (c *Checker) setStructuredTypeMembers(t *Type, members ast.SymbolTable, callSignatures []*Signature, constructSignatures []*Signature, indexInfos []*IndexInfo) {
+@@ -771,7 +823,7 @@ them after patches.py.
+  	data.members = members
+  	data.properties = c.getNamedMembers(members)
+  	c.setStructuredTypeSignatures(data, callSignatures, constructSignatures, indexInfos)
+-@@ -26318,7 +26467,7 @@
++@@ -26318,7 +26498,7 @@
+  func (c *Checker) newSignature(flags SignatureFlags, declaration *ast.Node, typeParameters []*Type, thisParameter *ast.Symbol, parameters []*ast.Symbol, resolvedReturnType *Type, resolvedTypePredicate *TypePredicate, minArgumentCount int) *Signature {
+  	c.SignatureCount++
+  	sig := c.signatureArena.New()
+@@ -780,7 +832,7 @@ them after patches.py.
+  	sig.flags = flags
+  	sig.declaration = declaration
+  	sig.setTypeParameters(c, typeParameters)
+-@@ -26362,7 +26511,7 @@
++@@ -26362,7 +26542,7 @@
+  			f := c.newLiteralType(t.flags, d.value, t)
+  			f.symbol = t.symbol
+  			f.AsLiteralType().freshType = f
+@@ -789,7 +841,7 @@ them after patches.py.
+  		}
+  		return d.freshType
+  	}
+-@@ -26376,8 +26525,7 @@
++@@ -26376,8 +26556,7 @@
+  func (c *Checker) getStringLiteralType(value string) *Type {
+ -	t := c.stringLiteralTypes[value]
+ -	if t == nil {
+@@ -803,7 +855,7 @@ them after patches.py.
+ +	}
+ +	return c.getStringLiteralTypeSlow(value, memo)
+  }
+-@@ -26394,7 +26543,7 @@
++@@ -26394,7 +26573,7 @@
+  	t := c.numberLiteralTypes[value]
+  	if t == nil {
+  		t = c.newLiteralType(TypeFlagsNumberLiteral, value, nil)
+@@ -812,7 +864,7 @@ them after patches.py.
+  	}
+  	return t
+  }
+-@@ -26403,7 +26552,7 @@
++@@ -26403,7 +26582,7 @@
+  	t := c.bigintLiteralTypes[value]
+  	if t == nil {
+  		t = c.newLiteralType(TypeFlagsBigIntLiteral, value, nil)
+@@ -821,7 +873,7 @@ them after patches.py.
+  	}
+  	return t
+  }
+-@@ -26456,7 +26605,7 @@
++@@ -26456,7 +26635,7 @@
+  	if t == nil {
+  		t = c.newLiteralType(flags, value, nil)
+  		t.symbol = symbol
+@@ -830,7 +882,7 @@ them after patches.py.
+  	}
+  	return t
+  }
+-@@ -26853,7 +27002,7 @@
++@@ -26853,7 +27032,7 @@
+  		if len(types) == 2 && types[0].flags&TypeFlagsBooleanLiteral != 0 && types[1].flags&TypeFlagsBooleanLiteral != 0 {
+  			t.flags |= TypeFlagsBoolean
+  		}
+@@ -839,7 +891,7 @@ them after patches.py.
+  	}
+  	return t
+  }
+-@@ -27118,7 +27267,7 @@
++@@ -27118,7 +27297,7 @@
+  		}
+  	}
+  	reduced := c.typeListArena.Clone(types)
+@@ -848,7 +900,7 @@ them after patches.py.
+  	return reduced
+  }
+  
+-@@ -27945,7 +28094,7 @@
++@@ -27945,7 +28124,7 @@
+  }
+  
+  func (c *Checker) checkComputedPropertyName(node *ast.Node) *Type {
+@@ -857,7 +909,7 @@ them after patches.py.
+  	if links.resolvedType == nil {
+  		links.resolvedType = c.circularConstraintType
+  		if isInvalidComputedPropertyName(node) {
+-@@ -30419,7 +30568,7 @@
++@@ -30419,7 +30598,7 @@
+  	t := c.templateLiteralTypes[key]
+  	if t == nil {
+  		t = c.newTemplateLiteralType(newTexts, newTypes)
+@@ -866,7 +918,7 @@ them after patches.py.
+  	}
+  	return t
+  }
+-@@ -30492,7 +30641,7 @@
++@@ -30492,7 +30671,7 @@
+  	result := c.stringMappingTypes[key]
+  	if result == nil {
+  		result = c.newStringMappingType(symbol, t)
+@@ -875,7 +927,7 @@ them after patches.py.
+  	}
+  	return result
+  }
+-@@ -30681,7 +30830,7 @@
++@@ -30681,7 +30860,7 @@
+  		if hasDotDotDotToken(parameter) {
+  			return c.getSpreadArgumentType(args, indexOfParameter, len(args), c.anyType, nil /*context*/, CheckModeNormal)
+  		}
+@@ -884,7 +936,7 @@ them after patches.py.
+  		cached := links.resolvedSignature
+  		links.resolvedSignature = c.anySignature
+  		var t *Type
+-@@ -30998,7 +31147,7 @@
++@@ -30998,7 +31177,7 @@
+  	// If we're already in the process of resolving the given signature, don't resolve again as
+  	// that could cause infinite recursion. Instead, return anySignature.
+  	var signature *Signature
+@@ -893,7 +945,7 @@ them after patches.py.
+  		signature = c.resolvingSignature
+  	} else {
+  		signature = c.getResolvedSignature(callTarget, nil, CheckModeNormal)
+-@@ -33438,9 +33587,9 @@
++@@ -33438,9 +33617,9 @@
+  		data := t.AsUnionOrIntersectionType()
+  		var symbol *ast.Symbol
+  		if t.flags&TypeFlagsUnion != 0 {
+diff --git a/tools/port/upstream/overlay/internal/checker/again.go b/tools/port/upstream/overlay/internal/checker/again.go
+index 07daa70..d3a9d94 100644
+--- a/tools/port/upstream/overlay/internal/checker/again.go
++++ b/tools/port/upstream/overlay/internal/checker/again.go
+@@ -66,7 +66,9 @@ func (c *Checker) Reopen(file *ast.SourceFile) {
+ 	if c.nameResolver != nil {
+ 		c.nameResolver.ResetScopeCache()
+ 	}
+-	if links := c.sourceFileLinks.Get(file); links.typeChecked {
++	links := c.sourceFileLinks.Get(file)
++	links.jsxFragmentType = nil
++	if links.typeChecked {
+ 		links.typeChecked = false
+ 		links.deferredNodes = collections.OrderedSet[*ast.Node]{}
+ 	}
+diff --git a/tools/port/upstream/overlay/internal/checker/aside.go b/tools/port/upstream/overlay/internal/checker/aside.go
+index 92d763c..86393f1 100644
+--- a/tools/port/upstream/overlay/internal/checker/aside.go
++++ b/tools/port/upstream/overlay/internal/checker/aside.go
+@@ -126,8 +126,9 @@ type begun struct {
+ 	earlyTypes                    map[*Type]*StructuredType
+ 	partialMembers                map[*MembersAndExportsLinks]*MembersAndExportsLinks
+ 	partialDeclared               map[*Type]*InterfaceType
+-	partialBases                  map[*Type]*[]*Type
++	partialBases                  map[*Type]*partialBaseTypes
+ 	partialDefaults               map[*Type]*Type
++	partialEnums                  map[*DeclaredTypeLinks]*Type
+ 	partialVariances              map[*VarianceLinks]bool
+ 	declaring                     map[*DeclaredTypeLinks]*Type
+ 	contextFreeTypes              map[*ast.Node]*Type
+@@ -191,7 +192,7 @@ func newBegun() *begun {
+ 		members:          make([]memberMemo, 1<<memoBits),
+ 		earlyTypes:       make(map[*Type]*StructuredType),
+ 		partialDeclared:  make(map[*Type]*InterfaceType),
+-		partialBases:     make(map[*Type]*[]*Type),
++		partialBases:     make(map[*Type]*partialBaseTypes),
+ 		declaring:        make(map[*DeclaredTypeLinks]*Type),
+ 		contextFreeTypes: make(map[*ast.Node]*Type),
+ 		flowLoopCache:    make(map[FlowLoopKey]*Type),
+@@ -237,6 +238,7 @@ func (c *Checker) exchange(b *begun) {
+ 	swap(&c.partialDeclared, &b.partialDeclared)
+ 	swap(&c.partialBases, &b.partialBases)
+ 	swap(&c.partialDefaults, &b.partialDefaults)
++	swap(&c.partialEnums, &b.partialEnums)
+ 	swap(&c.partialVariances, &b.partialVariances)
+ 	swap(&c.declaring, &b.declaring)
+ 	swap(&c.contextFreeTypes, &b.contextFreeTypes)
+@@ -292,11 +294,4 @@ func (c *Checker) exchange(b *begun) {
+ 	swap(&c.reverseExpandingFlags, &b.reverseExpandingFlags)
+ 	swap(&c.resolutionStart, &b.resolutionStart)
+ 	swap(&c.apparentArgumentCount, &b.apparentArgumentCount)
+-	if c.nameResolver != nil && !c.compilerOptions.NoUnusedLocals.IsTrue() && !c.compilerOptions.NoUnusedParameters.IsTrue() {
+-		if len(c.renamedBindingElementsInTypes) != 0 {
+-			c.nameResolver.SymbolReferenced = c.symbolReferenced
+-		} else {
+-			c.nameResolver.SymbolReferenced = nil
+-		}
+-	}
+ }
+diff --git a/tools/port/upstream/overlay/internal/checker/common.go b/tools/port/upstream/overlay/internal/checker/common.go
+index fae491a..64c2e72 100644
+--- a/tools/port/upstream/overlay/internal/checker/common.go
++++ b/tools/port/upstream/overlay/internal/checker/common.go
+@@ -247,6 +247,7 @@ func (c *Checker) EnterCommon(rank int, count int) {
+ 	c.layoutMembers = nil
+ 	c.partialMembers = nil
+ 	c.partialDefaults = nil
++	c.partialEnums = nil
+ 	c.partialVariances = nil
+ 	c.typeToStringNodebuilder = nil
+ 	c.regExpScanner = nil
+@@ -297,7 +298,7 @@ func (c *Checker) EnterCommon(rank int, count int) {
+ 	// No other process gets to these.
+ 	c.earlyTypes = make(map[*Type]*StructuredType)
+ 	c.partialDeclared = make(map[*Type]*InterfaceType)
+-	c.partialBases = make(map[*Type]*[]*Type)
++	c.partialBases = make(map[*Type]*partialBaseTypes)
+ 	c.declaring = make(map[*DeclaredTypeLinks]*Type)
+ 	c.unionOfUnionTypes = make(map[UnionOfUnionKey]*Type)
+ 	words.Own(c.earlyTypes)
+@@ -331,6 +332,16 @@ type partialTypeEntry struct {
+ 	ref     *TypeReference
+ }
+ 
++// partialBaseTypes has the base types of a class or interface that this process has found so far. A resolution can contain
++// another one of the same type that sees no circle, for example while variances are measured. The inner one ends first and
++// its result counts until the outer one ends, which can find more.
++type partialBaseTypes struct {
++	types []*Type
++	done  bool // the inner one has ended
++}
++
++func (p *partialBaseTypes) isDone() bool { return p != nil && p.done }
++
+ func (c *Checker) findPartialType(t *Type) *StructuredType {
+ 	for i := len(c.partialStack) - 1; i >= 0; i-- {
+ 		if c.partialStack[i].t == t {
+@@ -509,3 +520,36 @@ func (c *Checker) symbolOfTypeNode(node *ast.Node) *ast.Symbol {
+ 	}
+ 	return nil
+ }
++
++// publishEnumMembers makes the types of an enum's members those of all processes, and puts the ones that another process
++// was first with in the list. The type of an initializer can lead back to the enum, which then gets a first set of types
++// while some values are not known yet. Those stay in partialEnums until they are replaced.
++func (c *Checker) publishEnumMembers(symbol *ast.Symbol, memberTypes []*Type) {
++	index := 0
++	for _, declaration := range symbol.Declarations() {
++		if declaration.Kind == ast.KindEnumDeclaration {
++			for _, member := range declaration.Members() {
++				if !ast.HasDynamicName(member) {
++					links := c.declaredTypeLinksOf(c.getSymbolOfDeclaration(member))
++					if fresh := c.partialEnums[links]; fresh != nil {
++						delete(c.partialEnums, links)
++						if first := words.Publish(&links.declaredType, fresh); first != fresh {
++							memberTypes[index] = c.getRegularTypeOfLiteralType(first)
++						}
++					}
++					index++
++				}
++			}
++		}
++	}
++}
++
++// declaredMembersOf returns the declared members of a class or interface, also while its signatures are worked out.
++func (c *Checker) declaredMembersOf(t *Type) ast.SymbolTable {
++	if len(c.partialDeclared) != 0 {
++		if partial := c.partialDeclared[t]; partial != nil {
++			return partial.declaredMembers
++		}
++	}
++	return t.AsInterfaceType().declaredMembers
++}
+diff --git a/tools/port/upstream/overlay/internal/checker/mappers.go b/tools/port/upstream/overlay/internal/checker/mappers.go
+new file mode 100644
+index 0000000..759fd82
+--- /dev/null
++++ b/tools/port/upstream/overlay/internal/checker/mappers.go
+@@ -0,0 +1,385 @@
++package checker
++
++// Upstream combines type mappers by making one that refers to both, so a mapper for a few type parameters can be a tree of
++// them. Here a mapper for up to four type parameters is one object without references: PairTypeMapper and the like. But
++// upstream sorts types by the mappers that made them, and with that the members of a union, so tree keeps the shape.
++//
++// Its low byte is the number of a shape among those with as many type parameters, see mapperTree.split. The first two
++// are leaves: what newTypeMapper makes, and a composite one, which upstream does not look into. Above it are two bits for
++// each of the first three type parameters: whether a later part of the tree maps what the first part gives for it. Then
++// the object has only the last result, and upstream compares the first one, which is the source that many places further.
++const (
++	treeList     = 0
++	treeOpaque   = 1
++	treeMerged   = 2
++	treesOfOne   = 2
++	treesOfTwo   = treeMerged + treesOfOne*treesOfOne
++	treesOfThree = treeMerged + 2*treesOfOne*treesOfTwo
++	treeBits     = 8
++)
++
++func (m *TypeMapper) withTree(tree uint16) *TypeMapper {
++	m.tree = tree
++	return m
++}
++
++// prependEntry returns the mapper that maps s to t, and then everything as m does. It returns nil if that needs a tree.
++// The tree is that of the part for s.
++func prependEntry(s *Type, t *Type, tree uint16, m *TypeMapper) *TypeMapper {
++	var later uint16
++	shape, moved := m.tree&(1<<treeBits-1), m.tree>>treeBits<<(treeBits+2)
++	switch m.kind {
++	case TypeMapperKindSimple:
++		d := castTypeMapper[SimpleTypeMapper](m, TypeMapperKindSimple)
++		if t == d.source {
++			t, later = d.target, 1
++		}
++		return newPairTypeMapper(s, d.source, t, d.target).withTree(treeMerged + tree*treesOfOne + shape | later<<treeBits)
++	case TypeMapperKindPair:
++		p := castTypeMapper[PairTypeMapper](m, TypeMapperKindPair)
++		if t == p.s0 {
++			t, later = p.t0, 1
++		} else if t == p.s1 {
++			t, later = p.t1, 2
++		}
++		return newTripleTypeMapper(s, p.s0, p.s1, t, p.t0, p.t1).withTree(treeMerged + tree*treesOfTwo + shape | later<<treeBits | moved)
++	case TypeMapperKindTriple:
++		tr := castTypeMapper[TripleTypeMapper](m, TypeMapperKindTriple)
++		if t == tr.s0 {
++			t, later = tr.t0, 1
++		} else if t == tr.s1 {
++			t, later = tr.t1, 2
++		} else if t == tr.s2 {
++			t, later = tr.t2, 3
++		}
++		return newQuadTypeMapper(s, tr.s0, tr.s1, tr.s2, t, tr.t0, tr.t1, tr.t2).withTree(treeMerged + tree*treesOfThree + shape | later<<treeBits | moved)
++	}
++	return nil
++}
++
++// appendEntry returns the mapper that maps everything as m does, and then s to t. It returns nil if that needs a tree.
++func appendEntry(m *TypeMapper, s *Type, t *Type, tree uint16) *TypeMapper {
++	shape, later := m.tree&(1<<treeBits-1), m.tree>>treeBits
++	switch m.kind {
++	case TypeMapperKindSimple:
++		d := castTypeMapper[SimpleTypeMapper](m, TypeMapperKindSimple)
++		t0 := d.target
++		if t0 == s {
++			t0, later = t, 1
++		}
++		return newPairTypeMapper(d.source, s, t0, t).withTree(treeMerged + shape*treesOfOne + tree | later<<treeBits)
++	case TypeMapperKindPair:
++		p := castTypeMapper[PairTypeMapper](m, TypeMapperKindPair)
++		t0, t1 := p.t0, p.t1
++		if t0 == s {
++			t0, later = t, movedBy(later, 0, 2)
++		}
++		if t1 == s {
++			t1, later = t, movedBy(later, 1, 1)
++		}
++		return newTripleTypeMapper(p.s0, p.s1, s, t0, t1, t).withTree(treeMerged + treesOfOne*treesOfTwo + shape*treesOfOne + tree | later<<treeBits)
++	case TypeMapperKindTriple:
++		tr := castTypeMapper[TripleTypeMapper](m, TypeMapperKindTriple)
++		t0, t1, t2 := tr.t0, tr.t1, tr.t2
++		if t0 == s {
++			t0, later = t, movedBy(later, 0, 3)
++		}
++		if t1 == s {
++			t1, later = t, movedBy(later, 1, 2)
++		}
++		if t2 == s {
++			t2, later = t, movedBy(later, 2, 1)
++		}
++		return newQuadTypeMapper(tr.s0, tr.s1, tr.s2, s, t0, t1, t2, t).
++			withTree(treeMerged + treesOfOne*treesOfThree + treesOfTwo*treesOfTwo + shape*treesOfOne + tree | later<<treeBits)
++	}
++	return nil
++}
++
++// mergePairs returns the mapper that maps as m1 and then as m2 does.
++func mergePairs(m1 *TypeMapper, m2 *TypeMapper) *TypeMapper {
++	p1, p2 := castTypeMapper[PairTypeMapper](m1, TypeMapperKindPair), castTypeMapper[PairTypeMapper](m2, TypeMapperKindPair)
++	later := m1.tree>>treeBits | m2.tree>>treeBits<<4
++	t0, t1 := p1.t0, p1.t1
++	if t0 == p2.s0 {
++		t0, later = p2.t0, movedBy(later, 0, 2)
++	} else if t0 == p2.s1 {
++		t0, later = p2.t1, movedBy(later, 0, 3)
++	}
++	if t1 == p2.s0 {
++		t1, later = p2.t0, movedBy(later, 1, 1)
++	} else if t1 == p2.s1 {
++		t1, later = p2.t1, movedBy(later, 1, 2)
++	}
++	const mask = 1<<treeBits - 1
++	return newQuadTypeMapper(p1.s0, p1.s1, p2.s0, p2.s1, t0, t1, p2.t0, p2.t1).
++		withTree(treeMerged + treesOfOne*treesOfThree + (m1.tree&mask)*treesOfTwo + m2.tree&mask | later<<treeBits)
++}
++
++// movedBy notes that the result for the type parameter at a place is that of the one some places further, unless it
++// already was that of another one.
++func movedBy(later uint16, place uint16, places uint16) uint16 {
++	if later>>(place*2)&3 != 0 {
++		return later
++	}
++	return later | places<<(place*2)
++}
++
++// opaqueMapper returns a mapper that does the same as m, which upstream would not look into when it sorts types. It returns
++// nil if m is no small mapper.
++func opaqueMapper(m *TypeMapper) *TypeMapper {
++	if comparableMapperKind(m.kind) == TypeMapperKindUnknown && m.count() == 0 || m.count() != 0 && m.tree == treeOpaque {
++		return m
++	}
++	switch m.kind {
++	case TypeMapperKindSimple:
++		d := castTypeMapper[SimpleTypeMapper](m, TypeMapperKindSimple)
++		return newSimpleTypeMapper(d.source, d.target).withTree(treeOpaque)
++	case TypeMapperKindPair:
++		p := castTypeMapper[PairTypeMapper](m, TypeMapperKindPair)
++		return newPairTypeMapper(p.s0, p.s1, p.t0, p.t1).withTree(treeOpaque)
++	case TypeMapperKindTriple:
++		tr := castTypeMapper[TripleTypeMapper](m, TypeMapperKindTriple)
++		return newTripleTypeMapper(tr.s0, tr.s1, tr.s2, tr.t0, tr.t1, tr.t2).withTree(treeOpaque)
++	case TypeMapperKindQuad:
++		q := castTypeMapper[QuadTypeMapper](m, TypeMapperKindQuad)
++		return newQuadTypeMapper(q.s0, q.s1, q.s2, q.s3, q.t0, q.t1, q.t2, q.t3).withTree(treeOpaque)
++	}
++	return nil
++}
++
++// count returns for how many type parameters a small mapper is, or 0 for another one.
++func (m *TypeMapper) count() int {
++	switch m.kind {
++	case TypeMapperKindSimple:
++		return 1
++	case TypeMapperKindPair:
++		return 2
++	case TypeMapperKindTriple:
++		return 3
++	case TypeMapperKindQuad:
++		return 4
++	}
++	return 0
++}
++
++// entry returns the type parameter at a place of a small mapper, and the type for it.
++func (m *TypeMapper) entry(place int) (*Type, *Type) {
++	switch m.kind {
++	case TypeMapperKindSimple:
++		d := castTypeMapper[SimpleTypeMapper](m, TypeMapperKindSimple)
++		return d.source, d.target
++	case TypeMapperKindPair:
++		p := castTypeMapper[PairTypeMapper](m, TypeMapperKindPair)
++		if place == 0 {
++			return p.s0, p.t0
++		}
++		return p.s1, p.t1
++	case TypeMapperKindTriple:
++		tr := castTypeMapper[TripleTypeMapper](m, TypeMapperKindTriple)
++		switch place {
++		case 0:
++			return tr.s0, tr.t0
++		case 1:
++			return tr.s1, tr.t1
++		}
++		return tr.s2, tr.t2
++	}
++	q := castTypeMapper[QuadTypeMapper](m, TypeMapperKindQuad)
++	switch place {
++	case 0:
++		return q.s0, q.t0
++	case 1:
++		return q.s1, q.t1
++	case 2:
++		return q.s2, q.t2
++	}
++	return q.s3, q.t3
++}
++
++// mapperTree stands for one of upstream's mappers: a mapper here, or a part of a small one.
++type mapperTree struct {
++	m     *TypeMapper
++	shape int
++	first int
++	count int // 0 for the whole of a mapper that is not a small one
++}
++
++func treeOfMapper(m *TypeMapper) mapperTree {
++	if m == nil {
++		return mapperTree{}
++	}
++	return mapperTree{m: m, shape: int(m.tree & (1<<treeBits - 1)), count: m.count()}
++}
++
++func (v mapperTree) kind() TypeMapperKind {
++	switch {
++	case v.count == 0:
++		return comparableMapperKind(v.m.kind)
++	case v.shape == treeOpaque:
++		return TypeMapperKindUnknown
++	case v.shape != treeList:
++		return TypeMapperKindMerged
++	case v.count == 1:
++		return TypeMapperKindSimple
++	}
++	return TypeMapperKindArray
++}
++
++// split returns the two parts of a merged mapper.
++func (v mapperTree) split() (mapperTree, mapperTree) {
++	if v.count == 0 {
++		d := castTypeMapper[MergedTypeMapper](v.m, TypeMapperKindMerged)
++		return treeOfMapper(d.m1), treeOfMapper(d.m2)
++	}
++	// The shapes of a length are numbered by that of the first part, and the length of that.
++	shape, size, shapes := v.shape-treeMerged, 1, treesOfOne
++	switch v.count {
++	case 3:
++		shapes = treesOfTwo
++		if shape >= treesOfOne*treesOfTwo {
++			shape, size, shapes = shape-treesOfOne*treesOfTwo, 2, treesOfOne
++		}
++	case 4:
++		shapes = treesOfThree
++		if shape >= treesOfOne*treesOfThree {
++			shape, size, shapes = shape-treesOfOne*treesOfThree, 2, treesOfTwo
++			if shape >= treesOfTwo*treesOfTwo {
++				shape, size, shapes = shape-treesOfTwo*treesOfTwo, 3, treesOfOne
++			}
++		}
++	}
++	return mapperTree{m: v.m, shape: shape / shapes, first: v.first, count: size},
++		mapperTree{m: v.m, shape: shape % shapes, first: v.first + size, count: v.count - size}
++}
++
++// sizes returns how many sources and targets a leaf has.
++func (v mapperTree) sizes() (int, int) {
++	if v.count == 0 {
++		d := castTypeMapper[ArrayTypeMapper](v.m, TypeMapperKindArray)
++		return len(d.sources), len(d.targets)
++	}
++	return v.count, v.count
++}
++
++func (v mapperTree) source(i int) *Type {
++	if v.count == 0 {
++		return castTypeMapper[ArrayTypeMapper](v.m, TypeMapperKindArray).sources[i]
++	}
++	s, _ := v.m.entry(v.first + i)
++	return s
++}
++
++func (v mapperTree) target(i int) *Type {
++	if v.count == 0 {
++		return castTypeMapper[ArrayTypeMapper](v.m, TypeMapperKindArray).targets[i]
++	}
++	place := v.first + i
++	s, t := v.m.entry(place)
++	if later := int(v.m.tree>>(treeBits+place*2)) & 3; later != 0 && place < 3 {
++		s, _ = v.m.entry(place + later)
++		return s
++	}
++	return t
++}
++
++// compareSmallMappers compares two mappers for the same type parameters that are trees of the same shape. It returns false
++// if they are not.
++func compareSmallMappers(m1 *TypeMapper, m2 *TypeMapper) (int, bool) {
++	count := m1.count()
++	if count == 0 || count != m2.count() || m1.tree != m2.tree || !isPlainTree(count, m1.tree) {
++		return 0, false
++	}
++	for i := range count {
++		s1, _ := m1.entry(i)
++		s2, _ := m2.entry(i)
++		if s1 != s2 {
++			return 0, false
++		}
++	}
++	for i := range count {
++		_, t1 := m1.entry(i)
++		_, t2 := m2.entry(i)
++		if t1 != t2 {
++			if c := CompareTypes(t1, t2); c != 0 {
++				return c, true
++			}
++		}
++	}
++	return 0, true
++}
++
++// isPlainTree reports whether all leaves of a tree are lists, and the mapper has all their results.
++func isPlainTree(count int, tree uint16) bool {
++	shapes, more := uint64(1), uint64(0)
++	switch count {
++	case 2:
++		shapes = 0x5
++	case 3:
++		shapes = 0x44015
++	case 4:
++		shapes, more = 0x140000000110055, 0x4040000444000014
++	}
++	if tree < 64 {
++		return shapes>>tree&1 != 0
++	}
++	return tree < 128 && more>>(tree-64)&1 != 0
++}
++
++// compareMapperTrees is upstream's compareTypeMappers.
++func compareMapperTrees(a, b mapperTree) int {
++	if a.m == b.m && a.first == b.first && a.count == b.count {
++		return 0
++	}
++	if a.m == nil {
++		return 1
++	}
++	if b.m == nil {
++		return -1
++	}
++	kind := a.kind()
++	if other := b.kind(); kind != other {
++		return int(kind) - int(other)
++	}
++	switch kind {
++	case TypeMapperKindSimple, TypeMapperKindArray:
++		sources, targets := 1, 1
++		if kind == TypeMapperKindArray {
++			sources, targets = a.sizes()
++			otherSources, otherTargets := b.sizes()
++			if sources != otherSources {
++				return sources - otherSources
++			}
++			if c := compareLeaves(a, b, sources, 0); c != 0 {
++				return c
++			}
++			if targets != otherTargets {
++				return targets - otherTargets
++			}
++			return compareLeaves(a, b, 0, targets)
++		}
++		return compareLeaves(a, b, sources, targets)
++	case TypeMapperKindMerged:
++		a1, a2 := a.split()
++		b1, b2 := b.split()
++		if c := compareMapperTrees(a1, b1); c != 0 {
++			return c
++		}
++		return compareMapperTrees(a2, b2)
++	}
++	return 0
++}
++
++func compareLeaves(a, b mapperTree, sources int, targets int) int {
++	for i := range sources {
++		if c := CompareTypes(a.source(i), b.source(i)); c != 0 {
++			return c
++		}
++	}
++	for i := range targets {
++		if c := CompareTypes(a.target(i), b.target(i)); c != 0 {
++			return c
++		}
++	}
++	return 0
++}
+diff --git a/tools/port/upstream/overlay/internal/checker/renamed.go b/tools/port/upstream/overlay/internal/checker/renamed.go
+new file mode 100644
+index 0000000..a02a5c1
+--- /dev/null
++++ b/tools/port/upstream/overlay/internal/checker/renamed.go
+@@ -0,0 +1,27 @@
++package checker
++
++import "github.com/microsoft/TypeScript/tsc/internal/ast"
++
++// isUsedInSignature reports whether a signature refers to the name that a binding element in one of its parameters gives,
++// such as alias in ({ name: alias }: Named, other: typeof alias) => void. Upstream looks at what it noted for each name
++// that it ever resolved. Here that is only noted for the options that ask for more, as every name would take longer.
++func (c *Checker) isUsedInSignature(element *ast.Node) bool {
++	symbol := c.getSymbolOfDeclaration(element)
++	text := element.Name().Text()
++	var visit func(node *ast.Node) bool
++	visit = func(node *ast.Node) bool {
++		if node.Kind != ast.KindIdentifier {
++			return node.ForEachChild(visit)
++		}
++		if node.Text() != text || node == element.Name() {
++			return false
++		}
++		whole := node
++		for whole.Parent.Kind == ast.KindQualifiedName && whole.Parent.AsQualifiedName().Left == whole {
++			whole = whole.Parent
++		}
++		return (ast.IsTypeQueryNode(whole.Parent) || ast.IsExpressionNode(node)) &&
++			c.resolveEntityName(node, ast.SymbolFlagsValue, true /*ignoreErrors*/, true /*dontResolveAlias*/, nil) == symbol
++	}
++	return visit(ast.GetContainingFunction(element))
++}
+diff --git a/tools/port/upstream/overlay/internal/checker/settle.go b/tools/port/upstream/overlay/internal/checker/settle.go
+new file mode 100644
+index 0000000..978ecd6
+--- /dev/null
++++ b/tools/port/upstream/overlay/internal/checker/settle.go
+@@ -0,0 +1,69 @@
++package checker
++
++import "github.com/microsoft/TypeScript/tsc/internal/ast"
++
++// settleContext computes the contextual type of an expression whose own type does not depend on it. Types that refer to
++// each other get what is known where they are first asked for, so upstream's answers need this as early as upstream asks.
++func (c *Checker) settleContext(node *ast.Node) {
++	if node.Kind == ast.KindObjectLiteralExpression || node.Kind == ast.KindArrayLiteralExpression {
++		return // The check of the literal did it.
++	}
++	parent := node.Parent
++	if n := len(c.contextualInfos); n != 0 {
++		info := &c.contextualInfos[n-1]
++		switch parent.Kind {
++		case ast.KindPropertyAssignment, ast.KindShorthandPropertyAssignment:
++			if info.hasApparent && info.node == parent.Parent && (info.apparent == nil || parent.Name().Kind == ast.KindIdentifier && c.settleProperty(info.apparent, parent.Name().Text(), node)) {
++				return
++			}
++		case ast.KindArrayLiteralExpression:
++			// All elements of an array have the same contextual type.
++			if info.hasApparent && info.node == parent && (info.apparent == nil || node != parent.Elements()[0] && c.isArrayType(info.apparent)) {
++				return
++			}
++		}
++	}
++	if !c.isConstContext(node) && !isTypeAssertion(node) {
++		c.instantiateContextualType(c.getContextualType(node, ContextFlagsNone), node, ContextFlagsNone)
++	}
++}
++
++// noteApparentContext keeps what getApparentTypeOfContextualType returned for the literal that is being checked.
++func (c *Checker) noteApparentContext(t *Type) {
++	info := &c.contextualInfos[len(c.contextualInfos)-1]
++	info.apparent = t
++	info.hasApparent = true
++}
++
++// settleProperty does the work of settleContext for a property of an apparent contextual type if the type of that property
++// is known already, and otherwise returns false.
++func (c *Checker) settleProperty(t *Type, name string, node *ast.Node) bool {
++	if t.flags&TypeFlagsUnion != 0 {
++		for _, u := range t.Types() {
++			if propType, ok := c.settledPropertyType(u, name); !ok || propType != nil && c.maybeTypeOfKind(propType, TypeFlagsInstantiable) {
++				return false
++			}
++		}
++		return true
++	}
++	propType, ok := c.settledPropertyType(t, name)
++	if ok && propType != nil && c.maybeTypeOfKind(propType, TypeFlagsInstantiable) && !isTypeAssertion(node) {
++		c.instantiateContextualType(propType, node, ContextFlagsNone)
++	}
++	return ok
++}
++
++func (c *Checker) settledPropertyType(t *Type, name string) (*Type, bool) {
++	if t.flags&TypeFlagsObject == 0 {
++		return nil, t.flags&(TypeFlagsIntersection|TypeFlagsInstantiable) == 0
++	}
++	if t.objectFlags&ObjectFlagsMembersResolved == 0 || t.objectFlags&ObjectFlagsMapped != 0 && c.isGenericMappedType(t) {
++		return nil, false
++	}
++	prop := t.AsStructuredType().getMember(name)
++	if prop == nil {
++		return nil, true
++	}
++	links := c.linksOf(prop)
++	return links.resolvedType, links.resolvedType != nil
++}
+diff --git a/tools/port/upstream/overlay/internal/checker/share.go b/tools/port/upstream/overlay/internal/checker/share.go
+index 6259cda..f431644 100644
+--- a/tools/port/upstream/overlay/internal/checker/share.go
++++ b/tools/port/upstream/overlay/internal/checker/share.go
+@@ -207,11 +207,11 @@ func DependsOnOrder(d *ast.Diagnostic) bool {
+ 	return ReportedOnce(d)
+ }
+ 
+-// ReportedOnce reports whether an error can be about a type or function as a whole and is at the first use of it. The
++// ReportedOnce reports whether an error can be about a type, function or file as a whole and is at the first use of it. The
+ // checker does not find it again.
+ func ReportedOnce(d *ast.Diagnostic) bool {
+ 	switch d.Code() {
+-	case 1320, 1321, 1322, 2489, 2490, 2519, 2547, 2563, 2767, 2768:
++	case 1320, 1321, 1322, 2489, 2490, 2519, 2547, 2563, 2767, 2768, 2879:
+ 		return true
+ 	}
+ 	return false
+diff --git a/tools/port/upstream/overlay/internal/compiler/common.go b/tools/port/upstream/overlay/internal/compiler/common.go
+index b4d4fce..f0eba7c 100644
+--- a/tools/port/upstream/overlay/internal/compiler/common.go
++++ b/tools/port/upstream/overlay/internal/compiler/common.go
+@@ -130,13 +130,21 @@ const (
+ 	schedLeafHead    uint32 = 6
+ 	schedLeafTail    uint32 = 7
+ 	schedPops        uint32 = 8
+-	schedHeaderWords uint32 = 9
++	schedDeepPos     uint32 = 9
++	schedHeaderWords uint32 = 10
++	// The share of the work that is left, in percent, when no file that nobody imports waits for its imports any more.
++	schedDeepShare = 30
+ )
+ 
+ // commonSchedule orders files bottom-up by project imports (heaviest ready file first) with
+ // tail-guard promotion so heavy files start early and concurrent workers rarely duplicate module types.
+ // Ready non-declaration leaf files (no importers) are also interleaved periodically so errors in
+ // entry/script files surface mid-run and their private early recheck overlaps with the other workers.
++//
++// A file at the top of a long chain of imports would be ready at the end only, and it is the one that takes longest to
++// check again if it has errors, because a private checker then needs the types of the whole chain. Nobody else would have
++// work meanwhile. So all files that nobody imports start before the last part of the work, and that part has files below
++// them, which take little time to check again.
+ type commonSchedule struct {
+ 	base      uint32 // shared words: header + state[n] + open[n] + heap[n] + leaf[n]
+ 	n         int
+@@ -146,6 +154,8 @@ type commonSchedule struct {
+ 	inOrder   []int
+ 	importers [][]int
+ 	isLeaf    []bool
++	deep      []int // the files that nobody imports
++	total     int   // weight
+ }
+ 
+ func (p *checkerPool) newCommonSchedule() *commonSchedule {
+@@ -265,11 +275,19 @@ func (p *checkerPool) newCommonSchedule() *commonSchedule {
+ 		}
+ 	}
+ 	isLeaf := make([]bool, n)
++	var deep []int
+ 	for i := range n {
+ 		if !p.skipped[i] && len(importers[i]) == 0 && !p.program.files[i].IsDeclarationFile {
+ 			isLeaf[i] = true
++			deep = append(deep, i)
+ 		}
+ 	}
++	slices.SortFunc(deep, func(a, b int) int {
++		if priority[a] != priority[b] {
++			return priority[b] - priority[a]
++		}
++		return a - b
++	})
+ 	s := &commonSchedule{
+ 		base:      base,
+ 		n:         n,
+@@ -279,6 +297,8 @@ func (p *checkerPool) newCommonSchedule() *commonSchedule {
+ 		inOrder:   inOrder,
+ 		importers: importers,
+ 		isLeaf:    isLeaf,
++		deep:      deep,
++		total:     leftWeight,
+ 	}
+ 	*words.At[uint32](base + schedLeftWeight) = uint32(leftWeight)
+ 	for _, i := range byWeight {
+@@ -411,6 +431,19 @@ func (s *commonSchedule) next(workers int) int {
+ 			return heavy
+ 		}
+ 	}
++	if left*100 <= s.total*schedDeepShare {
++		deepPtr := words.At[uint32](s.base + schedDeepPos)
++		for at := int(*deepPtr); at < len(s.deep); at++ {
++			if f := s.deep[at]; *s.statePtr(f) == 0 {
++				*deepPtr = uint32(at + 1)
++				*s.statePtr(f) = 1
++				*leftPtr = uint32(max(0, left-s.weights[f]))
++				s.unlock()
++				return f
++			}
++		}
++		*deepPtr = uint32(len(s.deep))
++	}
+ 	popsPtr := words.At[uint32](s.base + schedPops)
+ 	pops := *popsPtr + 1
+ 	*popsPtr = pops
+diff --git a/tools/port/upstream/overlay/internal/compiler/parsers.go b/tools/port/upstream/overlay/internal/compiler/parsers.go
+index 11c2cda..20ef581 100644
+--- a/tools/port/upstream/overlay/internal/compiler/parsers.go
++++ b/tools/port/upstream/overlay/internal/compiler/parsers.go
+@@ -161,6 +161,10 @@ func (b *board) parse(fs vfs.FS, lane int, warm bool) {
+ 		host.CompareAndSwap(b.base+boardLaneMiddle, 0, host.LaneStart())
+ 	}
+ 	checkcache.Forked()
++	if warm {
++		// Its first trees would fill small pages before anybody else could prepare this one.
++		host.WarmLane(lane, 0)
++	}
+ 	files, page := 0, lane // the next one to prepare
+ 	for {
+ 		number := b.take(lane)
+diff --git a/tools/port/upstream/patches.py b/tools/port/upstream/patches.py
+index baa5a85..038800d 100644
+--- a/tools/port/upstream/patches.py
++++ b/tools/port/upstream/patches.py
+@@ -571,13 +571,13 @@ func (r *EmitResolver) GetEffectiveDeclarationFlags(""")
+     f["checker/mapper.go"].body("newTypeMapper", """	if len(sources) == 1 {
+ 		return newSimpleTypeMapper(sources[0], targets[0])
+ 	}
+-	if len(sources) == 2 && len(targets) >= 2 {
++	if len(sources) == 2 && len(targets) == 2 {
+ 		return newPairTypeMapper(sources[0], sources[1], targets[0], targets[1])
+ 	}
+-	if len(sources) == 3 && len(targets) >= 3 {
++	if len(sources) == 3 && len(targets) == 3 {
+ 		return newTripleTypeMapper(sources[0], sources[1], sources[2], targets[0], targets[1], targets[2])
+ 	}
+-	if len(sources) == 4 && len(targets) >= 4 {
++	if len(sources) == 4 && len(targets) == 4 {
+ 		return newQuadTypeMapper(sources[0], sources[1], sources[2], sources[3], targets[0], targets[1], targets[2], targets[3])
+ 	}
+ 	return newArrayTypeMapper(sources, targets)""")
+@@ -588,20 +588,22 @@ func (r *EmitResolver) GetEffectiveDeclarationFlags(""")
+ 		if m1.kind == TypeMapperKindSimple {
+ 			s1 := castTypeMapper[SimpleTypeMapper](m1, TypeMapperKindSimple)
+ 			if s1.target == s1.source {
+-				return m2
++				if m := opaqueMapper(m2); m != nil {
++					return m
++				}
+ 			}
+ 			if isClosedForInstantiate(s1.target) {
+ 				if m2.kind == TypeMapperKindSimple {
+ 					s2 := castTypeMapper[SimpleTypeMapper](m2, TypeMapperKindSimple)
+-					return newPairTypeMapper(s1.source, s2.source, s1.target, s2.target)
++					return newPairTypeMapper(s1.source, s2.source, s1.target, s2.target).withTree(treeOpaque)
+ 				}
+ 				if m2.kind == TypeMapperKindPair {
+ 					p2 := castTypeMapper[PairTypeMapper](m2, TypeMapperKindPair)
+-					return newTripleTypeMapper(s1.source, p2.s0, p2.s1, s1.target, p2.t0, p2.t1)
++					return newTripleTypeMapper(s1.source, p2.s0, p2.s1, s1.target, p2.t0, p2.t1).withTree(treeOpaque)
+ 				}
+ 				if m2.kind == TypeMapperKindTriple {
+ 					tr2 := castTypeMapper[TripleTypeMapper](m2, TypeMapperKindTriple)
+-					return newQuadTypeMapper(s1.source, tr2.s0, tr2.s1, tr2.s2, s1.target, tr2.t0, tr2.t1, tr2.t2)
++					return newQuadTypeMapper(s1.source, tr2.s0, tr2.s1, tr2.s2, s1.target, tr2.t0, tr2.t1, tr2.t2).withTree(treeOpaque)
+ 				}
+ 			}
+ 		} else if m1.kind == TypeMapperKindPair {
+@@ -609,183 +611,65 @@ func (r *EmitResolver) GetEffectiveDeclarationFlags(""")
+ 			if p1.t0 != p1.s0 && p1.t1 != p1.s1 && isClosedForInstantiate(p1.t0) && isClosedForInstantiate(p1.t1) {
+ 				if m2.kind == TypeMapperKindSimple {
+ 					s2 := castTypeMapper[SimpleTypeMapper](m2, TypeMapperKindSimple)
+-					return newTripleTypeMapper(p1.s0, p1.s1, s2.source, p1.t0, p1.t1, s2.target)
++					return newTripleTypeMapper(p1.s0, p1.s1, s2.source, p1.t0, p1.t1, s2.target).withTree(treeOpaque)
+ 				}
+ 				if m2.kind == TypeMapperKindPair {
+ 					p2 := castTypeMapper[PairTypeMapper](m2, TypeMapperKindPair)
+-					return newQuadTypeMapper(p1.s0, p1.s1, p2.s0, p2.s1, p1.t0, p1.t1, p2.t0, p2.t1)
++					return newQuadTypeMapper(p1.s0, p1.s1, p2.s0, p2.s1, p1.t0, p1.t1, p2.t0, p2.t1).withTree(treeOpaque)
+ 				}
+ 			}
+ 		} else if m1.kind == TypeMapperKindTriple && m2.kind == TypeMapperKindSimple {
+ 			tr1 := castTypeMapper[TripleTypeMapper](m1, TypeMapperKindTriple)
+ 			if tr1.t0 != tr1.s0 && tr1.t1 != tr1.s1 && tr1.t2 != tr1.s2 && isClosedForInstantiate(tr1.t0) && isClosedForInstantiate(tr1.t1) && isClosedForInstantiate(tr1.t2) {
+ 				s2 := castTypeMapper[SimpleTypeMapper](m2, TypeMapperKindSimple)
+-				return newQuadTypeMapper(tr1.s0, tr1.s1, tr1.s2, s2.source, tr1.t0, tr1.t1, tr1.t2, s2.target)
++				return newQuadTypeMapper(tr1.s0, tr1.s1, tr1.s2, s2.source, tr1.t0, tr1.t1, tr1.t2, s2.target).withTree(treeOpaque)
+ 			}
+ 		}
+ 	}
+ 	return newCompositeTypeMapper(c, m1, m2)""")
++    # mappers.go has the small mappers, and keeps in their tree what upstream sorts by.
++    f["checker/utilities.go"].body("compareTypeMappers", """	if m1 != nil && m2 != nil {
++		if c, ok := compareSmallMappers(m1, m2); ok {
++			return c
++		}
++	}
++	return compareMapperTrees(treeOfMapper(m1), treeOfMapper(m2))""")
+     f["checker/mapper.go"].body("mergeTypeMappers", """	if m1 == nil {
+ 		return m2
+ 	}
+ 	if m2 != nil {
+-		if m1.kind == TypeMapperKindSimple {
+-			s1 := castTypeMapper[SimpleTypeMapper](m1, TypeMapperKindSimple)
+-			if m2.kind == TypeMapperKindSimple {
+-				s2 := castTypeMapper[SimpleTypeMapper](m2, TypeMapperKindSimple)
+-				nt0 := s1.target
+-				if nt0 == s2.source {
+-					nt0 = s2.target
+-				}
+-				return newPairTypeMapper(s1.source, s2.source, nt0, s2.target)
+-			}
+-			if m2.kind == TypeMapperKindPair {
+-				p2 := castTypeMapper[PairTypeMapper](m2, TypeMapperKindPair)
+-				nt0 := s1.target
+-				if nt0 == p2.s0 {
+-					nt0 = p2.t0
+-				} else if nt0 == p2.s1 {
+-					nt0 = p2.t1
+-				}
+-				return newTripleTypeMapper(s1.source, p2.s0, p2.s1, nt0, p2.t0, p2.t1)
+-			}
+-			if m2.kind == TypeMapperKindTriple {
+-				tr2 := castTypeMapper[TripleTypeMapper](m2, TypeMapperKindTriple)
+-				nt0 := s1.target
+-				if nt0 == tr2.s0 {
+-					nt0 = tr2.t0
+-				} else if nt0 == tr2.s1 {
+-					nt0 = tr2.t1
+-				} else if nt0 == tr2.s2 {
+-					nt0 = tr2.t2
+-				}
+-				return newQuadTypeMapper(s1.source, tr2.s0, tr2.s1, tr2.s2, nt0, tr2.t0, tr2.t1, tr2.t2)
+-			}
+-		} else if m1.kind == TypeMapperKindPair {
+-			p1 := castTypeMapper[PairTypeMapper](m1, TypeMapperKindPair)
+-			if m2.kind == TypeMapperKindSimple {
+-				s2 := castTypeMapper[SimpleTypeMapper](m2, TypeMapperKindSimple)
+-				nt0 := p1.t0
+-				if nt0 == s2.source {
+-					nt0 = s2.target
+-				}
+-				nt1 := p1.t1
+-				if nt1 == s2.source {
+-					nt1 = s2.target
+-				}
+-				return newTripleTypeMapper(p1.s0, p1.s1, s2.source, nt0, nt1, s2.target)
+-			}
+-			if m2.kind == TypeMapperKindPair {
+-				p2 := castTypeMapper[PairTypeMapper](m2, TypeMapperKindPair)
+-				nt0 := p1.t0
+-				if nt0 == p2.s0 {
+-					nt0 = p2.t0
+-				} else if nt0 == p2.s1 {
+-					nt0 = p2.t1
+-				}
+-				nt1 := p1.t1
+-				if nt1 == p2.s0 {
+-					nt1 = p2.t0
+-				} else if nt1 == p2.s1 {
+-					nt1 = p2.t1
+-				}
+-				return newQuadTypeMapper(p1.s0, p1.s1, p2.s0, p2.s1, nt0, nt1, p2.t0, p2.t1)
+-			}
+-		} else if m1.kind == TypeMapperKindTriple && m2.kind == TypeMapperKindSimple {
+-			tr1 := castTypeMapper[TripleTypeMapper](m1, TypeMapperKindTriple)
+-			s2 := castTypeMapper[SimpleTypeMapper](m2, TypeMapperKindSimple)
+-			nt0 := tr1.t0
+-			if nt0 == s2.source {
+-				nt0 = s2.target
+-			}
+-			nt1 := tr1.t1
+-			if nt1 == s2.source {
+-				nt1 = s2.target
+-			}
+-			nt2 := tr1.t2
+-			if nt2 == s2.source {
+-				nt2 = s2.target
+-			}
+-			return newQuadTypeMapper(tr1.s0, tr1.s1, tr1.s2, s2.source, nt0, nt1, nt2, s2.target)
++		var m *TypeMapper
++		switch {
++		case m1.kind == TypeMapperKindSimple:
++			d := castTypeMapper[SimpleTypeMapper](m1, TypeMapperKindSimple)
++			m = prependEntry(d.source, d.target, m1.tree, m2)
++		case m2.kind == TypeMapperKindSimple:
++			d := castTypeMapper[SimpleTypeMapper](m2, TypeMapperKindSimple)
++			m = appendEntry(m1, d.source, d.target, m2.tree)
++		case m1.kind == TypeMapperKindPair && m2.kind == TypeMapperKindPair:
++			m = mergePairs(m1, m2)
++		}
++		if m != nil {
++			return m
+ 		}
+ 	}
+ 	return newMergedTypeMapper(m1, m2)""")
+-    f["checker/mapper.go"].body("prependTypeMapping", """	s0 := getNonDistributedTypeParameter(source)
+-	if mapper == nil {
+-		return newSimpleTypeMapper(s0, target)
+-	}
+-	if mapper.kind == TypeMapperKindSimple {
+-		s2 := castTypeMapper[SimpleTypeMapper](mapper, TypeMapperKindSimple)
+-		nt0 := target
+-		if nt0 == s2.source {
+-			nt0 = s2.target
+-		}
+-		return newPairTypeMapper(s0, s2.source, nt0, s2.target)
+-	}
+-	if mapper.kind == TypeMapperKindPair {
+-		p2 := castTypeMapper[PairTypeMapper](mapper, TypeMapperKindPair)
+-		nt0 := target
+-		if nt0 == p2.s0 {
+-			nt0 = p2.t0
+-		} else if nt0 == p2.s1 {
+-			nt0 = p2.t1
+-		}
+-		return newTripleTypeMapper(s0, p2.s0, p2.s1, nt0, p2.t0, p2.t1)
+-	}
+-	if mapper.kind == TypeMapperKindTriple {
+-		tr2 := castTypeMapper[TripleTypeMapper](mapper, TypeMapperKindTriple)
+-		nt0 := target
+-		if nt0 == tr2.s0 {
+-			nt0 = tr2.t0
+-		} else if nt0 == tr2.s1 {
+-			nt0 = tr2.t1
+-		} else if nt0 == tr2.s2 {
+-			nt0 = tr2.t2
+-		}
+-		return newQuadTypeMapper(s0, tr2.s0, tr2.s1, tr2.s2, nt0, tr2.t0, tr2.t1, tr2.t2)
+-	}
+-	return newMergedTypeMapper(newSimpleTypeMapper(s0, target), mapper)""")
+-    f["checker/mapper.go"].body("appendTypeMapping", """	s := getNonDistributedTypeParameter(source)
++    f["checker/mapper.go"].body("prependTypeMapping", """	source = getNonDistributedTypeParameter(source)
+ 	if mapper == nil {
+-		return newSimpleTypeMapper(s, target)
++		return newSimpleTypeMapper(source, target)
+ 	}
+-	if mapper.kind == TypeMapperKindSimple {
+-		s1 := castTypeMapper[SimpleTypeMapper](mapper, TypeMapperKindSimple)
+-		nt0 := s1.target
+-		if nt0 == s {
+-			nt0 = target
+-		}
+-		return newPairTypeMapper(s1.source, s, nt0, target)
++	if m := prependEntry(source, target, treeList, mapper); m != nil {
++		return m
+ 	}
+-	if mapper.kind == TypeMapperKindPair {
+-		p1 := castTypeMapper[PairTypeMapper](mapper, TypeMapperKindPair)
+-		nt0 := p1.t0
+-		if nt0 == s {
+-			nt0 = target
+-		}
+-		nt1 := p1.t1
+-		if nt1 == s {
+-			nt1 = target
+-		}
+-		return newTripleTypeMapper(p1.s0, p1.s1, s, nt0, nt1, target)
++	return newMergedTypeMapper(newSimpleTypeMapper(source, target), mapper)""")
++    f["checker/mapper.go"].body("appendTypeMapping", """	source = getNonDistributedTypeParameter(source)
++	if mapper == nil {
++		return newSimpleTypeMapper(source, target)
+ 	}
+-	if mapper.kind == TypeMapperKindTriple {
+-		tr1 := castTypeMapper[TripleTypeMapper](mapper, TypeMapperKindTriple)
+-		nt0 := tr1.t0
+-		if nt0 == s {
+-			nt0 = target
+-		}
+-		nt1 := tr1.t1
+-		if nt1 == s {
+-			nt1 = target
+-		}
+-		nt2 := tr1.t2
+-		if nt2 == s {
+-			nt2 = target
+-		}
+-		return newQuadTypeMapper(tr1.s0, tr1.s1, tr1.s2, s, nt0, nt1, nt2, target)
++	if m := appendEntry(mapper, source, target, treeList); m != nil {
++		return m
+ 	}
+-	return newMergedTypeMapper(mapper, newSimpleTypeMapper(s, target))""")
++	return newMergedTypeMapper(mapper, newSimpleTypeMapper(source, target))""")
+     f["checker/mapper.go"].body("TypeMapper.Map", """	switch m.kind {
+ 	case TypeMapperKindSimple:
+ 		s := castTypeMapper[SimpleTypeMapper](m, TypeMapperKindSimple)
+@@ -5728,11 +5612,16 @@ func getValueMemberOfResolvedObjectTypeHashed(t *Type, name string, hash uint32,
+ 	case c.isConstContext(node):
+ """, """	t := c.checkExpressionEx(node, checkMode)
+ 	if t.flags&(TypeFlagsLiteral|TypeFlagsEnumLike|TypeFlagsUniqueESSymbol|TypeFlagsUnion) == 0 {
++		c.settleContext(node)
+ 		return t
+ 	}
+ 	switch {
+ 	case c.isConstContext(node):
+ """)
++    checker.sub("	contextualType := c.getApparentTypeOfContextualType(node, ContextFlagsNone)\n	inTupleContext := ",
++                "	contextualType := c.getApparentTypeOfContextualType(node, ContextFlagsNone)\n	c.noteApparentContext(contextualType)\n	inTupleContext := ")
++    checker.sub("	contextualType := c.getApparentTypeOfContextualType(node, ContextFlagsNone)\n	var contextualTypeHasPattern bool\n",
++                "	contextualType := c.getApparentTypeOfContextualType(node, ContextFlagsNone)\n	c.noteApparentContext(contextualType)\n	var contextualTypeHasPattern bool\n")
+     checker.sub("		isReadonly := c.isConstContext(node)\n",
+                 "		isReadonly := (hasComputedStringProperty || hasComputedNumberProperty || hasComputedSymbolProperty) && c.isConstContext(node)\n")
+     # A question about a statement goes back over all earlier ones that no label ends. Remember the answer in some places.
+@@ -6001,6 +5890,7 @@ type RecursionId struct {
+     f["checker/mapper.go"].sub("""	kind TypeMapperKind `customlint:"protected"`
+ """, """	kind      TypeMapperKind `customlint:"protected"`
+ 	pure      bool   // true when mapper tree contains only Simple/Array/ArrayToSingle/Merged (never recurses into instantiateType)
++	tree      uint16 // see mappers.go
+ 	variables uint32 // see variablesOfMapper
+ """)
+     f["checker/mapper.go"].sub("	m.kind = TypeMapperKindSimple //nolint:customlint\n",
+@@ -6375,7 +6265,7 @@ func (s *orderedSet) replace(oldValue *Type, newValue *Type) bool {
+ 		if tk == ast.KindIdentifier {
+ 			if source.Kind == ast.KindIdentifier {
+ 				st := source.AsIdentifier().Text
+-				if st != target.AsIdentifier().Text {
++				if st != target.AsIdentifier().Text && target.Flags&ast.NodeFlagsInWithStatement == 0 {
+ 					srcSym := mr.resolved
+ 					if srcSym == nil {
+ 						srcSym = c.getResolvedSymbol(source)
+@@ -10607,12 +10497,9 @@ func (c *Checker) allNonGenericObjectTypes(types []*Type) bool {
+     ch.sub("""		CheckSymbol:                      c.checkResolvedSymbol,
+ 		SymbolReferenced:                 c.symbolReferenced,""", """		CheckSymbol:                      c.checkResolvedSymbol,
+ 		SymbolReferenced:                 core.IfElse(c.compilerOptions.NoUnusedLocals.IsTrue() || c.compilerOptions.NoUnusedParameters.IsTrue(), c.symbolReferenced, nil),""")
+-    ch.sub("""		c.renamedBindingElementsInTypes = nil""", """		c.renamedBindingElementsInTypes = nil
+-		if !c.compilerOptions.NoUnusedLocals.IsTrue() && !c.compilerOptions.NoUnusedParameters.IsTrue() {
+-			c.nameResolver.SymbolReferenced = nil
+-		}""")
+-    ch.sub("""			c.renamedBindingElementsInTypes = append(c.renamedBindingElementsInTypes, node)""", """			c.renamedBindingElementsInTypes = append(c.renamedBindingElementsInTypes, node)
+-			c.nameResolver.SymbolReferenced = c.symbolReferenced""")
++    ch.sub("""		if c.symbolReferenceLinks.Get(c.getSymbolOfDeclaration(node)).referenceKinds == 0 {
++			wrappingDeclaration :=""", """		if c.symbolReferenceLinks.Get(c.getSymbolOfDeclaration(node)).referenceKinds == 0 && !c.isUsedInSignature(node) {
++			wrappingDeclaration :=""")
+     ch.sub("""func (c *Checker) markPropertyAsReferenced(prop *ast.Symbol, nodeForCheckWriteOnly *ast.Node, isSelfTypeAccess bool) {
+ 	if prop.Flags()&ast.SymbolFlagsClassMember == 0 || prop.ValueDeclaration() == nil {""", """func (c *Checker) markPropertyAsReferenced(prop *ast.Symbol, nodeForCheckWriteOnly *ast.Node, isSelfTypeAccess bool) {
+ 	if !c.compilerOptions.NoUnusedLocals.IsTrue() && !c.compilerOptions.NoUnusedParameters.IsTrue() {
+@@ -10827,7 +10714,7 @@ func (c *Checker) resolveCondConstrainedInfer(tp *Type, info *InferenceInfo, map
+ 				inferredType = c.getUnionTypeEx(info.candidates, UnionReductionSubtype, nil, nil)
+ 			}
+ 		} else if n := len(info.contraCandidates); n != 0 {
+-			if n == 1 {
++			if n == 1 && isOwnIntersection(info.contraCandidates[0]) {
+ 				inferredType = info.contraCandidates[0]
+ 			} else {
+ 				inferredType = c.getIntersectionType(info.contraCandidates)
+@@ -10882,6 +10769,11 @@ func (c *Checker) putScratchCondInfs(infs []*InferenceInfo) {
+ 	}
+ }
+ 
++// isOwnIntersection reports whether getIntersectionType returns the type itself if there is no other one.
++func isOwnIntersection(t *Type) bool {
++	return t.flags&(TypeFlagsAnyOrUnknown|TypeFlagsNullable|TypeFlagsIntersection) == 0
++}
++
+ func (c *Checker) getCondInferredType(info *InferenceInfo) *Type {
+ 	if info.typeParameter == c.errorType {
+ 		return info.typeParameter
+@@ -10893,7 +10785,7 @@ func (c *Checker) getCondInferredType(info *InferenceInfo) *Type {
+ 		return c.getUnionTypeEx(info.candidates, UnionReductionSubtype, nil, nil)
+ 	}
+ 	if n := len(info.contraCandidates); n != 0 {
+-		if n == 1 {
++		if n == 1 && isOwnIntersection(info.contraCandidates[0]) {
+ 			return info.contraCandidates[0]
+ 		}
+ 		return c.getIntersectionType(info.contraCandidates)
+@@ -12090,6 +11982,9 @@ func (r *Relater) relateVariances(sourceTypeArguments []*Type, targetTypeArgumen
+ """)
+     files["binder/binder.go"].sub("		file.SymbolCount = b.symbolCount\n",
+                                   "		file.SymbolCount = b.symbolCount\n		file.SortExits()\n")
++    # The binder skips the cases of bindChildren in code that is never reached.
++    files["binder/binder.go"].sub("			node.Flags |= ast.NodeFlagsUnreachable\n		}\n		b.bindEachChild(node)\n",
++                                  "			node.Flags |= ast.NodeFlagsUnreachable\n		}\n		if node.Kind == ast.KindReturnStatement || node.Kind == ast.KindYieldExpression {\n			b.file.RecordExit(node)\n		}\n		b.bindEachChild(node)\n")
+     files["binder/binder.go"].sub("	case ast.KindReturnStatement:\n		b.bindReturnStatement(node)\n",
+                                   "	case ast.KindReturnStatement:\n		b.file.RecordExit(node)\n		b.bindReturnStatement(node)\n	case ast.KindYieldExpression:\n		b.file.RecordExit(node)\n		b.bindEachChild(node)\n")
+     # Wave 25: Binder Assignments index for markNodeAssignmentsFast, isDistributionDependent cache, isConstContext cache, getOptionalType 128-slot cache.
+@@ -12256,6 +12151,9 @@ func (c *Checker) markNodeAssignmentsFast(root *ast.Node) {
+ 	t        *Type
+ 	isCache  bool
+ 	constCtx uint8
++	// For a literal, what getApparentTypeOfContextualType returned
++	hasApparent bool
++	apparent    *Type
+ }
+ 
+ type optionalTypeEntry struct {
+@@ -12691,7 +12589,7 @@ func (r *Relater) haveNoIndexInfos(source, target *Type) bool {
+ 			if refIsIdent {
+ 				node := flow.Node
+ 				if node.Kind == ast.KindIdentifier {
+-					if node.AsIdentifier().Text != ref.AsIdentifier().Text {
++					if node.AsIdentifier().Text != ref.AsIdentifier().Text && node.Flags&ast.NodeFlagsInWithStatement == 0 {
+ 						flow = flow.Antecedent
+ 						continue
+ 					}
+@@ -15777,6 +15675,9 @@ func (p *Parser) parseTypeReference() *ast.Node {
+ 				}
+ 			}
+ 		}""")
++    # Upstream stores the declared members before it works out the signatures, which can lead back here.
++    ch.sub("b.writeInt(t.AsInterfaceType().declaredMembers.Len())", "b.writeInt(c.declaredMembersOf(t).Len())")
++    ch.sub("for id, symbol := range t.AsInterfaceType().declaredMembers.All() {", "for id, symbol := range c.declaredMembersOf(t).All() {")
+     ch.sub("""func (c *Checker) getMemberLayout(t *Type, baseTypes []*Type) *MemberLayout {
+ 	if t.objectFlags&ObjectFlagsReference == 0 {
+ 		return c.createMemberLayout(t, baseTypes)
+@@ -15796,7 +15697,7 @@ func (p *Parser) parseTypeReference() *ast.Node {
+ 	source := c.getTargetType(t)
+ 	if len(baseTypes) == 0 {
+ 		intf := source.AsInterfaceType()
+-		dc := int32(intf.declaredMembers.Len())
++		dc := int32(c.declaredMembersOf(source).Len())
+ 		if layout := intf.defaultLayout; layout != nil && layout.declaredCount == dc {
+ 			return layout
+ 		}
+@@ -18205,7 +18106,8 @@ func FlowIdentReachBit(name string) uint64 {
+ }
+ 
+ func FlowAssignReachBit(node *Node) uint64 {
+-	if node == nil {
++	// A name in a with statement is only looked up, and reported if it is unknown, where control flow gets there.
++	if node == nil || node.Flags&NodeFlagsInWithStatement != 0 {
+ 		return FlowReachComplex
+ 	}
+ 	if node.Kind == KindVariableDeclaration {
+@@ -18596,11 +18498,15 @@ func (c *Checker) putCallState(s *CallState) {
+ 	c.freeCallState = s
+ }""")
+ 
+-    # Wave 73: Bare 3-instruction fast path in getGenericObjectFlags (95% of types are non-generic).
++    # Wave 73: Fast path in getGenericObjectFlags (95% of types are non-generic). Only the target of a tuple type has the
++    # flag that it is one, but no other reference is without a symbol.
+     ch71.sub("""func (c *Checker) getGenericObjectFlags(t *Type) ObjectFlags {
+ 	var combinedFlags ObjectFlags""", """func (c *Checker) getGenericObjectFlags(t *Type) ObjectFlags {
+ 	if t.flags&(TypeFlagsUnionOrIntersection|TypeFlagsInstantiable|TypeFlagsTemplateLiteral|TypeFlagsStringMapping) == 0 &&
+-		t.objectFlags&(ObjectFlagsMapped|ObjectFlagsTuple) == 0 {
++		t.objectFlags&ObjectFlagsMapped == 0 {
++		if t.objectFlags&ObjectFlagsReference != 0 && t.symbol == nil && isGenericTupleType(t) {
++			return ObjectFlagsIsGenericObjectType
++		}
+ 		return 0
+ 	}
+ 	var combinedFlags ObjectFlags""")
+@@ -19847,13 +19753,11 @@ func (c *Checker) checkIdentifierFlowSlow(node *ast.Node, symbol *ast.Symbol, lo
+ 		(c.isConstantVariable(localOrExportSymbol) && t != c.autoArrayType || c.isParameterOrMutableLocalVariable(localOrExportSymbol) && c.isPastLastAssignment(localOrExportSymbol, node)) {
+ 		flowContainer = c.getControlFlowContainer(flowContainer)
+ 	}
+-	assumeInitialized := isParameter || isAlias
+-	if !assumeInitialized && isOuterVariable {
+-		isNeverInitialized := immediateDeclaration != nil && ast.IsVariableDeclaration(immediateDeclaration) && !ast.IsForInOrOfStatement(immediateDeclaration.Parent.Parent) &&
+-			immediateDeclaration.Initializer() == nil && immediateDeclaration.AsVariableDeclaration().ExclamationToken == nil &&
+-			c.isMutableLocalVariableDeclaration(immediateDeclaration) && !c.isSymbolAssignedDefinitely(symbol)
+-		assumeInitialized = !isNeverInitialized
+-	}
++	// This may be the first that looks up the names in a with statement, which reports the unknown ones.
++	isNeverInitialized := immediateDeclaration != nil && ast.IsVariableDeclaration(immediateDeclaration) && !ast.IsForInOrOfStatement(immediateDeclaration.Parent.Parent) &&
++		immediateDeclaration.Initializer() == nil && immediateDeclaration.AsVariableDeclaration().ExclamationToken == nil &&
++		c.isMutableLocalVariableDeclaration(immediateDeclaration) && !c.isSymbolAssignedDefinitely(symbol)
++	assumeInitialized := isParameter || isAlias || isOuterVariable && !isNeverInitialized
+ 	if !assumeInitialized {
+ 		assumeInitialized = (node.Parent != nil && node.Parent.Parent != nil && ast.IsSpreadAssignment(node.Parent) && c.isDestructuringAssignmentTarget(node.Parent.Parent)) ||
+ 			symbol.Flags()&ast.SymbolFlagsModuleExports != 0 ||

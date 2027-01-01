@@ -1,0 +1,1535 @@
+diff --git a/src/aot/support/snapshot.goose b/src/aot/support/snapshot.goose
+index eeca08df..6d279155 100644
+--- a/src/aot/support/snapshot.goose
++++ b/src/aot/support/snapshot.goose
+@@ -35,6 +35,10 @@ extern fn sys_dup3(from: i64, to: i64, flags: i64) -> i64;
+ extern fn sys_clone(flags: i64, stack: i64, parent: i64, child: i64, tls: i64) -> i64;
+ extern fn sys_wait4(pid: i64, status: u8[8]&, flags: i64, usage: i64) -> i64;
+ extern fn sys_prctl(option: i64, value: i64, c: i64, d: i64, e: i64) -> i64;
++extern fn sys_close_range(first: i64, last: i64, flags: i64) -> i64;
++extern fn view_futex(addr: i64, operation: i64, expected: i64, timeout: i64[2]&) -> i64;
++extern fn sys_getattr(pid: i64, attr: i64[6]&, size: i64, flags: i64) -> i64;
++extern fn sys_setattr(pid: i64, attr: i64[6]&, flags: i64) -> i64;
+ 
+ // The image is appended to a copy of the running executable, page aligned:
+ //   header: guest size, page count, globals size, small runs, large runs, 3 spare words
+@@ -536,6 +540,8 @@ let MAX_LANES: i64 = 32;
+ let HUGE_PAGE: i64 = 1 << 21;
+ let LANES_FD: i64 = 100; // where the fork table has the descriptor of the shared memory
+ let SHMEM_THP: i64 = 101; // 0 = unknown, 1 = native shmem THP (advise/always), 2 = needs MADV_COLLAPSE (never)
++let HELPED: i64 = 102; // the address of the helper's table
++let HELPER_PID: i64 = 103;
+ 
+ fn region_word(region: i64, word: i64) -> i64 { return buffer_get(store_address(guest_region_meta()) + region * 32 + word * 8); }
+ 
+@@ -610,13 +616,37 @@ fn detect_shmem_thp() -> i64 {
+     return 0;
+ }
+ 
++// Notes where the headers in static data are whose arrays have elements, until none is missing. Returns how many still are.
++fn find_headers(headers: i64, missing: i64, start: i64, end: i64) -> i64 {
++    let meta = guest_region_meta();
++    var left = missing;
++    var at = store_address(start);
++    while left > 0 {
++        at = find_word(at, store_address(end), meta, guest_region_count() * 32);
++        if at >= store_address(end) { break; }
++        let entry = buffer_get(at);
++        if (entry - meta) % 32 == 0 {
++            let region = (entry - meta) / 32;
++            let length = buffer_get(at - 8);
++            let used = region_word(region, 0) - region_word(region, 2);
++            if buffer_get(at - 16) == region_word(region, 2) && length > 0 && used >= length && used % length == 0 && used < lane_middle_for(used / length) &&
++                buffer_get(headers + region * 8) == 0 {
++                buffer_set(headers + region * 8, at - 16 - store_address(0));
++                left -= 1;
++            }
++        }
++        at += 8;
++    }
++    return left;
++}
++
+ // Prepares lanes for children that are made later. Returns 0 if the program has
+ // no regions of at least 256 MiB, had lanes before, or may not fork.
+ export fn wt_lanes_open(count: i64) -> i32 {
+     let meta = guest_region_meta();
+     let regions = guest_region_count();
+     if buffer_get(fork_state()) == 0 || meta < 0 || regions < 2 || count < 1 || count > MAX_LANES || lane_count() > 0 ||
+-        8 + regions * (count + 2) * 8 > LANE_TABLE || regions > MAX_RUNS / 4 { return 0; }
++        64 + regions * (count + 2) * 8 > LANE_TABLE / 2 || regions > MAX_RUNS / 4 { return 0; }
+     let entries = store_address(meta);
+     let stride = region_stride();
+     if stride < 1 << 28 { return 0; }
+@@ -629,24 +659,16 @@ export fn wt_lanes_open(count: i64) -> i32 {
+     // The header of an array has the region's start, the length and the region's entry.
+     let headers = alloc_buffer(regions * 8);
+     if headers <= 0 { return 0; }
++    // They lie at both ends of the static data, which can be megabytes, with unused memory after it. So look right
++    // after the table first and stop when each array that has elements is there.
++    var missing: i64 = 0;
++    for i in regions { if region_word(i, 0) > region_word(i, 2) { missing += 1; } }
+     let first = region_word(0, 2);
+     let end = if meta + regions * 32 + LANE_TABLE < first { meta + regions * 32 + LANE_TABLE } else { first };
+-    var at = store_address(16);
+-    while true {
+-        at = find_word(at, store_address(end), meta, regions * 32);
+-        if at >= store_address(end) { break; }
+-        let entry = buffer_get(at);
+-        if (entry - meta) % 32 == 0 {
+-            let region = (entry - meta) / 32;
+-            let length = buffer_get(at - 8);
+-            let used = region_word(region, 0) - region_word(region, 2);
+-            if buffer_get(at - 16) == region_word(region, 2) && length > 0 && used >= length && used % length == 0 && used < lane_middle_for(used / length) &&
+-                buffer_get(headers + region * 8) == 0 {
+-                buffer_set(headers + region * 8, at - 16 - store_address(0));
+-            }
+-        }
+-        at += 8;
+-    }
++    let near = if meta + regions * 32 + PAGE < end { meta + regions * 32 + PAGE } else { end };
++    missing = find_headers(headers, missing, meta, near);
++    missing = find_headers(headers, missing, 16, meta);
++    let _ = find_headers(headers, missing, near, end);
+     let size = region_word(regions - 1, 2) + stride;
+     let fd = lane_memory(size);
+     if fd < 0 {
+@@ -688,9 +710,115 @@ export fn wt_lanes_open(count: i64) -> i32 {
+     let _ = free_buffer(headers, regions * 8);
+     buffer_set(child_entry(LANES_FD), fd);
+     buffer_set(child_entry(SHMEM_THP), detect_shmem_thp());
++    if shmem_thp_mode() == 2 {
++        let helped = alloc_buffer(regions * count * 8);
++        if helped > 0 {
++            buffer_set(child_entry(HELPED), helped);
++            start_helper();
++        }
++    }
+     return 1;
+ }
+ 
++// MADV_COLLAPSE has every processor empty its queues of pages and waits for that, so a process that makes its own huge
++// pages sleeps several times longer than the page takes, and the clearing of the page comes on top. A helper does both
++// for all lanes while the programs go on. It sleeps until a lane has filled a quarter of its last page. If it comes too
++// late, or there is none, the system uses small pages, or the processes make the pages themselves.
++//
++// It shares words in the second half of the lane table, which images leave out. They only matter for speed, so that
++// it does no harm if processes miss what others store there.
++let HELPER: i64 = LANE_TABLE / 2;
++let HELPER_RUNS: i64 = HELPER; // 1 while there is one
++let HELPER_SLEEPS: i64 = HELPER + 8;
++
++fn helper_word(at: i64) -> i64 { return lane_table() + at; }
++
++// How many pages a lane should have when it has so many bytes: always one more than it uses, and two from the first
++// quarter of a page on.
++fn pages_for(used: i64) -> i64 { return if used < 524288 { 0 } else { (used + HUGE_PAGE / 4 * 3) / HUGE_PAGE + 1 }; }
++
++fn has_helper() -> bool { return buffer_get(helper_word(HELPER_RUNS)) == 1; }
++
++fn wake_helper() {
++    if buffer_get(helper_word(HELPER_SLEEPS)) == 0 { return; }
++    buffer_set(helper_word(HELPER_SLEEPS), 0);
++    var none: i64[2] = [0; 2];
++    let _ = view_futex(helper_word(HELPER_SLEEPS), 1, 1, none); // FUTEX_WAKE
++}
++
++fn start_helper() {
++    if wt_processors() < 2 { return; }
++    let owner = sys_getpid();
++    buffer_set(helper_word(HELPER_RUNS), 1);
++    let pid = sys_clone(0, 0, 0, 0, 0);
++    if pid < 0 { buffer_set(helper_word(HELPER_RUNS), 0); }
++    if pid > 0 { buffer_set(child_entry(HELPER_PID), pid); }
++    if pid != 0 { return; }
++    // It ends with its owner, and holds no file or connection open.
++    let _ = sys_prctl(1, 9, 0, 0, 0);
++    if sys_getppid() != owner { let _ = sys_exit_group(0); }
++    let _ = sys_close_range(0, 0xffffffff, 0);
++    // It works for some microseconds at a time and then waits for the system. With a short slice, 0.1 ms, it starts at
++    // once if all processors are busy, and not when one of the others has used up its own slice of some milliseconds.
++    var attr: i64[6] = [0; 6];
++    if sys_getattr(0, attr, 48, 0) == 0 {
++        attr[3] = 100000;
++        let _ = sys_setattr(0, attr, 0);
++    }
++    while has_helper() {
++        buffer_set(helper_word(HELPER_SLEEPS), 1);
++        if help_lanes() { continue; }
++        var moment: i64[2] = [0, 20000000];
++        let _ = view_futex(helper_word(HELPER_SLEEPS), 0, 1, moment); // FUTEX_WAIT
++    }
++    let _ = sys_exit_group(0);
++}
++
++fn stop_helper() {
++    if lane_count() == 0 || !has_helper() { return; }
++    buffer_set(helper_word(HELPER_RUNS), 0);
++    wake_helper();
++    var status: u8[8] = [0; 8];
++    while sys_wait4(buffer_get(child_entry(HELPER_PID)), status, 0x40000000, 0) == -4 {} // __WALL: it ends without a signal
++}
++
++// Makes the next pages of all lanes that need them, and reports whether there was one.
++fn help_lanes() -> bool {
++    let lanes = lane_count();
++    var found = false;
++    for i in guest_region_count() {
++        if buffer_get(lane_header(i)) == 0 { continue; }
++        for lane in lanes {
++            let used = buffer_get(lane_end(i, lane)) - lane_start(i, lane);
++            if help_lane(i, lane, pages_for(used)) { found = true; }
++        }
++    }
++    return found;
++}
++
++// Makes the first count pages of a lane, as far as they are missing. The helper's own table has how many it made.
++fn help_lane(region: i64, lane: i64, count: i64) -> bool {
++    let done = child_entry(HELPED) + (region * lane_count() + lane) * 8;
++    var at = buffer_get(done);
++    if at >= count { return false; }
++    let first = (store_address(lane_start(region, lane)) + HUGE_PAGE - 1) & -HUGE_PAGE;
++    let limit = store_address(lane_start(region, lane) + lane_size(region));
++    let end = if count * HUGE_PAGE + first < limit { count * HUGE_PAGE + first } else { limit };
++    buffer_set(done, if end >= limit { 1 << 40 } else { (end - first) / HUGE_PAGE });
++    var page = first + at * HUGE_PAGE;
++    while page < end {
++        if is_warm(page) { page += HUGE_PAGE; continue; }
++        var run = page;
++        while run < end && (run == page || !is_warm(run)) {
++            let _ = sys_madvise(run, 1, if shmem_thp_mode() == 1 { 23 } else { 22 }); // MADV_POPULATE_WRITE or _READ
++            run += HUGE_PAGE;
++        }
++        if shmem_thp_mode() != 1 { let _ = sys_madvise(page, run - page, 25); } // MADV_COLLAPSE
++        page = run;
++    }
++    return true;
++}
++
+ // What this process appends to any array from now on goes to a lane of its own.
+ // The lengths of the arrays jump there.
+ export fn wt_lanes_enter(lane: i64) -> i32 {
+@@ -875,12 +1003,18 @@ export fn wt_lanes_save(lane: i64) -> i32 {
+     let ends = lane_end(0, lane);
+     let step = lane_count() * 8;
+     let mode = shmem_thp_mode();
++    let helper = mode == 2 && has_helper();
++    var need = false;
+     for i in guest_region_count() {
+         let end = buffer_get(entries + i * 32);
+         let before = buffer_get(ends + i * step);
+         buffer_set(ends + i * step, end);
+         if mode == 1 { continue; }
+         let start = lane_start(i, lane);
++        if helper {
++            if pages_for(end - start) > pages_for(before - start) { need = true; }
++            continue;
++        }
+         if before == 0 {
+             if end - start >= 524288 {
+                 lane_collapse_existing(i, lane);
+@@ -903,6 +1037,7 @@ export fn wt_lanes_save(lane: i64) -> i32 {
+             }
+         }
+     }
++    if need { wake_helper(); }
+     return 1;
+ }
+ 
+@@ -964,6 +1099,7 @@ export fn wt_lanes_renew(first: i64) -> i32 {
+ 
+ fn own_lanes(count: i64) -> i32 {
+     if buffer_get(fork_state()) < 2 || buffer_get(child_entry(LANES_FD)) == 0 { return 0; }
++    stop_helper(); // this process gets a table of its own
+     let fd = buffer_get(child_entry(LANES_FD));
+     let regions = guest_region_count();
+     for i in regions {
+@@ -995,12 +1131,29 @@ fn own_memory(fd: i64, start: i64, end: i64) {
+     if end > start && sys_map(store_address(start), end - start, 3, 0x4012, fd, start) != store_address(start) { host_fail(); }
+ }
+ 
++// Whether the bytes are in a lane that this process, which has had no parent, shares with its children.
++fn in_open_lane(ptr: i64, size: i64) -> bool {
++    if lane_count() == 0 || buffer_get(fork_state()) < 2 || buffer_get(child_entry(LANES_FD)) == 0 { return false; }
++    var region = guest_region_count() - 1;
++    while region > 0 && ptr < region_word(region, 2) { region -= 1; }
++    return buffer_get(lane_header(region)) != 0 && ptr >= lane_start(region, 0) && ptr + size <= lane_start(region, 0) + lane_count() * lane_size(region);
++}
++
+ // Before a fork: clears the pages that lie in count elements of size bytes and shares them with the children, so
+ // that each process reads what another one stores there.
+ export fn wt_memory_share(ptr: i64, count: i64, size: i64) -> i32 {
+     guest_check(ptr, count * size);
+     let start = (store_address(ptr) + PAGE - 1) & -PAGE;
+     let end = (store_address(ptr) + count * size) & -PAGE;
++    if in_open_lane(ptr, count * size) {
++        // All processes have these already. A mapping of their own would split the huge page around them in each one.
++        var at = start;
++        while at < end {
++            if buffer_get(at) != 0 { buffer_set(at, 0); }
++            at += 8;
++        }
++        return if end > start { 1 } else { 0 };
++    }
+     // MAP_SHARED | MAP_FIXED | MAP_ANONYMOUS | MAP_NORESERVE
+     return if end > start && sys_map(start, end - start, 3, 0x4031, -1, 0) == start { 1 } else { 0 };
+ }
+diff --git a/src/aot/x64_asm.goose b/src/aot/x64_asm.goose
+index a544ce9f..7ef2adbf 100644
+--- a/src/aot/x64_asm.goose
++++ b/src/aot/x64_asm.goose
+@@ -60,6 +60,7 @@ var x64_map_functions: bool = false;
+ var x64_map_labels: i64[>..] = [];
+ var x64_map_text: u8[>..] = [];
+ var x64_huge_pages: bool = false; // set from --huge-pages before compilation
++var x64_hot_code: i64 = 0; // with --block-counts, where the code ends that nearly all time goes to
+ var x64_optimize: bool = false; // set from --optimize before compilation
+ var x64_trusted_memory: bool = false; // set from --unsafe-no-memory-checks before compilation
+ var x64_stack_mib: i64 = 0; // set from --native-stack-mib
+@@ -251,6 +252,7 @@ root struct X64Asm {
+     rx_bounds_lbl: i64 = -1,
+     rx_island_lbl: i64 = -1,
+     rx_island_pos: i64 = -1,
++    rx_split: i64 = -1,
+     branches: X64Branch[>..] = [],
+     rx_prefix: i64[>..] = [],
+     rx_fwd: i64[>..] = [],
+@@ -1877,6 +1879,8 @@ fn x64_relax_branches(a: X64Asm&, code_start: i64, fixup_start: i64, lbl_start:
+         if fx.label < lbl_start { continue; }
+         let target = a.labels[fx.label];
+         if target < code_start || target > code_end { continue; }
++        // The part after the split goes somewhere else.
++        if a.rx_split >= 0 && (fx.pos < a.rx_split) != (target < a.rx_split) { continue; }
+         let saved: i64 = if fx.kind == 6 { 4 } else { 3 };
+         let pos = fx.pos + 2 - saved;
+         if pos < code_start { continue; }
+diff --git a/src/aot/x64_codegen.goose b/src/aot/x64_codegen.goose
+index 982cfda2..116791b2 100644
+--- a/src/aot/x64_codegen.goose
++++ b/src/aot/x64_codegen.goose
+@@ -150,7 +150,7 @@ fn x64_emit_trap_exit(a: X64Asm&, exit_lbl: i64) -> i64 {
+     x64_mov_ri32(a, RDI, 2);
+     host_write(a);
+     // A small function may use R15 for a local. Then it is not an address a little above the stack pointer,
+-    // and the exit gets a context without a path for the timing report.
++    // and the exit gets a context without a path for the timing report and without children.
+     let known = x64_new_label(a);
+     x64_mov_rr(a, true, RAX, R15);
+     x64_alu_rr(a, true, 0x29, RAX, RSP);
+@@ -158,6 +158,8 @@ fn x64_emit_trap_exit(a: X64Asm&, exit_lbl: i64) -> i64 {
+     x64_jcc(a, CC_E, known);
+     x64_xor_rr(a, false, RAX, RAX);
+     x64_push(a, RAX);
++    x64_lea_disp(a, RSP, RSP, TIMING_PATH + 8 - FORK_STATE);
++    x64_push(a, RAX);
+     x64_lea_disp(a, R15, RSP, -TIMING_PATH);
+     x64_bind(a, known);
+     x64_mov_ri32(a, RDI, 1);
+@@ -4176,7 +4178,8 @@ fn x64_init_memory(a: X64Asm&, m: const wdec::Module&, guards: bool, trap_lbl: i
+ fn x64_huge_text(a: X64Asm&) {
+     let page: u64 = 2097152;
+     let start = ELF_BASE_VADDR;
+-    let end = (ELF_CODE_VADDR + (a.code.len as u64)) & ~(page - 1);
++    var end = (ELF_CODE_VADDR + (a.code.len as u64)) & ~(page - 1);
++    if x64_hot_code > 0 { end = min(end, (ELF_CODE_VADDR + (x64_hot_code as u64) + page - 1) & ~(page - 1)); }
+     if end <= start { return; }
+     let len = end - start;
+     let done = x64_new_label(a);
+@@ -6060,7 +6063,9 @@ fn compile_x64_with_labels<Finish,Bind>(
+     let worker_idx = x64_view_worker_index(m, cdylib, guards || a.platform_call >= 0, process_lib);
+     let worker = if worker_idx >= 0 { func_lbls[worker_idx] } else { -1 };
+     let thread = if worker_idx >= 0 { x64_new_label(a) } else { -1 };
+-    let normal_exit = host_exit(a, !cdylib);
++    var forks = false;
++    for imp in m.imports { if wdec::mod_slice(m, imp.name_span) == "wt_fork" { forks = true; } }
++    let normal_exit = host_exit(a, !cdylib, forks);
+     let exit_lbl = if thread >= 0 { view_thread_exit(a,normal_exit) } else { normal_exit };
+     let landing = if library { x64_new_label(a) } else { -1 };
+     let stack_trap = if library { xl_trap(a,landing,8) } else { -1 };
+diff --git a/src/aot/x64_counts.goose b/src/aot/x64_counts.goose
+index d45f68b5..4bd31b8d 100644
+--- a/src/aot/x64_counts.goose
++++ b/src/aot/x64_counts.goose
+@@ -8,6 +8,7 @@ import decode.module;
+ import aot.x64_asm;
+ import aot.x64_ssa;
+ import aot.x64_ssa_emit;
++import aot.x64_dce;
+ import aot.pgo;
+ 
+ // Execution counts for --optimize. A program built with --count-blocks PATH
+@@ -26,10 +27,13 @@ const COUNT_NONE: u8 = 0;           // not known
+ const COUNT_ZERO: u8 = 2;           // 1 has a meaning for some instructions
+ const COUNT_ONE: i64 = 3;           // one execution, twice as many is COUNT_STEPS more
+ const COUNT_STEPS: i64 = 6;
++const COUNT_RARE: f64 = 67108864.0; // a block is rare if that many others ran for each time it did
+ 
+ var x64_count_path: u8[>..] = [];   // of a program that counts
+ var x64_count_size: i64 = 0;        // instructions of the module
+ var x64_counts: u32[>..] = [];      // by decoded instruction
++var x64_count_total: f64 = 0.0;     // their sum
++var x64_entry_count: f64 = 0.0;     // of the function that is compiled, or 0 if it did not run
+ 
+ fn counts_header(raw: const u8[:], instructions: i64, out: u8[>..]&) {
+     out.append("WTCOUNT1");
+@@ -52,31 +56,59 @@ fn read_counts(path: const u8[:], raw: const u8[:], instructions: i64) -> bool {
+     counts_header(raw, instructions, header);
+     if !read_file(path, data) || data.len != COUNT_HEADER + instructions * 4 || data[..header.len] != header { return false; }
+     x64_counts.clear();
+-    for i in 0..instructions { x64_counts.push(binary::u32le(data, COUNT_HEADER + i * 4)); }
++    x64_count_total = 0.0;
++    for i in 0..instructions {
++        x64_counts.push(binary::u32le(data, COUNT_HEADER + i * 4));
++        x64_count_total += x64_counts[i] as f64;
++    }
+     return true;
+ }
+ 
+-fn count_level(n: u32) -> u8 {
+-    if n == 0 { return COUNT_ZERO; }
+-    // The table has 2^(k/6) in 1/64.
+-    let steps: u64[6] = [64, 72, 81, 91, 102, 114];
+-    let whole = 63 - clz(n as u64);
+-    let part = ((n as u64) << 6) >> (whole as u32);
+-    var k: i64 = 5;
+-    while steps[k] > part { k -= 1; }
+-    return (COUNT_ONE + whole * COUNT_STEPS + k) as! u8;
++// 2^(1/2), 2^(1/4) and so on.
++const COUNT_ROOTS: f64[16] = [1.4142135623730951, 1.189207115002721, 1.0905077326652577, 1.0442737824274138, 1.0218971486541166, 1.0108892860517005, 1.0054299011128027, 1.0027112750502025, 1.0013547198921082, 1.0006771306930664, 1.0003385080526823, 1.0001692397053021, 1.0000846162726944, 1.0000423072413958, 1.0000211533969647, 1.0000105766425498];
++
++fn count_log2(x: f64) -> f64 {
++    var n = 0.0;
++    var rest = x;
++    while rest >= 2.0 { rest = rest * 0.5; n += 1.0; }
++    var part = 0.5;
++    for root in COUNT_ROOTS {
++        if rest >= root { rest = rest / root; n += part; }
++        part = part * 0.5;
++    }
++    return n;
++}
++
++fn count_exp2(x: f64) -> f64 {
++    var r = 1.0;
++    var rest = x;
++    while rest >= 1.0 { rest -= 1.0; r = r * 2.0; }
++    var part = 0.5;
++    for root in COUNT_ROOTS {
++        if rest >= part { rest -= part; r = r * root; }
++        part = part * 0.5;
++    }
++    return r;
+ }
+ 
+-// The number of executions that a level stands for.
+-fn count_value(level: u8) -> f64 {
+-    if level <= COUNT_ZERO { return 0.0; }
+-    let steps: f64[6] = [1.0, 1.122462, 1.259921, 1.414214, 1.587401, 1.781797];
+-    let n = (level as i64) - COUNT_ONE;
+-    var x = steps[n % COUNT_STEPS];
+-    for _ in 0..n / COUNT_STEPS { x = x * 2.0; }
+-    return x;
++// The levels of an instruction with another 8 binary digits, which `fine` has.
++fn count_level(n: f64) -> i64 {
++    if n <= 0.0 { return (COUNT_ZERO as i64) << 8; }
++    return min((COUNT_ONE << 8) + (count_log2(max(n, 1.0)) * ((COUNT_STEPS << 8) as f64) + 0.5) as! i64, 0xFFFF);
+ }
+ 
++// The number of executions that such a level stands for.
++fn count_times(level: i64) -> f64 {
++    if level < COUNT_ONE << 8 { return 0.0; }
++    return count_exp2(((level - (COUNT_ONE << 8)) as f64) / ((COUNT_STEPS << 8) as f64));
++}
++
++inline fn count_of(ins: const wdec::Instruction&) -> i64 { return (ins.aux as i64) << 8 | ins.fine as i64; }
++fn count_give(ins: wdec::Instruction&, level: i64) { ins.aux = (level >> 8) as! u8; ins.fine = (level & 255) as! u8; }
++
++// The number of executions that the level in aux stands for.
++fn count_value(level: u8) -> f64 { return count_times((level as i64) << 8); }
++
+ // Whether an instruction can carry a count. Some use `aux` themselves.
+ fn count_takes(op: u16) -> bool { return op < 0xD0 && op != 0x1A && op != 0x1B && op != 0x1C && op != 0x1F; }
+ 
+@@ -102,8 +134,39 @@ fn x64_count_heads(s: Ssa&, m: const wdec::Module&, bi: i64, heads: bool[>..]&)
+     }
+ }
+ 
++// Lets calls to functions with the same code, such as instances of a generic function, go to the first of them, which
++// gets the counts of all. The passes after this give code that ran differently other shapes, which would keep them apart.
++fn count_together(m: wdec::Module&) {
++    var live: u8[>..] = [];
++    var canon: i32[>..] = [];
++    for _ in 0..8 {
++        x64_compute_canon_decoded(m, live, canon);
++        var changed = false;
++        for ins, i in m.insns {
++            if ins.opcode != 0x10 && ins.opcode != 0x12 || ins.a < m.imported_funcs { continue; }
++            let bi = (ins.a - m.imported_funcs) as i64;
++            if canon[bi] as i64 != bi { m.insns[i].a = (canon[bi] as! u32) + m.imported_funcs; changed = true; }
++        }
++        if !changed { break; }
++    }
++    for bi in 0..m.bodies.len {
++        let c = canon[bi] as i64;
++        if c == bi { continue; }
++        for k in 0..m.bodies[bi].insns_len {
++            let sum = (x64_counts[m.bodies[c].insns_start + k] as u64) + (x64_counts[m.bodies[bi].insns_start + k] as u64);
++            x64_counts[m.bodies[c].insns_start + k] = min(sum, 0xFFFFFFFF) as! u32;
++        }
++    }
++    for bi in 0..m.bodies.len {
++        let c = canon[bi] as i64;
++        if c == bi { continue; }
++        for k in 0..m.bodies[bi].insns_len { x64_counts[m.bodies[bi].insns_start + k] = x64_counts[m.bodies[c].insns_start + k]; }
++    }
++}
++
+ // Gives the instructions of a decoded module, before any change, the counts of their blocks.
+ fn apply_counts(m: wdec::Module&) {
++    count_together(m);
+     var s = Ssa {};
+     for bi in 0..m.bodies.len {
+         if !count_graph(s, m, bi) { continue; }
+@@ -111,73 +174,160 @@ fn apply_counts(m: wdec::Module&) {
+         for b in 0..s.blocks.len {
+             let r = s.blocks[b].first;
+             if r < 0 { continue; }
+-            let level = count_level(x64_counts[s.ranges[r].from]);
+-            for ip in s.ranges[r].from..min(s.ranges[r].to + 1, end) { if count_takes(m.insns[ip].opcode) { m.insns[ip].aux = level; } }
++            let level = count_level(x64_counts[s.ranges[r].from] as f64);
++            for ip in s.ranges[r].from..min(s.ranges[r].to + 1, end) { if count_takes(m.insns[ip].opcode) { count_give(m.insns[ip], level); } }
+         }
+     }
+ }
+ 
+-// The level of the first instruction with one.
+-fn count_first(m: const wdec::Module&, from: i64, to: i64) -> u8 {
+-    for ip in from..to { if count_takes(m.insns[ip].opcode) && m.insns[ip].aux != COUNT_NONE { return m.insns[ip].aux; } }
+-    return COUNT_NONE;
++// The level of code that is entered at its start and runs to its end, or 0 if nothing tells. The passes over Wasm code
++// move instructions, which keep the count of the place they come from, so most of the code decides.
++fn count_most(m: const wdec::Module&, from: i64, to: i64) -> i64 {
++    var levels: i64[8] = [0; 8];
++    var votes: i64[8] = [0; 8];
++    var n: i64 = 0;
++    for ip in from..to {
++        if !count_takes(m.insns[ip].opcode) || m.insns[ip].aux == COUNT_NONE { continue; }
++        let level = count_of(m.insns[ip]);
++        var k: i64 = 0;
++        while k < n && levels[k] != level { k += 1; }
++        if k == 8 { continue; }
++        if k == n { levels[n] = level; n += 1; }
++        votes[k] += 1;
++    }
++    var best: i64 = 0;
++    for k in 1..n { if votes[k] >= votes[best] { best = k; } }
++    return if n == 0 { 0 } else { levels[best] };
++}
++
++// The level of a function: that of its code up to the first branch or loop.
++fn count_entry(m: const wdec::Module&, from: i64, to: i64) -> i64 {
++    var end = from;
++    while end < to {
++        let op = m.insns[end].opcode;
++        end += 1;
++        if op >= 0x03 && op <= 0x0F && op != 0x0B { break; }
++    }
++    let level = count_most(m, from, end);
++    return if level > 0 { level } else { count_most(m, from, to) };
+ }
++fn count_first(m: const wdec::Module&, from: i64, to: i64) -> u8 { return (count_entry(m, from, to) >> 8) as! u8; }
+ 
+-// The level of code from a function entered `entry` times where it is entered `site` times.
+-fn count_scaled(level: u8, entry: u8, site: u8) -> u8 {
+-    if level <= COUNT_ZERO || entry <= COUNT_ZERO || site == COUNT_NONE { return level; }
+-    if site == COUNT_ZERO { return COUNT_ZERO; }
+-    let x = (level as i64) + (site as i64) - (entry as i64);
+-    return if x < COUNT_ONE { COUNT_ZERO } else { min(x, 255) as! u8 };
++// About how many instructions of a function ran.
++fn count_ran(m: const wdec::Module&, from: i64, to: i64) -> f64 {
++    var level: i64 = 0;
++    var times = 0.0;
++    var ran = 0.0;
++    for ip in from..to {
++        let ins = m.insns[ip];
++        if count_takes(ins.opcode) && ins.aux != COUNT_NONE && count_of(ins) != level {
++            level = count_of(ins);
++            times = count_times(level);
++        }
++        ran = ran + times;
++    }
++    return ran;
+ }
+ 
+-// Replaces the estimated frequencies of blocks by the counted ones, if the function ran.
+-fn ssa_counted(s: Ssa&, m: const wdec::Module&) {
+-    if x64_counts.len == 0 { return; }
++// Gives code from a function entered `entry` times its count where that is entered `site` times.
++fn count_scale(ins: wdec::Instruction&, entry: i64, site: i64) {
++    let level = count_of(ins);
++    if ins.aux <= COUNT_ZERO || entry >> 8 <= COUNT_ZERO as i64 || site >> 8 == COUNT_NONE as i64 { return; }
++    let zero = (COUNT_ZERO as i64) << 8;
++    if site >> 8 == COUNT_ZERO as i64 { count_give(ins, zero); return; }
++    let x = level + site - entry;
++    count_give(ins, if x < COUNT_ONE << 8 { zero } else { min(x, 0xFFFF) });
++}
++
++// What is left of n after m. The digits of a count end at about a thousandth.
++inline fn count_left(n: f64, m: f64) -> f64 { return if n - m < n * 0.002 { 0.0 } else { n - m }; }
++
++struct SsaFlow { from: i64 = 0, to: i64 = 0, k: i64 = 0, n: f64 = -1.0 }
++
++// Finds how often each block ran and which way its branch went, in the graph as the program has it. What goes into a
++// block comes out of it, which tells about the blocks without instructions and about the edges.
++fn ssa_weigh(s: Ssa&, m: const wdec::Module&) {
++    x64_entry_count = 0.0;
++    if x64_counts.len == 0 || x64_count_path.len > 0 { return; }
+     let body = m.bodies[s.body];
+     let end = body.insns_start + body.insns_len;
+-    let entry = count_value(count_first(m, body.insns_start, end));
++    let entry = count_times(count_entry(m, body.insns_start, end));
+     if entry == 0.0 { return; }
++    x64_entry_count = entry;
++    ssa_order(s, false);
++    var flows: SsaFlow[>..] = [];
+     for b in s.order {
+-        var level = COUNT_NONE;
++        var level: i64 = 0;
+         var r = s.blocks[b].first;
+-        while r >= 0 && level == COUNT_NONE {
+-            level = count_first(m, s.ranges[r].from, min(s.ranges[r].to + 1, end));
++        while r >= 0 && level == 0 {
++            level = count_most(m, s.ranges[r].from, min(s.ranges[r].to + 1, end));
+             r = s.ranges[r].next;
+         }
+-        s.blocks[b].freq = if level == COUNT_NONE { -1.0 } else { count_value(level) / entry };
++        s.blocks[b].count = if b == 0 { entry } else if level == 0 { -1.0 } else { count_times(level) };
++        let n = ssa_succ_count(s, b);
++        for k in 0..n {
++            let t = ssa_succ(s, b, k);
++            var again = false;
++            if s.blocks[b].term == SO_TABLE { for j in 0..k { if ssa_succ(s, b, j) == t { again = true; break; } } }
++            if !again { flows.push(SsaFlow { from: b, to: t, k: k, .. }); }
++        }
+     }
+-    // Blocks without an instruction of the program follow from the ones around them.
+-    for b in s.order {
+-        if s.blocks[b].freq >= 0.0 { continue; }
+-        var f = 0.0;
+-        for k in 0..s.blocks[b].preds {
+-            let p = s.pred_pool[s.blocks[b].pred + k];
+-            var x = max(s.blocks[p].freq, 0.0);
+-            if s.blocks[p].term == SO_BRANCH {
+-                let o = if s.blocks[p].s0 == b { s.blocks[p].s1 } else { s.blocks[p].s0 };
+-                if o != b && s.blocks[o].preds == 1 && s.blocks[o].freq >= 0.0 { x = max(x - s.blocks[o].freq, 0.0); }
++    // For each block the sum of what is known of its ways in and out, and the number of the others.
++    var into: f64[>..] = [];
++    var out: f64[>..] = [];
++    var into_open: i64[>..] = [];
++    var out_open: i64[>..] = [];
++    into.resize(s.blocks.len, 0.0);
++    out.resize(s.blocks.len, 0.0);
++    into_open.resize(s.blocks.len, 0);
++    out_open.resize(s.blocks.len, 0);
++    for f in flows { out_open[f.from] += 1; into_open[f.to] += 1; }
++    var open = flows.len;
++    var guess = false;
++    for _ in 0..200 {
++        if open == 0 { break; }
++        var found = false;
++        for f, i in flows {
++            if f.n >= 0.0 { continue; }
++            let p = f.from;
++            let t = f.to;
++            if s.blocks[p].count < 0.0 && into_open[p] == 0 { s.blocks[p].count = into[p]; }
++            if s.blocks[t].count < 0.0 && out_open[t] == 0 && s.blocks[t].term != SO_RET && s.blocks[t].term != SO_TRAP { s.blocks[t].count = out[t]; }
++            var n = -1.0;
++            if s.blocks[p].count >= 0.0 && (out_open[p] == 1 || out[p] >= s.blocks[p].count * 0.998) { n = count_left(s.blocks[p].count, out[p]); }
++            else if s.blocks[t].count >= 0.0 && t != 0 && (into_open[t] == 1 || into[t] >= s.blocks[t].count * 0.998) { n = count_left(s.blocks[t].count, into[t]); }
++            else if guess {
++                // Several answers fit. Share what is left by what the targets have room for.
++                let rest = if s.blocks[p].count >= 0.0 { max(s.blocks[p].count - out[p], 0.0) / (out_open[p] as f64) } else { 0.0 };
++                let room = if s.blocks[t].count >= 0.0 { max(s.blocks[t].count - into[t], 0.0) } else { rest };
++                n = min(rest, room);
++                guess = false;
+             }
+-            f += x;
++            if n < 0.0 { continue; }
++            flows[i].n = n;
++            out[p] += n;
++            into[t] += n;
++            out_open[p] -= 1;
++            into_open[t] -= 1;
++            open -= 1;
++            found = true;
+         }
+-        if s.blocks[b].term == SO_JUMP && s.blocks[s.blocks[b].s0].freq >= 0.0 { f = min(f, s.blocks[s.blocks[b].s0].freq); }
+-        s.blocks[b].freq = f;
++        if !found { guess = true; }
+     }
+-    // After jump threading, a merge block can keep its pre-threading count even
+-    // though predecessors bypassed it. Bound non-header blocks by incoming flow.
+-    for b in s.order {
+-        if b == 0 || s.blocks[b].body_len > 0 { continue; }
+-        var bound = 0.0;
+-        var acyclic = true;
+-        for k in 0..s.blocks[b].preds {
+-            let p = s.pred_pool[s.blocks[b].pred + k];
+-            if s.blocks[p].rpo < 0 { continue; }
+-            if s.blocks[p].rpo >= s.blocks[b].rpo { acyclic = false; break; }
+-            bound += max(s.blocks[p].freq, 0.0);
+-        }
+-        if acyclic && s.blocks[b].freq > bound { s.blocks[b].freq = bound; }
++    for b in s.order { if s.blocks[b].count < 0.0 { s.blocks[b].count = max(into[b], out[b]); } }
++    for f in flows {
++        if f.k != 0 || s.blocks[f.from].term != SO_BRANCH { continue; }
++        let all = s.blocks[f.from].count;
++        let n = if f.n >= 0.0 { f.n } else { all * 0.5 };
++        // Both sides are known where the other one was found first.
++        s.blocks[f.from].share = if out[f.from] > 0.0 { min(n / out[f.from], 1.0) } else { 0.5 };
+     }
+-    for b in s.order { s.blocks[b].freq = max(s.blocks[b].freq, 0.00001); }
++}
++
++// Replaces the estimated frequencies of blocks by the counted ones, if the function ran.
++fn ssa_counted(s: Ssa&, m: const wdec::Module&) {
++    if x64_entry_count == 0.0 { return; }
++    for b in s.order { s.blocks[b].freq = max(s.blocks[b].count / x64_entry_count, 0.00001); }
+ }
+ 
+ // Lets the program map its counters, or go on without if it cannot.
+@@ -218,35 +368,54 @@ struct SsaChain { first: i64 = 0, freq: f64 = 0.0 }
+ 
+ // Orders the code of the blocks by their counts, so that the more frequent
+ // ways between them need no jump. The registers are assigned by then, and moves
+-// belong to edges, so any order will do that starts with the entry.
+-fn ssa_chain(s: const Ssa&, layout: i64[>..]&) {
+-    if layout.len < 3 { return; }
++// belong to edges, so any order will do that starts with the entry. In the
++// result, block + blocks is the entry of a block for jumps from code without a
++// frame, and block + 2 * blocks its copy of a return for them. Returns how many
++// stand before the rare ones, which ssa_bodies puts behind all functions.
++fn ssa_chain(s: const Ssa&, layout: i64[>..]&) -> i64 {
++    // A block below this frequency is rare.
++    let least = if x64_entry_count > 0.0 { min(x64_count_total / COUNT_RARE / x64_entry_count, 0.01) } else { 0.0 };
++    // The entries of blocks for jumps from code without a frame, and the returns for it, have their own places.
++    let n = s.blocks.len;
++    let blocks = layout.len;
++    var freq: f64[>..] = [];
++    for b in s.blocks { freq.push(b.freq); }
++    freq.resize(3 * n, 0.0);
++    for i in 0..blocks {
++        let b = layout[i];
++        if s.blocks[b].entry >= 0 { layout.push(n + b); }
++        if s.blocks[b].bare_ret >= 0 { layout.push(2 * n + b); }
++    }
++    if layout.len < 3 && least == 0.0 { return layout.len; }
+     var next: i64[>..] = [];
+     var prev: i64[>..] = [];
+     var top: i64[>..] = [];    // the first block of a chain, found through its members
+-    next.resize(s.blocks.len, -1);
+-    prev.resize(s.blocks.len, -1);
+-    for b in 0..s.blocks.len { top.push(b); }
++    next.resize(3 * n, -1);
++    prev.resize(3 * n, -1);
++    for b in 0..3 * n { top.push(b); }
+     var links: SsaLink[>..] = [];
+-    for b in layout {
++    for i in 0..blocks {
++        let b = layout[i];
+         let x = s.blocks[b];
+-        if x.term == SO_JUMP {
+-            let t = ssa_target(s, x.s0);
+-            if t >= 0 { links.push(SsaLink { freq: x.freq, from: b, to: t }); }
+-        } else if x.term == SO_BRANCH {
+-            let f = s.blocks[x.s0].freq;
+-            let g = s.blocks[x.s1].freq;
+-            // An empty block between two others has the frequency of its edge.
+-            let share = if f + g > 0.0 { x.freq / (f + g) } else { 0.5 };
+-            let t = ssa_target(s, x.s0);
+-            let u = ssa_target(s, x.s1);
+-            if t >= 0 { links.push(SsaLink { freq: f * share, from: b, to: t }); }
+-            if u >= 0 { links.push(SsaLink { freq: g * share, from: b, to: u }); }
++        let ways = ssa_succ_count(s, b);
++        // An empty block between two others has the frequency of its edge.
++        var sum = 0.0;
++        for k in 0..ways { sum += s.blocks[ssa_succ(s, b, k)].freq; }
++        for k in 0..ways {
++            var t = ssa_target(s, ssa_succ(s, b, k));
++            if t < 0 { continue; }
++            let f = if ways == 1 { x.freq } else if sum > 0.0 { s.blocks[ssa_succ(s, b, k)].freq * x.freq / sum } else { 0.5 * x.freq };
++            if x.bare && s.blocks[t].bare_ret >= 0 { t += 2 * n; freq[t] += f; }
++            // A plain jump makes the frame before it.
++            else if x.bare && s.blocks[t].entry >= 0 && x.term != SO_JUMP { t += n; freq[t] += f; }
++            if x.term == SO_JUMP || x.term == SO_BRANCH { links.push(SsaLink { freq: f, from: b, to: t }); }
+         }
+     }
++    for i in blocks..layout.len { if layout[i] < 2 * n { links.push(SsaLink { freq: freq[layout[i]], from: layout[i], to: layout[i] - n }); } }
+     sort(links) { x, y => x.freq > y.freq || x.freq == y.freq && x.from < y.from }
+     for l in links {
+         if l.to == layout[0] || next[l.from] >= 0 || prev[l.to] >= 0 { continue; }
++        if least > 0.0 && (freq[l.from] < least) != (freq[l.to] < least) { continue; }
+         var a = l.from;
+         while top[a] != a { top[a] = top[top[a]]; a = top[a]; }
+         if a == l.to { continue; }
+@@ -259,17 +428,26 @@ fn ssa_chain(s: const Ssa&, layout: i64[>..]&) {
+         if prev[b] >= 0 { continue; }
+         var most = 0.0;
+         var k = b;
+-        while k >= 0 { most = max(most, s.blocks[k].freq); k = next[k]; }
++        while k >= 0 { most = max(most, freq[k]); k = next[k]; }
+         chains.push(SsaChain { first: b, freq: if b == layout[0] { 1.0e300 } else { most } });
+     }
+     // Chains that run less often go later, so that code that runs together shares cache lines.
+     let bounds: f64[5] = [0.4, 0.1, 0.02, 0.002, 0.0];
+     layout.clear();
++    var usual: i64 = 0;
+     for round in 0..5 {
+         for c in chains {
++            if c.freq < least { continue; }
+             if c.freq < bounds[round] || round > 0 && c.freq >= bounds[round - 1] { continue; }
+             var k = c.first;
+             while k >= 0 { layout.push(k); k = next[k]; }
+         }
+     }
++    usual = layout.len;
++    for c in chains {
++        if c.freq >= least { continue; }
++        var k = c.first;
++        while k >= 0 { layout.push(k); k = next[k]; }
++    }
++    return usual;
+ }
+diff --git a/src/aot/x64_host.goose b/src/aot/x64_host.goose
+index 64c91079..6a7a1c4e 100644
+--- a/src/aot/x64_host.goose
++++ b/src/aot/x64_host.goose
+@@ -436,8 +436,59 @@ fn host_duration(a: X64Asm&, begin: i32, end: i32, decimal: i64) {
+     x64_call(a, decimal);
+ }
+ 
++// A process waits at its end until the system has freed its memory, and its
++// parent waits with it: milliseconds for the gigabytes that processes made by
++// wt_fork share. So one that has forked leaves its memory to a process that
++// only waits for the end of this one. It has no stack of its own, so it may
++// only make system calls. Without it, this one frees the memory as before.
++fn leave_memory(a: X64Asm&) {
++    let end = x64_new_label(a);
++    let wait = x64_new_label(a);
++    let gone = x64_new_label(a);
++    x64_cmp_mi8(a, true, R15, FORK_STATE, 2); // the address of a table after the first fork
++    x64_jcc(a, CC_B, end);
++    x64_mov_rm(a, true, RAX, R15, FORK_STATE);
++    x64_cmp_mi8(a, true, RAX, 0, 0); // not in a child
++    x64_jcc(a, CC_NE, end);
++    // All that reads what this process wrote should see its end now.
++    x64_xor_rr(a, false, RDI, RDI);
++    x64_mov_ri32(a, RSI, 0xffffffff);
++    x64_xor_rr(a, false, RDX, RDX);
++    x64_mov_ri32(a, RAX, 436); // close_range
++    x64_syscall(a);
++    x64_mov_ri32(a, RAX, 39); // getpid
++    x64_syscall(a);
++    x64_mov_rr(a, true, RBX, RAX);
++    x64_mov_ri32(a, RDI, 0x100); // CLONE_VM, and no signal at its end
++    x64_xor_rr(a, false, RSI, RSI);
++    x64_xor_rr(a, false, RDX, RDX);
++    x64_xor_rr(a, false, R10, R10);
++    x64_xor_rr(a, false, R8, R8);
++    x64_mov_ri32(a, RAX, 56); // clone
++    x64_syscall(a);
++    x64_test_rr(a, true, RAX, RAX);
++    x64_jcc(a, CC_NE, end);
++    x64_mov_ri32(a, RDI, 1); // PR_SET_PDEATHSIG
++    x64_mov_ri32(a, RSI, 9);
++    x64_mov_ri32(a, RAX, 157); // prctl
++    x64_syscall(a);
++    x64_mov_ri32(a, RAX, 110); // getppid
++    x64_syscall(a);
++    x64_cmp_rr(a, true, RAX, RBX);
++    x64_jcc(a, CC_NE, gone);
++    x64_bind(a, wait);
++    x64_mov_ri32(a, RAX, 34); // pause
++    x64_syscall(a);
++    x64_jmp(a, wait);
++    x64_bind(a, gone);
++    x64_xor_rr(a, false, RDI, RDI);
++    x64_mov_ri32(a, RAX, 231); // exit_group
++    x64_syscall(a);
++    x64_bind(a, end);
++}
++
+ // Shared normal return, proc_exit and guest trap epilogue. RDI = exit code.
+-fn host_exit(a: X64Asm&, standalone: bool) -> i64 {
++fn host_exit(a: X64Asm&, standalone: bool, forks: bool) -> i64 {
+     let lbl = x64_new_label(a);
+     x64_bind(a, lbl);
+     if standalone {
+@@ -467,6 +518,7 @@ fn host_exit(a: X64Asm&, standalone: bool) -> i64 {
+         x64_mov_ri32(a, RAX, 3); // close
+         x64_syscall(a);
+         x64_bind(a, done);
++        if forks && a.platform_call < 0 { leave_memory(a); }
+         x64_pop(a, RDI);
+         x64_mov_ri32(a, RAX, 231);
+         x64_syscall(a);
+diff --git a/src/aot/x64_inline.goose b/src/aot/x64_inline.goose
+index 6362e77d..a5507637 100644
+--- a/src/aot/x64_inline.goose
++++ b/src/aot/x64_inline.goose
+@@ -48,6 +48,7 @@ struct InlineCalleeInfo {
+     total_locs: i64 = 0,
+     block_bt: u64 = 0,
+     entry: u8 = 0,      // the count of its first block, see x64_counts.goose
++    entered: i64 = 0,   // with all digits
+     zero_mask: u64 = 0, // bit l set if declared local l (0..63) may be read before write
+     has_loop: bool = false,
+ }
+@@ -210,6 +211,7 @@ fn inline_analyze_callee(m: const wdec::Module&, bi: i64, cdylib: bool = false,
+     info.zero_mask = zero_mask;
+     info.has_loop = has_loop;
+     info.entry = entry;
++    info.entered = count_entry(m, body.insns_start, end);
+     return info;
+ }
+ 
+@@ -629,7 +631,7 @@ fn x64_inline_module(m: const wdec::Module&, out: wdec::Module&, cdylib: bool =
+                     for cip in callee.insns_start..cend {
+                         var cins = out.insns[cip];
+                         let cop = cins.opcode;
+-                        if hot != 0 && count_takes(cop) { cins.aux = count_scaled(cins.aux, ci.entry, ins.aux); }
++                        if hot != 0 && count_takes(cop) { count_scale(cins, ci.entered, count_of(ins)); }
+                         if cop == 0x02 || cop == 0x03 || cop == 0x04 {
+                             cdepth += 1;
+                             new_insns.push(cins);
+diff --git a/src/aot/x64_process.goose b/src/aot/x64_process.goose
+index 11dd3ce3..fe2d04a3 100644
+--- a/src/aot/x64_process.goose
++++ b/src/aot/x64_process.goose
+@@ -803,6 +803,7 @@ fn snapshot_primitive(a: X64Asm&, name: const u8[:], standalone: bool, guest_fre
+     else if name == "sys_sendfile" { process_syscall(a, 40, 4, 0); }
+     else if name == "sys_madvise" { process_syscall(a, 28, 3, 0); }
+     else if name == "sys_mincore" { process_syscall(a, 27, 3, 4); }
++    else if name == "sys_close_range" { process_syscall(a, 436, 3, 0); }
+     else if name == "sys_poll_children" { process_syscall(a, 7, 3, 1); }
+     else if name == "sys_memfd" { process_syscall(a, 319, 2, 1); }
+     else if name == "sys_truncate" { process_syscall(a, 77, 2, 0); }
+@@ -906,6 +907,8 @@ fn process_primitive(a: X64Asm&, name: const u8[:], reserve: i64, wide: bool, fa
+     else if name == "sys_getpid" { process_syscall(a, 39, 0, 0); }
+     else if name == "sys_getppid" { process_syscall(a, 110, 0, 0); }
+     else if name == "sys_prctl" { process_syscall(a, 157, 5, 0); }
++    else if name == "sys_setattr" { process_syscall(a, 314, 3, 2); }
++    else if name == "sys_getattr" { process_syscall(a, 315, 4, 2); }
+     else if name == "signal_address" { process_signal_address(a); }
+     else if name == "sys_sigaction" { process_syscall(a, 13, 4, 6); }
+     else if name == "sys_getaction" { process_syscall(a, 13, 4, 4); }
+diff --git a/src/aot/x64_ssa.goose b/src/aot/x64_ssa.goose
+index 4160f0e4..8fdac690 100644
+--- a/src/aot/x64_ssa.goose
++++ b/src/aot/x64_ssa.goose
+@@ -100,6 +100,7 @@ struct SsaRange {
+     to: i64 = 0,
+     h: i64 = 0,
+     moved: i64 = 0,
++    out: i64 = -1,         // of one from another block, the height of the stack after what stands before it
+     next: i64 = -1,
+ }
+ 
+@@ -132,6 +133,8 @@ struct SsaBlock {
+     body_len: i64 = 0,
+     cold: bool = false,
+     freq: f64 = 0.0,
++    count: f64 = -1.0,     // how often it ran, see ssa_weigh. Every change of the graph keeps that up to date
++    share: f64 = 0.5,      // of a branch, the part that goes to s0
+     reached: bool = false,
+     only: i64 = -1,        // the predecessor of a block that starts with what the predecessor ended with
+     cond: i64 = -1,
+@@ -304,6 +307,7 @@ root struct Ssa {
+     ra_part: i64 = -1,            // the first block of ra_layout that a call may come before, or -1
+     ra_frame_freq: f64 = 1.0,     // frequency of entering the framed part when ra_part > 0
+     bare: bool = false,           // the block being emitted runs without the frame
++    split: i64 = -1,              // the label where its rare blocks start, which ssa_bodies puts behind all functions
+     ra_movis: i64[>..] = [],      // constants in registers of the current block
+     ra_hoist_to: i64[>..] = [],   // preheader block where a loop block's 64-bit constants live, or -1
+     ra_hoist_lo: i64[>..] = [],   // slice range in ra_hoist_pool for each preheader block
+@@ -797,24 +801,58 @@ fn ssa_decided(s: const Ssa&, m: const wdec::Module&, p: i64, b: i64) -> bool, b
+ }
+ const SSA_SETS: i64 = 32;
+ 
++// How often the block b went to its successor k.
++fn ssa_flow(s: const Ssa&, b: i64, k: i64) -> f64 {
++    let x = s.blocks[b];
++    if x.count < 0.0 { return -1.0; }
++    if x.term == SO_BRANCH { return x.count * (if k == 0 { x.share } else { 1.0 - x.share }); }
++    if x.term != SO_TABLE { return x.count; }
++    var all = 0.0;
++    for j in 0..x.table_len {
++        var again = false;
++        for i in 0..j { if s.table_pool[x.table + i] == s.table_pool[x.table + j] { again = true; break; } }
++        if !again { all += max(s.blocks[s.table_pool[x.table + j]].count, 0.0); }
++    }
++    let to = max(s.blocks[s.table_pool[x.table + k]].count, 0.0);
++    return if all > 0.0 { min(x.count * to / all, to) } else { 0.0 };
++}
++
++// The executions of b that came from p do not pass it anymore. They went to the successor `side`, or to either if that is -1.
++fn ssa_bypass(s: Ssa&, p: i64, b: i64, side: i64 = -1) {
++    let n = s.blocks[p].count;
++    let x = s.blocks[b];
++    if n < 0.0 || x.count < 0.0 { return; }
++    if side < 0 || x.term != SO_BRANCH { s.blocks[b].count = max(x.count - n, 0.0); return; }
++    let f = max(x.count * x.share - (if side == 0 { n } else { 0.0 }), 0.0);
++    let g = max(x.count * (1.0 - x.share) - (if side == 1 { n } else { 0.0 }), 0.0);
++    s.blocks[b].count = f + g;
++    if f + g > 0.0 { s.blocks[b].share = f / (f + g); }
++}
++
+ // Appends the ranges and the terminator of b to p, which ends with a jump to b.
+ fn ssa_append(s: Ssa&, p: i64, b: i64) {
+     var r = s.blocks[b].first;
+-    if r < 0 { ssa_add_range(s, p, SsaRange { h: s.blocks[b].h, moved: s.blocks[b].moved, .. }); }
++    let out = s.blocks[p].out;
++    if r < 0 { ssa_add_range(s, p, SsaRange { h: s.blocks[b].h, moved: s.blocks[b].moved, out: out, .. }); }
+     while r >= 0 {
+         var copy = s.ranges[r];
+         let next = copy.next;
+         copy.next = -1;
+-        if r == s.blocks[b].first { copy.h = s.blocks[b].h; copy.moved = s.blocks[b].moved; }
++        if r == s.blocks[b].first { copy.h = s.blocks[b].h; copy.moved = s.blocks[b].moved; copy.out = out; }
+         ssa_add_range(s, p, copy);
+         r = next;
+     }
+     s.blocks[p].term = s.blocks[b].term;
++    s.blocks[p].share = s.blocks[b].share;
+     s.blocks[p].s0 = s.blocks[b].s0;
+     s.blocks[p].s1 = s.blocks[b].s1;
+     s.blocks[p].table = s.blocks[b].table;
+     s.blocks[p].table_len = s.blocks[b].table_len;
+     s.blocks[p].out = s.blocks[b].out;
++    if s.blocks[b].term != SO_TABLE { return; }
++    // ssa_set_succ changes the ways out of one of them only.
++    s.blocks[p].table = s.table_pool.len;
++    for k in 0..s.blocks[b].table_len { let t = s.table_pool[s.blocks[b].table + k]; s.table_pool.push(t); }
+ }
+ 
+ // Whether a loop starts with a small test that can leave it.
+@@ -841,7 +879,9 @@ fn ssa_part_jumps(s: Ssa&, m: const wdec::Module&, p: i64) {
+     for k in 0..ssa_succ_count(s, p) {
+         let b = ssa_succ(s, p, k);
+         if !ssa_rotates(s, m, b) { continue; }
++        let n = ssa_flow(s, p, k);
+         let e = ssa_new_block(s, s.blocks[b].h, 0);
++        s.blocks[e].count = n;
+         s.blocks[e].term = SO_JUMP;
+         s.blocks[e].s0 = b;
+         s.blocks[e].out = s.blocks[b].h;
+@@ -856,13 +896,17 @@ const SSA_HOPS: i64 = 4;
+ fn ssa_decide(s: Ssa&, m: const wdec::Module&, p: i64) -> bool {
+     let before = s.blocks[p];
+     let count = s.ranges.len;
+-    for _ in 0..SSA_HOPS {
++    var passed: i64[SSA_HOPS] = [0; SSA_HOPS];
++    for hop in 0..SSA_HOPS {
+         let b = s.blocks[p].s0;
+         let term = s.blocks[b].term;
+         if b == p || s.blocks[b].loop_start || term != SO_JUMP && term != SO_BRANCH || !ssa_small(s, m, b, if term == SO_JUMP { 0 } else { 8 }) { break; }
++        passed[hop] = b;
+         if term == SO_JUMP { ssa_append(s, p, b); continue; }
+         let decided, holds = ssa_decided(s, m, p, b);
+         if !decided { break; }
++        for k in 0..hop { ssa_bypass(s, p, passed[k]); }
++        ssa_bypass(s, p, b, if holds { 0 } else { 1 });
+         ssa_append(s, p, b);
+         // The condition stays on the stack, where a value that moves along could be mistaken for it.
+         let next = if holds { s.blocks[p].s0 } else { s.blocks[p].s1 };
+@@ -953,7 +997,7 @@ fn ssa_thread(s: Ssa&, m: const wdec::Module&) {
+                     if s.blocks[b].loop_start { copy = s.rotate && ssa_rotates(s, m, b); }
+                     else if s.blocks[p].first >= 0 && (s.blocks[b].moved > 0 && ssa_small(s, m, b, 2) || ssa_local_branch(s, m, p, b)) { copy = true; }
+                 }
+-                if copy { ssa_append(s, p, b); }
++                if copy { ssa_bypass(s, p, b); ssa_append(s, p, b); }
+                 else if !ssa_decide(s, m, p) { break; }
+                 if s.rotate { ssa_part_jumps(s, m, p); }
+                 changed = true;
+@@ -1050,10 +1094,14 @@ fn ssa_split_rets(s: Ssa&, m: const wdec::Module&) {
+             if ssa_ret_size(s, m, t, 32) > 32 { continue; }
+             if bare_copy[t] < 0 {
+                 let c = ssa_new_block(s, s.blocks[t].h, s.blocks[t].moved);
++                s.blocks[c].count = 0.0;
+                 if s.blocks[t].first >= 0 { ssa_append(s, c, t); }
+                 else { s.blocks[c].term = SO_RET; s.blocks[c].out = s.blocks[t].out; }
+                 bare_copy[t] = c;
+             }
++            let n = max(ssa_flow(s, b, k), 0.0);
++            s.blocks[bare_copy[t]].count += n;
++            s.blocks[t].count = max(s.blocks[t].count - n, 0.0);
+             ssa_set_succ(s, b, k, bare_copy[t]);
+         }
+     }
+@@ -1081,10 +1129,14 @@ fn ssa_unroll(s: Ssa&, m: const wdec::Module&, b: i64) {
+         r = s.ranges[r].next;
+     }
+     let back = ssa_succ(s, b, side);
++    // Each copy runs as often as the one before it goes on.
++    let on = if side == 0 { s.blocks[b].share } else { 1.0 - s.blocks[b].share };
++    if s.blocks[b].count >= 0.0 { s.blocks[b].count = s.blocks[b].count / (1.0 + on + on * on + on * on * on); }
+     var last = b;
+     for _ in 0..3 {
+         let copy = ssa_new_block(s, s.blocks[b].h, s.blocks[b].moved);
+         ssa_append(s, copy, b);
++        s.blocks[copy].count = if s.blocks[b].count >= 0.0 { s.blocks[last].count * on } else { -1.0 };
+         ssa_set_succ(s, copy, side, back);
+         ssa_set_succ(s, last, side, copy);
+         last = copy;
+@@ -1170,7 +1222,9 @@ fn ssa_analyze(s: Ssa&) -> bool {
+         for k in 0..n {
+             let t = ssa_succ(s, b, k);
+             if s.blocks[t].preds < 2 { continue; }
++            let flow = ssa_flow(s, b, k);
+             let e = ssa_new_block(s, s.blocks[t].h, s.blocks[t].moved);
++            s.blocks[e].count = flow;
+             s.blocks[e].term = SO_JUMP;
+             s.blocks[e].s0 = t;
+             s.blocks[e].out = s.blocks[t].h;
+@@ -2878,6 +2932,8 @@ fn ssa_fill(s: Ssa&, m: const wdec::Module&, params: i64) {
+         while r >= 0 {
+             let range = s.ranges[r];
+             if !first {
++                // The condition of a branch that became a jump is still there.
++                if range.out >= 0 && s.stack.len > range.out { s.stack.resize(range.out, -1); }
+                 let from = s.stack.len - range.moved;
+                 let to = range.h - range.moved;
+                 for k in 0..range.moved {
+diff --git a/src/aot/x64_ssa_emit.goose b/src/aot/x64_ssa_emit.goose
+index c8b5798a..521ee76b 100644
+--- a/src/aot/x64_ssa_emit.goose
++++ b/src/aot/x64_ssa_emit.goose
+@@ -9,6 +9,7 @@ import aot.x64_asm;
+ import aot.x64_ssa;
+ import aot.x64_ssa_sink;
+ import aot.x64_ssa_views;
++import aot.x64_ssa_turns;
+ import aot.x64_ssa_alloc;
+ import aot.x64_library;
+ import aot.x64_tables;
+@@ -1672,36 +1673,49 @@ fn ssa_emit(s: Ssa&, a: X64Asm&, m: const wdec::Module&, params: i64, traps: X64
+             }
+         }
+     }
+-    ssa_chain(s, layout);
++    let usual = ssa_chain(s, layout);
++    s.split = -1;
+     for b in layout {
+-        if s.blocks[b].entry >= 0 { s.blocks[b].entry = x64_new_label(a); }
+-        if s.blocks[b].bare_ret >= 0 { s.blocks[b].bare_ret = x64_new_label(a); }
++        if b >= 2 * s.blocks.len { s.blocks[b - 2 * s.blocks.len].bare_ret = x64_new_label(a); }
++        else if b >= s.blocks.len { s.blocks[b - s.blocks.len].entry = x64_new_label(a); }
+     }
+     if !s.blocks[layout[0]].bare { ssa_enter(s, a); }
+     s.bare = false;
+-    var apart: i64[>..] = []; // blocks whose entry does not stand before them
+-    var bare_apart: i64[>..] = []; // clean SO_RET blocks whose bare_ret does not stand before them
+     var tbl_lbls: i64[>..] = [];
+     var tbl_starts: i64[>..] = [];
+     var tbl_lens: i64[>..] = [];
+     var tbl_targets: i64[>..] = [];
+     var moved: i64 = 0;        // in all of them
+     var fwd = SsaFwd {};
+-    for b, bi in layout {
++    for at, bi in layout {
++        let b = at % s.blocks.len;
+         let here = s.blocks[b];
+-        let follow = if bi + 1 < layout.len { layout[bi + 1] } else { -1 };
+-        if s.bare && here.entry >= 0 { x64_bind(a, here.entry); ssa_enter(s, a); }
+-        else if here.entry >= 0 { apart.push(b); }
+-        if s.bare && here.bare_ret >= 0 {
++        if bi == usual {
++            s.split = x64_new_label(a);
++            x64_bind(a, s.split);
++            a.zero_end = -1;
++            a.cmp_end = -1;
++        }
++        let beside = if bi + 1 < layout.len && bi + 1 != usual { layout[bi + 1] } else { -1 };
++        if at >= 2 * s.blocks.len {
++            s.bare = true;
+             x64_bind(a, here.bare_ret);
+             ssa_fwd_clear(fwd);
+             a.last_push_end = -1;
+             if x64_count_path.len > 0 && here.first >= 0 { x64_count_block(a, s.ranges[here.first].from); }
+             let _ = ssa_emit_ops(s, a, m, b, -1, edges, inner, traps, func_lbls, stubs, tbl_lbls, tbl_starts, tbl_lens, tbl_targets, fwd);
+-        } else if here.bare_ret >= 0 { bare_apart.push(b); }
++            continue;
++        }
++        if at >= s.blocks.len {
++            x64_bind(a, here.entry);
++            ssa_enter(s, a);
++            if beside != b { x64_jmp(a, here.label); }
++            continue;
++        }
++        let follow = ssa_beside(s, here, beside);
+         var only = if bi > 0 { here.only } else { -1 };
+         while only >= 0 && only != layout[bi - 1] && ssa_target(s, only) == b { only = s.blocks[only].only; }
+-        let fwd_fall = bi > 0 && only == layout[bi - 1] && here.entry < 0 && here.bare_ret < 0
++        let fwd_fall = bi > 0 && bi != usual && only == layout[bi - 1] && here.entry < 0 && here.bare_ret < 0
+             && here.bare == s.blocks[only].bare && (s.blocks[only].term == SO_BRANCH || s.blocks[only].term == SO_JUMP)
+             && x64_count_path.len == 0;
+         let fall = fwd_fall && (a.zero_end == a.code.len || a.cmp_end == a.code.len);
+@@ -1724,19 +1738,6 @@ fn ssa_emit(s: Ssa&, a: X64Asm&, m: const wdec::Module&, params: i64, traps: X64
+         moved += ssa_emit_ops(s, a, m, b, follow, edges, inner, traps, func_lbls, stubs, tbl_lbls, tbl_starts, tbl_lens, tbl_targets, fwd);
+     }
+     if moved < inner.len { s.failed = true; }
+-    for b in apart {
+-        x64_bind(a, s.blocks[b].entry);
+-        ssa_enter(s, a);
+-        x64_jmp(a, s.blocks[b].label);
+-    }
+-    for b in bare_apart {
+-        s.bare = true;
+-        x64_bind(a, s.blocks[b].bare_ret);
+-        ssa_fwd_clear(fwd);
+-        a.last_push_end = -1;
+-        if x64_count_path.len > 0 && s.blocks[b].first >= 0 { x64_count_block(a, s.ranges[s.blocks[b].first].from); }
+-        let _ = ssa_emit_ops(s, a, m, b, -1, edges, inner, traps, func_lbls, stubs, tbl_lbls, tbl_starts, tbl_lens, tbl_targets, fwd);
+-    }
+     for ti in 0..tbl_lbls.len {
+         x64_bind(a, tbl_lbls[ti]);
+         let st = tbl_starts[ti];
+@@ -1749,6 +1750,18 @@ fn ssa_emit(s: Ssa&, a: X64Asm&, m: const wdec::Module&, params: i64, traps: X64
+     s.bare = false;
+ }
+ 
++// The block that code falls into: the next one in the layout unless it stands there in another form.
++fn ssa_beside(s: const Ssa&, here: SsaBlock, next: i64) -> i64 {
++    if next < 0 { return -1; }
++    let form = next / s.blocks.len;
++    let b = next % s.blocks.len;
++    if !here.bare { return if form == 0 { b } else { -1 }; }
++    if s.blocks[b].bare_ret >= 0 { return if form == 2 { b } else { -1 }; }
++    // A plain jump makes the frame before it.
++    if s.blocks[b].entry >= 0 { return if (form == 1) == (here.term != SO_JUMP) { b } else { -1 }; }
++    return b;
++}
++
+ fn ssa_follow(s: const Ssa&, b: i64, trap: i64) -> i64 { return if b >= 0 { ssa_label(s, b, trap) } else { -1 }; }
+ 
+ // Compiles one function to its register entry. False if it is left to the other generator.
+@@ -1757,7 +1770,6 @@ fn ssa_compile(s: Ssa&, a: X64Asm&, m: const wdec::Module&, body: i64, traps: X6
+     let ty = m.subtypes[m.functions[body]];
+     let b = m.bodies[body];
+     if s.labels[f] < 0 || b.insns_len > SSA_MAX_INSNS { return false; }
+-    s.values.clear(); s.wides.clear(); s.wides.push(0); s.list.clear(); s.args.clear(); s.stack.clear(); s.loads.clear(); s.load_pool.clear();
+     s.kinds.clear();
+     s.failed = false;
+     s.state = 0;
+@@ -1774,6 +1786,7 @@ fn ssa_compile(s: Ssa&, a: X64Asm&, m: const wdec::Module&, body: i64, traps: X6
+     while true {
+         s.blocks.clear(); s.ranges.clear(); s.frames.clear(); s.table_pool.clear();
+         if !ssa_graph(s, m) { return false; }
++        ssa_weigh(s, m);
+         if x64_count_path.len == 0 { ssa_thread(s, m); }
+         if ssa_analyze(s) { ssa_counted(s, m); break; }
+         // Copies can leave a loop with two ways in.
+@@ -1782,10 +1795,31 @@ fn ssa_compile(s: Ssa&, a: X64Asm&, m: const wdec::Module&, body: i64, traps: X6
+     }
+     var size: i64 = 256;
+     while size < b.insns_len { size *= 2; }
+-    s.heads.clear();
+-    s.heads.resize(size, -1);
+-    ssa_clear_definitions(s, size * 2);
+-    ssa_fill(s, m, ty.len1);
++    var turns: i64 = if x64_entry_count > 0.0 { TURN_ROUNDS } else { 0 };
++    var graph: SsaBlock[>..] = [];
++    while true {
++        graph.clear();
++        if turns > 0 { graph.append(s.blocks); }
++        s.values.clear(); s.wides.clear(); s.wides.push(0); s.list.clear(); s.args.clear(); s.stack.clear(); s.loads.clear(); s.load_pool.clear();
++        s.state = 0;
++        s.heads.clear();
++        s.heads.resize(size, -1);
++        ssa_clear_definitions(s, size * 2);
++        ssa_fill(s, m, ty.len1);
++        if s.failed { return false; }
++        if turns == 0 { break; }
++        turns -= 1;
++        let made = s.values.len;
++        if ssa_turn(s, m, graph) {
++            if ssa_analyze(s) { ssa_counted(s, m); continue; }
++            return false;
++        }
++        if s.values.len == made { break; }
++        // The search made values that belong nowhere.
++        s.blocks.clear();
++        s.blocks.append(graph);
++        turns = 0;
++    }
+     if s.failed { return false; }
+     ssa_mark(s);
+     ssa_views(s);
+@@ -1883,7 +1917,9 @@ fn ssa_compile(s: Ssa&, a: X64Asm&, m: const wdec::Module&, body: i64, traps: X6
+         s.call_clobbers[f] = clob & s.vol;
+         s.call_xmm[f] = xm & SSA_XMM_ALL;
+     }
++    a.rx_split = if s.split >= 0 { a.labels[s.split] } else { -1 };
+     x64_relax_branches(a, code_start, fixup_start, label_start);
++    a.rx_split = -1;
+     return true;
+ }
+ 
+@@ -2112,6 +2148,7 @@ fn ssa_bodies(a: X64Asm&, m: const wdec::Module&, skip: const bool[:], leave: co
+         var f_fe: i64[>..] = []; f_fe.resize(m.bodies.len, -1);
+         var f_ls: i64[>..] = []; f_ls.resize(m.bodies.len, -1);
+         var f_le: i64[>..] = []; f_le.resize(m.bodies.len, -1);
++        var f_sp: i64[>..] = []; f_sp.resize(m.bodies.len, -1);   // where the rare part starts
+         for bi in post {
+             let fs = a.fixups.len;
+             let ls = a.labels.len;
+@@ -2124,6 +2161,7 @@ fn ssa_bodies(a: X64Asm&, m: const wdec::Module&, skip: const bool[:], leave: co
+                 f_fe[bi] = a.fixups.len;
+                 f_ls[bi] = ls;
+                 f_le[bi] = a.labels.len;
++                f_sp[bi] = if s.split >= 0 { a.labels[s.split] } else { a.code.len };
+                 if alias_head.len > 0 {
+                     for k in alias_head[bi]..alias_head[bi + 1] {
+                         let af = imp + alias_list[k];
+@@ -2143,10 +2181,24 @@ fn ssa_bodies(a: X64Asm&, m: const wdec::Module&, skip: const bool[:], leave: co
+             order.push(((255 - lv) << 40) | (rank[bi] << 20) | bi);
+         }
+         sort(order[..]);
++        var ran: f64[>..] = [];
++        var rest = 0.0;
++        for entry in order {
++            let b = m.bodies[entry & 0xFFFFF];
++            let x = count_ran(m, b.insns_start, b.insns_start + b.insns_len);
++            ran.push(x);
++            rest = rest + x;
++        }
++        // Moving a page of code costs every start half a millisecond, which a few percent of the time do not pay for.
++        let rare = rest / 32.0;
++        x64_hot_code = 0;
++        var f_to: i64[>..] = []; f_to.resize(m.bodies.len, 0);      // how far the two parts move
++        var f_rare: i64[>..] = []; f_rare.resize(m.bodies.len, 0);
+         var new_code: u8[>..] = [];
+         var new_fixups: X64Fixup[>..] = [];
+-        for entry in order {
++        for entry, at in order {
+             let bi = entry & 0xFFFFF;
++            rest = rest - ran[at];
+             if !done[bi] { continue; }
+             if !a.baseline && !a.small {
+                 let rem = -(base_code + new_code.len) & 31;
+@@ -2154,20 +2206,31 @@ fn ssa_bodies(a: X64Asm&, m: const wdec::Module&, skip: const bool[:], leave: co
+                 while left >= 8 { new_code.append("\x0f\x1f\x84\x00\x00\x00\x00\x00"); left -= 8; }
+                 while left > 0 { new_code.push(0x90); left -= 1; }
+             }
+-            let new_pos = base_code + new_code.len;
++            f_to[bi] = base_code + new_code.len - f_cs[bi];
++            new_code.append(a.code[f_cs[bi]..f_sp[bi]]);
++            if x64_hot_code == 0 && rest < rare { x64_hot_code = base_code + new_code.len; }
++        }
++        for entry in order {
++            let bi = entry & 0xFFFFF;
++            if !done[bi] { continue; }
++            f_rare[bi] = base_code + new_code.len - f_sp[bi];
++            new_code.append(a.code[f_sp[bi]..f_ce[bi]]);
++        }
++        for entry in order {
++            let bi = entry & 0xFFFFF;
++            if !done[bi] { continue; }
+             let cs = f_cs[bi];
+             let ce = f_ce[bi];
+-            let delta = new_pos - cs;
+-            new_code.append(a.code[cs..ce]);
++            let sp = f_sp[bi];
+             for fi in f_fs[bi]..f_fe[bi] {
+                 var fx = a.fixups[fi];
+-                if fx.kind != 5 { fx.pos += delta; }
++                if fx.kind != 5 { fx.pos += if fx.pos < sp { f_to[bi] } else { f_rare[bi] }; }
+                 new_fixups.push(fx);
+             }
+-            a.labels[s.labels[imp + bi]] += delta;
++            a.labels[s.labels[imp + bi]] += f_to[bi];
+             for l in f_ls[bi]..f_le[bi] {
+                 let lp = a.labels[l];
+-                if lp >= cs && lp <= ce { a.labels[l] = lp + delta; }
++                if lp >= cs && lp <= ce { a.labels[l] = lp + (if lp < sp || sp == ce { f_to[bi] } else { f_rare[bi] }); }
+             }
+         }
+         a.code.resize(base_code, 0);
+diff --git a/src/aot/x64_ssa_turns.goose b/src/aot/x64_ssa_turns.goose
+new file mode 100644
+index 00000000..fc6e5840
+--- /dev/null
++++ b/src/aot/x64_ssa_turns.goose
+@@ -0,0 +1,159 @@
++namespace waot;
++
++import std;
++import decode.module;
++import aot.x64_ssa;
++import aot.x64_ssa_bounds;
++import aot.x64_counts;
++
++// ---- Branches that the way to them decides ----
++//
++// Once the values are known, more branches are decided by where they are entered from than ssa_thread can see: a phi
++// that is a constant on one way, or a comparison that a branch further up has made. Such a way gets copies of the
++// blocks up to the branch and goes past it. This needs the values, but changes the graph, so they are found again after it.
++
++const TURN_HOPS: i64 = 6;            // the most blocks that a way gets copies of
++const TURN_SIZE: i64 = 40;           // and the most instructions in them
++const TURN_ROUNDS: i64 = 4;          // a shorter way can decide another branch
++const TURN_RARE: f64 = 4194304.0;    // a way is left alone if that many blocks ran for each time it did
++
++struct SsaTurn {
++    from: i64 = 0,
++    to: i64 = 0,
++    hops: i64 = 0,
++    via: i64[TURN_HOPS] = [0; TURN_HOPS],
++}
++
++// The value v at the end of the block path[at], in terms of values at the end of the block that the path is entered
++// from, or -1. ways has the predecessor through which each block is entered.
++recursive fn ssa_through(s: Ssa&, p: i64, path: const i64[:], ways: const i64[:], from: i64, v: i64, depth: i64) -> i64 {
++    let x = ssa_find(s, v);
++    if ssa_is_const(s, x) { return x; }
++    let y = s.values[x];
++    var at = from;
++    while at >= 0 && path[at] != y.bb as i64 { at -= 1; }
++    if at < 0 { return x; }
++    if y.op == SO_PHI {
++        let arg = s.args[y.a + ways[at]];
++        return if arg < 0 { -1 } else { ssa_through(s, p, path, ways, at - 1, arg, depth) };
++    }
++    if depth == 0 { return -1; }
++    let compares = y.op >= 0x46 && y.op <= 0x4F || y.op >= 0x51 && y.op <= 0x5A;
++    let k = y.op - (if y.op <= 0x78 { 0x6A } else { 0x7C });
++    let binary = (y.op >= 0x6A && y.op <= 0x78 || y.op >= 0x7C && y.op <= 0x8A) && !(k >= 3 && k <= 6);
++    if compares || binary {
++        let a = ssa_through(s, p, path, ways, at, y.a as i64, depth - 1);
++        if a < 0 { return -1; }
++        let b = ssa_through(s, p, path, ways, at, y.b as i64, depth - 1);
++        if b < 0 { return -1; }
++        return if compares { ssa_compare(s, y.op, a, b) } else { ssa_binary(s, y.op, a, b) };
++    }
++    if y.op == 0xA7 || y.op == 0xAC || y.op == 0xAD {
++        let a = ssa_through(s, p, path, ways, at, y.a as i64, depth - 1);
++        if a < 0 { return -1; }
++        if y.op == 0xA7 { return ssa_wrap(s, a); }
++        if ssa_is_const(s, a) {
++            let n = s.values[a].imm as! u32;
++            return ssa_const(s, if y.op == 0xAC { ((n as! i32) as i64) as! u64 } else { n as u64 });
++        }
++        return -1;
++    }
++    if y.op == SO_SELECT {
++        let c = ssa_through(s, p, path, ways, at, y.c as i64, depth - 1);
++        if c < 0 || !ssa_is_const(s, c) { return -1; }
++        return ssa_through(s, p, path, ways, at, if s.values[c].imm & 0xFFFFFFFF != 0 { y.a as i64 } else { y.b as i64 }, depth - 1);
++    }
++    return -1;
++}
++
++// Which predecessor of b is p, or -1.
++fn ssa_way(s: const Ssa&, p: i64, b: i64) -> i64 {
++    for k in 0..s.blocks[b].preds { if s.pred_pool[s.blocks[b].pred + k] == p { return k; } }
++    return -1;
++}
++
++// Follows the way from p, which ends with a jump, to a branch that is decided then.
++fn ssa_find_turn(s: Ssa&, m: const wdec::Module&, p: i64, turn: SsaTurn&) -> bool {
++    var path: i64[TURN_HOPS] = [0; TURN_HOPS];
++    var ways: i64[TURN_HOPS] = [0; TURN_HOPS];
++    var n: i64 = 0;
++    var size: i64 = 0;
++    var last = p;
++    var b = s.blocks[p].s0;
++    while n < TURN_HOPS {
++        if b == p || s.blocks[b].body_len > 0 || n == 0 && s.blocks[b].preds < 2 { return false; }
++        for k in 0..n { if path[k] == b { return false; } }
++        size += ssa_size(s, m, b, TURN_SIZE, true);
++        if size > TURN_SIZE { return false; }
++        path[n] = b;
++        ways[n] = ssa_way(s, last, b);
++        if ways[n] < 0 { return false; }
++        n += 1;
++        let term = s.blocks[b].term;
++        if term == SO_JUMP { last = b; b = s.blocks[b].s0; continue; }
++        if term != SO_BRANCH && term != SO_TABLE { return false; }
++        s.current = p;
++        var c = ssa_through(s, p, path[..n], ways[..n], n - 1, s.blocks[b].cond, 4);
++        if c < 0 { return false; }
++        c = ssa_low(s, c);
++        if term == SO_BRANCH { s.steps = SSA_RECALL; c = ssa_recall(s, p, c); }
++        if !ssa_is_const(s, c) { return false; }
++        let x = s.values[c].imm & 0xFFFFFFFF;
++        turn.from = p;
++        turn.hops = n;
++        turn.via = path;
++        if term == SO_BRANCH { turn.to = if x != 0 { s.blocks[b].s0 } else { s.blocks[b].s1 }; }
++        else { turn.to = s.table_pool[s.blocks[b].table + min(x, (s.blocks[b].table_len - 1) as! u64) as! i64]; }
++        return true;
++    }
++    return false;
++}
++
++// Leads the ways of a function past the branches that they decide. graph has the blocks as they were before they got
++// values, and s gets the changed ones. False if there was nothing to do.
++fn ssa_turn(s: Ssa&, m: const wdec::Module&, graph: SsaBlock[>..]&) -> bool {
++    var turns: SsaTurn[>..] = [];
++    for i in 0..s.order.len {
++        let p = s.order[i];
++        let x = s.blocks[p];
++        if !x.reached || x.term != SO_JUMP { continue; }
++        if x.count * TURN_RARE < x64_count_total { continue; }
++        var turn = SsaTurn {};
++        if ssa_find_turn(s, m, p, turn) { turns.push(turn); }
++    }
++    if turns.len == 0 { return false; }
++    var done: i64[>..] = [];
++    for b in s.order {
++        // A branch that turned out to have one way.
++        if graph[b].term != SO_JUMP && s.blocks[b].term == SO_JUMP { done.push(b); done.push(s.blocks[b].s0); }
++    }
++    s.blocks.clear();
++    for g in graph {
++        s.blocks.push(SsaBlock { first: g.first, last: g.last, term: g.term, s0: g.s0, s1: g.s1, table: g.table, table_len: g.table_len, h: g.h, moved: g.moved,
++                                 out: g.out, loop_start: g.loop_start, inside: g.inside, count: g.count, share: g.share, .. });
++    }
++    var k: i64 = 0;
++    while k < done.len {
++        s.blocks[done[k]].term = SO_JUMP;
++        s.blocks[done[k]].s0 = done[k + 1];
++        s.blocks[done[k]].s1 = -1;
++        k += 2;
++    }
++    var dirty: bool[>..] = [];
++    dirty.resize(s.blocks.len, false);
++    for t in turns {
++        var ok = true;
++        for h in 0..t.hops { if dirty[t.via[h]] { ok = false; } }
++        if !ok { continue; }
++        dirty[t.from] = true;
++        for h in 0..t.hops {
++            let b = t.via[h];
++            ssa_bypass(s, t.from, b, if h < t.hops - 1 || s.blocks[b].term != SO_BRANCH { -1 } else if s.blocks[b].s0 == t.to { 0 } else { 1 });
++            ssa_append(s, t.from, b);
++        }
++        s.blocks[t.from].term = SO_JUMP;
++        s.blocks[t.from].s0 = t.to;
++        s.blocks[t.from].s1 = -1;
++    }
++    return true;
++}
+diff --git a/src/decode/module.goose b/src/decode/module.goose
+index 65c4430a..2595c45e 100644
+--- a/src/decode/module.goose
++++ b/src/decode/module.goose
+@@ -49,6 +49,7 @@ struct Instruction {
+     heap_kind: wtype::HeapKind = wtype::HeapKind.Func,
+     cast_kind: wtype::HeapKind = wtype::HeapKind.Func,
+     nullable: bool = false,
++    fine: u8 = 0,          // with an execution count in aux, more of its digits
+     u64_val: u64 = 0,
+     u64_val2: u64 = 0,
+ }
