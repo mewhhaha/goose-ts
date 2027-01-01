@@ -9,18 +9,32 @@ env:
   GOOSEW_COMMIT: b793332826ef9319f98f04339ab083100680778d
   WTIME_VERSION: v0.18.59
   WTIME_SHA256: c3d6761af1bf893e35b3472561c90de052fa955bb7d544d31615cef5c7e2bdec
-  WTIME_COMMIT: d78c26a5bacbd4ae43ac6bd306b7de88a8b05295
   T3CODE_COMMIT: cd41c4ada0c70cc2eec95ecd7266f3dab010c58c
   NODE_VERSION: v26.15.1
 
 jobs:
-  idle:
+  # A variant is this branch with .github/variants/NAME/goose.patch, and the wtime of wtime.commit with wtime.patch.
+  variants:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    outputs:
+      names: ${{ steps.list.outputs.names }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: list
+        run: echo "names=$(ls .github/variants | jq -Rsc 'split("\n") | map(select(. != ""))')" >> "$GITHUB_OUTPUT"
+  build:
+    needs: variants
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        name: ${{ fromJson(needs.variants.outputs.names) }}
     steps:
       - uses: actions/checkout@v4
         with:
           path: ts-goose
+      - id: pin
+        run: echo "wtime=$(cat ts-goose/.github/variants/${{ matrix.name }}/wtime.commit)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           repository: mewhhaha/goose-to-wasm
@@ -29,36 +43,63 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: mewhhaha/wtime
-          ref: ${{ env.WTIME_COMMIT }}
+          ref: ${{ steps.pin.outputs.wtime }}
           path: wtime
       - uses: actions/checkout@v4
         with:
           repository: microsoft/TypeScript
           ref: v7.1.2
           path: TypeScript
-      - uses: actions/checkout@v4
-        with:
-          repository: pingdotgg/t3code
-          ref: ${{ env.T3CODE_COMMIT }}
-          path: t3code
       - uses: actions/setup-go@v5
         with:
           go-version-file: ts-goose/tools/port/go.mod
       - name: Build ts-goose
         run: |
-          mkdir -p tools/wtime tools/node tsc-rs
+          v=$PWD/ts-goose/.github/variants/${{ matrix.name }}
+          if [ -f "$v/wtime.patch" ]; then git -C wtime apply "$v/wtime.patch"; fi
+          if [ -f "$v/goose.patch" ]; then git -C ts-goose apply "$v/goose.patch"; fi
+          mkdir -p tools/wtime
           curl -fsSL --retry 4 -o wtime.tar.gz "https://github.com/mewhhaha/wtime/releases/download/$WTIME_VERSION/wtime-aot-$WTIME_VERSION-x86_64-unknown-linux-gnu.tar.gz"
           echo "$WTIME_SHA256  wtime.tar.gz" | sha256sum --check
           tar -xzf wtime.tar.gz -C tools/wtime wtime-aot
-          curl -fsSL https://registry.npmjs.org/@tsc-rs/linux-x64/-/linux-x64-0.9.1.tgz | tar -xz --strip-components=1 -C tsc-rs
-          chmod +x tsc-rs/lib/tsc
           (cd goose-to-wasm && python3 -B scripts/bootstrap.py --build-dir build --jobs "$(nproc)")
           (cd wtime && python3 -B scripts/build.py --goosew "$GITHUB_WORKSPACE/goose-to-wasm/build/bin/goosew" \
             --wtime-aot "$GITHUB_WORKSPACE/tools/wtime/wtime-aot" --target wtime-aot)
           export PATH="$GITHUB_WORKSPACE/goose-to-wasm/build/bin:$GITHUB_WORKSPACE/wtime/build:$PATH"
           PROFILE=1 sh ts-goose/tools/port/build.sh TypeScript/tsc build-goose > build.log 2>&1 || { grep -v warning build.log | tail -40; exit 1; }
-      - name: Install the dependencies of t3code
+          mkdir up && cp build-goose/tsc up/${{ matrix.name }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: variant-${{ matrix.name }}
+          path: up
+          retention-days: 3
+  measure:
+    needs: [variants, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ts-goose
+      - uses: actions/checkout@v4
+        with:
+          repository: pingdotgg/t3code
+          ref: ${{ env.T3CODE_COMMIT }}
+          path: t3code
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: variant-*
+          path: bin
+          merge-multiple: true
+      - name: Install the other compiler and the dependencies of t3code
         run: |
+          mkdir -p tools/node tsc-rs
+          curl -fsSL https://registry.npmjs.org/@tsc-rs/linux-x64/-/linux-x64-0.9.1.tgz | tar -xz --strip-components=1 -C tsc-rs
+          chmod +x tsc-rs/lib/tsc bin/*
           curl -fsSL "https://nodejs.org/dist/$NODE_VERSION/node-$NODE_VERSION-linux-x64.tar.xz" | tar -xJ --strip-components=1 -C tools/node
           export PATH="$GITHUB_WORKSPACE/tools/node/bin:$PATH"
           npm install -g pnpm@11.10.0
@@ -67,19 +108,14 @@ jobs:
         run: |
           lscpu | grep -E "Model name|CPU\(s\)|Thread|L2|L3"
           grep . /sys/kernel/mm/transparent_hugepage/{enabled,defrag,shmem_enabled,khugepaged/defrag} || true
-          free -m; uname -r
-          grants="--allow-files / --allow-fork --output-limit 64000000000 --"
-          sudo --preserve-env=PATH python3 -Bu ts-goose/.github/idle.py t3code idle \
-            "goose=$PWD/build-goose/tsc $grants" "tsc-rs=$PWD/tsc-rs/lib/tsc --fast --checkers 4"
+          set --
+          for name in bin/*; do
+            set -- "$@" "$(basename "$name")=$PWD/$name --allow-files / --allow-fork --output-limit 64000000000 --"
+          done
+          sudo --preserve-env=PATH ROUNDS=15 python3 -Bu ts-goose/.github/idle.py t3code idle "$@" "tsc-rs=$PWD/tsc-rs/lib/tsc --fast --checkers 4"
           sudo chmod -R a+rX idle; du -sh idle
-          mkdir -p goose-build; cp build-goose/tsc build-goose/tsc-plain.map goose-build/
       - uses: actions/upload-artifact@v4
         with:
-          name: idle
+          name: idle-${{ matrix.machine }}
           path: idle
-          retention-days: 3
-      - uses: actions/upload-artifact@v4
-        with:
-          name: goose-build
-          path: goose-build
           retention-days: 3

@@ -1,5 +1,5 @@
 """Records when each process of a check runs, waits, faults and is in the kernel. Run as root on Linux."""
-import gzip, json, os, pathlib, pwd, shutil, subprocess, sys, time
+import gzip, json, os, pathlib, pwd, shutil, statistics, subprocess, sys, time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "docs/speed"))
 import bench
@@ -43,12 +43,25 @@ def main():
     put("buffer_size_kb", 60000)
     groups = dict(sched=["sched/sched_switch", "sched/sched_process_fork", "sched/sched_process_exit", "sched/sched_process_exec"],
                   kernel=["raw_syscalls/sys_enter", "raw_syscalls/sys_exit", "exceptions/page_fault_user"])
+    rounds = int(os.environ.get("ROUNDS", 15))
     with bench.temporary_configs(root, bench.PROJECTS):
+        # Wall time with nothing recorded. The order of the tools changes each round, and the first round is a warm-up.
+        names = list(tools)
+        for project in bench.PROJECTS:
+            times = {name: [] for name in names}
+            for i in range(rounds + 1):
+                turn = i % len(names)
+                for name in names[turn:] + names[:turn]:
+                    row = run(name, project) | {"kind": "wall", "round": i}
+                    rows.append(row)
+                    if i:
+                        times[name].append((row["end"] - row["start"]) / 1e6)
+            print(project, "  ".join(f"{name} {statistics.median(t):.1f} (min {min(t):.1f})" for name, t in times.items()), flush=True)
         for project in bench.PROJECTS:
             for tool in tools:
                 run(tool, project)
                 for kind in ("plain", "sched", "sched", "kernel"):
-                    if kind == "kernel" and tool != "goose":
+                    if kind == "kernel" and tool == "tsc-rs":
                         continue
                     on = [] if kind == "plain" else groups["sched"] + (groups["kernel"] if kind == "kernel" else [])
                     for event in on:
