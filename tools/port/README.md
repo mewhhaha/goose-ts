@@ -36,42 +36,38 @@ compares the syntax trees that the TypeScript parser builds.
 
 ## Running in V8
 
-From the repository root, with Node.js 24 or newer and `goosew` on PATH, build a Wasm module for a single
-worker. The optional second command saves the prepared standard library in another ordinary Wasm module.
-Use a fresh output name each time.
-
-```sh
-V8=1 sh tools/port/build.sh ../TypeScript-7.1.2/tsc build/v8
-node tools/port/v8.mjs --prepare build/v8/tsc.wasm build/v8/library.wasm
-node tools/port/v8.mjs build/v8/library.wasm -p tsconfig.json --noEmit
-```
-
-Use `tsc.wasm` directly to include library setup on each run. Preparation checks library combinations in
-independent instances of the same module. It saves live memory and changes the entry point to `wt_resume`.
-It reads no project. Both variants keep the normal checker count. With `--singleThreaded` the compiler
-uses just one checker, which can affect which diagnostics it reports. Test and measure that mode separately.
-
-V8 has no fork or shared lanes here. The translator's `-no-fork` mode allows local word updates in place of
-calls to the host. A compiler supporting `--wasm-word-reserve` gives the main word array 10 GiB of address
-space and each other region 512 MiB by default. Older compilers use an equal 2728 MiB per array and the
-launcher moves the last regions to fit in V8. Large projects can exhaust this smaller word array.
-
-To try Binaryen (tested with `wasm-opt` 134) on either module, run
-`node tools/port/optimize.mjs build/v8/library.wasm build/v8/o3.wasm`.
-`WASM_OPT` may name the executable. Set `PROFILE=1` for both build and optimization to retain function
-names. This keeps memory64. For smaller programs, a separate build can
-fit all addresses in 32 bits. It needs `goosew` with `--wasm-word-reserve`.
+From the repository root, with `goosew` on PATH, Node.js 24 or newer and Binaryen (tested with `wasm-opt` 134, which
+`WASM_OPT` may name), build a Wasm module, save the prepared standard library in it, and optimize it. Use a fresh
+output name each time.
 
 ```sh
 V8=1 STACK_RESERVE=256M WORD_RESERVE=2G sh tools/port/build.sh ../TypeScript-7.1.2/tsc build/v8-small
 node tools/port/v8.mjs --prepare build/v8-small/tsc.wasm build/v8-small/library.wasm
 node tools/port/optimize.mjs --wasm32 build/v8-small/library.wasm build/v8-small/o3.wasm
-node tools/port/v8.mjs build/v8-small/o3.wasm --singleThreaded -p tsconfig.json --noEmit
+node tools/port/v8.mjs build/v8-small/o3.wasm -p tsconfig.json --noEmit
 ```
 
-The optimizer refuses to lower a module reserving more than 4 GiB. Even in this layout the compiler
-has just under 2 GiB for its word array. T3 Server exceeds this in ordinary checker mode. Use the
-memory64 build for larger programs. The optimizer never changes the number of checkers.
+Each step makes an ordinary Wasm module that `v8.mjs` can run. Preparation checks library combinations in independent
+instances, saves live memory and changes the entry point to `wt_resume`. It reads no project.
+
+On Linux with more than one processor, the optimized module forks as the native build does, and up to four threads
+check. `fork.mjs` explains how. This relies on `--experimental-wasm-memory-control` of V8, which the launcher sets itself,
+so another version of Node.js may not have it. If it is missing, if a thread fails or if the program needs more memory
+than its part of the 4 GiB, one thread does all the work again with the same result. Nothing is printed before
+that is clear. Threads use more memory than one: their snapshots of what the parent has are copies, because V8 cannot copy
+pages on write. With `--singleThreaded`, or if the program emits after parsing, one thread checks. `--singleThreaded`
+also makes the compiler use just one checker, which can affect which diagnostics it reports, so test and measure that mode
+separately.
+
+With `-v8` the translator keeps all that other processes may write in shared words, as for the native build, but
+`wt_word_cas` can then also come from a host where one worker owns the memory. `optimize.mjs` puts the
+instruction in its place.
+
+Without `STACK_RESERVE` and `WORD_RESERVE` the build gives the main word array 10 GiB of address space and each other
+region 512 MiB. Such a module keeps memory64, cannot fork, and is for programs that need more than 2 GiB of words with one
+checker each. Leave out `--wasm32` to optimize it. `optimize.mjs` refuses to lower a module that reserves more than 4 GiB.
+Compilers before `--wasm-word-reserve` use an equal 2728 MiB per array, and the launcher moves the last regions to fit in
+V8. Set `PROFILE=1` for both build and optimization to retain function names.
 
 Run `node --test tools/port/library.test.mjs` to check the image writer. See
 [measuring full checks](../../docs/speed/profile.md) for profiling builds and how to verify the output.
