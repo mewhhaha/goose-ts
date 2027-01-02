@@ -282,11 +282,11 @@ func main() {
 	dir := flag.String("C", ".", "directory of the Go module")
 	out := flag.String("o", "", "output directory")
 	checked := flag.Bool("check", false, "abort when the program reads through a nil pointer")
-	noFork := flag.Bool("no-fork", false, "target a host without fork or shared memory")
-	wordSamples := flag.Bool("profile-words", false, "sample allocations in MEM (requires -no-fork)")
+	v8 := flag.Bool("v8", false, "target tools/port/v8.mjs")
+	wordSamples := flag.Bool("profile-words", false, "sample allocations in MEM (requires -v8)")
 	flag.Parse()
-	if flag.NArg() != 1 || *out == "" || *wordSamples && !*noFork {
-		fmt.Fprintln(os.Stderr, "usage: port [-C module] [-check] [-no-fork [-profile-words]] -o directory package")
+	if flag.NArg() != 1 || *out == "" || *wordSamples && !*v8 {
+		fmt.Fprintln(os.Stderr, "usage: port [-C module] [-check] [-v8 [-profile-words]] -o directory package")
 		os.Exit(2)
 	}
 	p, err := load(*dir, flag.Arg(0))
@@ -296,7 +296,7 @@ func main() {
 	}
 	t := newTranslator(p)
 	t.checked = *checked
-	t.noFork = *noFork
+	t.v8 = *v8
 	t.wordSamples = *wordSamples
 	files := t.translate()
 	if os.Getenv("PORT_STATS") != "" {

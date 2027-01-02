@@ -39,7 +39,7 @@ if [ "${KEEP_BLOCKS:-0}" = 1 ] || [ -n "${BLOCK_COUNTS:-}" ]; then
   fi
 fi
 if [ "${V8:-0}" = 1 ]; then
-  port_flags=-no-fork
+  port_flags=-v8
   # With eight regions, eight small strides (including the stack) and
   # one large one for MEM fit in 14 GiB. V8 allows 16 GiB.
   if "${GOOSEW:-goosew}" --help | grep -q -- --wasm-word-reserve; then

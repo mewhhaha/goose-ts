@@ -33,6 +33,7 @@ extern fn wt_lanes_fill(words: const u32[:], size: i64) -> i32 = "wt_lanes_fill"
 extern fn wt_lanes_grow(words: const u32[:], new_len: i64) -> i32 = "wt_lanes_grow";
 extern fn wt_word_cas(word: u32&, count: i64, old: i64, next: i64) -> i64 = "wt_word_cas";
 extern fn wt_memory_share(words: const u32[:], size: i64) -> i32 = "wt_memory_share";
+extern fn wt_share_words(count: i64) -> i64 = "wt_share_words"; // only in V8, see fork.mjs
 
 struct Unit { }
 // Bytes in HEAP. Strings never change, so slices of a string share its bytes.
@@ -1191,6 +1192,10 @@ fn host_Receive(handle: i64) -> Str, bool {
 }
 
 fn host_ShareWords(count: i64) -> u32 {
+    if V8 {
+        let shared = wt_share_words(count);
+        if shared != 0 { return shared as! u32; }
+    }
     let p = MEM.len;
     MEM.resize(p + count + 0x1000, 0);
     if wt_memory_share(MEM[p..], 4) != 1 { return 0; }
@@ -1241,12 +1246,6 @@ fn host_LoadText(at: u32, size: i64) -> Str {
 }
 
 inline fn host_CompareAndSwap(at: u32, old: u32, next: u32) -> u32 {
-    // On V8 a single worker owns MEM. Avoid a call to JavaScript for each new link.
-    if NO_FORK {
-        let held = MEM[at];
-        if held == old { MEM[at] = next; }
-        return held;
-    }
     return wt_word_cas(MEM[at], 1, old as i64, next as i64) as! u32;
 }
 
@@ -1257,7 +1256,7 @@ fn host_Processors() -> i64 { return wt_processors(); }
 fn host_Detach() -> bool { return wt_fork_detach() == 1; }
 
 fn host_Poll(wait: bool) -> i64 { return wt_fork_poll(if wait { -1 } else { 0 }); }
-fn host_OpenLanes(count: i64) -> bool { return !NO_FORK && wt_lanes_open(count) == 1; }
+fn host_OpenLanes(count: i64) -> bool { return wt_lanes_open(count) == 1; }
 fn host_EnterLane(lane: i64) -> bool {
     if wt_lanes_enter(lane) != 1 { return false; }
     // MEM now ends somewhere else.

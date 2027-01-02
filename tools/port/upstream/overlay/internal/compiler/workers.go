@@ -58,6 +58,9 @@ func startWorkers(count int, weight int, files int) *workers {
 	}
 	checkcache.Forked()
 	checker.PrepareSharing(count, files)
+	// In V8 a child comes from a copy that was made at the first fork, and repeats what follows up to its own. With the
+	// common checker that memory is shared by now, so nothing else may change between the forks.
+	children = make([]int, 0, maxWorkers)
 	for rank := 1; rank < min(count, maxWorkers); rank++ {
 		handle := host.Fork()
 		if handle == 0 {
@@ -68,7 +71,7 @@ func startWorkers(count int, weight int, files int) *workers {
 			// The count is not known yet: a later fork can fail.
 			workerRank = rank
 			w.rank = rank
-			w.children = nil
+			children = nil
 			parts := w.receive(0)
 			w.count = ast.NewDecoder(parts).Int()
 			checker.StartSharing(rank, w.count)
@@ -77,10 +80,10 @@ func startWorkers(count int, weight int, files int) *workers {
 		if handle < 0 {
 			break
 		}
-		w.children = append(w.children, handle)
-		w.count++
+		children = append(children, handle)
 	}
-	children = w.children
+	w.children = children
+	w.count += len(children)
 	checker.StartSharing(0, w.count)
 	for _, child := range w.children {
 		e := &ast.Encoder{}

@@ -7,7 +7,10 @@
 // The native build needs more memory than V8 allows. There is no fork here, so one process does all the
 // work, as in build/v8/tsc-plain without --allow-fork. It needs Node.js 24 or newer.
 import * as fs from "node:fs";
-import { Worker, isMainThread, workerData } from "node:worker_threads";
+import { availableParallelism } from "node:os";
+import { setFlagsFromString } from "node:v8";
+import { MessageChannel, Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
+import { FORKS, Forker, THREADS, makeCommon, nextMessage, serve, wake } from "./fork.mjs";
 
 class Exit extends Error {
   constructor(code) {
@@ -68,7 +71,7 @@ function lowerMaximum(module) {
   throw new Error("the module has no memory");
 }
 
-function execute(module, programArguments, relocate, trace, setup) {
+function execute(module, programArguments, relocate, trace, setup, forker, child) {
   let memory, reserve, words;
   let output = [];
   const bytes = (pointer, length) => new Uint8Array(memory.buffer, Number(pointer), Number(length));
@@ -101,7 +104,11 @@ function execute(module, programArguments, relocate, trace, setup) {
       }
     }
   };
-  const flush = () => {
+  const flush = (end) => {
+    // With several processes, the first one prints when all went well.
+    if (forker && !end) return;
+    if (forker?.failed()) return;
+    if (forker) writeAll(2, Buffer.concat(forker.errors));
     writeAll(1, Buffer.concat(output));
     output = [];
   };
@@ -169,6 +176,7 @@ function execute(module, programArguments, relocate, trace, setup) {
       return BigInt(held);
     },
     wt_memory_share: () => 1,
+    wt_share_words: () => 0n,
     wt_processors: () => 1n,
     gs_os_is_terminal: () => 0,
     gs_os_read_file: (pointer, length, control) => attempt(() => append(control, fs.readFileSync(text(pointer, length)))),
@@ -179,12 +187,13 @@ function execute(module, programArguments, relocate, trace, setup) {
     gs_os_list_dir: (pointer, length, control) =>
       attempt(() => append(control, Buffer.from(fs.readdirSync(text(pointer, length)).sort().map((name) => name + "\n").join("")))),
     gs_os_write_stdout: (pointer, length) => output.push(copy(pointer, length)),
-    gs_os_write_stderr: (pointer, length) => writeAll(2, copy(pointer, length)),
-    gs_os_flush_stdout: flush,
+    gs_os_write_stderr: (pointer, length) => forker ? forker.errors.push(copy(pointer, length)) : writeAll(2, copy(pointer, length)),
+    gs_os_flush_stdout: () => flush(false),
     gs_os_arg_count: () => BigInt(programArguments.length + 1),
     gs_os_arg: (index, control) => append(control, Buffer.from(["tsc", ...programArguments][Number(index)] ?? "")),
     gs_os_getenv: (pointer, length, control) => attempt(() => append(control, Buffer.from(process.env[text(pointer, length)]))),
     gs_os_time_ns: () => BigInt(Date.now()) * 1000000n,
+    ...forker?.imports({ bytes, append }),
   };
   const imports = {};
   const calls = trace && process.env.TS_GOOSE_COUNT_IMPORTS === "1" ? Object.create(null) : undefined;
@@ -193,7 +202,7 @@ function execute(module, programArguments, relocate, trace, setup) {
     imports[from] ??= {};
     const fn = answers[name] ?? (name === "wt_fork" ? () => -1n : /^wt_fork_(wait|poll)$/.test(name) ? () => 0n : () => 0);
     if (calls) calls[name] = 0;
-    imports[from][name] = calls ? (...args) => { calls[name]++; return fn(...args); } : fn;
+    imports[from][name] = calls ? (...args) => { calls[name]++; return fn(...args); } : forker ? forker.counted(name, fn) : fn;
   }
   const { exports } = new WebAssembly.Instance(module, imports);
   memory = exports.memory;
@@ -204,16 +213,20 @@ function execute(module, programArguments, relocate, trace, setup) {
   const ready = trace && performance.now();
   let code = null;
   try {
-    exports._start();
+    if (forker) {
+      forker.start(exports, { bytes }, child);
+      forker.run(exports._start);
+    } else exports._start();
     code = 0;
   } catch (error) {
-    if (!(error instanceof Exit)) throw error;
+    if (!(error instanceof Exit)) { if (process.env.LOUD) console.error(forker?.rank, error); throw error; }
     code = error.code;
   } finally {
+    forker?.end(code);
     // Keep the region sizes on a trap, including a data stack overflow.
     if (trace) trace({ exports, code, ready, cpu, worker, calls });
   }
-  flush();
+  flush(true);
   return { code, exports };
 }
 
@@ -258,19 +271,69 @@ async function run(file, programArguments, image) {
   }
 }
 
+const limits = { stackSizeMb: 900, maxOldGenerationSizeMb: 4096 };
+
+// Runs a program that can fork: one thread starts it, and others wait for its forks.
+function start(binary, programArguments) {
+  // Threads that start from now on have WebAssembly.MemoryMapDescriptor.
+  setFlagsFromString("--experimental-wasm-memory-control");
+  const common = makeCommon(THREADS);
+  const channels = Array.from({ length: THREADS - 1 }, () => new MessageChannel());
+  const thread = (rank, ports) => {
+    const worker = new Worker(new URL(import.meta.url), {
+      workerData: { rank, programArguments, common, ports }, transferList: ports, resourceLimits: limits, trackUnmanagedFds: false,
+    });
+    worker.on("error", (error) => {
+      console.error(error);
+      process.exit(70);
+    });
+    return worker;
+  };
+  const first = thread(0, channels.map(({ port1 }) => port1));
+  first.on("exit", (code) => process.exit(code));
+  channels.forEach(({ port2 }, i) => thread(i + 1, [port2]));
+  const module = new WebAssembly.Module(binary);
+  wake(common, 0, first, { module, unwinds: new Uint32Array(WebAssembly.Module.customSections(module, FORKS)[0]) });
+}
+
+// The same in one of its threads.
+function runThread({ rank, programArguments, common, ports }) {
+  if (rank > 0) {
+    serve(common, rank, ports[0], ({ module, ...child }) => execute(module, programArguments, false, undefined, undefined, new Forker(common, rank), child));
+  }
+  const { module, unwinds } = nextMessage(common, 0, parentPort);
+  const forker = new Forker(common, 0, (thread, child) => wake(common, thread, ports[thread - 1], { module, ...child }), new Set(unwinds));
+  let code;
+  try {
+    ({ code } = execute(module, programArguments, false, undefined, undefined, forker));
+  } catch (error) {
+    forker.fail(error);
+  }
+  // The processes can need more memory than one. Nothing has been printed yet.
+  return forker.failed() ? execute(module, programArguments, false).code : code;
+}
+
 if (isMainThread) {
   const args = process.argv.slice(2);
   const prepare = args[0] === "--prepare";
   if (prepare && (args.length !== 3 || !args[2])) throw new Error("usage: v8.mjs --prepare MODULE OUTPUT");
   const [file, ...programArguments] = prepare ? [args[1], "--write-image", "stdlib"] : args;
   const image = prepare ? args[2] : undefined;
-  // The checker recurses deeper than the stack of the main thread allows.
-  const worker = new Worker(new URL(import.meta.url), { workerData: { file, programArguments, image }, resourceLimits: { stackSizeMb: 900, maxOldGenerationSizeMb: 4096 } });
-  worker.on("error", (error) => {
-    console.error(error);
-    process.exitCode = 70;
-  });
-  worker.on("exit", (code) => (process.exitCode ||= code));
+  const several = !prepare && !process.env.TS_GOOSE_TRACE && process.platform === "linux" && availableParallelism() > 1 && !programArguments.includes("--singleThreaded");
+  const binary = several && fs.readFileSync(file);
+  // optimize.mjs puts this section at the end.
+  if (several && binary.lastIndexOf(FORKS) >= 0) start(binary, programArguments);
+  else {
+    // The checker recurses deeper than the stack of the main thread allows.
+    const worker = new Worker(new URL(import.meta.url), { workerData: { file, programArguments, image }, resourceLimits: limits });
+    worker.on("error", (error) => {
+      console.error(error);
+      process.exitCode = 70;
+    });
+    worker.on("exit", (code) => (process.exitCode ||= code));
+  }
+} else if (workerData.common) {
+  process.exit(runThread(workerData));
 } else if (workerData.batch) {
   const { checkMany } = await import("./check-v8.mjs");
   checkMany(lowerMaximum, execute);

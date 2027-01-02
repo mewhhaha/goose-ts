@@ -1,31 +1,113 @@
 // Optional build step for V8. Accept only the bounded memory64 modules
 // from the port. Lower to wasm32 only when the entire layout already fits.
+// A module that is lowered can also fork, see fork.mjs.
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
-import { memoryLimit } from "./library.mjs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { FORKS } from "./fork.mjs";
+import { block, leb, memoryLimit, reader } from "./library.mjs";
+
+// Every function that can be on the stack when the program forks. Asyncify changes only these. If another one is there,
+// fork.mjs notices, and the program goes on without that fork.
+const WAITING = [
+  "wt_resume", "parsers_start", "parsers_send", "filesParser_start", "CompilerHost_GetSourceFile", "fileLoader_parseSourceFile",
+  "checkerPool_createCheckers", "Program_GetGlobalDiagnostics", "Program_collectCheckerDiagnosticsFromFiles",
+  "Program_collectCheckerDiagnostics", "compiler_GetDiagnosticsOfAnyProgram", "compiler_GetDiagnosticsOfAnyProgram_fn1", "Program_Emit",
+];
+
+// A function in place of the import wt_word_cas, because a call to JavaScript would cost far more than the instruction.
+const SWAP = `(module
+  (import "program" "memory" (memory i64 1 262144))
+  (func (export "wt_word_cas") (param $at i64) (param i64) (param $old i64) (param $next i64) (result i64)
+    (i64.extend_i32_u (i32.atomic.rmw.cmpxchg (local.get $at) (i32.wrap_i64 (local.get $old)) (i32.wrap_i64 (local.get $next))))))`;
 
 const args = process.argv.slice(2);
 const wasm32 = args[0] === "--wasm32";
 if (wasm32) args.shift();
 if (args.length !== 2) throw new Error("usage: optimize.mjs [--wasm32] INPUT OUTPUT");
+const wasmOpt = process.env.WASM_OPT || "wasm-opt";
+const tool = (name) => process.env.WASM_OPT ? join(dirname(wasmOpt), name) : name;
 const input = readFileSync(args[0]);
 const pages = memoryLimit(input, false);
 if (wasm32 && pages > 65536) {
   throw new Error("more than 4 GiB reserved. Rebuild with STACK_RESERVE=256M WORD_RESERVE=2G or keep memory64");
 }
 
-const flags = [
-  "--enable-memory64", "--enable-multivalue", "--enable-simd", "--enable-bulk-memory",
+const features = [
+  "--enable-memory64", "--enable-multivalue", "--enable-simd", "--enable-bulk-memory", "--enable-threads",
   "--enable-reference-types", "--enable-sign-ext", "--enable-nontrapping-float-to-int",
 ];
-if (wasm32) flags.push("--memory64-lowering");
-if (process.env.PROFILE === "1") flags.push("-g");
-const result = spawnSync(process.env.WASM_OPT || "wasm-opt", [...flags, "-O3", "-o", "-", "-"], {
-  input, stdio: ["pipe", "pipe", "inherit"], maxBuffer: 512 * 1024 * 1024,
-});
-if (result.error) throw result.error;
-if (result.status !== 0) throw new Error(`wasm-opt failed (${result.signal ?? result.status})`);
-if (!WebAssembly.validate(result.stdout) || memoryLimit(result.stdout, wasm32) !== pages) {
+
+function run(name, args, input) {
+  const result = spawnSync(tool(name), args, { input, stdio: ["pipe", "pipe", "inherit"], maxBuffer: 512 * 1024 * 1024 });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`${name} failed (${result.signal ?? result.status})`);
+  return result.stdout;
+}
+
+const directory = mkdtempSync(`${args[1]}.`);
+let result;
+try {
+  const [swap, text, merged] = ["swap.wasm", "swap.wat", "merged.wasm"].map((name) => join(directory, name));
+  writeFileSync(text, SWAP);
+  run("wasm-as", [...features, text, "-o", swap]);
+  run("wasm-merge", [...features, "-g", args[0], "program", swap, "env", "-o", merged]);
+  const flags = [...features, "-g"];
+  if (wasm32) flags.push("--memory64-lowering");
+  flags.push("-O3");
+  if (wasm32) {
+    flags.push("--asyncify", "--pass-arg=asyncify-imports@env.wt_fork", `--pass-arg=asyncify-onlylist@${WAITING.join(",")}`,
+      "--simplify-locals-nostructure", "--vacuum", "--reorder-locals");
+  }
+  result = run("wasm-opt", [...flags, merged, "-o", "-"]);
+} finally {
+  rmSync(directory, { recursive: true });
+}
+result = finish(result);
+if (!WebAssembly.validate(result) || memoryLimit(result, wasm32) !== pages) {
   throw new Error("invalid optimized module or changed memory limit");
 }
-writeFileSync(args[1], result.stdout, { flag: "wx" });
+writeFileSync(args[1], result, { flag: "wx" });
+
+// Exports the globals that a fork has to copy, and adds a section with the numbers of the functions that it can leave.
+function finish(module) {
+  const input = reader(module), sections = [], header = input.take(8);
+  while (input.left()) sections.push([input.take(1)[0], input.block()]);
+  const named = new Map();
+  const names = sections.findIndex(([id, data]) => id === 0 && reader(data).block().toString() === "name");
+  const list = reader(sections[names][1]);
+  list.block();
+  while (list.left()) {
+    const id = list.take(1)[0], part = reader(list.block());
+    if (id !== 1) continue;
+    for (let n = part.number(); n > 0; n--) {
+      const index = part.number();
+      named.set(part.block().toString(), index);
+    }
+  }
+  const missing = WAITING.filter((name) => !named.has(name));
+  if (wasm32 && missing.length) throw new Error(`no functions with the names ${missing.join(", ")}. Look for others that can wait for a fork`);
+  if (process.env.PROFILE !== "1") sections.splice(names, 1);
+  if (wasm32) {
+    const globals = mutableGlobals(sections);
+    const exports = sections.find(([id]) => id === 7), section = reader(exports[1]), size = section.number();
+    exports[1] = Buffer.concat([leb(size + globals.length), section.take(section.left()),
+      ...globals.map((i) => Buffer.concat([block(Buffer.from(`goose.global.${i}`)), Buffer.from([3]), leb(i)]))]);
+    sections.push([0, Buffer.concat([block(Buffer.from(FORKS)), Buffer.from(Uint32Array.from(WAITING, (name) => named.get(name)).buffer)])]);
+  }
+  return Buffer.concat([header, ...sections.flatMap(([id, data]) => [Buffer.from([id]), block(data)])]);
+}
+
+function mutableGlobals(sections) {
+  const section = reader(sections.find(([id]) => id === 6)[1]), found = [];
+  for (let i = 0, size = section.number(); i < size; i++) {
+    section.take(1); // type
+    if (section.take(1)[0]) found.push(i);
+    // goosew and Asyncify start globals with a constant.
+    const code = section.take(1)[0];
+    if (code !== 0x41 && code !== 0x42) throw new Error("unexpected initial value of a global");
+    while (section.take(1)[0] & 128);
+    if (section.take(1)[0] !== 11) throw new Error("unexpected initial value of a global");
+  }
+  return found;
+}

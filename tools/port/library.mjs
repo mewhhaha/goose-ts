@@ -4,7 +4,7 @@
 import { writeFileSync } from "node:fs";
 
 // Section sizes and indices are unsigned. i64.const and i32.const are signed.
-function leb(n, signed = false) {
+export function leb(n, signed = false) {
   const bytes = [];
   while (n >= (signed ? 64 : 128) || n < (signed ? -64 : 0)) {
     bytes.push((n & 127) | 128);
@@ -14,12 +14,12 @@ function leb(n, signed = false) {
   return Buffer.from(bytes);
 }
 
-function block(data) {
+export function block(data) {
   return Buffer.concat([leb(data.length), data]);
 }
 
 // The input has already been validated and instantiated by WebAssembly.
-function reader(data) {
+export function reader(data) {
   let pos = 0;
   function take(n) {
     if (pos + n > data.length) throw new Error("truncated section");
