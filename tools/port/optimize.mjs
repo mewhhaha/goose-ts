@@ -49,6 +49,7 @@ function run(name, args, input) {
   return result.stdout;
 }
 
+if (process.env.RW) { await rewritten(); process.exit(0); }
 const directory = mkdtempSync(`${args[1]}.`);
 let result;
 try {
@@ -59,7 +60,7 @@ try {
   const flags = [...features, "-g"];
   if (wasm32) flags.push("--memory64-lowering");
   if (process.env.INLINE) flags.push(`--one-caller-inline-max-function-size=${process.env.INLINE}`, "--flexible-inline-max-function-size=60", "--ignore-implicit-traps");
-  flags.push("-O3");
+  flags.push(process.env.LEVEL || "-O3");
   if (wasm32) {
     flags.push("--asyncify", "--pass-arg=asyncify-imports@env.wt_fork", `--pass-arg=asyncify-onlylist@${WAITING.join(",")}`,
       "--simplify-locals-nostructure", "--vacuum", "--reorder-locals");
@@ -144,4 +145,27 @@ function mutableGlobals(sections) {
     if (section.take(1)[0] !== 11) throw new Error("unexpected initial value of a global");
   }
   return found;
+}
+
+async function rewritten() {
+  const { rewriteWasm32 } = await import("../../benchtmp/wasm32-rewrite.mjs");
+  const e = process.env;
+  const d = mkdtempSync(`${args[1]}.`), at = (n) => join(d, n), O = (e.LEVEL || "-O3").split(" ");
+  const limits = [`--one-caller-inline-max-function-size=${e.OC || 250}`, `--flexible-inline-max-function-size=${e.FI || 60}`, ...(e.LIMITS ? e.LIMITS.split(" ") : [])];
+  const extra = e.EXTRA === undefined ? ["--local-cse", "--licm"] : e.EXTRA.split(" ").filter(Boolean);
+  const ssa = e.NOSSA ? [] : ["--ssa-nomerge"];
+  const o1 = { wrap32: true, inlineMcopy: 128, ...JSON.parse(e.O1 || "{}") }, o2 = { wrap32: true, foldHeap: true, splitMemOffset: true, inlineMcopy: 128, ...JSON.parse(e.O2 || "{}") };
+  const both = (a, b, o) => { const { binary, stats } = rewriteWasm32(readFileSync(at(a)), o); writeFileSync(at(b), binary); };
+  run("wasm-opt", [...features, "-g", "--memory64-lowering", args[0], "-o", at("1")]);
+  both("1", "2", o1);
+  run("wasm-opt", [...features, "-g", ...limits, ...O, ...extra, ...ssa, at("2"), "-o", at("3")]);
+  both("3", "4", o2);
+  writeFileSync(at("swap.wat"), SWAP.replace("memory i64 1 262144", "memory 1 65536").replace("(local.get $at)", "(i32.wrap_i64 (local.get $at))"));
+  run("wasm-as", [...features, at("swap.wat"), "-o", at("swap")]);
+  run("wasm-merge", [...features, "-g", at("4"), "program", at("swap"), "env", "-o", at("5")]);
+  const out = finish(run("wasm-opt", [...features, "-g", ...limits, ...O, ...extra, "--asyncify", "--pass-arg=asyncify-imports@env.wt_fork",
+    `--pass-arg=asyncify-onlylist@${WAITING.join(",")}`, "--simplify-locals-nostructure", "--vacuum", "--reorder-locals", at("5"), "-o", "-"]));
+  if (!WebAssembly.validate(out)) throw new Error("invalid");
+  writeFileSync(args[1], out, { flag: "wx" });
+  rmSync(d, { recursive: true });
 }
