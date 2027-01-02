@@ -74,6 +74,7 @@ if [ "${CHECKED:-0}" = 1 ]; then
   port_flags="$port_flags -check"
 fi
 python3 -B "$here/upstream/derive.py" --source "$source" --output "$out/tree"
+python3 -B "$here/../../benchtmp/trace.py" "$out/tree"
 (cd "$here" && go build -o "$out/port" .)
 "$out/port" $port_flags -C "$out/tree" -o "$out/goose" ./cmd/goosetsc
 if [ -z "$indexes" ]; then

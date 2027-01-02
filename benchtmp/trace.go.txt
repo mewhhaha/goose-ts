@@ -1,0 +1,49 @@
+package checker
+
+import (
+	"strconv"
+	"strings"
+
+	"github.com/microsoft/TypeScript/tsc/internal/ast"
+	"github.com/microsoft/TypeScript/tsc/internal/goosert/host"
+	"github.com/microsoft/TypeScript/tsc/internal/goosert/words"
+)
+
+func (c *Checker) traced(node *ast.Node) bool {
+	if !InCommon || node == nil || node.Pos() < 6100 || node.Pos() > 7950 {
+		return false
+	}
+	file := ast.GetSourceFileOfNode(node)
+	return file != nil && strings.HasSuffix(string(file.FileName()), "/mcp/McpHttpServer.ts")
+}
+
+func (c *Checker) tell(what string, node *ast.Node, t *Type, more string) {
+	text := "nil"
+	if t != nil {
+		text = "#" + strconv.Itoa(int(t.id)) + " " + c.TypeToStringEx(t, nil, TypeFormatFlagsNoTruncation, nil)
+	}
+	host.WriteStderr("T r" + strconv.Itoa(int(c.idRank)) + " a" + strconv.Itoa(c.asideCount) + " " + what + " @" + strconv.Itoa(node.Pos()) + " " + more + " " + text + "\n")
+}
+
+// DumpTraced prints what all processes know about the function.
+func (c *Checker) DumpTraced(file *ast.SourceFile) {
+	var visit func(node *ast.Node) bool
+	visit = func(node *ast.Node) bool {
+		if node.Pos() > 7950 || node.End() < 6100 {
+			return false
+		}
+		switch node.Kind {
+		case ast.KindVariableDeclaration, ast.KindParameter:
+			if node.Pos() >= 6100 {
+				c.tell("type "+node.Name().Text(), node, c.linksOf(c.getSymbolOfDeclaration(node)).resolvedType, "")
+			}
+		case ast.KindFunctionExpression, ast.KindArrowFunction:
+			if s := c.signatureLinks.Get(node).resolvedSignature; s != nil {
+				c.tell("returns", node, s.resolvedReturnType, "sig "+strconv.Itoa(int(words.Of(s))))
+			}
+		}
+		node.ForEachChild(visit)
+		return false
+	}
+	file.AsNode().ForEachChild(visit)
+}

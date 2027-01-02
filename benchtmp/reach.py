@@ -10,7 +10,7 @@ with bench.temporary_configs(root,['apps/server']):
     p='apps/server'; seen=0
     for i in range(120):
         s=time.time(); q=subprocess.run(c+a,cwd=root/p,capture_output=True,text=True); t=time.time()-s
-        if 'AGAIN' in q.stderr:
-            seen+=1; print('## RUN',i,round(t,2)); print('\n'.join('## '+l.replace(str(root),'')[:1500] for l in q.stderr.splitlines()))
-            if seen>=5: break
+        bad='AGAIN' in q.stderr; seen+=bad
+        if bad or i<4: print('## RUN',i,round(t,2),'BAD' if bad else 'good'); print('\n'.join('## '+l.replace(str(root),'')[:2500] for l in q.stderr.splitlines() if not l.startswith('BAD') or 'McpHttpServer.ts' in l))
+        if seen>=6: break
     print('## runs',i+1,'seen',seen)

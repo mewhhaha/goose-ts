@@ -3,6 +3,7 @@ package compiler
 import (
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/checker"
@@ -807,6 +808,12 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 				if count < 6 {
 					names += " " + string(files[i].FileName())
 				}
+			}
+		}
+		for i, file := range files {
+			if strings.HasSuffix(string(file.FileName()), "/mcp/McpHttpServer.ts") {
+				host.WriteStderr("DUMP " + strconv.Itoa(i) + "\n")
+				c.DumpTraced(file)
 			}
 		}
 		if all || count > 1 {
