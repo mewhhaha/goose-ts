@@ -130,7 +130,7 @@ pages in use take memory.
   file, checks the usual library sets, and writes an executable that starts from that memory (`wt_snapshot` in
   wtime-aot). A project whose own files declare no global that the library has, and no global augmentation, does not
   check the library again. `overlay/internal/compiler/prepared.go` has the conditions.
-- **Loading.** With `--allow-fork` and at least 48 files that are not in the starting image, three more processes read,
+- **Loading.** With `--allow-fork` and at least 16 root files or 16 queued files, three more processes read,
   parse and bind ahead of the one that resolves imports. They fill the program's own arrays in memory that all share, so
   the trees need no copy (`wt_lanes_open` in wtime-aot, `host.OpenLanes` here). The order of files stays upstream's.
   While the first process waits for a file, it finds the imports of others that have arrived (`loadArrived`), or parses
@@ -157,6 +157,7 @@ pages in use take memory.
   is what upstream's checkers, which share nothing, cannot do: they repeat much of the work.
   - Each process has its own copy of the `Checker` record at the same address, so its stacks, counters, errors and the
     memory for new values are its own. The maps and link stores in the record lead to the same tables.
+    Type IDs come from a single counter because upstream uses their order to tell if a recursive type is growing.
   - Nothing locks while it checks. A process finishes a value and then stores its position with compare and swap
     (`words.Publish`, `Claim`, `Intern`). The first one counts, and the others go on with that. Only a change to a map
     locks that map. Reading never does. This relies on the order of stores that x86 guarantees.
@@ -231,6 +232,7 @@ pages in use take memory.
   the format cannot describe is inferred again. This includes types containing an inferred object literal. Making a
   second copy of the literal can turn one member of a union into two. See `overlay/internal/checker/share.go` and
   test the diagnostic with `python3 -B tools/port/check_workers.py build/port/tsc` from the repository root.
+  The same test accepts `build/v8-small/o3.wasm` and also exercises inference and narrowing on shared types.
 - **Repeated checks.** `tsc ... -- --check-cache DIR ARGUMENTS`, with `--check-cache` first, repeats the output of an
   earlier run if every file, failed lookup, directory listing and symbolic link that it looked at is the same. Runs that
   write files are never repeated. `check_cache.py BINARY` tests this.
