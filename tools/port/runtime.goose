@@ -1168,8 +1168,7 @@ fn host_Snapshot(path: Str) -> bool { flush_stdout(); return wt_snapshot(bytes_i
 fn host_SnapshotLight(path: Str) -> bool { flush_stdout(); return wt_snapshot_light(bytes_in(path)) == 1; }
 
 // Flush first: a child would write the parent's pending output again.
-fn host_Fork() -> i64 { flush_stdout(); return if NO_FORK { -1 } else { wt_fork() }; }
-fn host_ForkForLibrary() -> i64 { flush_stdout(); return wt_fork(); }
+fn host_Fork() -> i64 { flush_stdout(); return wt_fork(); }
 
 fn host_Send(handle: i64, data: Str) -> bool {
     var size: u8[8] = [0; 8];

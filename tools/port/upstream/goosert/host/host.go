@@ -146,10 +146,6 @@ func SnapshotLight(path string) bool { return false }
 // when that is not possible, as always in a Go build. Handle 0 is the way back to the original.
 func Fork() int { return -1 }
 
-// ForkForLibrary is Fork during PrepareLibrary. A host without processes
-// can replay this one deterministic initialization in another instance.
-func ForkForLibrary() int { return Fork() }
-
 // Send passes data to the process on the other side of a handle.
 func Send(handle int, data string) bool { return false }
 
