@@ -163,16 +163,21 @@ function descriptorFor(common, size) {
     }
     fs.closeSync(file);
     const extra = [];
-    let opened;
-    while ((opened = fs.openSync(`/proc/self/fd/${first}`, "r+")) !== file) {
-      extra.push(opened);
-      if (extra.length > 100) {
-        extra.splice(0).forEach((n) => fs.closeSync(n));
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
+    try {
+      // A file read on another thread might have taken the slot. Retry briefly, then let the parent run alone.
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const opened = fs.openSync(`/proc/self/fd/${first}`, "r+");
+        if (opened === file) return descriptor;
+        extra.push(opened);
+        if (opened > file) {
+          extra.splice(0).forEach((n) => fs.closeSync(n));
+          Atomics.wait(new Int32Array(common.failed), 0, 0, 1);
+        }
       }
+      throw new Error("could not share the Wasm memory descriptor");
+    } finally {
+      for (const n of extra) fs.closeSync(n);
     }
-    extra.forEach((n) => fs.closeSync(n));
-    return descriptor;
   });
 }
 

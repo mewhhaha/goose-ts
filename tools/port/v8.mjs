@@ -4,8 +4,7 @@
 // node tools/port/v8.mjs build/v8/tsc.wasm TSC_ARGUMENTS
 // node tools/port/v8.mjs --prepare build/v8/tsc.wasm build/v8/library.wasm
 //
-// The native build needs more memory than V8 allows. There is no fork here, so one process does all the
-// work, as in build/v8/tsc-plain without --allow-fork. It needs Node.js 24 or newer.
+// Node.js 24 or newer. Optimized wasm32 builds can use worker threads on Linux, see fork.mjs.
 import * as fs from "node:fs";
 import { availableParallelism } from "node:os";
 import { setFlagsFromString } from "node:v8";
