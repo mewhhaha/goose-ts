@@ -10,7 +10,7 @@ import * as fs from "node:fs";
 import { availableParallelism } from "node:os";
 import { setFlagsFromString } from "node:v8";
 import { MessageChannel, Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
-import { FORKS, Forker, THREADS, makeCommon, nextMessage, serve, wake } from "./fork.mjs";
+import { FORKS, Forker, THREADS, finish, makeCommon, nextMessage, note, serve, wake } from "./fork.mjs";
 
 class Exit extends Error {
   constructor(code) {
@@ -71,7 +71,12 @@ function lowerMaximum(module) {
   throw new Error("the module has no memory");
 }
 
-function execute(module, programArguments, relocate, trace, setup, forker, child) {
+function execute(module, programArguments, relocate, trace, setup) {
+  return instantiate(module, programArguments, relocate, trace, setup).run();
+}
+
+// A forker lets the program run in several threads, see fork.mjs. Its children can use one instance for several runs.
+function instantiate(module, programArguments, relocate, trace, setup, forker) {
   let memory, reserve, words;
   let output = [];
   const bytes = (pointer, length) => new Uint8Array(memory.buffer, Number(pointer), Number(length));
@@ -208,26 +213,31 @@ function execute(module, programArguments, relocate, trace, setup, forker, child
   memory = exports.memory;
   reserve = exports["goose.reserve"];
   if (relocate) placeRegions(memory, exports);
-  const cpu = trace && process.cpuUsage();
-  const worker = trace && process.threadCpuUsage?.();
-  const ready = trace && performance.now();
-  let code = null;
-  try {
-    if (forker) {
-      forker.start(exports, { bytes }, child);
-      forker.run(exports._start);
-    } else exports._start();
-    code = 0;
-  } catch (error) {
-    if (!(error instanceof Exit)) { if (process.env.LOUD) console.error(forker?.rank, error); throw error; }
-    code = error.code;
-  } finally {
-    forker?.end(code);
-    // Keep the region sizes on a trap, including a data stack overflow.
-    if (trace) trace({ exports, code, ready, cpu, worker, calls });
+  note('instance');
+  return { exports, run };
+
+  function run(child) {
+    const cpu = trace && process.cpuUsage();
+    const worker = trace && process.threadCpuUsage?.();
+    const ready = trace && performance.now();
+    let code = null;
+    try {
+      if (forker) {
+        forker.start(exports, { bytes }, child);
+        forker.run(exports._start);
+      } else exports._start();
+      code = 0;
+    } catch (error) {
+      if (!(error instanceof Exit)) { if (process.env.LOUD) fs.writeSync(2, `${forker?.rank} ${error?.stack}\n`); throw error; }
+      code = error.code;
+    } finally {
+      forker?.end(code);
+      // Keep the region sizes on a trap, including a data stack overflow.
+      if (trace) trace({ exports, code, ready, cpu, worker, calls });
+    }
+    flush(true);
+    return { code, exports };
   }
-  flush(true);
-  return { code, exports };
 }
 
 async function run(file, programArguments, image) {
@@ -291,24 +301,39 @@ function start(binary, programArguments) {
   };
   const first = thread(0, channels.map(({ port1 }) => port1));
   first.on("exit", (code) => process.exit(code));
-  channels.forEach(({ port2 }, i) => thread(i + 1, [port2]));
+  const others = channels.map(({ port2 }, i) => thread(i + 1, [port2]));
+  note('threads started');
   const module = new WebAssembly.Module(binary);
+  note('compiled');
   wake(common, 0, first, { module, unwinds: new Uint32Array(WebAssembly.Module.customSections(module, FORKS)[0]) });
+  others.forEach((worker, i) => wake(common, i + 1, worker, { module }));
 }
 
 // The same in one of its threads.
 function runThread({ rank, programArguments, common, ports }) {
+  const message = nextMessage(common, rank, parentPort);
+  if (!message) return 0;
+  const { module, unwinds } = message;
+  note('has module', rank);
   if (rank > 0) {
-    serve(common, rank, ports[0], ({ module, ...child }) => execute(module, programArguments, false, undefined, undefined, new Forker(common, rank), child));
+    const forker = new Forker(common, rank);
+    const make = () => instantiate(module, programArguments, false, undefined, undefined, forker);
+    let instance = make(), used = false; // the first one before the program needs it
+    serve(common, rank, ports[0], (child) => {
+      if (used && !forker.fits(child)) instance = make();
+      used = true;
+      return instance.run(child);
+    });
+    return 0;
   }
-  const { module, unwinds } = nextMessage(common, 0, parentPort);
-  const forker = new Forker(common, 0, (thread, child) => wake(common, thread, ports[thread - 1], { module, ...child }), new Set(unwinds));
+  const forker = new Forker(common, 0, (thread, child) => wake(common, thread, ports[thread - 1], child), new Set(unwinds));
   let code;
   try {
-    ({ code } = execute(module, programArguments, false, undefined, undefined, forker));
+    ({ code } = instantiate(module, programArguments, false, undefined, undefined, forker).run());
   } catch (error) {
     forker.fail(error);
   }
+  finish(common);
   // The processes can need more memory than one. Nothing has been printed yet.
   return forker.failed() ? execute(module, programArguments, false).code : code;
 }

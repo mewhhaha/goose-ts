@@ -40,6 +40,8 @@ if [ "${KEEP_BLOCKS:-0}" = 1 ] || [ -n "${BLOCK_COUNTS:-}" ]; then
 fi
 if [ "${V8:-0}" = 1 ]; then
   port_flags=-v8
+  # optimize.mjs finds functions by name, and removes the names.
+  names=--wasm-names
   # With eight regions, eight small strides (including the stack) and
   # one large one for MEM fit in 14 GiB. V8 allows 16 GiB.
   if "${GOOSEW:-goosew}" --help | grep -q -- --wasm-word-reserve; then
