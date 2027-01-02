@@ -773,6 +773,9 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 		}
 		p.declarer.declare(p)
 	}
+	for _, d := range c.GetGlobalDiagnostics() {
+		host.WriteStderr("GLOBAL TS" + strconv.Itoa(int(d.Code())) + " " + d.String() + "\n")
+	}
 	all := false
 	again := make([]bool, len(files))
 	for _, part := range w.exchange(e.String()) {
@@ -783,6 +786,20 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 		}
 	}
 
+	if w.rank == 0 {
+		count, names := 0, ""
+		for i, v := range again {
+			if v {
+				count++
+				if count < 6 {
+					names += " " + string(files[i].FileName())
+				}
+			}
+		}
+		if all || count > 1 {
+			host.WriteStderr("AGAIN " + strconv.Itoa(count) + names + "\n")
+		}
+	}
 	p.leaveCommon()
 	p.noGlobals = !all
 	reusedEarly := false

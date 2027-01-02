@@ -9,11 +9,12 @@ c=[str(W/'bin/native/tsc'),*'--allow-files / --allow-fork --allow-env FORCE_COLO
 with bench.temporary_configs(root,['apps/server','apps/web','apps/mobile']):
   for p in ('apps/server','apps/web','apps/mobile'):
     n=collections.Counter(); T=[]; slow=[]
-    for i in range(80 if p=='apps/server' else 30):
+    for i in range(80 if p=='apps/server' else 10):
         s=time.time(); q=subprocess.run(c+a,cwd=root/p,capture_output=True,text=True); t=time.time()-s
         h=hashlib.md5(q.stdout.encode()).hexdigest()[:6]; T.append(t)
         k=tuple(sorted({l for l in q.stderr.splitlines()})); n[k]+=1
         if k: slow.append(t)
+        if t>1.5*sorted(T)[len(T)//2]: print('## SLOW',round(t,2),k)
     print('##',p,'runs',len(T),'median',sorted(T)[len(T)//2],'max',max(T),'slow',len(slow),sum(slow)/max(1,len(slow)),h)
     for k,v in n.most_common(30): print('##',v,k)
   print(subprocess.run(c+a,cwd=root/'apps/server',capture_output=True,text=True).stdout)
