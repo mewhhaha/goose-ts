@@ -21,13 +21,18 @@ class Charts(unittest.TestCase):
         self.reports = {charts.HERE / s["report"]: analyze.read_report(charts.HERE / s["report"])
                         for s in self.settings.values()}
 
+    def labels(self, key):
+        """The bars of a chart. ts-rattle's main branch is not in every run."""
+        commands = self.reports[charts.HERE / self.settings[key]["report"]]["commands"]
+        return {tool: name for tool, name in charts.LABELS[key].items() if tool != "rattle" or tool in commands}
+
     def test_published_medians_exclude_warmups_and_controls(self):
         for key, section in self.settings.items():
             report = self.reports[charts.HERE / section["report"]]
             self.assertEqual(list(section["projects"]), bench.PROJECTS)
             for project, results in section["projects"].items():
-                self.assertEqual(set(results), set(charts.LABELS[key].values()))
-                for tool, name in charts.LABELS[key].items():
+                self.assertEqual(set(results), set(self.labels(key).values()))
+                for tool, name in self.labels(key).items():
                     times = [r["wall_ns"] for r in report["projects"][project]["rows"]
                              if r["tool"] == tool and r["round"] >= 0]
                     self.assertEqual(len(times), section["rounds"])
@@ -45,6 +50,7 @@ class Charts(unittest.TestCase):
 
     def test_regeneration_matches_readme_and_all_graphs(self):
         source = charts.HERE
+        labels = {key: self.labels(key) for key in charts.LABELS}
         with tempfile.TemporaryDirectory() as work:
             target = Path(work) / "docs" / "speed"
             (target / "evidence").mkdir(parents=True)
@@ -60,6 +66,6 @@ class Charts(unittest.TestCase):
                 svg = ElementTree.parse(graph)
                 self.assertEqual(len(svg.findall(".//{*}path[@class='goose']")), 1)
                 self.assertEqual(len(svg.findall(".//{*}path[@class='range']")),
-                                 len(charts.LABELS["wasm" if graph.name.startswith("wasm-") else "checks"]))
+                                 len(labels["wasm" if graph.name.startswith("wasm-") else "checks"]))
             for name in ("results.json", "../../README.md", *(graph.name for graph in graphs)):
                 self.assertEqual((target / name).read_bytes(), (source / name).read_bytes(), name)

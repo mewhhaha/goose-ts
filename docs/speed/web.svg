@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="420" height="192" viewBox="0 0 420 192" role="img">
-<title>Native medians for apps/web: ts-goose 1.12 s, tsc-rs 1.28 s, ts-rattle (Rust) 1.60 s, tsrs 2.42 s, tsc 8.39 s</title>
+<title>Native medians for apps/web: ts-goose 1.02 s, tsc-rs 1.26 s, ts-rattle (Rust) 1.54 s, tsrs 2.34 s, tsc 8.21 s</title>
 <style>
 .card { fill: #ffffff; stroke: #dddddd }
 text { font: 13px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #191919 }
@@ -24,24 +24,24 @@ text { fill: #efefef }
 <text x="16" y="27" class="title">apps/web</text>
 <text x="16" y="46" class="note">Median seconds and middle 50% · lower is better</text>
 <text x="112" y="75" text-anchor="end" class="strong">ts-goose</text>
-<path class="goose" d="M120 62h26.1a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-26.1z"/>
-<path class="range" d="M149.7 66v10m0 -5H150.3m0 -5v10"/>
-<text x="156.3" y="75" class="strong">1.12 s</text>
+<path class="goose" d="M120 62h24.2a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-24.2z"/>
+<path class="range" d="M148.1 66v10m0 -5H148.4m0 -5v10"/>
+<text x="154.4" y="75" class="strong">1.02 s</text>
 <text x="112" y="99" text-anchor="end">tsc-rs</text>
-<path class="other" d="M120 86h30.3a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-30.3z"/>
-<path class="range" d="M154.2 90v10m0 -5H154.4m0 -5v10"/>
-<text x="160.4" y="99">1.28 s</text>
+<path class="other" d="M120 86h30.8a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-30.8z"/>
+<path class="range" d="M154.7 90v10m0 -5H155.1m0 -5v10"/>
+<text x="161.1" y="99">1.26 s</text>
 <text x="112" y="123" text-anchor="end">ts-rattle (Rust)</text>
-<path class="other" d="M120 110h38.9a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-38.9z"/>
-<path class="range" d="M162.5 114v10m0 -5H163.1m0 -5v10"/>
-<text x="169.1" y="123">1.60 s</text>
+<path class="other" d="M120 110h38.6a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-38.6z"/>
+<path class="range" d="M162.6 114v10m0 -5H162.8m0 -5v10"/>
+<text x="168.8" y="123">1.54 s</text>
 <text x="112" y="147" text-anchor="end">tsrs</text>
-<path class="other" d="M120 134h61.1a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-61.1z"/>
-<path class="range" d="M184.5 138v10m0 -5H185.6m0 -5v10"/>
-<text x="191.6" y="147">2.42 s</text>
+<path class="other" d="M120 134h60.7a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-60.7z"/>
+<path class="range" d="M184.3 138v10m0 -5H184.9m0 -5v10"/>
+<text x="190.9" y="147">2.34 s</text>
 <text x="112" y="171" text-anchor="end">tsc</text>
-<path class="other" d="M120 158h221.3a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-221.3z"/>
-<path class="range" d="M341.4 162v10m0 -5H348.0m0 -5v10"/>
-<text x="354.0" y="171">8.39 s</text>
+<path class="other" d="M120 158h223.1a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-223.1z"/>
+<path class="range" d="M346.3 162v10m0 -5H348.0m0 -5v10"/>
+<text x="354.0" y="171">8.21 s</text>
 <path class="base" d="M119.5 58V180"/>
 </svg>
