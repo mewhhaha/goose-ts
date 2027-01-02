@@ -69,7 +69,7 @@ checker each. Leave out `--wasm32` to optimize it. `optimize.mjs` refuses to low
 Compilers before `--wasm-word-reserve` use an equal 2728 MiB per array, and the launcher moves the last regions to fit in
 V8. Set `PROFILE=1` for both build and optimization to retain function names.
 
-Run `node --test tools/port/library.test.mjs` to check the image writer. See
+Run `node --test tools/port/*.test.mjs` to check how the modules are written, read and given memory. See
 [measuring full checks](../../docs/speed/profile.md) for profiling builds and how to verify the output.
 
 After preparing the conformance store, check the exact file you plan to use.

@@ -59,8 +59,13 @@ fn new_words_grown(n: i64) -> u32 {
 fn new_words_at_end(n: i64) -> u32 {
     if free_word + n > free_end {
         if free_end != MEM.len { free_word = MEM.len; }
-        let want = free_word + n + 0x40000;
-        if my_lane < 0 || wt_lanes_grow(MEM[1..2], want) != 1 { MEM.resize(want, 0); }
+        loop {
+            let want = free_word + n + 0x40000;
+            let grown = if my_lane < 0 { 0 } else { wt_lanes_grow(MEM[1..2], want) };
+            if V8 && grown == 2 { free_word = MEM.len; continue; } // in another piece of memory, see fork.mjs
+            if grown != 1 { MEM.resize(want, 0); }
+            break;
+        }
         free_end = MEM.len;
         if my_lane >= 0 { wt_lanes_save(my_lane); }
     }
@@ -91,7 +96,9 @@ fn extend_words(n: i64) -> bool {
         else if free_end != MEM.len { return false; }
         else {
             let want = free_end + n + 0x40000;
-            if my_lane < 0 || wt_lanes_grow(MEM[1..2], want) != 1 { MEM.resize(want, 0); }
+            let grown = if my_lane < 0 { 0 } else { wt_lanes_grow(MEM[1..2], want) };
+            if V8 && grown == 2 { return false; }
+            if grown != 1 { MEM.resize(want, 0); }
             free_end = MEM.len;
             if my_lane >= 0 { wt_lanes_save(my_lane); }
         }

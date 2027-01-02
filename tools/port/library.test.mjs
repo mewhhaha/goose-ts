@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import * as fs from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { memoryLimit, prepare } from "./library.mjs";
+import { block, joinData, leb, memoryLimit, placeData, prepare, readInParts, reader } from "./library.mjs";
 
 // A memory64 module with _start returning 0, wt_resume returning 1, and
 // one existing active data segment. Include an explicit DataCount section.
@@ -92,4 +93,56 @@ test("reject a truncated library check reply before writing an image", (t) => {
   };
   assert.throws(() => prepare(file, binary, launch), /invalid library check result/);
   assert.throws(() => readFileSync(file), { code: "ENOENT" });
+});
+
+// A wasm32 module of 2 GiB and a page, with its data in many pieces. The last one is where an i32.const is negative.
+function pieces(list) {
+  const data = list.map(([at, ...bytes]) => Buffer.concat([Buffer.from([0, 65]), leb(at | 0, true), Buffer.from([11]), block(Buffer.from(bytes))]));
+  const section = (id, ...parts) => Buffer.concat([Buffer.from([id]), block(Buffer.concat(parts))]);
+  return Buffer.concat([
+    binary.subarray(0, 8), section(5, Buffer.from([1, 1]), leb(32769), leb(32769)),
+    section(7, Buffer.from([1, 6]), Buffer.from("memory"), Buffer.from([2, 0])),
+    section(12, leb(list.length)), section(10, leb(0)), section(11, leb(list.length), ...data), section(0, block(Buffer.from("end")), Buffer.from([1, 2])),
+  ]);
+}
+
+const many = Array.from({ length: 200 }, (_, i) => [100 + 10 * i, 1 + i, 2]);
+const list = [[8, 1, 2, 3], ...many, [60000, 4], [2 ** 31 - 2, 5, 6], [2 ** 31 + 7, 7, 8, 9]];
+
+function contents(memory) {
+  const all = new Uint8Array(memory.buffer);
+  return [all.slice(0, 65536), all.slice(2 ** 31 - 65536)];
+}
+
+test("read code and data apart", (t) => {
+  const file = output(t), module = pieces(list);
+  writeFileSync(file, module);
+  const parts = readInParts(fs, file);
+  t.after(() => fs.closeSync(parts.file));
+  assert.equal(parts.data.length, list.length);
+  const whole = new WebAssembly.Instance(new WebAssembly.Module(module)).exports;
+  const code = new WebAssembly.Module(parts.code);
+  assert.deepEqual([...new Uint8Array(WebAssembly.Module.customSections(code, "end")[0])], [1, 2]);
+  const { memory } = new WebAssembly.Instance(code).exports;
+  assert.equal(new Uint8Array(memory.buffer)[8], 0);
+  placeData(fs, parts, memory);
+  assert.deepEqual(contents(memory), contents(whole.memory));
+
+  // Other kinds of modules stay whole.
+  const other = output(t);
+  writeFileSync(other, binary);
+  const same = readInParts(fs, other);
+  t.after(() => fs.closeSync(same.file));
+  assert.equal(same.data, undefined);
+  assert.deepEqual(same.code, binary);
+});
+
+test("join data that lies close together", () => {
+  const input = reader(pieces(list)), header = input.take(8), sections = [];
+  while (input.left()) sections.push([input.take(1)[0], input.block()]);
+  joinData(sections);
+  const joined = Buffer.concat([header, ...sections.flatMap(([id, data]) => [Buffer.from([id]), block(data)])]);
+  assert.equal(reader(sections.find(([id]) => id === 11)[1]).number(), 3);
+  const memories = [joined, pieces(list)].map((module) => new WebAssembly.Instance(new WebAssembly.Module(module)).exports.memory);
+  assert.deepEqual(contents(memories[0]), contents(memories[1]));
 });

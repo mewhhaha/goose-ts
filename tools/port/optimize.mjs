@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { FORKS } from "./fork.mjs";
-import { block, leb, memoryLimit, reader } from "./library.mjs";
+import { block, joinData, leb, memoryLimit, reader } from "./library.mjs";
 
 // Every function that can be on the stack when the program forks. wasm-opt inlines some of them into others. Asyncify changes
 // only these. If another one is there, fork.mjs notices, and the program goes on without that fork.
@@ -58,8 +58,8 @@ try {
   run("wasm-merge", [...features, "-g", args[0], "program", swap, "env", "-o", merged]);
   const flags = [...features, "-g"];
   if (wasm32) flags.push("--memory64-lowering");
-  if (process.env.INLINE) flags.push(`--one-caller-inline-max-function-size=${process.env.INLINE}`, "--flexible-inline-max-function-size=60", "--ignore-implicit-traps");
-  flags.push("-O3");
+  // Without a limit, functions with a single caller make others so large that V8 keeps most variables in memory.
+  flags.push("--one-caller-inline-max-function-size=250", "--flexible-inline-max-function-size=60", "-O3");
   if (wasm32) {
     flags.push("--asyncify", "--pass-arg=asyncify-imports@env.wt_fork", `--pass-arg=asyncify-onlylist@${WAITING.join(",")}`,
       "--simplify-locals-nostructure", "--vacuum", "--reorder-locals");
@@ -102,34 +102,6 @@ function finish(module) {
     sections.push([0, Buffer.concat([block(Buffer.from(FORKS)), Buffer.from(Uint32Array.from(waiting, (name) => named.get(name)).buffer)])]);
   }
   return Buffer.concat([header, ...sections.flatMap(([id, data]) => [Buffer.from([id]), block(data)])]);
-}
-
-// wasm-opt leaves out zeros and ends with a hundred thousand pieces of data, which take longer to place than the zeros.
-function joinData(sections) {
-  const data = sections.find(([id]) => id === 11), count = sections.find(([id]) => id === 12);
-  const section = reader(data[1]), joined = [];
-  let end = -Infinity;
-  for (let n = section.number(); n > 0; n--) {
-    const [kind, code] = section.take(2);
-    if (kind !== 0 || (code !== 0x41 && code !== 0x42)) return; // other than active data at a constant address
-    const value = signed(section), at = code === 0x41 ? value >>> 0 : value;
-    if (section.take(1)[0] !== 11 || at < end) return;
-    const piece = section.block();
-    if (at - end <= 1024) joined.at(-1).pieces.push(Buffer.alloc(at - end), piece);
-    else joined.push({ head: Buffer.concat([Buffer.from([0, code]), leb(value, true), Buffer.from([11])]), pieces: [piece] });
-    end = at + piece.length;
-  }
-  data[1] = Buffer.concat([leb(joined.length), ...joined.flatMap(({ head, pieces }) => [head, block(Buffer.concat(pieces))])]);
-  if (count) count[1] = leb(joined.length);
-}
-
-function signed(section) {
-  let value = 0;
-  for (let scale = 1; ; scale *= 128) {
-    const byte = section.take(1)[0];
-    value += (byte & 127) * scale;
-    if (byte < 128) return byte & 64 ? value - scale * 128 : value;
-  }
 }
 
 function mutableGlobals(sections) {

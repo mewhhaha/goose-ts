@@ -11,6 +11,7 @@ import { availableParallelism } from "node:os";
 import { setFlagsFromString } from "node:v8";
 import { MessageChannel, Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 import { FORKS, Forker, THREADS, finish, makeCommon, nextMessage, serve, wake } from "./fork.mjs";
+import { placeData, readInParts } from "./library.mjs";
 
 class Exit extends Error {
   constructor(code) {
@@ -71,12 +72,13 @@ function lowerMaximum(module) {
   throw new Error("the module has no memory");
 }
 
-function execute(module, programArguments, relocate, trace, setup) {
-  return instantiate(module, programArguments, relocate, trace, setup).run();
+function execute(module, programArguments, relocate, trace, setup, parts) {
+  return instantiate(module, programArguments, relocate, trace, setup, undefined, parts).run();
 }
 
 // A forker lets the program run in several threads, see fork.mjs. Its children can use one instance for several runs.
-function instantiate(module, programArguments, relocate, trace, setup, forker) {
+// parts has the data if the module comes without, see readInParts.
+function instantiate(module, programArguments, relocate, trace, setup, forker, parts) {
   let memory, reserve, words;
   let output = [];
   const bytes = (pointer, length) => new Uint8Array(memory.buffer, Number(pointer), Number(length));
@@ -227,6 +229,7 @@ function instantiate(module, programArguments, relocate, trace, setup, forker) {
   }
   const { exports } = new WebAssembly.Instance(module, imports);
   memory = exports.memory;
+  if (parts?.data) placeData(fs, parts, memory);
   reserve = exports["goose.reserve"];
   if (relocate) placeRegions(memory, exports);
   return { exports, run };
@@ -299,7 +302,7 @@ async function run(file, programArguments, image) {
 const limits = { stackSizeMb: 900, maxOldGenerationSizeMb: 4096 };
 
 // Runs a program that can fork: one thread starts it, and others wait for its forks.
-function start(binary, programArguments) {
+function start(parts, programArguments) {
   // Threads that start from now on have WebAssembly.MemoryMapDescriptor.
   setFlagsFromString("--experimental-wasm-memory-control");
   const common = makeCommon(THREADS);
@@ -317,8 +320,9 @@ function start(binary, programArguments) {
   const first = thread(0, channels.map(({ port1 }) => port1));
   first.on("exit", (code) => process.exit(code));
   const others = channels.map(({ port2 }, i) => thread(i + 1, [port2]));
-  const module = new WebAssembly.Module(binary);
-  wake(common, 0, first, { module, unwinds: new Uint32Array(WebAssembly.Module.customSections(module, FORKS)[0]) });
+  const { code, data, file } = parts;
+  const module = new WebAssembly.Module(code);
+  wake(common, 0, first, { module, parts: { data, file }, unwinds: new Uint32Array(WebAssembly.Module.customSections(module, FORKS)[0]) });
   others.forEach((worker, i) => wake(common, i + 1, worker, { module }));
 }
 
@@ -326,23 +330,24 @@ function start(binary, programArguments) {
 function runThread({ rank, programArguments, common, ports }) {
   const message = nextMessage(common, rank, parentPort);
   if (!message) return 0;
-  const { module, unwinds } = message;
+  const { module, unwinds, parts } = message;
   if (rank > 0) {
+    // The data comes with the copy of the first thread's memory.
     const forker = new Forker(common, rank);
     const { run } = instantiate(module, programArguments, false, undefined, undefined, forker); // before the program needs it
-    serve(common, rank, ports[0], run);
+    serve(forker, ports[0], run);
     return 0;
   }
   const forker = new Forker(common, 0, (thread, child) => wake(common, thread, ports[thread - 1], child), new Set(unwinds));
   let code;
   try {
-    ({ code } = instantiate(module, programArguments, false, undefined, undefined, forker).run());
-  } catch {
-    forker.fail();
+    ({ code } = instantiate(module, programArguments, false, undefined, undefined, forker, parts).run());
+  } catch (error) {
+    forker.fail(error);
   }
   finish(common);
   // The processes can need more memory than one. Nothing has been printed yet.
-  return forker.failed() ? execute(module, programArguments, false).code : code;
+  return forker.failed() ? execute(module, programArguments, false, undefined, undefined, parts).code : code;
 }
 
 if (isMainThread) {
@@ -352,9 +357,9 @@ if (isMainThread) {
   const [file, ...programArguments] = prepare ? [args[1], "--write-image", "stdlib"] : args;
   const image = prepare ? args[2] : undefined;
   const several = !prepare && !process.env.TS_GOOSE_TRACE && process.platform === "linux" && availableParallelism() > 1 && !programArguments.includes("--singleThreaded");
-  const binary = several && fs.readFileSync(file);
+  const parts = several && readInParts(fs, file);
   // optimize.mjs puts this section at the end.
-  if (several && binary.lastIndexOf(FORKS) >= 0) start(binary, programArguments);
+  if (several && parts.code.lastIndexOf(FORKS) >= 0) start(parts, programArguments);
   else {
     // The checker recurses deeper than the stack of the main thread allows.
     const worker = new Worker(new URL(import.meta.url), { workerData: { file, programArguments, image }, resourceLimits: limits });

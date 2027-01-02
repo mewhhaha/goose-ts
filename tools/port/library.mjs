@@ -164,3 +164,92 @@ export function prepare(file, binary, launch) {
   if (!saved || !WebAssembly.validate(module)) throw new Error("invalid library image");
   writeFileSync(file, module, { flag: "wx" });
 }
+
+// wasm-opt leaves out zeros and ends with a hundred thousand pieces of data, which take longer to place than the zeros.
+export function joinData(sections) {
+  const data = sections.find(([id]) => id === 11), count = sections.find(([id]) => id === 12);
+  const section = reader(data[1]), joined = [];
+  let end = -Infinity;
+  for (let n = section.number(); n > 0; n--) {
+    const [kind, code] = section.take(2);
+    if (kind !== 0 || (code !== 0x41 && code !== 0x42)) return; // other than active data at a constant address
+    const value = signed(section), at = code === 0x41 ? value >>> 0 : value;
+    if (section.take(1)[0] !== 11 || at < end) return;
+    const piece = section.block();
+    if (at - end <= 1024) joined.at(-1).pieces.push(Buffer.alloc(at - end), piece);
+    else joined.push({ head: Buffer.concat([Buffer.from([0, code]), leb(value, true), Buffer.from([11])]), pieces: [piece] });
+    end = at + piece.length;
+  }
+  data[1] = Buffer.concat([leb(joined.length), ...joined.flatMap(({ head, pieces }) => [head, block(Buffer.concat(pieces))])]);
+  if (count) count[1] = leb(joined.length);
+}
+
+function signed(section) {
+  let value = 0;
+  for (let scale = 1; ; scale *= 128) {
+    const byte = section.take(1)[0];
+    value += (byte & 127) * scale;
+    if (byte < 128) return byte & 64 ? value - scale * 128 : value;
+  }
+}
+
+// Reads the code of a module, and where its data is in the file. So V8 does not have to copy and keep the data, which is
+// most of a module with the library, and every instance that needs it can read it right into its memory. Returns no
+// data, and the whole module, if there is anything else than active data at constant addresses.
+export function readInParts(fs, path) {
+  const file = fs.openSync(path), size = fs.fstatSync(file).size;
+  const read = (at, length) => {
+    const bytes = Buffer.allocUnsafe(Math.min(length, size - at));
+    for (let done = 0; done < bytes.length; ) {
+      const n = fs.readSync(file, bytes, done, bytes.length - done, at + done);
+      if (!n) throw new Error("the module got shorter");
+      done += n;
+    }
+    return bytes;
+  };
+  const number = (bytes, at) => {
+    let value = 0;
+    for (let scale = 1; ; scale *= 128) {
+      const byte = bytes[at++];
+      value += (byte & 127) * scale;
+      if (!(byte & 128)) return { value, end: at, top: scale * 64 };
+    }
+  };
+  let count, at = 8;
+  while (at < size) {
+    const head = read(at, 11), { value, end } = number(head, 1), start = at + end;
+    if (head[0] === 12) count = [start, value];
+    if (head[0] !== 11) {
+      at = start + value;
+      continue;
+    }
+    const data = [];
+    let next = number(read(start, 10), 0);
+    const pieces = next.value;
+    for (let place = start + next.end, i = 0; i < pieces; i++) {
+      const piece = read(place, 32);
+      const offset = number(piece, 2), length = number(piece, offset.end + 1);
+      if (pieces > 1000 || piece[0] !== 0 || piece[1] !== 0x41 || piece[offset.end] !== 11) return { code: read(0, size), file };
+      const to = (offset.value >= offset.top ? offset.value - 2 * offset.top : offset.value) >>> 0;
+      data.push({ to, from: place + length.end, length: length.value });
+      place += length.end + length.value;
+    }
+    const code = Buffer.concat([read(0, at), read(start + value, size - start - value)]);
+    // The number of pieces in the section before the code is 0 now, in as many bytes.
+    if (count) for (let i = 0; i < count[1]; i++) code[count[0] + i] = i === count[1] - 1 ? 0 : 128;
+    return { code, data, file };
+  }
+  return { code: read(0, size), file };
+}
+
+// Puts the data into the memory of a new instance.
+export function placeData(fs, { data, file }, memory) {
+  for (const { to, from, length } of data) {
+    const target = new Uint8Array(memory.buffer, to, length);
+    for (let at = 0; at < length; ) {
+      const n = fs.readSync(file, target, at, length - at, from + at);
+      if (!n) throw new Error("the module got shorter");
+      at += n;
+    }
+  }
+}

@@ -23,14 +23,16 @@ const HEAP = 0, WORDS = 1; // the regions of the arrays that hold bytes and word
 
 // The parts of the address space while lanes are open. goosew puts a region every 256 MiB and gives the one for words 2 GiB.
 // Words that only one process has end at OWN_WORDS. Shared memory follows up to the end, with a hole for the start of each
-// small region. Words have lane 0 first, because the compiler compares positions with its start, and then the lanes of the
-// checkers. The other lanes are behind the holes, in the regions with these numbers.
+// small region. Words have lane 0 first, because the compiler compares positions with its start, and then a pool for the
+// checkers. Each takes a piece of it at a time, because one that has the long files needs far more than the others. The
+// other lanes are behind the holes, in the regions with these numbers.
 const REGIONS = 8;
 const OWN_WORDS = 256 * MIB;
 const HOLE = 16 * MIB;
 const PARSER_LANES = 3, CHECKER_LANES = 4, LANES = PARSER_LANES + CHECKER_LANES;
 const PARSER_SLOT = 2, PARSER_HEAP = 4, CHECKER_HEAP = 5, SMALL = 6, ARENA_SLOT = 7;
 const ARENA = 32 * MIB; // for wt_share_words
+const PIECE = 16 * MIB; // of the pool
 const SAVED = MIB; // where Asyncify keeps local variables
 
 const PIPE = MIB; // a power of two
@@ -111,8 +113,7 @@ export function makeCommon(threads) {
     over: new SharedArrayBuffer(4),
     busy: new SharedArrayBuffer(4 * threads),
     lock: new SharedArrayBuffer(4),
-    file: new SharedArrayBuffer(8), // the descriptor of the shared pages, and how much of the arena is taken
-    ends: new SharedArrayBuffer(8 * REGIONS * LANES), // where each lane ends in each region
+    file: new SharedArrayBuffer(12), // the descriptor of the shared pages, and how much of the arena and the pool is taken
     bells: Array.from({ length: threads }, () => new SharedArrayBuffer(4)),
   };
 }
@@ -202,7 +203,8 @@ export class Forker {
     if (missing) exports.memory.grow(missing);
     this.table = new BigUint64Array(exports.memory.buffer, meta, count * 4);
     this.small = new BigUint64Array(exports.memory.buffer, 0, (meta + 40 * count) / 8 + 1);
-    this.base = Array.from({ length: count }, (_, i) => Number(this.table[4 * i + 2]));
+    // The memory of a child can be empty so far.
+    this.base = child?.snapshot.state.base ?? Array.from({ length: count }, (_, i) => Number(this.table[4 * i + 2]));
     this.stride = this.base[count - 1] - this.base[count - 2];
     this.saved = this.base[HEAP] + this.stride; // between the two first regions
     this.lanes = 0;
@@ -210,6 +212,7 @@ export class Forker {
     this.sizes = undefined; // of its elements
     this.own = []; // where the parts of the regions end that only this process has
     this.alone = false; // whether no other process will use the lanes
+    this.pooled = false; // whether the words of this process come from the pool
     this.forks = 0;
     this.errors = []; // what the program wrote to standard error
     this.pipes = new Map(); // by handle
@@ -235,13 +238,19 @@ export class Forker {
     if (region === HEAP) return parser ? part(PARSER_HEAP, lane, PARSER_LANES) : this.alone ? part(CHECKER_HEAP, 0, 1) : part(CHECKER_HEAP, lane - PARSER_LANES, CHECKER_LANES);
     if (region !== WORDS) return part(SMALL, lane * (REGIONS - 2) + region - 2, LANES * (REGIONS - 2));
     if (parser && lane > 0) return part(PARSER_SLOT + lane - 1, 0, 1);
-    const start = base[WORDS] + OWN_WORDS, first = start + room;
-    if (parser) return [start, room];
-    const size = Math.floor((base[WORDS + 1] - first) / (this.alone ? 1 : CHECKER_LANES) / PAGE) * PAGE;
-    return [first + (lane - PARSER_LANES) * size, size];
+    return parser ? [base[WORDS] + OWN_WORDS, room] : this.take(PIECE);
   }
 
-  // Puts the shared pages into this memory. What the program has there so far comes back in the holes.
+  // The address and size of the next piece of the pool. Pieces go up, so what a process makes later has larger positions,
+  // as in a lane.
+  take(size) {
+    const { base, stride } = this, first = base[WORDS] + OWN_WORDS + stride - HOLE - PAGE;
+    const at = first + Atomics.add(this.shared, 2, size / PAGE) * PAGE;
+    return [at, Math.max(0, Math.min(size, base[WORDS + 1] - at))];
+  }
+
+  // Puts the shared pages into this memory. What the program has there so far comes back in the holes, except in a child,
+  // which gets it with the snapshot.
   map() {
     if (this.mapped) return;
     this.mapped = true;
@@ -250,7 +259,7 @@ export class Forker {
     const size = 2 ** 32 - PAGE - start;
     pages ??= descriptorFor(this.common, size);
     const kept = [];
-    for (let i = WORDS + 1; i < count; i++) kept.push([base[i], this.bytes(base[i], this.region(i, 0) - base[i]).slice()]);
+    for (let i = WORDS + 1; i < count; i++) kept.push([base[i], this.child ? [] : this.bytes(base[i], this.region(i, 0) - base[i]).slice()]);
     if (pages.map(memory, start) !== size) throw new Error("V8 did not map the shared memory");
     for (const [at, data] of kept) {
       this.ownPages(at, HOLE);
@@ -291,6 +300,7 @@ export class Forker {
   enterLane(lane) {
     const { table, small } = this;
     if (lane < 0 || lane >= this.lanes) return 0;
+    this.pooled = lane >= PARSER_LANES;
     for (let i = 0; i < this.count; i++) {
       if (!this.headers[i]) continue;
       this.own[i] ||= this.region(i, 0);
@@ -304,18 +314,26 @@ export class Forker {
     return 1;
   }
 
-  // More words in this lane, which are zero already.
+  // More words, which are zero already. Returns 2 if they are somewhere else, and then the program asks again.
   growLane(length) {
-    const end = this.base[WORDS] + length * 4;
-    if (end > this.region(WORDS, 1)) return 0;
-    this.small[this.headers[WORDS] / 8 + 1] = BigInt(length);
-    this.table[4 * WORDS] = BigInt(end);
-    return 1;
-  }
-
-  saveLane(lane) {
-    const ends = new Float64Array(this.common.ends);
-    for (let i = 0; i < this.count; i++) ends[i * LANES + lane] = this.region(i, 0);
+    const { table, small } = this, header = this.headers[WORDS] / 8 + 1, start = this.base[WORDS], end = start + length * 4;
+    let limit = this.region(WORDS, 1);
+    if (end > limit && this.pooled) {
+      // Enough for everything that it asks for, which may begin in the last MiB that it has.
+      const more = Math.ceil((end - this.region(WORDS, 0) + 4 * MIB) / PIECE) * PIECE;
+      const [at, size] = this.take(more);
+      if (size < more) return 0;
+      table[4 * WORDS + 1] = table[4 * WORDS + 3] = BigInt(at + size);
+      if (at !== limit) {
+        small[header] = BigInt((at - start) / 4);
+        table[4 * WORDS] = BigInt(at);
+        return 2;
+      }
+      limit = at + size;
+    }
+    if (end > limit) return 0;
+    small[header] = BigInt(length);
+    table[4 * WORDS] = BigInt(end);
     return 1;
   }
 
@@ -405,7 +423,7 @@ export class Forker {
       at += end - start;
     }
     const { lanes, headers, sizes, own } = this;
-    return { ranges, globals, data: data.buffer, reads: new SharedArrayBuffer(4), state: { lanes, headers, sizes, own } };
+    return { ranges, globals, data: data.buffer, reads: new SharedArrayBuffer(4), state: { base, lanes, headers, sizes, own } };
   }
 
   // Gives the next child of the batch to a thread. Returns its handle, or -1 if none gets free.
@@ -477,13 +495,15 @@ export class Forker {
     return Atomics.load(new Int32Array(this.common.failed), 0) !== 0;
   }
 
-  fail() {
+  // Set TS_GOOSE_FORK_ERRORS to see why a run starts again without forks.
+  fail(error) {
+    if (process.env.TS_GOOSE_FORK_ERRORS) fs.writeSync(2, `thread ${this.rank}: ${error.stack}\n`);
     Atomics.store(new Int32Array(this.common.failed), 0, 1);
   }
 
   // A child that did not end well makes the whole run start again without forks.
   end(code) {
-    if (this.child && code !== 0) this.fail();
+    if (this.child && code !== 0) this.fail(new Error(`a child ended with ${code}`));
   }
 
   // A fork needs a new snapshot if the program did anything else since the last one.
@@ -503,7 +523,7 @@ export class Forker {
       wt_processors: () => BigInt(this.common.threads),
       wt_lanes_open: (count) => this.openLanes(Number(count)),
       wt_lanes_enter: (lane) => this.enterLane(Number(lane)),
-      wt_lanes_save: (lane) => this.saveLane(Number(lane)),
+      wt_lanes_save: () => 1,
       wt_lanes_settle: (count) => this.settleLanes(Number(count)),
       wt_lanes_grow: (pointer, count, length) => this.growLane(Number(length)),
       wt_memory_share: () => 0,
@@ -544,14 +564,14 @@ export function finish(common) {
 }
 
 // What the other threads do: run one child after the other.
-export function serve(common, rank, port, run) {
-  const busy = new Int32Array(common.busy);
+export function serve(forker, port, run) {
+  const { common, rank } = forker, busy = new Int32Array(common.busy);
   for (let child; (child = nextMessage(common, rank, port)); ) {
     let code = 70;
     try {
       ({ code } = run(child));
-    } catch {
-      Atomics.store(new Int32Array(common.failed), 0, 1);
+    } catch (error) {
+      forker.fail(error);
     }
     // Last, because the parent can wait for this, whatever happened.
     connect(common, child.buffers, rank).up.close(code);
