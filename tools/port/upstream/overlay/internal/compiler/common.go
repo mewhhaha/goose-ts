@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"slices"
+	"strconv"
 
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/checker"
@@ -638,6 +639,11 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 		}
 		if !reaches && slices.ContainsFunc(errors, checker.ReachesOtherFiles) {
 			reaches = true
+			for _, d := range errors {
+				if checker.ReachesOtherFiles(d) {
+					host.WriteStderr("REACHES " + strconv.Itoa(w.rank) + " TS" + strconv.Itoa(int(d.Code())) + " " + files[i].FileName() + ":" + strconv.Itoa(d.Pos()) + "\n")
+				}
+			}
 			// All files will be checked again, so no process has to begin with another one.
 			if p.sched != nil {
 				p.sched.stop()

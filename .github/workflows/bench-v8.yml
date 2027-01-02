@@ -1,0 +1,110 @@
+name: Bench V8 Temp
+on:
+  push:
+    branches: ['bench-gha-v8-*']
+permissions:
+  contents: read
+
+env:
+  GOOSEW_COMMIT: b793332826ef9319f98f04339ab083100680778d
+  WTIME_VERSION: v0.18.59
+  WTIME_SHA256: c3d6761af1bf893e35b3472561c90de052fa955bb7d544d31615cef5c7e2bdec
+  WTIME_COMMIT: bc65bc9eedda50836a6d4be87615fceba8c7fa8f
+  RATTLE_RUST_COMMIT: 8b3c3541572c84c2cc52c5ad210a009c75c7e3d9
+  TS_RUST_WASM_COMMIT: ab2e8c364a99f12d7638e897326073517b073402
+  T3CODE_COMMIT: cd41c4ada0c70cc2eec95ecd7266f3dab010c58c
+  NODE_VERSION: v26.15.1
+  BINARYEN_TAG: version_134.a
+
+jobs:
+  build-goose-both:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ts-goose
+      - uses: actions/checkout@v4
+        with:
+          repository: mewhhaha/goose-to-wasm
+          ref: ${{ env.GOOSEW_COMMIT }}
+          path: goose-to-wasm
+      - uses: actions/checkout@v4
+        with:
+          repository: mewhhaha/wtime
+          ref: ${{ env.WTIME_COMMIT }}
+          path: wtime
+      - uses: actions/checkout@v4
+        with:
+          repository: microsoft/TypeScript
+          ref: v7.1.2
+          path: TypeScript
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ts-goose/tools/port/go.mod
+      - name: Install Node 26.15.1, Binaryen 134, goosew, wtime-aot
+        run: |
+          mkdir -p tools/wtime tools/node tools/binaryen
+          curl -fsSL "https://nodejs.org/dist/$NODE_VERSION/node-$NODE_VERSION-linux-x64.tar.xz" | tar -xJ --strip-components=1 -C tools/node
+          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/$BINARYEN_TAG/binaryen-$BINARYEN_TAG-x86_64-linux.tar.gz" | tar -xz --strip-components=1 -C tools/binaryen
+          curl -fsSL --retry 4 -o wtime.tar.gz "https://github.com/mewhhaha/wtime/releases/download/$WTIME_VERSION/wtime-aot-$WTIME_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$WTIME_SHA256  wtime.tar.gz" | sha256sum --check
+          tar -xzf wtime.tar.gz -C tools/wtime wtime-aot
+          (cd goose-to-wasm && python3 -B scripts/bootstrap.py --build-dir build --jobs "$(nproc)")
+          (cd wtime && python3 -B scripts/build.py --goosew "$GITHUB_WORKSPACE/goose-to-wasm/build/bin/goosew" \
+            --wtime-aot "$GITHUB_WORKSPACE/tools/wtime/wtime-aot" --target wtime-aot)
+          echo "$GITHUB_WORKSPACE/goose-to-wasm/build/bin" >> "$GITHUB_PATH"
+          echo "$GITHUB_WORKSPACE/wtime/build" >> "$GITHUB_PATH"
+          echo "$GITHUB_WORKSPACE/tools/node/bin" >> "$GITHUB_PATH"
+          echo "$GITHUB_WORKSPACE/tools/binaryen/bin" >> "$GITHUB_PATH"
+      - name: Build library.wasm
+        run: |
+          V8=1 STACK_RESERVE=256M WORD_RESERVE=2G sh ts-goose/tools/port/build.sh TypeScript/tsc build-v8-small
+          node ts-goose/tools/port/v8.mjs --prepare build-v8-small/tsc.wasm build-v8-small/library.wasm
+          QUICK=1 sh ts-goose/tools/port/build.sh TypeScript/tsc build-native
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native
+          path: build-native/tsc
+          retention-days: 5
+      - uses: actions/upload-artifact@v4
+        with:
+          name: library
+          path: build-v8-small/library.wasm
+          retention-days: 5
+
+  bench-v8:
+    runs-on: ubuntu-24.04
+    needs: [build-goose-both]
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: n0}
+          - {name: n1}
+          - {name: n2}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ts-goose
+      - uses: actions/checkout@v4
+        with:
+          repository: pingdotgg/t3code
+          ref: ${{ env.T3CODE_COMMIT }}
+          path: t3code
+      - uses: actions/download-artifact@v4
+        with:
+          name: native
+          path: bin/native
+      - name: Set up
+        run: |
+          mkdir -p tools/node bin/native bin/v8 pgo
+          curl -fsSL "https://nodejs.org/dist/$NODE_VERSION/node-$NODE_VERSION-linux-x64.tar.xz" | tar -xJ --strip-components=1 -C tools/node
+          export PATH="$GITHUB_WORKSPACE/tools/node/bin:$PATH"
+          npm install -g pnpm@11.10.0 || npm install -g pnpm
+          (cd t3code && pnpm install --frozen-lockfile --ignore-scripts) > /dev/null
+      - name: Measure
+        run: |
+          chmod +x bin/native/tsc
+          python3 -Bu ts-goose/benchtmp/reach.py

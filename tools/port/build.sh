@@ -93,7 +93,7 @@ compile() {
 if [ -n "${BLOCK_COUNTS:-}" ]; then
   # wtime-aot checks the module hash and instruction count before use.
   compile -o "$out/tsc-plain" $map --block-counts "$BLOCK_COUNTS"
-elif [ -n "$optimize" ]; then
+elif [ -n "$optimize" ] && [ -z "${QUICK:-}" ]; then
   # These runs show which code is worth optimizing. TypeScript's own sources use much of the compiler, a little of it in
   # the way of today's projects. training/ has that, and is small, so it is checked several times. Errors in TypeScript's
   # sources do not matter, because their imports are missing. Crashes do.
