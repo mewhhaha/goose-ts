@@ -615,6 +615,19 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 			p.sched.finish(i)
 		}
 		bad[i] = len(errors) > 0
+		for _, d := range errors {
+			text := d.String()
+			for _, m := range d.MessageChain() {
+				text += " | " + m.String()
+				for _, k := range m.MessageChain() {
+					text += " || " + k.String()
+					for _, j := range k.MessageChain() {
+						text += " ||| " + j.String()
+					}
+				}
+			}
+			host.WriteStderr("BAD " + strconv.Itoa(w.rank) + " TS" + strconv.Itoa(int(d.Code())) + " " + string(files[i].FileName()) + ":" + strconv.Itoa(d.Pos()) + " " + text + "\n")
+		}
 		if declares && bad[i] {
 			p.declarer.giveUp()
 		}
