@@ -10,7 +10,7 @@ import * as fs from "node:fs";
 import { availableParallelism } from "node:os";
 import { setFlagsFromString } from "node:v8";
 import { MessageChannel, Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
-import { FORKS, Forker, THREADS, finish, makeCommon, nextMessage, note, serve, wake } from "./fork.mjs";
+import { FORKS, Forker, THREADS, finish, makeCommon, nextMessage, serve, wake } from "./fork.mjs";
 
 class Exit extends Error {
   constructor(code) {
@@ -229,7 +229,6 @@ function instantiate(module, programArguments, relocate, trace, setup, forker) {
   memory = exports.memory;
   reserve = exports["goose.reserve"];
   if (relocate) placeRegions(memory, exports);
-  note('instance');
   return { exports, run };
 
   function run(child) {
@@ -244,7 +243,7 @@ function instantiate(module, programArguments, relocate, trace, setup, forker) {
       } else exports._start();
       code = 0;
     } catch (error) {
-      if (!(error instanceof Exit)) { if (process.env.LOUD) fs.writeSync(2, `${forker?.rank} ${error?.stack}\n`); throw error; }
+      if (!(error instanceof Exit)) throw error;
       code = error.code;
     } finally {
       forker?.end(code);
@@ -318,9 +317,7 @@ function start(binary, programArguments) {
   const first = thread(0, channels.map(({ port1 }) => port1));
   first.on("exit", (code) => process.exit(code));
   const others = channels.map(({ port2 }, i) => thread(i + 1, [port2]));
-  note('threads started');
   const module = new WebAssembly.Module(binary);
-  note('compiled');
   wake(common, 0, first, { module, unwinds: new Uint32Array(WebAssembly.Module.customSections(module, FORKS)[0]) });
   others.forEach((worker, i) => wake(common, i + 1, worker, { module }));
 }
@@ -330,7 +327,6 @@ function runThread({ rank, programArguments, common, ports }) {
   const message = nextMessage(common, rank, parentPort);
   if (!message) return 0;
   const { module, unwinds } = message;
-  note('has module', rank);
   if (rank > 0) {
     const forker = new Forker(common, rank);
     const { run } = instantiate(module, programArguments, false, undefined, undefined, forker); // before the program needs it
@@ -341,8 +337,8 @@ function runThread({ rank, programArguments, common, ports }) {
   let code;
   try {
     ({ code } = instantiate(module, programArguments, false, undefined, undefined, forker).run());
-  } catch (error) {
-    forker.fail(error);
+  } catch {
+    forker.fail();
   }
   finish(common);
   // The processes can need more memory than one. Nothing has been printed yet.

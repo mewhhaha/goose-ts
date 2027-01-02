@@ -12,13 +12,11 @@
 import * as fs from "node:fs";
 import { receiveMessageOnPort } from "node:worker_threads";
 
-export { note };
 export const FORKS = "goose.fork"; // the section with the numbers of the functions that Asyncify changed
 // The program has up to three parsers, and then three checkers besides its own.
 export const THREADS = 4;
 
 const PAGE = 65536;
-const note = process.env.LOUD ? (...what) => fs.writeSync(2, `${(performance.timeOrigin + performance.now() - Number(process.env.T0 || 0)).toFixed(0)} ${what.join(" ")}\n`) : () => {};
 const FULL = 65536; // pages in a memory of 32 bits
 const MIB = 1 << 20;
 const HEAP = 0, WORDS = 1; // the regions of the arrays that hold bytes and words
@@ -195,7 +193,7 @@ export class Forker {
   start(exports, { bytes }, child) {
     if (this.exports !== exports) this.mapped = false;
     Object.assign(this, { exports, bytes, child });
-    this.can = (exports.asyncify_start_unwind || process.env.FORK_STACKS) && !child && this.common.threads > 1;
+    this.can = exports.asyncify_start_unwind && !child && this.common.threads > 1;
     this.globals = Object.keys(exports).filter((name) => name.startsWith("goose.global."));
     this.initial = this.globals.map((name) => exports[name].value);
     const count = this.count = exports["goose.region_count"].value;
@@ -213,7 +211,7 @@ export class Forker {
     this.own = []; // where the parts of the regions end that only this process has
     this.alone = false; // whether no other process will use the lanes
     this.forks = 0;
-    this.errors = [];
+    this.errors = []; // what the program wrote to standard error
     this.pipes = new Map(); // by handle
     this.batch = undefined; // the snapshot that children can still start from
     this.calls = 0;
@@ -267,7 +265,6 @@ export class Forker {
   }
 
   openLanes(count) {
-    note('open', count);
     const { table, small, meta } = this;
     if (!this.can || this.lanes || count > LANES || this.count !== REGIONS || this.region(WORDS, 0) > this.base[WORDS] + OWN_WORDS) return 0;
     // The header of an array has the region's start, the length and the address of the region's entry.
@@ -292,9 +289,6 @@ export class Forker {
   }
 
   enterLane(lane) {
-    note('enter', this.rank, lane, this.alone);
-    if (this.laneNow >= 0) note('left', this.laneNow, this.base.map((b, i) => ((this.region(i, 0) - this.lane(i, this.laneNow)[0]) / MIB).toFixed(1)).join(' '));
-    this.laneNow = lane;
     const { table, small } = this;
     if (lane < 0 || lane >= this.lanes) return 0;
     for (let i = 0; i < this.count; i++) {
@@ -369,7 +363,6 @@ export class Forker {
     Error.stackTraceLimit = Infinity;
     const { stack } = new Error();
     Error.stackTraceLimit = limit;
-    if (process.env.FORK_STACKS) fs.appendFileSync(process.env.FORK_STACKS, stack + "\n");
     return [...stack.matchAll(/wasm-function\[(\d+)\]/g)].every((m) => this.unwinds.has(Number(m[1])));
   }
 
@@ -422,7 +415,6 @@ export class Forker {
     if (!thread) return -1;
     const handle = ++this.forks;
     this.batch.children++;
-    note('dispatch', handle, 'to', thread, 'bytes', snapshot.data.byteLength, JSON.stringify(snapshot.ranges));
     const buffers = [new SharedArrayBuffer(16 + PIPE), new SharedArrayBuffer(16 + PIPE)];
     this.pipes.set(handle, connect(this.common, buffers, thread));
     this.post(thread, { first, number: handle - first + 1, snapshot, buffers });
@@ -442,7 +434,6 @@ export class Forker {
   }
 
   become({ snapshot, buffers, number }) {
-    note('child', number, 'on', this.rank);
     this.pipes.set(0, connect(this.common, buffers, this.rank));
     const { ranges, globals, data, reads, state } = snapshot;
     Object.assign(this, state);
@@ -486,20 +477,17 @@ export class Forker {
     return Atomics.load(new Int32Array(this.common.failed), 0) !== 0;
   }
 
-  fail(error) {
-    note('fail', this.rank, error?.stack);
+  fail() {
     Atomics.store(new Int32Array(this.common.failed), 0, 1);
   }
 
   // A child that did not end well makes the whole run start again without forks.
   end(code) {
-    note('end', this.rank, code, 'own MB', this.own.map((e, i) => e ? ((e - this.base[i]) / MIB).toFixed(1) : '-').join(' '), 'now MB', this.base.map((b, i) => this.lanes && this.laneNow >= 0 ? ((this.region(i, 0) - this.lane(i, this.laneNow)[0]) / MIB).toFixed(1) : '-').join(' '));
-    if (this.child && code !== 0) this.fail(new Error(`a child ended with ${code}`));
+    if (this.child && code !== 0) this.fail();
   }
 
   // A fork needs a new snapshot if the program did anything else since the last one.
   counted(name, answer) {
-    if (process.env.LOUD2 && /fork|share|settle/.test(name)) { const f = answer; answer = (...v) => { const r = f(...v); const n = Number(name === 'wt_fork_send' ? v[2] : 0), h = n ? Buffer.from(this.bytes(v[1], Math.min(n, 48))).toString('hex') : ''; note(this.rank, name, v.join(' '), '->', String(r), h, process.env.LOUD3 && name === 'wt_fork_send' ? new Error().stack.split('\n').slice(4, 12).map((l) => l.replace(/.*at /, '').replace('wasm://wasm/', '')).join(' < ') : ''); return r; }; }
     return name === "wt_fork" || name === "gs_os_flush_stdout" ? answer : (...values) => (this.calls++, answer(...values));
   }
 
@@ -562,8 +550,7 @@ export function serve(common, rank, port, run) {
     let code = 70;
     try {
       ({ code } = run(child));
-    } catch (error) {
-      note('serve fail', rank, error?.stack);
+    } catch {
       Atomics.store(new Int32Array(common.failed), 0, 1);
     }
     // Last, because the parent can wait for this, whatever happened.
