@@ -1,0 +1,24 @@
+--- fork.mjs
++++ fork.mjs
+@@ -421,10 +421,10 @@
+     // The system takes long to give new pages, so use those of the last snapshot again, when every child has read it.
+     const last = this.batch?.snapshot;
+     const again = last && last.data.byteLength >= size && Atomics.load(new Int32Array(last.reads), 0) === this.batch.children;
+-    const data = new Uint8Array(again ? last.data : new SharedArrayBuffer(size + 8 * MIB));
++    const data = Buffer.from(again ? last.data : new SharedArrayBuffer(size + 8 * MIB));
+     let at = 0;
+     for (const [start, end] of ranges) {
+-      data.set(this.bytes(start, end - start), at);
++      Buffer.from(this.exports.memory.buffer, start, end - start).copy(data, at);
+       at += end - start;
+     }
+     const { lanes, headers, sizes, own } = this;
+@@ -463,7 +463,7 @@
+     this.map();
+     let at = 0;
+     for (const [start, end] of ranges) {
+-      this.bytes(start, end - start).set(new Uint8Array(data, at, end - start));
++      Buffer.from(data, at, end - start).copy(this.bytes(start, end - start));
+       at += end - start;
+     }
+     Atomics.add(new Int32Array(reads), 0, 1);

@@ -1,0 +1,82 @@
+name: Compare V8 launcher and snapshot copies
+on:
+  push:
+    branches: ['bench-gha-v8-29']
+permissions:
+  contents: read
+  actions: read
+
+env:
+  T3CODE_COMMIT: cd41c4ada0c70cc2eec95ecd7266f3dab010c58c
+  NODE_VERSION: v26.15.1
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ts-goose
+      - uses: actions/checkout@v4
+        with:
+          repository: microsoft/TypeScript
+          ref: v7.1.2
+          path: TypeScript
+      - uses: actions/checkout@v4
+        with:
+          repository: pingdotgg/t3code
+          ref: ${{ env.T3CODE_COMMIT }}
+          path: t3code
+      - uses: actions/checkout@v4
+        with:
+          ref: 51ea88a88a08493cb0863b0d4e59b20c8f1bb028
+          path: original
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 53213771590
+          name: chart-goose
+          path: bin/original
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 53323523150
+          name: chart-goose
+          path: bin/goose
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 53323523150
+          name: chart-tsc-and-npm
+          path: bin/npm
+      - name: Setup Node 26.15.1, pnpm, and t3code deps
+        run: |
+          mkdir -p tools/node
+          curl -fsSL "https://nodejs.org/dist/$NODE_VERSION/node-$NODE_VERSION-linux-x64.tar.xz" | tar -xJ --strip-components=1 -C tools/node
+          export PATH="$GITHUB_WORKSPACE/tools/node/bin:$PATH"
+          node --version
+          chmod +x bin/npm/tsc/tsc
+          npm install -g pnpm@11.10.0
+          (cd t3code && pnpm install --frozen-lockfile --ignore-scripts)
+      - name: Compare original, parallel and parallel with Buffer.copy
+        run: |
+          export GOMAXPROCS=4 TS_GOOSE_FORK_ERRORS=1 TS_GO_REPO="$GITHUB_WORKSPACE/TypeScript/tsc"
+          NODE="$GITHUB_WORKSPACE/tools/node/bin/node"
+          TSC="$GITHUB_WORKSPACE/bin/npm/tsc/tsc"
+          NEW="$GITHUB_WORKSPACE/bin/goose/v8-small/o3.wasm"
+          OLD="$GITHUB_WORKSPACE/bin/original/v8-small/o3.wasm"
+          cp -r ts-goose/tools/port copy
+          patch copy/fork.mjs < ts-goose/copy.patch
+          python3 -Bu ts-goose/docs/speed/bench.py record t3code --reference "$TSC" --library "$(dirname "$TSC")" --limit 360 --warmups 1 --rounds 6 \
+            --tool "original=$NODE $GITHUB_WORKSPACE/original/tools/port/v8.mjs $OLD --singleThreaded" --library "$OLD" \
+            --tool "parallel=$NODE $GITHUB_WORKSPACE/ts-goose/tools/port/v8.mjs $NEW" --library "$NEW" \
+            --tool "copy=$NODE $GITHUB_WORKSPACE/copy/v8.mjs $NEW" \
+            --tool "aa=$NODE $GITHUB_WORKSPACE/ts-goose/tools/port/v8.mjs $NEW" \
+            --seed 420812 --out vpair.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vpair
+          path: vpair.json
+          retention-days: 5
