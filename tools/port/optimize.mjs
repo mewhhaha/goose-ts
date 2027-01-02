@@ -7,12 +7,16 @@ import { dirname, join } from "node:path";
 import { FORKS } from "./fork.mjs";
 import { block, leb, memoryLimit, reader } from "./library.mjs";
 
-// Every function that can be on the stack when the program forks. Asyncify changes only these. If another one is there,
-// fork.mjs notices, and the program goes on without that fork.
+// Every function that can be on the stack when the program forks. wasm-opt inlines some of them into others. Asyncify changes
+// only these. If another one is there, fork.mjs notices, and the program goes on without that fork.
 const WAITING = [
-  "wt_resume", "parsers_start", "parsers_send", "filesParser_start", "CompilerHost_GetSourceFile", "fileLoader_parseSourceFile",
-  "checkerPool_createCheckers", "Program_GetGlobalDiagnostics", "Program_collectCheckerDiagnosticsFromFiles",
-  "Program_collectCheckerDiagnostics", "compiler_GetDiagnosticsOfAnyProgram", "compiler_GetDiagnosticsOfAnyProgram_fn1", "Program_Emit",
+  "wt_resume", "main_Resume", "main_load", "task_run", "compiler_NewProgram", "compiler_processAllProgramFiles",
+  "parsers_start", "parsers_send", "filesParser_start", "filesParser_parse", "CompilerHost_GetSourceFile",
+  "fileLoader_parseSourceFile", "checkerPool_createCheckers", "Program_GetGlobalDiagnostics",
+  "Program_collectCheckerDiagnosticsFromFiles", "Program_collectCheckerDiagnostics",
+  "compiler_GetDiagnosticsOfAnyProgram", "compiler_GetDiagnosticsOfAnyProgram_fn1", "Program_Emit",
+  "compiler_startWorkers", "checkerPool_createCheckers_fn1", "Once_Do_checkerPool_createCheckers_fn1",
+  "checkerPool_GetGlobalDiagnostics", "ProgramLike_GetGlobalDiagnostics",
 ];
 
 // A function in place of the import wt_word_cas, because a call to JavaScript would cost far more than the instruction.
@@ -54,6 +58,7 @@ try {
   run("wasm-merge", [...features, "-g", args[0], "program", swap, "env", "-o", merged]);
   const flags = [...features, "-g"];
   if (wasm32) flags.push("--memory64-lowering");
+  if (process.env.INLINE) flags.push(`--one-caller-inline-max-function-size=${process.env.INLINE}`, "--flexible-inline-max-function-size=60", "--ignore-implicit-traps");
   flags.push("-O3");
   if (wasm32) {
     flags.push("--asyncify", "--pass-arg=asyncify-imports@env.wt_fork", `--pass-arg=asyncify-onlylist@${WAITING.join(",")}`,
@@ -85,17 +90,46 @@ function finish(module) {
       named.set(part.block().toString(), index);
     }
   }
-  const missing = WAITING.filter((name) => !named.has(name));
-  if (wasm32 && missing.length) throw new Error(`no functions with the names ${missing.join(", ")}. Look for others that can wait for a fork`);
+  const waiting = WAITING.filter((name) => named.has(name));
+  if (wasm32 && waiting.length < 2) throw new Error("the functions that can wait for a fork have other names now");
+  joinData(sections);
   if (process.env.PROFILE !== "1") sections.splice(names, 1);
   if (wasm32) {
     const globals = mutableGlobals(sections);
     const exports = sections.find(([id]) => id === 7), section = reader(exports[1]), size = section.number();
     exports[1] = Buffer.concat([leb(size + globals.length), section.take(section.left()),
       ...globals.map((i) => Buffer.concat([block(Buffer.from(`goose.global.${i}`)), Buffer.from([3]), leb(i)]))]);
-    sections.push([0, Buffer.concat([block(Buffer.from(FORKS)), Buffer.from(Uint32Array.from(WAITING, (name) => named.get(name)).buffer)])]);
+    sections.push([0, Buffer.concat([block(Buffer.from(FORKS)), Buffer.from(Uint32Array.from(waiting, (name) => named.get(name)).buffer)])]);
   }
   return Buffer.concat([header, ...sections.flatMap(([id, data]) => [Buffer.from([id]), block(data)])]);
+}
+
+// wasm-opt leaves out zeros and ends with a hundred thousand pieces of data, which take longer to place than the zeros.
+function joinData(sections) {
+  const data = sections.find(([id]) => id === 11), count = sections.find(([id]) => id === 12);
+  const section = reader(data[1]), joined = [];
+  let end = -Infinity;
+  for (let n = section.number(); n > 0; n--) {
+    const [kind, code] = section.take(2);
+    if (kind !== 0 || (code !== 0x41 && code !== 0x42)) return; // other than active data at a constant address
+    const value = signed(section), at = code === 0x41 ? value >>> 0 : value;
+    if (section.take(1)[0] !== 11 || at < end) return;
+    const piece = section.block();
+    if (at - end <= 1024) joined.at(-1).pieces.push(Buffer.alloc(at - end), piece);
+    else joined.push({ head: Buffer.concat([Buffer.from([0, code]), leb(value, true), Buffer.from([11])]), pieces: [piece] });
+    end = at + piece.length;
+  }
+  data[1] = Buffer.concat([leb(joined.length), ...joined.flatMap(({ head, pieces }) => [head, block(Buffer.concat(pieces))])]);
+  if (count) count[1] = leb(joined.length);
+}
+
+function signed(section) {
+  let value = 0;
+  for (let scale = 1; ; scale *= 128) {
+    const byte = section.take(1)[0];
+    value += (byte & 127) * scale;
+    if (byte < 128) return byte & 64 ? value - scale * 128 : value;
+  }
 }
 
 function mutableGlobals(sections) {

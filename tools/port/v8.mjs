@@ -84,6 +84,22 @@ function instantiate(module, programArguments, relocate, trace, setup, forker) {
   const copy = (pointer, length) => Buffer.from(bytes(pointer, length));
   const text = (pointer, length) => copy(pointer, length).toString();
   const append = (control, data) => bytes(reserve(control, BigInt(data.length)), data.length).set(data);
+  // Straight into memory, because a copy of every file costs more than reading it.
+  const readFile = (path, control) => {
+    const file = fs.openSync(path);
+    try {
+      const info = fs.fstatSync(file);
+      if (!info.isFile() || !info.size) return append(control, fs.readFileSync(file));
+      const target = bytes(reserve(control, BigInt(info.size)), info.size);
+      for (let at = 0; at < target.length; ) {
+        const n = fs.readSync(file, target, at, target.length - at, null);
+        if (!n) return false; // it got shorter meanwhile
+        at += n;
+      }
+    } finally {
+      fs.closeSync(file);
+    }
+  };
   const print = (value) => output.push(Buffer.from(String(value)));
   const attempt = (action) => {
     try {
@@ -184,7 +200,7 @@ function instantiate(module, programArguments, relocate, trace, setup, forker) {
     wt_share_words: () => 0n,
     wt_processors: () => 1n,
     gs_os_is_terminal: () => 0,
-    gs_os_read_file: (pointer, length, control) => attempt(() => append(control, fs.readFileSync(text(pointer, length)))),
+    gs_os_read_file: (pointer, length, control) => attempt(() => readFile(text(pointer, length), control)),
     gs_os_write_file: (pointer, length, data, size) => attempt(() => fs.writeFileSync(text(pointer, length), copy(data, size))),
     gs_os_file_exists: (pointer, length) => attempt(() => stat(pointer, length)?.isFile() ?? false),
     gs_os_make_dir: (pointer, length) => attempt(() => fs.mkdirSync(text(pointer, length))),
