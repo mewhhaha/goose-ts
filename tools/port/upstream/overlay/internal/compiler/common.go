@@ -641,7 +641,7 @@ func (p *checkerPool) collectInCommon(results [][]*ast.Diagnostic, collect func(
 			reaches = true
 			for _, d := range errors {
 				if checker.ReachesOtherFiles(d) {
-					host.WriteStderr("REACHES " + strconv.Itoa(w.rank) + " TS" + strconv.Itoa(int(d.Code())) + " " + files[i].FileName() + ":" + strconv.Itoa(d.Pos()) + "\n")
+					host.WriteStderr("REACHES " + strconv.Itoa(w.rank) + " TS" + strconv.Itoa(int(d.Code())) + " " + string(files[i].FileName()) + ":" + strconv.Itoa(d.Pos()) + "\n")
 				}
 			}
 			// All files will be checked again, so no process has to begin with another one.

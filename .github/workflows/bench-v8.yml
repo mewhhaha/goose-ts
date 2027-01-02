@@ -59,18 +59,11 @@ jobs:
           echo "$GITHUB_WORKSPACE/tools/binaryen/bin" >> "$GITHUB_PATH"
       - name: Build library.wasm
         run: |
-          V8=1 STACK_RESERVE=256M WORD_RESERVE=2G sh ts-goose/tools/port/build.sh TypeScript/tsc build-v8-small
-          node ts-goose/tools/port/v8.mjs --prepare build-v8-small/tsc.wasm build-v8-small/library.wasm
           QUICK=1 sh ts-goose/tools/port/build.sh TypeScript/tsc build-native
       - uses: actions/upload-artifact@v4
         with:
           name: native
           path: build-native/tsc
-          retention-days: 5
-      - uses: actions/upload-artifact@v4
-        with:
-          name: library
-          path: build-v8-small/library.wasm
           retention-days: 5
 
   bench-v8:
