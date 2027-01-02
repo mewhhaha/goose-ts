@@ -16,7 +16,7 @@ them after patches.py.
 +	partialEnums                                map[*DeclaredTypeLinks]*Type // the types so far of an enum and its members
 +	partialVariances                            map[*VarianceLinks]bool
 +	declaring                                   map[*DeclaredTypeLinks]*Type
-+	idBase, idRank, idStep                      uint32 // for ids that no other process gives
++	idRank                                      uint32 // for signature and layout ids
  	circularities                               int                     // failures of pushTypeResolution
  	reports                                     int                     // of errors
  	circles                                     map[string]bool         // see Circles
@@ -792,8 +792,8 @@ them after patches.py.
  	t.flags = flags
  	t.objectFlags = objectFlags &^ (ObjectFlagsCouldContainTypeVariablesComputed | ObjectFlagsCouldContainTypeVariables | ObjectFlagsMembersResolved)
  	t.id = TypeId(c.TypeCount)
-+	if c.idStep != 0 {
-+		t.id = TypeId(c.idBase + c.TypeCount*c.idStep + c.idRank)
++	if c.idClock != nil {
++		t.id = c.newCommonId()
 +	}
  	if c.initialTypes != nil {
  		c.initialTypes = append(c.initialTypes, t)

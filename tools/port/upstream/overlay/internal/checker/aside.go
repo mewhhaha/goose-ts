@@ -130,6 +130,7 @@ type begun struct {
 	partialDefaults               map[*Type]*Type
 	partialEnums                  map[*DeclaredTypeLinks]*Type
 	partialVariances              map[*VarianceLinks]bool
+	discriminants                 []*ast.Symbol
 	declaring                     map[*DeclaredTypeLinks]*Type
 	contextFreeTypes              map[*ast.Node]*Type
 	flowLoopCache                 map[FlowLoopKey]*Type
@@ -240,6 +241,7 @@ func (c *Checker) exchange(b *begun) {
 	swap(&c.partialDefaults, &b.partialDefaults)
 	swap(&c.partialEnums, &b.partialEnums)
 	swap(&c.partialVariances, &b.partialVariances)
+	swap(&c.discriminants, &b.discriminants)
 	swap(&c.declaring, &b.declaring)
 	swap(&c.contextFreeTypes, &b.contextFreeTypes)
 	swap(&c.flowLoopCache, &b.flowLoopCache)

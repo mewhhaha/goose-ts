@@ -9250,11 +9250,19 @@ func (c *Checker) getReturnTypeOfSignatureNow(sig *Signature) *Type {
 	}
 	return links.resolvedExports
 }""")
-    checker.sub("	idBase, idRank, idStep ", """	CheckOther                                  func() bool // checks a file if one is left: see beginWork
+    files["checker/relater.go"].sub(
+        "				prop.SetCheckFlags(prop.CheckFlags() | ast.CheckFlagsIsDiscriminantComputed)",
+        """				if InCommon {
+					return c.commonDiscriminant(prop)
+				}
+				prop.SetCheckFlags(prop.CheckFlags() | ast.CheckFlagsIsDiscriminantComputed)""")
+    checker.sub("	idRank ", """	CheckOther                                  func() bool // checks a file if one is left: see beginWork
 	work                                        *workTable // of all processes
 	asides                                      []*begun
 	asideCount                                  int
-	idBase, idRank, idStep """)
+	discriminants                               []*ast.Symbol // being tested by this process
+	idClock                                     *uint32 // of all processes
+	idRank """)
 
 
 def visit_children(files):

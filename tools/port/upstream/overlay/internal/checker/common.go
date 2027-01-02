@@ -150,6 +150,9 @@ func (c *Checker) PrepareCommon(weight int) {
 	}
 	c.containerParts = make(map[int]*containerPart)
 	c.nextContainers = host.ShareWords(1)
+	clock := &make([]uint32, 32)[16] // in a cache line of its own
+	*clock = c.TypeCount
+	c.idClock = clock
 	if c.enumRelation == nil {
 		c.enumRelation = make(map[EnumRelationKey]RelationComparisonResult)
 	}
@@ -163,6 +166,39 @@ func (c *Checker) PrepareCommon(weight int) {
 	c.prepareWork(weight)
 }
 
+// isDeeplyNestedType uses the order of type ids to detect expanding recursion. Independent counters can make
+// a new type look older than one it contains and cut inference short. Count from the last pre-fork id in one
+// shared word, including types made between PrepareCommon and the fork.
+func (c *Checker) newCommonId() TypeId {
+	for id := *c.idClock; ; {
+		found := host.CompareAndSwap(words.Of(c.idClock), id, id+1)
+		if found == id {
+			return TypeId(id + 1)
+		}
+		id = found
+	}
+}
+
+// Upstream sets the computed bit first, so a recursive question sees false. Keep that guard local until the
+// answer is ready. Otherwise another process may skip narrowing a union while this one is still checking it.
+func (c *Checker) commonDiscriminant(prop *ast.Symbol) bool {
+	flags := ast.CheckFlagsIsDiscriminantComputed
+	if prop.CheckFlags()&ast.CheckFlagsNonUniformAndLiteral == ast.CheckFlagsNonUniformAndLiteral {
+		for _, active := range c.discriminants {
+			if active == prop {
+				return false
+			}
+		}
+		c.discriminants = append(c.discriminants, prop)
+		if !c.isGenericType(c.getTypeOfSymbol(prop)) {
+			flags |= ast.CheckFlagsIsDiscriminant
+		}
+		c.discriminants = c.discriminants[:len(c.discriminants)-1]
+	}
+	prop.SetCheckFlags(prop.CheckFlags() | flags)
+	return flags&ast.CheckFlagsIsDiscriminant != 0
+}
+
 // EnterCommon gives a process its own state after the fork.
 func (c *Checker) EnterCommon(rank int, count int) {
 	sync.Forked()
@@ -170,10 +206,7 @@ func (c *Checker) EnterCommon(rank int, count int) {
 	c.diagnostics.Forked()
 	c.suggestionDiagnostics.Forked()
 
-	// Types have different numbers in all processes, and larger ones than those from before.
-	c.idBase = c.TypeCount + 1
 	c.idRank = uint32(rank)
-	c.idStep = uint32(count)
 	c.TypeCount = 0
 	c.condCache = nil
 	c.optionalTypes = nil
