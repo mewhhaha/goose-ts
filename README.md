@@ -2,15 +2,14 @@
 
 **A faster `tsc`, written in [Goose](https://github.com/aardappel/goose) and compiled through WebAssembly.**
 
-ts-goose is an experiment: how fast can TypeScript 7 get when its own compiler, written in Go, is translated to Goose?
+How fast can TypeScript 7 get when its own compiler, written in Go, is translated to Goose?
 [`tools/port`](tools/port/README.md) translates it, [`goosew`](https://github.com/mewhhaha/goose-to-wasm) compiles the result
 to WebAssembly, and [`wtime-aot`](https://github.com/mewhhaha/wtime) turns that into a Linux executable. It should report
 exactly what `tsc` reports, and it matches TypeScript 7.1.2 on [all 14,230 of its test programs](docs/usage.md#conformance).
 
 ## Use it
 
-Download the [latest release](https://github.com/mewhhaha/ts-goose/releases/latest) for Linux x86-64. It takes the arguments of
-`tsc`:
+Download the [latest release](https://github.com/mewhhaha/goose-ts/releases/latest) for Linux x86-64. It takes the same arguments as `tsc`.
 
 ```sh
 ts-goose -p path/to/tsconfig.json --noEmit
@@ -21,9 +20,11 @@ Add `--check-cache DIR` in front, and later runs check only what an edit can aff
 
 ## Speed
 
-Full checks of [T3 Code](https://github.com/pingdotgg/t3code), from process start to exit. Bars show the median of six
-runs after one warmup. Lines span the middle 50% of times. Each shuffled round is followed by its reverse.
-Close results can change order on this VM.
+Across six [T3 Code](https://github.com/pingdotgg/t3code) projects, ts-goose ran **1.18–1.35× as fast as
+ts-rattle (Rust)** natively and **1.43–1.84× as fast as tsc-rs (speed)** on V8.
+
+Bars show the median time for a full check from process start to exit, over six runs after one warmup.
+Lines span the middle 50% of times. Each shuffled round is followed by its reverse. Close results can change order on this VM.
 
 Every command matched TypeScript 7.1.2's file order, diagnostics and exit status, including the `TS2322` on Server.
 The Effect plugin, emit, incremental and composite builds were off.
@@ -48,9 +49,13 @@ ts-goose uses `wtime-aot` and a prepared standard library. ts-rattle, tsc-rs and
 
 ### WebAssembly on V8
 
-Each run starts Node.js and compiles the module. ts-goose uses a [prepared wasm32 build](tools/port/README.md#running-in-v8).
-ts-goose checks on up to four threads. Both builds of [tsc-rs](https://github.com/pingdotgg/ts-rust/tree/main/npm/wasm) use `--singleThreaded`.
+Each run starts Node.js and compiles the module. ts-goose uses a [prepared wasm32 build](tools/port/README.md#running-in-v8)
+with up to four workers. Both builds of [tsc-rs](https://github.com/pingdotgg/ts-rust/tree/main/npm/wasm) use `--singleThreaded`.
 [tsrs](https://github.com/oxc-project/tsrs/tree/main/npm/tsrs-wasm) uses `--fast`. ts-rattle has no V8 target.
+
+In a [separate comparison](docs/speed/experiments.md#before-and-after) with the previous single-threaded build,
+parallel ts-goose cut elapsed time by **37.5%** across the six projects. On Server, reported peak memory tripled
+to **3.95 GiB**. Shared pages can count more than once.
 
 <!-- speed:wasm -->
 <p>
