@@ -36,6 +36,9 @@ func (c *Checker) DumpTraced(file *ast.SourceFile) {
 		case ast.KindVariableDeclaration, ast.KindParameter:
 			if node.Pos() >= 6100 {
 				c.tell("type "+node.Name().Text(), node, c.linksOf(c.getSymbolOfDeclaration(node)).resolvedType, "")
+				if node.Kind == ast.KindVariableDeclaration {
+					c.tellMiddleware(node)
+				}
 			}
 		case ast.KindFunctionExpression, ast.KindArrowFunction:
 			if s := c.signatureLinks.Get(node).resolvedSignature; s != nil {
@@ -46,4 +49,48 @@ func (c *Checker) DumpTraced(file *ast.SourceFile) {
 		return false
 	}
 	file.AsNode().ForEachChild(visit)
+}
+
+func (c *Checker) tellMiddleware(decl *ast.Node) {
+	init := decl.Initializer()
+	if init == nil || !ast.IsPropertyAccessExpression(init) || decl.Name().Text() != "layerMcpAuthMiddleware" {
+		return
+	}
+	call := init.Expression()
+	t := c.checkExpressionCached(call)
+	c.tell("call", decl, t, "flags "+strconv.Itoa(int(t.flags)))
+	if t.flags&TypeFlagsObject == 0 || t.objectFlags&ObjectFlagsReference == 0 {
+		return
+	}
+	for _, a := range c.getTypeArguments(t) {
+		for _, p := range c.getPropertiesOfType(a) {
+			pt := c.getTypeOfSymbol(p)
+			c.tell("  ."+p.Name(), decl, pt, "flags "+strconv.Itoa(int(pt.flags)))
+			d := p.ValueDeclaration()
+			if p.Name() == "requires" && d != nil && d.Type() != nil && len(d.Type().TypeArguments()) == 2 {
+				provided := c.getTypeFromTypeNode(d.Type().TypeArguments()[1])
+				c.tell("  Provided", decl, provided, "flags "+strconv.Itoa(int(provided.flags)))
+				r := pt
+				if made := c.checkExpressionCached(call.Arguments()[0]); made.objectFlags&ObjectFlagsReference != 0 {
+					f := c.getTypeArguments(made)[0]
+					if sigs := c.getSignaturesOfType(f, SignatureKindCall); len(sigs) != 0 {
+						effect := c.getReturnTypeOfSignature(sigs[0])
+						if effect.objectFlags&ObjectFlagsReference != 0 {
+							r = c.getTypeArguments(effect)[2]
+						}
+					}
+				}
+				c.tell("  R", decl, r, "flags "+strconv.Itoa(int(r.flags)))
+				for _, m := range provided.Distributed() {
+					more := "assignable " + strconv.FormatBool(c.isTypeAssignableTo(r, m)) + " symbol " + strconv.Itoa(int(words.Of(m.symbol))) + " R symbol " + strconv.Itoa(int(words.Of(r.symbol)))
+					c.tell("    member", decl, m, more)
+				}
+				exclude := c.resolveTypeReferenceName(d.Type(), ast.SymbolFlagsType, false)
+				c.tell("  again", decl, c.getTypeAliasInstantiation(exclude, []*Type{r, provided}, nil), "all "+strconv.FormatBool(c.isTypeAssignableTo(r, provided)))
+			}
+		}
+	}
+	if p := c.getPropertyOfType(t, "layer"); p != nil {
+		c.tell("  layer", decl, c.getTypeOfSymbol(p), "")
+	}
 }

@@ -36,6 +36,9 @@ sub('''		if links.resolvedType == nil && !c.isParameterOfContextSensitiveSignatu
 		}
 		if d := symbol.ValueDeclaration(); d != nil && c.traced(d) {
 			c.tell("found "+symbol.Name(), d, t, "depth "+strconv.Itoa(len(c.typeResolutions))+" circ "+strconv.Itoa(c.circularities))
+			if d.Kind == ast.KindVariableDeclaration {
+				c.tellMiddleware(d)
+			}
 		}
 		return t
 ''')
