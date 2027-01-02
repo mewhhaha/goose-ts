@@ -1,0 +1,61 @@
+name: Bench V8 Temp
+on:
+  push:
+    branches: ['bench-gha-v8-*']
+permissions:
+  contents: read
+  actions: read
+
+env:
+  GOOSEW_COMMIT: b793332826ef9319f98f04339ab083100680778d
+  WTIME_VERSION: v0.18.59
+  WTIME_SHA256: c3d6761af1bf893e35b3472561c90de052fa955bb7d544d31615cef5c7e2bdec
+  WTIME_COMMIT: bc65bc9eedda50836a6d4be87615fceba8c7fa8f
+  RATTLE_RUST_COMMIT: 8b3c3541572c84c2cc52c5ad210a009c75c7e3d9
+  TS_RUST_WASM_COMMIT: ab2e8c364a99f12d7638e897326073517b073402
+  T3CODE_COMMIT: cd41c4ada0c70cc2eec95ecd7266f3dab010c58c
+  NODE_VERSION: v26.15.1
+  BINARYEN_TAG: version_134.a
+
+jobs:
+  bench-v8:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: server, project: apps/server}
+          - {name: web, project: apps/web}
+          - {name: client, project: packages/client-runtime}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ts-goose
+      - uses: actions/checkout@v4
+        with:
+          repository: pingdotgg/t3code
+          ref: ${{ env.T3CODE_COMMIT }}
+          path: t3code
+      - uses: actions/download-artifact@v4
+        with:
+          name: library
+          run-id: 53292789391
+          github-token: ${{ github.token }}
+      - name: Set up
+        run: |
+          mkdir -p tools/node bin/native bin/v8 pgo
+          curl -fsSL "https://nodejs.org/dist/$NODE_VERSION/node-$NODE_VERSION-linux-x64.tar.xz" | tar -xJ --strip-components=1 -C tools/node
+          export PATH="$GITHUB_WORKSPACE/tools/node/bin:$PATH"
+          npm install -g pnpm@11.10.0 || npm install -g pnpm
+          (cd t3code && pnpm install --frozen-lockfile --ignore-scripts) > /dev/null
+      - name: Profile
+        run: |
+          mkdir -p tools/binaryen
+          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/$BINARYEN_TAG/binaryen-$BINARYEN_TAG-x86_64-linux.tar.gz" | tar -xz --strip-components=1 -C tools/binaryen
+          export PATH="$GITHUB_WORKSPACE/tools/node/bin:$GITHUB_WORKSPACE/tools/binaryen/bin:$PATH"
+          PROFILE=1 RW=1 node ts-goose/tools/port/optimize.mjs --wasm32 library.wasm rw.wasm 2> /dev/null
+          sudo apt-get update > /dev/null; sudo apt-get install -y linux-tools-common linux-tools-$(uname -r) > /dev/null || sudo apt-get install -y linux-tools-azure > /dev/null
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          cat /sys/kernel/mm/transparent_hugepage/enabled /sys/kernel/mm/transparent_hugepage/shmem_enabled; uname -r; grep -H . /sys/kernel/mm/transparent_hugepage/hugepages-*/enabled /sys/kernel/mm/transparent_hugepage/hugepages-*/shmem_enabled | head -40
+          python3 -Bu ts-goose/benchtmp/prof.py ${{ matrix.project }}
