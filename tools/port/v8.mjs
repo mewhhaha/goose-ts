@@ -333,13 +333,8 @@ function runThread({ rank, programArguments, common, ports }) {
   note('has module', rank);
   if (rank > 0) {
     const forker = new Forker(common, rank);
-    const make = () => instantiate(module, programArguments, false, undefined, undefined, forker);
-    let instance = make(), used = false; // the first one before the program needs it
-    serve(common, rank, ports[0], (child) => {
-      if (used && !forker.fits(child)) instance = make();
-      used = true;
-      return instance.run(child);
-    });
+    const { run } = instantiate(module, programArguments, false, undefined, undefined, forker); // before the program needs it
+    serve(common, rank, ports[0], run);
     return 0;
   }
   const forker = new Forker(common, 0, (thread, child) => wake(common, thread, ports[thread - 1], child), new Set(unwinds));

@@ -1294,7 +1294,11 @@ inline fn host_LaneStart() -> u32 { return lane_start as! u32; }
 fn host_FillLane(at: u32, count: i64) { wt_lanes_fill(MEM[at..at + count], 4); }
 fn host_WarmLane(lane: i64, page: i64) -> bool { return wt_lanes_warm(MEM[1..2], lane, page) == 1; }
 fn host_SaveLane(lane: i64) -> bool { return wt_lanes_save(lane) == 1; }
-fn host_SettleLanes(count: i64) -> bool { return wt_lanes_settle(count) == 1; }
+fn host_SettleLanes(count: i64) -> bool {
+    if wt_lanes_settle(count) != 1 { return false; }
+    // V8 cannot copy pages on write. This process goes on in the lanes that no other will use.
+    return !V8 || host_EnterLane(count);
+}
 fn host_RenewLanes(first: i64) -> bool { return wt_lanes_renew(first) == 1; }
 inline fn host_Share(pointer: Iface) -> i64 { return ((pointer.tag as i64) << 32) | pointer.id; }
 fn host_Shared(number: i64) -> Iface { return Iface { tag: (number >> 32) as! u32, id: (number & 0xffffffff) as! u32 }; }

@@ -6,6 +6,9 @@
 // in memory into a Wasm memory, and so into that of each worker. And Binaryen's Asyncify, which optimize.mjs applies to the
 // few functions that can wait for a fork, writes their local variables to memory and restores them in the other worker.
 // Without either, wt_fork says that it cannot fork, and one thread does all the work with the same result.
+//
+// A fork copies what only its parent has, because V8 cannot copy pages on write. So it is only for parsers, and for
+// checkers that make their types in shared memory. Without those, as when the program emits, one thread checks.
 import * as fs from "node:fs";
 import { receiveMessageOnPort } from "node:worker_threads";
 
@@ -188,11 +191,6 @@ export class Forker {
     this.shared = new Int32Array(common.file);
   }
 
-  // Whether a child can use the memory that the last one left. That one appended only to its lanes.
-  fits({ snapshot }) {
-    return this.lanes > 0 && snapshot.state.lanes > 0;
-  }
-
   // Everything that belongs to one run of the program, or to one child.
   start(exports, { bytes }, child) {
     if (this.exports !== exports) this.mapped = false;
@@ -213,7 +211,7 @@ export class Forker {
     this.headers = undefined; // of the array in each region
     this.sizes = undefined; // of its elements
     this.own = []; // where the parts of the regions end that only this process has
-    this.copied = []; // parts of the shared memory of which this process has its own copy
+    this.alone = false; // whether no other process will use the lanes
     this.forks = 0;
     this.errors = [];
     this.pipes = new Map(); // by handle
@@ -236,12 +234,12 @@ export class Forker {
       const size = Math.floor(room / count / PAGE) * PAGE;
       return [base[slot] + HOLE + i * size, size];
     };
-    if (region === HEAP) return parser ? part(PARSER_HEAP, lane, PARSER_LANES) : part(CHECKER_HEAP, lane - PARSER_LANES, CHECKER_LANES);
+    if (region === HEAP) return parser ? part(PARSER_HEAP, lane, PARSER_LANES) : this.alone ? part(CHECKER_HEAP, 0, 1) : part(CHECKER_HEAP, lane - PARSER_LANES, CHECKER_LANES);
     if (region !== WORDS) return part(SMALL, lane * (REGIONS - 2) + region - 2, LANES * (REGIONS - 2));
     if (parser && lane > 0) return part(PARSER_SLOT + lane - 1, 0, 1);
     const start = base[WORDS] + OWN_WORDS, first = start + room;
     if (parser) return [start, room];
-    const size = Math.floor((base[WORDS + 1] - first) / CHECKER_LANES / PAGE) * PAGE;
+    const size = Math.floor((base[WORDS + 1] - first) / (this.alone ? 1 : CHECKER_LANES) / PAGE) * PAGE;
     return [first + (lane - PARSER_LANES) * size, size];
   }
 
@@ -294,7 +292,7 @@ export class Forker {
   }
 
   enterLane(lane) {
-    note('enter', this.rank, lane);
+    note('enter', this.rank, lane, this.alone);
     if (this.laneNow >= 0) note('left', this.laneNow, this.base.map((b, i) => ((this.region(i, 0) - this.lane(i, this.laneNow)[0]) / MIB).toFixed(1)).join(' '));
     this.laneNow = lane;
     const { table, small } = this;
@@ -327,19 +325,11 @@ export class Forker {
     return 1;
   }
 
-  // The first lanes become memory of this process alone.
+  // What the parsers made is for this process alone from now on, and so are the lanes of the checkers. It enters the first.
   settleLanes(count) {
-    const ends = new Float64Array(this.common.ends);
-    for (let i = 0; i < this.count; i++) {
-      for (let lane = 0; lane < count; lane++) {
-        const [start, size] = this.lane(i, lane), end = ends[i * LANES + lane];
-        if (!this.headers[i] || end <= start || end > start + size) continue;
-        const data = this.bytes(start, end - start).slice();
-        this.ownPages(start, Math.ceil(data.length / PAGE) * PAGE);
-        this.bytes(start, data.length).set(data);
-        this.copied.push([start, data.length]);
-      }
-    }
+    if (this.child || count !== PARSER_LANES) return 0;
+    this.can = false;
+    this.alone = true;
     return 1;
   }
 
@@ -363,7 +353,7 @@ export class Forker {
     }
     // A child comes back to the first fork that its snapshot was made for, and repeats the ones before its own.
     if (child) return ++this.replay < child.number ? child.first + this.replay - 1 : this.replay === child.number ? 0 : -1;
-    if (!this.can) return -1;
+    if (!this.can || !this.lanes) return -1;
     if (this.batch?.calls === this.calls) return this.dispatch();
     if (!this.canUnwind()) return -1;
     const at = new Uint32Array(this.exports.memory.buffer, this.saved, 2);
@@ -411,7 +401,6 @@ export class Forker {
     const stack = this.globals.findIndex((_, i) => Number(this.initial[i]) === meta + 40 * count);
     ranges.push([meta + 40 * count, Number(globals[stack])]);
     for (let i = 0; i < count; i++) ranges.push([base[i], this.own[i] || this.region(i, 0)]);
-    for (const [start, size] of this.copied) ranges.push([start, start + size]);
     const size = ranges.reduce((sum, [start, end]) => sum + end - start, 0);
     // The system takes long to give new pages, so use those of the last snapshot again, when every child has read it.
     const last = this.batch?.snapshot;
@@ -422,8 +411,8 @@ export class Forker {
       data.set(this.bytes(start, end - start), at);
       at += end - start;
     }
-    const { lanes, headers, sizes, own, copied } = this;
-    return { ranges, globals, data: data.buffer, reads: new SharedArrayBuffer(4), state: { lanes, headers, sizes, own, copied } };
+    const { lanes, headers, sizes, own } = this;
+    return { ranges, globals, data: data.buffer, reads: new SharedArrayBuffer(4), state: { lanes, headers, sizes, own } };
   }
 
   // Gives the next child of the batch to a thread. Returns its handle, or -1 if none gets free.
@@ -457,8 +446,7 @@ export class Forker {
     this.pipes.set(0, connect(this.common, buffers, this.rank));
     const { ranges, globals, data, reads, state } = snapshot;
     Object.assign(this, state);
-    if (this.lanes) this.map();
-    for (const [start, size] of this.copied) this.ownPages(start, Math.ceil(size / PAGE) * PAGE);
+    this.map();
     let at = 0;
     for (const [start, end] of ranges) {
       this.bytes(start, end - start).set(new Uint8Array(data, at, end - start));
