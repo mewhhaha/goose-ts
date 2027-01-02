@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="420" height="168" viewBox="0 0 420 168" role="img">
-<title>V8 medians for apps/web: ts-goose 6.27 s, tsc-rs (speed) 6.40 s, tsc-rs (size) 8.05 s, tsrs 9.14 s</title>
+<title>V8 medians for apps/web: ts-goose 2.10 s, tsc-rs (speed) 3.86 s, tsc-rs (size) 4.46 s, tsrs 5.21 s</title>
 <style>
 .card { fill: #ffffff; stroke: #dddddd }
 text { font: 13px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #191919 }
@@ -24,20 +24,20 @@ text { fill: #efefef }
 <text x="16" y="27" class="title">apps/web</text>
 <text x="16" y="46" class="note">Median seconds and middle 50% · lower is better</text>
 <text x="112" y="75" text-anchor="end" class="strong">ts-goose</text>
-<path class="goose" d="M120 62h152.1a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-152.1z"/>
-<path class="range" d="M274.5 66v10m0 -5H276.4m0 -5v10"/>
-<text x="282.4" y="75" class="strong">6.27 s</text>
+<path class="goose" d="M120 62h86.0a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-86.0z"/>
+<path class="range" d="M209.0 66v10m0 -5H210.9m0 -5v10"/>
+<text x="216.9" y="75" class="strong">2.10 s</text>
 <text x="112" y="99" text-anchor="end">tsc-rs (speed)</text>
-<path class="other" d="M120 86h155.5a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-155.5z"/>
-<path class="range" d="M278.8 90v10m0 -5H280.0m0 -5v10"/>
-<text x="286.0" y="99">6.40 s</text>
+<path class="other" d="M120 86h161.4a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-161.4z"/>
+<path class="range" d="M280.4 90v10m0 -5H293.6m0 -5v10"/>
+<text x="299.6" y="99">3.86 s</text>
 <text x="112" y="123" text-anchor="end">tsc-rs (size)</text>
-<path class="other" d="M120 110h196.7a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-196.7z"/>
-<path class="range" d="M319.8 114v10m0 -5H321.4m0 -5v10"/>
-<text x="327.4" y="123">8.05 s</text>
+<path class="other" d="M120 110h187.0a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-187.0z"/>
+<path class="range" d="M310.3 114v10m0 -5H317.6m0 -5v10"/>
+<text x="323.6" y="123">4.46 s</text>
 <text x="112" y="147" text-anchor="end">tsrs</text>
-<path class="other" d="M120 134h223.7a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-223.7z"/>
-<path class="range" d="M347.6 138v10m0 -5H348.0m0 -5v10"/>
-<text x="354.0" y="147">9.14 s</text>
+<path class="other" d="M120 134h219.1a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-219.1z"/>
+<path class="range" d="M335.4 138v10m0 -5H348.0m0 -5v10"/>
+<text x="354.0" y="147">5.21 s</text>
 <path class="base" d="M119.5 58V156"/>
 </svg>

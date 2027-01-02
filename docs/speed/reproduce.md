@@ -13,15 +13,17 @@ configuration. The extended runs below are optional.
 
 ## Prepare the programs
 
-Use the [pinned revisions](experiments.md#build-inputs) and the
-[T3 Code install](experiments.md#inputs-and-comparison). Keep T3 Code at
-`../t3code`, the TypeScript checkout at `../TypeScript-7.1.2`, and ts-rust
-at `../ts-rust`. Put `goosew`, `wtime-aot`, Go, Node and `wasm-opt` on PATH.
-Use the same Node 26 binary throughout, including preparation.
+Use the [README measurement revisions](experiments.md#readme-measurements)
+and the [T3 Code install](experiments.md#inputs-and-comparison).
+Keep T3 Code at `../t3code`, the TypeScript checkout at `../TypeScript-7.1.2`
+and ts-rust at `../ts-rust`. Put `goosew`, `wtime-aot`, Go, Node and
+`wasm-opt` on PATH. Use the same Node 26 binary throughout, including
+preparation. The [benchmark workflow](https://github.com/mewhhaha/goose-ts/blob/abeaa36c4e7925d36df54c57518f65578c470b99/.github/workflows/bench-charts.yml)
+pins the build tools and shows how to prepare each competitor.
 
-1. Build the [native compiler with the saved training profile](experiments.md#training-with-the-merged-wtime-fixes)
-   in `build/merged`. A fresh training run gives a useful independent
-   replication but can change the profile and code.
+1. Run `sh tools/port/build.sh ../TypeScript-7.1.2/tsc build/merged`.
+   This trains the native build from scratch. Training can change the
+   block counts and generated code between runs.
 2. Follow [running in V8](../../tools/port/README.md#running-in-v8) to
    prepare and optimize `build/v8-small/o3.wasm` with `--wasm32`. Only
    the extended run also needs `build/v8/o3.wasm` with memory64.
@@ -78,13 +80,13 @@ so keep track of the [actual image hashes](experiments.md#separating-training-va
 for each run.
 
 Set these environment variables to absolute paths without spaces. Keep
-each native executable next to its declarations, including both branches
-of ts-rattle. Leave the Wasm packages intact, including worker scripts.
+each native executable next to its declarations. Leave the Wasm packages
+intact, including worker scripts.
 
 | Variable | File or directory |
 |---|---|
 | `TSC` | Native TypeScript 7.1.2 executable |
-| `RATTLE` | ts-rattle main, `build/ts-rattle` from [tools/release.sh](https://github.com/pingdotgg/ts-rattle/blob/7816fdbcce30d89ebb68157f62fccedd50874434/tools/release.sh) |
+| `RATTLE` | Extended run only, ts-rattle main, `build/ts-rattle` from [tools/release.sh](https://github.com/pingdotgg/ts-rattle/blob/7816fdbcce30d89ebb68157f62fccedd50874434/tools/release.sh) |
 | `RUSTY` | [Trained Rust branch](experiments.md#build-inputs) executable, with prepared library |
 | `TSC_RS`, `TSRS_NATIVE` | Native tsc-rs and tsrs executables |
 | `NODE` | Node.js executable |
@@ -101,21 +103,21 @@ separate and fix the cause before repeating a group with a fresh output name.
 
 ```bash
 set -eu
-export GOMAXPROCS=4
+export GOMAXPROCS=4 TS_GOOSE_FORK_ERRORS=1
+export TS_GO_REPO="$(realpath ../TypeScript-7.1.2/tsc)"
 base=(--reference "$TSC" --library "$(dirname "$TSC")" --limit 360)
-chart=(taskset -c 0,1,2,4 python3 -Bu docs/speed/bench.py record ../t3code "${base[@]}" --warmups 1 --rounds 6)
+chart=(taskset -c 0-3 python3 -Bu docs/speed/bench.py record ../t3code "${base[@]}" --warmups 1 --rounds 6)
 native=(
-  --tool "rattle=$RATTLE --fast --checkers 4" --library "$(dirname "$RATTLE")"
   --tool "goose=build/merged/ts-goose" --library build/merged/tsc.wasm
   --tool "rusty=$RUSTY --fast --checkers 4" --library "$(dirname "$RUSTY")"
   --tool "tsc-rs=$TSC_RS --fast --checkers 4" --library "$(dirname "$TSC_RS")"
   --tool "tsrs=$TSRS_NATIVE --fast --checkers 4" --library "$(dirname "$TSRS_NATIVE")"
-  --tool "aa=$RATTLE --fast --checkers 4"
+  --tool "aa=$RUSTY --fast --checkers 4"
   --tool "tsc=$TSC"
 )
 v8=(
   --tool "tsrs=$NODE $TSRS/bin/tsrs-wasm.js --fast"
-  --tool "goose=$NODE tools/port/v8.mjs build/v8-small/o3.wasm --singleThreaded"
+  --tool "goose=$NODE tools/port/v8.mjs build/v8-small/o3.wasm"
   --tool "tsc-rs=$NODE $SPEED/bin/tsc-wasm.js --singleThreaded"
   --tool "small=$NODE $SIZE/bin/tsc-wasm.js --singleThreaded"
   --tool "aa=$NODE $TSRS/bin/tsrs-wasm.js --fast"
@@ -124,7 +126,7 @@ v8=(
 )
 "${chart[@]}" "${native[@]}" --seed 581039 --out build/readme-native.json
 "${chart[@]}" "${v8[@]}" --seed 273161 --out build/readme-v8.json
-python3 -B docs/speed/analyze.py build/readme-native.json goose rattle --balanced --control aa --same-inputs build/readme-v8.json
+python3 -B docs/speed/analyze.py build/readme-native.json goose rusty --balanced --control aa --same-inputs build/readme-v8.json
 python3 -B docs/speed/analyze.py build/readme-v8.json goose tsrs --balanced --control aa --same-inputs build/readme-native.json
 ```
 
@@ -156,6 +158,7 @@ Do not combine these measurements with the chart runs.
 ```bash
 common=("${base[@]}" --project-error --require-order --warmups 2 --rounds 24)
 native+=(
+  --tool "rattle=$RATTLE --fast --checkers 4" --library "$(dirname "$RATTLE")"
   --tool "before=build/before/ts-goose" --library build/before/tsc.wasm
   --tool "default=$RATTLE"
 )
@@ -166,7 +169,7 @@ v8+=(
   --tool "tsrs-default=$NODE $TSRS/bin/tsrs-wasm.js"
   --tool "speed-default=$NODE $SPEED/bin/tsc-wasm.js"
 )
-check=(taskset -c 0,1,2,4 python3 -Bu docs/speed/compare.py)
+check=(taskset -c 0-3 python3 -Bu docs/speed/compare.py)
 "${check[@]}" ../t3code "${common[@]}" "${native[@]}" --seed 581039 --out build/final-native.json
 "${check[@]}" ../t3code "${common[@]}" "${v8[@]}" --seed 273161 --out build/final-v8.json
 ```
@@ -199,7 +202,7 @@ for group in final holdout
 do
     n=build/$group-native.json
     v=build/$group-v8.json
-    python3 -B docs/speed/analyze.py "$n" goose rattle --balanced --control aa --same-inputs "$v" --simultaneous 1
+    python3 -B docs/speed/analyze.py "$n" goose rusty --balanced --control aa --same-inputs "$v" --simultaneous 1
     python3 -B docs/speed/analyze.py "$v" goose tsrs --balanced --control aa --same-inputs "$n" --simultaneous 1
 done
 ```

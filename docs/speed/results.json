@@ -2,266 +2,266 @@
  "checks": {
   "report": "evidence/readme-native.json.gz",
   "versions": {
-   "ts-goose": "08d8807",
+   "ts-goose": "c7a0c3b",
    "ts-rattle (Rust)": "8b3c354",
    "tsc-rs": "0.9.1",
    "tsrs": "7.1.0",
    "tsc": "7.1.2"
   },
-  "date": "2027-01-01",
-  "processor": "AMD EPYC 7763 64-Core Processor, 4 vCPUs",
+  "date": "2027-01-02",
+  "processor": "AMD EPYC 9V45 96-Core Processor, 4 vCPUs",
   "t3code": "cd41c4ada0c70cc2eec95ecd7266f3dab010c58c",
   "rounds": 6,
   "warmups": 1,
   "projects": {
    "packages/contracts": {
     "ts-goose": {
-     "seconds": 0.138698,
+     "seconds": 0.096634,
      "iqr": [
-      0.137675,
-      0.139028
+      0.094391,
+      0.097356
      ],
      "options": ""
     },
     "ts-rattle (Rust)": {
-     "seconds": 0.202768,
+     "seconds": 0.11379,
      "iqr": [
-      0.200879,
-      0.204881
+      0.112465,
+      0.114115
      ],
      "options": "--fast --checkers 4"
     },
     "tsc-rs": {
-     "seconds": 0.162008,
+     "seconds": 0.09718,
      "iqr": [
-      0.161245,
-      0.162783
+      0.094884,
+      0.09859
      ],
      "options": "--fast --checkers 4"
     },
     "tsrs": {
-     "seconds": 0.360148,
+     "seconds": 0.230857,
      "iqr": [
-      0.356232,
-      0.362943
+      0.225401,
+      0.231929
      ],
      "options": "--fast --checkers 4"
     },
     "tsc": {
-     "seconds": 1.495024,
+     "seconds": 0.888598,
      "iqr": [
-      1.487147,
-      1.500188
+      0.869025,
+      0.913177
      ],
      "options": ""
     }
    },
    "packages/shared": {
     "ts-goose": {
-     "seconds": 0.186428,
+     "seconds": 0.121736,
      "iqr": [
-      0.182808,
-      0.191177
+      0.12075,
+      0.122224
      ],
      "options": ""
     },
     "ts-rattle (Rust)": {
-     "seconds": 0.275415,
+     "seconds": 0.151022,
      "iqr": [
-      0.273186,
-      0.279045
+      0.149055,
+      0.153072
      ],
      "options": "--fast --checkers 4"
     },
     "tsc-rs": {
-     "seconds": 0.219619,
+     "seconds": 0.13119,
      "iqr": [
-      0.217346,
-      0.220432
+      0.128841,
+      0.132722
      ],
      "options": "--fast --checkers 4"
     },
     "tsrs": {
-     "seconds": 0.380044,
+     "seconds": 0.244737,
      "iqr": [
-      0.378447,
-      0.385683
+      0.243851,
+      0.278741
      ],
      "options": "--fast --checkers 4"
     },
     "tsc": {
-     "seconds": 1.575748,
+     "seconds": 0.91975,
      "iqr": [
-      1.566418,
-      1.584009
+      0.915094,
+      0.920857
      ],
      "options": ""
     }
    },
    "packages/client-runtime": {
     "ts-goose": {
-     "seconds": 0.329437,
+     "seconds": 0.235537,
      "iqr": [
-      0.32791,
-      0.331095
+      0.231524,
+      0.245784
      ],
      "options": ""
     },
     "ts-rattle (Rust)": {
-     "seconds": 0.55443,
+     "seconds": 0.318047,
      "iqr": [
-      0.55275,
-      0.558559
+      0.312915,
+      0.325655
      ],
      "options": "--fast --checkers 4"
     },
     "tsc-rs": {
-     "seconds": 0.459114,
+     "seconds": 0.292818,
      "iqr": [
-      0.456865,
-      0.46092
+      0.289607,
+      0.302003
      ],
      "options": "--fast --checkers 4"
     },
     "tsrs": {
-     "seconds": 0.92996,
+     "seconds": 0.612821,
      "iqr": [
-      0.928773,
-      0.931768
+      0.607007,
+      0.616796
      ],
      "options": "--fast --checkers 4"
     },
     "tsc": {
-     "seconds": 3.662419,
+     "seconds": 2.2532,
      "iqr": [
-      3.579817,
-      3.675644
+      2.24322,
+      2.272928
      ],
      "options": ""
     }
    },
    "apps/mobile": {
     "ts-goose": {
-     "seconds": 0.625756,
+     "seconds": 0.428129,
      "iqr": [
-      0.620898,
-      0.626279
+      0.422968,
+      0.43227
      ],
      "options": ""
     },
     "ts-rattle (Rust)": {
-     "seconds": 0.962657,
+     "seconds": 0.539105,
      "iqr": [
-      0.961674,
-      0.965274
+      0.536386,
+      0.542791
      ],
      "options": "--fast --checkers 4"
     },
     "tsc-rs": {
-     "seconds": 0.790289,
+     "seconds": 0.49986,
      "iqr": [
-      0.788042,
-      0.792829
+      0.497247,
+      0.502457
      ],
      "options": "--fast --checkers 4"
     },
     "tsrs": {
-     "seconds": 1.606279,
+     "seconds": 1.031244,
      "iqr": [
-      1.598857,
-      1.617446
+      1.021819,
+      1.039611
      ],
      "options": "--fast --checkers 4"
     },
     "tsc": {
-     "seconds": 5.839266,
+     "seconds": 3.409668,
      "iqr": [
-      5.726589,
-      5.942858
+      3.384023,
+      3.491828
      ],
      "options": ""
     }
    },
    "apps/web": {
     "ts-goose": {
-     "seconds": 1.019993,
+     "seconds": 0.687432,
      "iqr": [
-      1.014784,
-      1.02547
+      0.681705,
+      0.691208
      ],
      "options": ""
     },
     "ts-rattle (Rust)": {
-     "seconds": 1.540844,
+     "seconds": 0.862455,
      "iqr": [
-      1.538198,
-      1.546454
+      0.860056,
+      0.865762
      ],
      "options": "--fast --checkers 4"
     },
     "tsc-rs": {
-     "seconds": 1.258182,
+     "seconds": 0.792094,
      "iqr": [
-      1.252948,
-      1.267272
+      0.780068,
+      0.799497
      ],
      "options": "--fast --checkers 4"
     },
     "tsrs": {
-     "seconds": 2.337048,
+     "seconds": 1.548691,
      "iqr": [
-      2.321934,
-      2.344485
+      1.53561,
+      1.587153
      ],
      "options": "--fast --checkers 4"
     },
     "tsc": {
-     "seconds": 8.206368,
+     "seconds": 4.879815,
      "iqr": [
-      8.175498,
-      8.237988
+      4.832747,
+      4.954056
      ],
      "options": ""
     }
    },
    "apps/server": {
     "ts-goose": {
-     "seconds": 1.722027,
+     "seconds": 1.157357,
      "iqr": [
-      1.715528,
-      1.728846
+      1.148176,
+      1.163474
      ],
      "options": ""
     },
     "ts-rattle (Rust)": {
-     "seconds": 2.619726,
+     "seconds": 1.444509,
      "iqr": [
-      2.609084,
-      2.63434
+      1.42801,
+      1.461215
      ],
      "options": "--fast --checkers 4"
     },
     "tsc-rs": {
-     "seconds": 2.124154,
+     "seconds": 1.332113,
      "iqr": [
-      2.113094,
-      2.135694
+      1.310427,
+      1.345489
      ],
      "options": "--fast --checkers 4"
     },
     "tsrs": {
-     "seconds": 3.285741,
+     "seconds": 2.191528,
      "iqr": [
-      3.254333,
-      3.325272
+      2.136273,
+      2.240058
      ],
      "options": "--fast --checkers 4"
     },
     "tsc": {
-     "seconds": 17.708936,
+     "seconds": 10.35931,
      "iqr": [
-      17.659875,
-      17.847927
+      10.269731,
+      10.652302
      ],
      "options": ""
     }
@@ -271,217 +271,217 @@
  "wasm": {
   "report": "evidence/readme-v8.json.gz",
   "versions": {
-   "ts-goose": "08d8807",
+   "ts-goose": "c7a0c3b",
    "tsc-rs": "ab2e8c3",
    "tsrs": "7.1.0",
    "V8": "14.6.202.34-node.59 (Node.js 26.15.1)"
   },
-  "date": "2027-01-01",
-  "processor": "AMD EPYC 7763 64-Core Processor, 4 vCPUs",
+  "date": "2027-01-02",
+  "processor": "AMD EPYC 9V45 96-Core Processor, 4 vCPUs",
   "t3code": "cd41c4ada0c70cc2eec95ecd7266f3dab010c58c",
   "rounds": 6,
   "warmups": 1,
   "projects": {
    "packages/contracts": {
     "tsrs": {
-     "seconds": 1.61142,
+     "seconds": 0.989042,
      "iqr": [
-      1.604555,
-      1.623135
+      0.952819,
+      1.013747
      ],
      "options": "--fast"
     },
     "ts-goose": {
-     "seconds": 1.248236,
+     "seconds": 0.61058,
      "iqr": [
-      1.245559,
-      1.260332
+      0.59241,
+      0.613108
      ],
-     "options": "--singleThreaded"
+     "options": ""
     },
     "tsc-rs (speed)": {
-     "seconds": 1.418568,
+     "seconds": 0.874569,
      "iqr": [
-      1.399448,
-      1.430786
+      0.863301,
+      0.891678
      ],
      "options": "--singleThreaded"
     },
     "tsc-rs (size)": {
-     "seconds": 1.656493,
+     "seconds": 0.930865,
      "iqr": [
-      1.650064,
-      1.661415
+      0.909755,
+      0.948504
      ],
      "options": "--singleThreaded"
     }
    },
    "packages/shared": {
     "tsrs": {
-     "seconds": 2.070594,
+     "seconds": 1.249236,
      "iqr": [
-      2.062064,
-      2.079535
+      1.228109,
+      1.298135
      ],
      "options": "--fast"
     },
     "ts-goose": {
-     "seconds": 1.575133,
+     "seconds": 0.718856,
      "iqr": [
-      1.562688,
-      1.578394
+      0.713155,
+      0.734392
      ],
-     "options": "--singleThreaded"
+     "options": ""
     },
     "tsc-rs (speed)": {
-     "seconds": 1.742372,
+     "seconds": 1.098385,
      "iqr": [
-      1.735243,
-      1.76557
+      1.076789,
+      1.104737
      ],
      "options": "--singleThreaded"
     },
     "tsc-rs (size)": {
-     "seconds": 2.126074,
+     "seconds": 1.191128,
      "iqr": [
-      2.120585,
-      2.141766
+      1.153292,
+      1.216307
      ],
      "options": "--singleThreaded"
     }
    },
    "packages/client-runtime": {
     "tsrs": {
-     "seconds": 3.44077,
+     "seconds": 1.976902,
      "iqr": [
-      3.430282,
-      3.454384
+      1.939319,
+      2.04187
      ],
      "options": "--fast"
     },
     "ts-goose": {
-     "seconds": 2.387537,
+     "seconds": 0.98292,
      "iqr": [
-      2.377606,
-      2.403135
+      0.95038,
+      0.993967
      ],
-     "options": "--singleThreaded"
+     "options": ""
     },
     "tsc-rs (speed)": {
-     "seconds": 2.65285,
+     "seconds": 1.565304,
      "iqr": [
-      2.638919,
-      2.664573
+      1.546778,
+      1.596163
      ],
      "options": "--singleThreaded"
     },
     "tsc-rs (size)": {
-     "seconds": 3.295634,
+     "seconds": 1.832947,
      "iqr": [
-      3.293251,
-      3.316834
+      1.77678,
+      1.881492
      ],
      "options": "--singleThreaded"
     }
    },
    "apps/mobile": {
     "tsrs": {
-     "seconds": 5.720415,
+     "seconds": 3.229923,
      "iqr": [
-      5.707804,
-      5.758246
+      3.200859,
+      3.302661
      ],
      "options": "--fast"
     },
     "ts-goose": {
-     "seconds": 4.099133,
+     "seconds": 1.463611,
      "iqr": [
-      4.081472,
-      4.105517
+      1.44402,
+      1.470819
      ],
-     "options": "--singleThreaded"
+     "options": ""
     },
     "tsc-rs (speed)": {
-     "seconds": 4.378416,
+     "seconds": 2.536675,
      "iqr": [
-      4.369748,
-      4.400026
+      2.502435,
+      2.690452
      ],
      "options": "--singleThreaded"
     },
     "tsc-rs (size)": {
-     "seconds": 5.509676,
+     "seconds": 3.017217,
      "iqr": [
-      5.490222,
-      5.515277
+      2.982555,
+      3.09478
      ],
      "options": "--singleThreaded"
     }
    },
    "apps/web": {
     "tsrs": {
-     "seconds": 9.139765,
+     "seconds": 5.206057,
      "iqr": [
-      9.133897,
-      9.151341
+      5.027363,
+      5.321296
      ],
      "options": "--fast"
     },
     "ts-goose": {
-     "seconds": 6.266439,
+     "seconds": 2.099557,
      "iqr": [
-      6.202457,
-      6.275498
+      2.077428,
+      2.121376
      ],
-     "options": "--singleThreaded"
+     "options": ""
     },
     "tsc-rs (speed)": {
-     "seconds": 6.400846,
+     "seconds": 3.860217,
      "iqr": [
-      6.374344,
-      6.421152
+      3.744312,
+      4.050986
      ],
      "options": "--singleThreaded"
     },
     "tsc-rs (size)": {
-     "seconds": 8.05397,
+     "seconds": 4.456884,
      "iqr": [
-      8.019072,
-      8.083858
+      4.440822,
+      4.611554
      ],
      "options": "--singleThreaded"
     }
    },
    "apps/server": {
     "tsrs": {
-     "seconds": 13.759285,
+     "seconds": 7.68876,
      "iqr": [
-      13.697471,
-      13.78279
+      7.623374,
+      7.735811
      ],
      "options": "--fast"
     },
     "ts-goose": {
-     "seconds": 9.899768,
+     "seconds": 3.075343,
      "iqr": [
-      9.883623,
-      9.914269
+      3.05218,
+      3.115075
      ],
-     "options": "--singleThreaded"
+     "options": ""
     },
     "tsc-rs (speed)": {
-     "seconds": 9.469422,
+     "seconds": 5.508126,
      "iqr": [
-      9.427286,
-      9.493942
+      5.488172,
+      5.615497
      ],
      "options": "--singleThreaded"
     },
     "tsc-rs (size)": {
-     "seconds": 11.899642,
+     "seconds": 6.635138,
      "iqr": [
-      11.86658,
-      11.980813
+      6.563043,
+      6.799697
      ],
      "options": "--singleThreaded"
     }

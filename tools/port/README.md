@@ -73,11 +73,12 @@ Run `node --test tools/port/*.test.mjs` to check how the modules are written, re
 [measuring full checks](../../docs/speed/profile.md) for profiling builds and how to verify the output.
 
 After preparing the conformance store, check the exact file you plan to use.
-For example, to check a prepared wasm32 build with one checker, run
+For a prepared wasm32 build, run both the corpus and the worker tests.
 
 ```sh
-python3 -B tools/conform.py run --v8 build/v8-small/o3.wasm --single \
-    --v8-batch 144 --jobs 2 --report build/v8-small/cases.jsonl
+python3 -B tools/conform.py run --v8 build/v8-small/o3.wasm \
+    --v8-batch 1024 --jobs 2 --report build/v8-small/cases.jsonl
+python3 -B tools/port/check_workers.py build/v8-small/o3.wasm
 ```
 
 `--v8-batch N` compiles the module once per group of up to N cases. Each
@@ -85,6 +86,8 @@ case gets new imports, a fresh Wasm instance and its own working directory.
 The runner records the exit code and byte boundaries of both output streams
 before moving to the next directory. A worker fault or timeout stops the
 group. Use `--case` to reproduce a failure and repeat the whole group.
+Batch runs skip the fork launcher. The worker tests start the CLI on
+programs large enough to fork and check both clean and erroneous code.
 Omit `--v8-batch` to start Node for every case. Use `--node PATH` to
 choose the runtime. Neither check measures startup performance.
 

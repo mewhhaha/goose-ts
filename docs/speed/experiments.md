@@ -3,77 +3,74 @@
 ## README measurements
 
 The [graphs](../../README.md#speed) show elapsed time for one full
-check, including startup. Each bar uses the median of six launches
-after a warmup. Lines run from the 25th to the 75th percentile, with
-linear interpolation between observed times. They describe the spread
-of individual launches.
+check, including startup. Bars give the median of six launches after
+a warmup. Lines span the middle 50% of launch times.
 
-The [chart commands](reproduce.md#readme-charts) fix one configuration
-per series before timing. Each pair of rounds uses the same shuffled
-order in opposite directions. The ratios below give each project equal
-weight using the [paired estimator](#inputs-and-comparison). A value
-below 1 means less time for the numerator. The median of paired ratios
-can differ from the ratio of the two bars. Three pairs per project are
-too few to establish an overall lead.
+[One GitHub runner](https://github.com/mewhhaha/goose-ts/actions/runs/53323523150)
+measured both tracks on T3 Code `cd41c4a`. The [chart commands](reproduce.md#readme-charts)
+use ts-goose `c7a0c3b`, goose-to-wasm `b7933328`, wtime `bc65bc9e`,
+Node 26.15.1 and Binaryen 134. The native comparison uses the Rust
+branch of ts-rattle at `8b3c354`, with its prepared library and
+`--fast --checkers 4`. Rattle has no V8 target. On V8, ts-goose uses
+up to four workers and both tsc-rs builds use `--singleThreaded`.
 
-### Native
+The [native report](evidence/readme-native.json.gz) has 252 launches
+and the [V8 report](evidence/readme-v8.json.gz) has 210, including
+warmups. Each shuffled round is followed by its reverse. The table
+uses [paired ratios](#inputs-and-comparison) and gives each project
+equal weight. A value below 1 means the first command took less time.
+The control repeats one command under two labels. Three pairs per
+project give too little evidence to distinguish small differences.
 
-The [native report](evidence/readme-native.json.gz) has 294 launches
-including warmups. The ts-goose sources match `ed6277c`. I used
-goose-to-wasm `ad1e5a32` and wtime `47afe324`. The two Rattle builds
-use different implementations, both with `--fast --checkers 4`.
-
-| Native comparison | Wall time | Through worker exit | CPU time |
+| Comparison | Wall time | Through worker exit | CPU time |
 |---|---:|---:|---:|
-| ts-goose / ts-rattle main | 1.008 | 1.010 | 0.975 |
-| Same ts-rattle main command twice | 0.985 | 0.985 | 0.984 |
-| ts-goose / Rust ts-rattle | 0.966 | 0.970 | 0.945 |
-| ts-goose / tsc-rs | 0.962 | 0.967 | 0.952 |
-| ts-goose / tsrs | 0.613 | 0.615 | 0.634 |
-| ts-goose / TypeScript 7.1.2 | 0.116 | 0.117 | 0.113 |
+| Native ts-goose / ts-rattle (Rust) | 0.793 | 0.802 | 0.799 |
+| Same ts-rattle command twice | 0.998 | 0.998 | 0.995 |
+| Native ts-goose / tsc-rs | 0.884 | 0.897 | 0.869 |
+| Native ts-goose / tsrs | 0.447 | 0.455 | 0.465 |
+| Native ts-goose / TypeScript 7.1.2 | 0.120 | 0.122 | 0.129 |
+| V8 ts-goose / tsrs | 0.480 | 0.480 | 1.016 |
+| Same tsrs command twice | 1.004 | 1.004 | 1.006 |
+| V8 ts-goose / tsc-rs speed | 0.607 | 0.607 | 1.082 |
+| V8 ts-goose / tsc-rs size | 0.529 | 0.529 | 1.239 |
 
-The wall time difference from ts-rattle main was smaller than the
-difference between two runs of that same command. On Client Runtime
-both ts-goose and the repeated ts-rattle command gave a ratio of 1.118
-against the first ts-rattle label. On Web their ratios were 0.907 and
-0.925. The VM reported 32–51% CPU steal for the primary commands
-across projects. Including the time to reap workers barely moved the
-overall result. This run cannot distinguish a small lead either way.
+The native median speedups against Rust ts-rattle ranged from 1.18×
+on Contracts to 1.35× on Client Runtime. None reached 2×. Against
+the V8 speed build of tsc-rs the range was 1.43× to 1.84×. These
+figures use the medians before rounding for display.
 
-### V8
+The reports passed `--same-inputs`. Every command matched TypeScript
+7.1.2 on file order, diagnostics and exit code. The timed native
+executable and V8 module also matched all 14,230 conformance cases
+and all 40 regression checks. V8 conformance used batches of 1,024
+with fresh instances. The [worker tests](../../tools/port/check_workers.py)
+start the CLI separately to exercise parallel parsing and checking.
 
-The [V8 report](evidence/readme-v8.json.gz) has 210 launches including
-warmups. Node 26.15.1 started fresh for every launch. I fixed the
-prepared wasm32 build with one checker for all six projects, including
-Server. Both tsc-rs builds used one checker and tsrs used `--fast`.
-ts-rattle has no V8 target.
+### Before and after
 
-| V8 comparison | Wall time | Through worker exit | CPU time |
-|---|---:|---:|---:|
-| ts-goose / tsrs | 1.039 | 1.039 | 0.905 |
-| Same tsrs command twice | 1.025 | 1.025 | 1.005 |
-| ts-goose / tsc-rs speed | 1.170 | 1.170 | 0.904 |
-| ts-goose / tsc-rs size | 1.067 | 1.067 | 1.076 |
+Two separate runs alternated builds on the same six projects. The
+numbers here only compare tools within each run.
 
-The largest gap was on Server. The wall time medians were 21.97 s
-for ts-goose and 15.94 s for the speed build of tsc-rs. The paired
-ratios against that build rose from 0.945 on Contracts to 1.237 on
-Mobile, 1.304 on Web and 1.405 on Server. CPU time counts work across
-all threads, including compilation. The three packages used less CPU
-time in ts-goose, but on Server the CPU ratio was 1.228. A useful next
-target is work that grows with the project, particularly
-[checker allocations](#allocation-traffic) on the three apps.
+- [Native](evidence/native-workers.json.gz) took 0.997 times as long
+  as `51ea88a`. The same command run twice gave 0.988. Moving to wtime
+  `4333ad01` saved 0.5% on the candidate, so the build keeps its
+  existing pin. The [Server trace](https://github.com/mewhhaha/goose-ts/actions/runs/53324141832)
+  found only the file with a real error in 40 consecutive checks.
+- [V8](evidence/v8-workers.json.gz) used the exact modules from both
+  sets of charts. Against the previous single-threaded command,
+  parallel checking used 37.5% less elapsed time and 30.8% more CPU
+  time across the six projects. On Server the median went from 6.72 s
+  to 3.51 s. Median peak resident memory rose from 1.29 to 3.95 GiB.
+  Shared pages mapped into several workers can count more than once.
+  A separate trial of `Buffer.copy` saved 0.6% overall and slowed Web
+  and Server slightly, so the launcher keeps the original copy method.
 
-The two reports passed `--same-inputs` and every launch matched the
-reference output. The timed ts-goose binaries match the
-[native](evidence/conformance-merged-native.json.gz) and
-[V8](evidence/conformance-exact-targets.json.gz) conformance records.
-For an interactive view of the individual rounds and controls, run
+To inspect the individual rounds and controls, run
 
 ```sh
 d=docs/speed/evidence
 python3 -B docs/speed/view.py --same-inputs \
-    --run Native "$d/readme-native.json.gz" goose rattle aa \
+    --run Native "$d/readme-native.json.gz" goose rusty aa \
     --run V8 "$d/readme-v8.json.gz" goose tsrs aa --out comparison.html
 ```
 
